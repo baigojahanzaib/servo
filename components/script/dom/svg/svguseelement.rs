@@ -2,6 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::rc::Rc;
+
 use dom_struct::dom_struct;
 use stylo_atoms::Atom;
 use html5ever::{local_name, ns, LocalName, Prefix};
@@ -49,9 +51,9 @@ impl SVGUseElement {
         document: &Document,
         proto: Option<HandleObject>,
     ) -> DomRoot<SVGUseElement> {
-        Node::reflect_node_with_proto(
+        Node::reflect_weak_referenceable_node_with_proto(
             cx,
-            Box::new(SVGUseElement::new_inherited(local_name, prefix, document)),
+            Rc::new(SVGUseElement::new_inherited(local_name, prefix, document)),
             document,
             proto,
         )
