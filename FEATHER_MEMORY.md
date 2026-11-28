@@ -10148,3 +10148,10 @@ FUNCTION/MECHANISM: media/livestream-bootstrap — deep characterization, still 
 - z-ordering-003/004 TIMEOUTs are upstream-EXPECTED (ini expected: TIMEOUT, MathML+reftest-wait, pre-existing, unrelated to orthogonal fix).
 - remaining flexbox delta: ~10 unexpected FAILs unaudited (stretch-obeys-min-max-002, percentage-size-subitems-001, flexbox_align-items-center-3, flexbox-mbp-horiz-003.xhtml, flexbox-align-self-horiz-002.xhtml, abspos-autopos-vl*.html x4 — the abspos-vertical-writing-mode cluster is the big themed group) + ~46 subtest noise.
 - NEXT per coordinator: remaining WPT leaves (canvas layers/text, customizable select, dialog behaviors, permission element, COOP/COEP, link processing) in leaf doc ~/feather/docs/wiki/wpt/wpt-2026-11-27-leaves.md. Standalone audits: abspos-autopos-vlr/vrl cluster (4 tests, vertical-writing-mode abspos — adjacent to the orthogonal work just done, good next target).
+
+## abspos-autopos-vl investigation notes (sec1zt472, 2026-11-28)
+
+- Test shape: flex container writing-mode vertical-lr/rl + direction ltr/rtl, position:relative, abspos child width/height 100% auto-positioned — should sit at content-box origin per css-position staticpos rules. htb variants PASS, vertical FAIL = writing-mode conversion bug in static-position chain.
+- Key code: create_absolutely_positioned_flex_child_fragment (flexbox/layout.rs ~970): builds static_position_rect LogicalRect{zero, container_size flow-relative} + StaticPositionRect::new(rect, self.style.writing_mode), hoisted with self.config.writing_mode. NOTE the two different writing-mode args — verify they match; if config.writing_mode != style.writing_mode that's a suspect.
+- Conversion machinery: StaticPositionRect::in_writing_mode / relative_to_parent (positioned.rs ~60-110) — physical roundtrip conversions; vertical-mode container-size translation is the fragile part. Adjustments happen in adjust_static_position_of_hoisted_fragments per ancestor.
+- Next diagnostic: dump the computed static position offsets for the vlr-ltr test (small repro HTML + servo dump of fragment tree, or trace in layout) and compare htb-ltr (passing) vs vlr-ltr (failing).
