@@ -10050,6 +10050,7 @@ FUNCTION/MECHANISM: media/livestream-bootstrap — deep characterization, still 
 - threads.rs in the surfman crate is a full reference implementation of the
   exact worker-render/UI-composite pattern — mine it for the shell implementation
   when the arc starts in earnest.
+- SPIKE RESULT (update to sec1zt455): GO — cross-context texture sharing PROVEN on the VM EGL stack: texture created in worker ctx B sampled+readback-verified in UI ctx A (pixel-exact). Required feature flag: surfman sm-x11 (servo already enables it; stock surfman builds WITHOUT it — the Connection::new failure cause). The trailing destroy_context panic in the spike is a cleanup nit, not a defect. Milestone-1 go/no-go = GO, sharing semantics work even on llvmpipe.
 - rotation state: feather-engine tip has full svg stack + memory; build fast
   (9min). Spike crate is OUTSIDE the servo repo (/tmp) — does not survive VM
   wipes; recreate by copying ~/.cargo/registry/.../surfman-0.14.0 and re-adding
