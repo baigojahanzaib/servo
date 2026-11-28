@@ -195,7 +195,7 @@ impl SVGSVGElement {
             let computed = window.GetComputedStyle(cx, original_element, None);
             let mut style = String::new();
             for property in INLINED_PROPERTIES {
-                let value = computed.GetPropertyValue(DOMString::from(*property));
+                let value = computed.GetPropertyValue(cx.no_gc(), DOMString::from(*property));
                 let value = value.str();
                 if !value.is_empty() {
                     style.push_str(property);
