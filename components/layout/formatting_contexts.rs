@@ -674,11 +674,18 @@ impl IndependentFormattingContext {
             IndependentFormattingContextContents::Replaced(replaced, _) => {
                 replaced.preferred_aspect_ratio(self.style(), padding_border_sums)
             },
-            // Non-replaced boxes: the preferred aspect ratio comes purely from
-            // the `aspect-ratio` property (there is no natural ratio).
-            _ => self
+            // `aspect-ratio` doesn't apply to internal table boxes.
+            // Note: Widgets ignore `display`, so check whether this actually is a
+            // table cell in layout instead of checking the computed `display`.
+            IndependentFormattingContextContents::Flow(bfc) if bfc.is_table_cell => None,
+            // Aspect ratio on tables is underspecified.
+            // https://github.com/w3c/csswg-drafts/issues/11419
+            IndependentFormattingContextContents::Table(_) => None,
+            IndependentFormattingContextContents::Flow(_) |
+            IndependentFormattingContextContents::Flex(_) |
+            IndependentFormattingContextContents::Grid(_) => self
                 .style()
-                .preferred_aspect_ratio(None, padding_border_sums),
+                .preferred_aspect_ratio_for_non_replaced(padding_border_sums),
         }
     }
 

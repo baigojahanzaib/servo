@@ -369,6 +369,8 @@ pub struct Preferences {
     pub largest_contentful_paint_enabled: bool,
     pub layout_animations_test_enabled: bool,
     pub layout_css_appearance_enabled: bool,
+    /// Enable support for `aspect-ratio` on non-replaced boxes.
+    pub layout_css_aspect_ratio_enabled: bool,
     pub layout_css_backdrop_filter_enabled: bool,
     // feature: CSS Multicol | #22397 | Web/CSS/Guides/Multicol_layout
     pub layout_css_columns_enabled: bool,
@@ -643,6 +645,7 @@ impl Preferences {
             largest_contentful_paint_enabled: false,
             layout_animations_test_enabled: false,
             layout_css_appearance_enabled: false,
+            layout_css_aspect_ratio_enabled: false,
             layout_css_backdrop_filter_enabled: false,
             layout_css_columns_enabled: false,
             layout_css_hyphens_enabled: false,

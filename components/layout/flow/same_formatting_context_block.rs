@@ -32,7 +32,7 @@ use crate::fragment_tree::{
 use crate::geom::{LogicalRect, LogicalSides1D, LogicalVec2};
 use crate::layout_box_base::LayoutBoxBase;
 use crate::positioned::PositioningContext;
-use crate::sizing::InlineContentSizesResult;
+use crate::sizing::{InlineContentSizesResult, compute_ratio_dependent_block_size};
 use crate::style_ext::LayoutStyle;
 
 /// A block in block flow that does not establish a new formatting context.
@@ -362,6 +362,12 @@ impl SameFormattingContextBlock {
                     .into()
             },
             false, /* is_table */
+            || {
+                compute_ratio_dependent_block_size(
+                    preferred_aspect_ratio,
+                    containing_block_for_children.inline_size(),
+                )
+            },
         );
 
         // If the final block size is different than the intrinsic size of the contents,
