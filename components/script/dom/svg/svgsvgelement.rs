@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::Cell;
+use std::rc::Rc;
 
 use atomic_refcell::AtomicRefCell;
 use base64::Engine as _;
@@ -79,9 +80,9 @@ impl SVGSVGElement {
         document: &Document,
         proto: Option<HandleObject>,
     ) -> DomRoot<SVGSVGElement> {
-        Node::reflect_node_with_proto(
+        Node::reflect_weak_referenceable_node_with_proto(
             cx,
-            Box::new(SVGSVGElement::new_inherited(local_name, prefix, document)),
+            Rc::new(SVGSVGElement::new_inherited(local_name, prefix, document)),
             document,
             proto,
         )
@@ -194,7 +195,7 @@ impl SVGSVGElement {
             let computed = window.GetComputedStyle(cx, original_element, None);
             let mut style = String::new();
             for property in INLINED_PROPERTIES {
-                let value = computed.GetPropertyValue(DOMString::from(*property));
+                let value = computed.GetPropertyValue(cx.no_gc(), DOMString::from(*property));
                 let value = value.str();
                 if !value.is_empty() {
                     style.push_str(property);

@@ -10081,3 +10081,25 @@ FUNCTION/MECHANISM: media/livestream-bootstrap — deep characterization, still 
 ## upstream cherry-pick assessment (sec1zt460, 2026-11-28)
 
 - coordinator-named commits are pre-squash upstream PR shas; upstream main lands squashed versions, so feather-engine (rebased onto upstream) already contains most: fdc6077f (NavTiming duration, = c2ae8c05f22 ALREADY IN), 74e17f9c (webdriver nav-state sync, = ea1d8eb6a35 ALREADY IN), 2df3d02c (offscreen canvas fonts, = 7bf49737b45 ALREADY IN), e667861e (attribute borrow hazard, = 185f8f3931b ALREADY IN). 086c4ad7 (NavTiming live-read #50147): NOT in tree, cherry-picks CLEAN (5 files). 9ddfe28a (getComputedStyle empty-for-non-flat-tree #50215): NOT in tree, CONFLICTS in components/script_bindings/codegen/configuration.py. Lesson: assess upstream overlap by PR-number grep not raw sha.
+
+## CRITICAL correction — compaction (sec1zt461, 2026-11-28)
+- Devin sessions AUTO-COMPACT context and keep running: context exhaustion is NOT end-of-life. Never stop or slow down for context state; work continuously, memory survives compaction. (user correction via coordinator, permanent)
+
+## 9ddfe28a conflict anatomy (sec1zt462, 2026-11-28)
+- conflict is NOT semantic: upstream added contextForMember/lengthGetterNeedsCx codegen refactor AFTER the fork rebase point; 9ddfe28a modifies that machinery. Options: (a) defer to full sync, (b) hand-port only the behavioral change (empty getComputedStyle for non-flat-tree elements, lives in cssstyledeclaration.rs/node.rs side) without the codegen refactor. git stash DOES capture uncommitted memory edits — commit memory before any cherry-pick trial.
+
+## upstream merge batch 1 shipped (sec1zt463, 2026-11-28)
+
+- batch-1 pushed to feather-engine tip 5eccff25242: 35 clean cherry-picks + 4 conflict-resolved (3df13972747 webgl-clear ini-only, 9facd8f075a pixels lockfile-only, 98dc7f94673 malloc-sizeof codegen quote-noise, 53098de8a55 python-formatting keep-HEAD-semantics) + integration commit c368d17ba05 (SVGScriptElement weakref Rc reflection + GetPropertyValue cx.no_gc — required by upstream codegen centralization 3f21bf4ee33).
+- CRITICAL mechanism: upstream PRs land in feather-engine under DUPLICATE shas (rebase replayed upstream history) — always grep PR-number before treating a conflict as genuinely missing. 1200b407c13 skipped: same PR as in-tree f9d46910783, superseded by 086c4ad7 live-read which IS applied.
+- media note: youtube ct-freeze-with-growing-buffer observed pre-batch AND post-batch identically; long-run probe reached ct=59.97 then jumped back to 26 (YouTube-side re-append) — playback pipeline DOES progress; stall pattern = documented software-decode VM behavior, NOT a batch regression. mp4 progressive probe invalid (rs0 — servo progressive path quirk, pre-existing).
+- disk: target/debug/incremental was 31G — wiped, disk back to 77%. freetype-sys direct-cargo build fails pkg-config (system freetype2 24.1.18 < required 24.3.18) but mach build sets proper env — always use mach, never direct cargo.
+- remaining 11 conflicts, all verified genuinely missing (no same-PR duplicates): stylo-vendor-sync cluster (af807c2a00d, a2568465ba dominant-baseline, ca435d4c41 stylo-pin, bb9e153f1c flow-root) — requires syncing vendor/stylo with upstream stylo repo; layout-refactor cluster (fa0d646f384 PhysicalBoxSides, a2c0d6849e1 aspect-ratio, aee0b7d8e50 logical-rects, 6665562a41 + 26c78689032 aspect-ratio margins/quirk) — sequential interdependent refactors; singletons: 14a78b42a0 extcolorbufferfloat, 6be1c9ba30 animation-fill test.
+- skipped as noise: all dependabot build: bumps, ci:, android:, gradle commits (logged in /tmp/pickloop.log).
+
+## upstream merge batch 2 progress (sec1zt464, 2026-11-28)
+
+- resolved+pushed since batch 1: extcolorbufferfloat (upstream canonical supersedes fork variant), navtiming-1200b407c1 skipped as duplicate, codegen keyword-escape fix 28de3fd952d (fork-critical: Cache.match promise wrapper generated uncompilable rust — CGAbstractMethod escapes keywords but wrapper body used raw ident; upstream-worthy fix), PhysicalBoxSides + aspect-ratio #47980 + #50247 + #50271 + logical-rects #50065 all resolved and building.
+- KEY RESOLUTION PATTERN: fork pre-implemented several upstream features differently (aspect-ratio non-replaced, ext-color-buffer-float) — resolve in favor of upstream machinery per coordinator rule, fork deltas dropped where superseded. Exception kept: fork's conservative in-flow aspect-ratio transfer (upstream lacks it).
+- fieldset-legend straddle ported to logical rects: mutation targets logical_rect.start_corner.block BEFORE BoxFragment::new converts to physical — block-axis shift unifies writing modes (fork's horizontal/vertical split deleted). fragments is FragmentChildren::Logical enum, not bare Vec.
+- remaining: stylo-vendor-sync cluster (af807c2a00d, a2568465ba, ca435d4c41, bb9e153f1c — needs vendor/stylo sync with upstream stylo repo, its own sub-project), anim-test 6be1c9ba30 (test-only portion applicable without stylo bump).

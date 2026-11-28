@@ -27,11 +27,12 @@ use crate::flow::{
 };
 use crate::fragment_tree::{
     BoxFragment, CollapsedBlockMargins, CollapsedMargin, Fragment, FragmentChildren, FragmentFlags,
+    PhysicalBoxSides, WithLogicalRect,
 };
 use crate::geom::{LogicalRect, LogicalSides1D, LogicalVec2};
 use crate::layout_box_base::LayoutBoxBase;
 use crate::positioned::PositioningContext;
-use crate::sizing::InlineContentSizesResult;
+use crate::sizing::{InlineContentSizesResult, compute_ratio_dependent_block_size};
 use crate::style_ext::LayoutStyle;
 
 /// A block in block flow that does not establish a new formatting context.
@@ -94,7 +95,7 @@ impl SameFormattingContextBlock {
         collapsible_with_parent_start_margin: Option<CollapsibleWithParentStartMargin>,
         ignore_block_margins_for_stretch: LogicalSides1D<bool>,
         has_inline_parent: bool,
-    ) -> Arc<BoxFragment> {
+    ) -> WithLogicalRect<Arc<BoxFragment>> {
         let mut allows_caching = sequential_layout_state.is_none();
 
         if allows_caching &&
@@ -111,22 +112,24 @@ impl SameFormattingContextBlock {
         };
 
         let positioning_context_length = positioning_context.len();
-        let fragment = Arc::new(positioning_context.layout_maybe_position_relative_fragment(
-            layout_context,
-            containing_block,
-            &self.base,
-            |positioning_context| {
-                self.layout_in_flow_non_replaced_block_level(
-                    layout_context,
-                    positioning_context,
-                    containing_block,
-                    sequential_layout_state,
-                    collapsible_with_parent_start_margin,
-                    ignore_block_margins_for_stretch,
-                    has_inline_parent,
-                )
-            },
-        ));
+        let fragment = positioning_context
+            .layout_maybe_position_relative_fragment(
+                layout_context,
+                containing_block,
+                &self.base,
+                |positioning_context| {
+                    self.layout_in_flow_non_replaced_block_level(
+                        layout_context,
+                        positioning_context,
+                        containing_block,
+                        sequential_layout_state,
+                        collapsible_with_parent_start_margin,
+                        ignore_block_margins_for_stretch,
+                        has_inline_parent,
+                    )
+                },
+            )
+            .map_fragment(Arc::new);
 
         // We currently do not allow caching `SameFormattingContextBlock` box layout results if they
         // contain absolutely positioned children.
@@ -164,7 +167,7 @@ impl SameFormattingContextBlock {
         collapsible_with_parent_start_margin: Option<CollapsibleWithParentStartMargin>,
         ignore_block_margins_for_stretch: LogicalSides1D<bool>,
         has_inline_parent: bool,
-    ) -> BoxFragment {
+    ) -> WithLogicalRect<BoxFragment> {
         let style = &self.base.style;
         let layout_style = self.contents.layout_style(&self.base);
         let containing_block_writing_mode = containing_block.style.writing_mode;
@@ -361,6 +364,12 @@ impl SameFormattingContextBlock {
                     .into()
             },
             false, /* is_table */
+            || {
+                compute_ratio_dependent_block_size(
+                    preferred_aspect_ratio,
+                    containing_block_for_children.inline_size(),
+                )
+            },
         );
 
         // If the final block size is different than the intrinsic size of the contents,
@@ -440,131 +449,82 @@ impl SameFormattingContextBlock {
             );
         }
 
-        // The rendered legend of a fieldset straddles the fieldset's top border:
-        // shift the first in-flow legend fragment upward so its border-box center
-        // sits on the center of the fieldset's block-start border edge.
+        // Feather: the rendered legend of a fieldset straddles the fieldset's
+        // block-start border edge — shift the first in-flow legend fragment so its
+        // border-box center sits on the center of the allocated block-start border
+        // space. Ported to logical rects: the shift is purely along the block axis,
+        // which unifies horizontal and vertical writing modes.
         // <https://html.spec.whatwg.org/multipage/#the-fieldset-and-legend-elements>
-        // NOTE: this positions the legend correctly but does not yet suppress the
-        // fieldset border behind it (the border gap), and it applies to the first
-        // in-flow legend fragment regardless of direct-child nesting depth.
         let mut fragments = flow_layout.fragments;
         let is_fieldset = self
             .base
             .base_fragment_info
             .flags
             .contains(FragmentFlags::IS_FIELDSET);
-        if is_fieldset
-        {
-            if let FragmentChildren::PhysicalDeprecated(children) = &mut fragments {
-                // Spec: only the FIRST legend child with float:none and position
-                // neither absolute nor fixed is the "rendered legend" — a floated or
-                // positioned legend is ordinary content and must not be straddle-shifted.
-                // <https://html.spec.whatwg.org/multipage/#the-fieldset-and-legend-elements>
-                if let Some(legend) = children.iter().find(|child| {
-                    if !child
-                        .base()
-                        .is_some_and(|base| base.flags.contains(FragmentFlags::IS_LEGEND))
-                    {
-                        return false;
-                    }
-                    match child {
-                        Fragment::Box(box_fragment) => {
-                            let box_style = box_fragment.style.borrow().get_box().clone();
-                            box_style.float == style::computed_values::float::T::None &&
-                                !matches!(
-                                    box_style.position,
-                                    style::computed_values::position::T::Absolute |
-                                        style::computed_values::position::T::Fixed
-                                )
-                        },
-                        _ => true,
-                    }
-                }) {
-                    if let Some(base) = legend.base() {
-                        let rect = base.rect();
-                        let legend_height = rect.size.height;
-                        // Target: legend center at -(padding_top + border_top / 2) in
-                        // fieldset content-box coordinates (the border edge center).
-                        // NOTE: horizontal writing modes only; vertical modes need the
-                        // logical form of this offset.
-                        let wm = style.writing_mode;
-                        let mut new_rect = rect;
-                        if wm.is_vertical() {
-                            // Vertical modes: the block-start edge is horizontal,
-                            // so the legend's horizontal center straddles it.
-                            // vertical-lr: block-start is the left edge (same sign
-                            // as the horizontal case). vertical-rl: block-start is
-                            // the right edge, at inline_size + padding + half border.
-                            let target_x = if wm.is_vertical_lr() {
-                                -(pbm.padding.block_start + pbm.border.block_start / 2)
-                            } else {
-                                containing_block_for_children.inline_size() +
-                                    (pbm.padding.block_start + pbm.border.block_start / 2)
-                            };
-                            let current_x = rect.origin.x + rect.size.width / 2;
-                            new_rect.origin.x += target_x - current_x;
-                        } else {
-                            // Spec: the space allocated for the border on the block-start
-                            // side is max(border-block-start-width, legend margin-box
-                            // block size) — the legend straddles the center of that
-                            // ALLOCATED space, not the physical border edge. In content-box
-                            // coordinates the border-box outer edge sits at
-                            // -(padding + border); the center of the allocated area is
-                            // allocated/2 below it.
-                            let allocated = pbm.border.block_start.max(legend_height);
-                            let target_center = -(pbm.padding.block_start +
-                                pbm.border.block_start) +
-                                allocated / 2;
-                            let current_center = rect.origin.y + legend_height / 2;
-                            let shift = target_center - current_center;
-                            new_rect.origin.y += shift;
+        if is_fieldset {
+            // Spec: only the FIRST legend child with float:none and position neither
+            // absolute nor fixed is the "rendered legend".
+            if let FragmentChildren::Logical(fragments) = &mut fragments {
+            if let Some(legend_index) = fragments.iter().position(|child| {
+                if !child
+                    .fragment
+                    .base()
+                    .is_some_and(|base| base.flags.contains(FragmentFlags::IS_LEGEND))
+                {
+                    return false;
+                }
+                match &child.fragment {
+                    Fragment::Box(box_fragment) => {
+                        let box_style = box_fragment.style.borrow().get_box().clone();
+                        box_style.float == style::computed_values::float::T::None &&
+                            !matches!(
+                                box_style.position,
+                                style::computed_values::position::T::Absolute |
+                                    style::computed_values::position::T::Fixed
+                            )
+                    },
+                    _ => true,
+                }
+            }) {
+                let legend_block_size = fragments[legend_index].logical_rect.size.block;
+                let legend_block_start = fragments[legend_index].logical_rect.start_corner.block;
+                // Spec: the allocated block-start border space is max(border-width,
+                // legend margin-box block size); the legend straddles its center.
+                let allocated = pbm.border.block_start.max(legend_block_size);
+                let target_center =
+                    -(pbm.padding.block_start + pbm.border.block_start) + allocated / 2;
+                let current_center = legend_block_start + legend_block_size / 2;
+                let shift = target_center - current_center;
+                fragments[legend_index].logical_rect.start_corner.block += shift;
 
-                            // Spec: the allocated border space REPLACES the border
-                            // thickness for layout — in-flow content after the legend
-                            // must start at allocated+padding from the border-box top,
-                            // not at border+padding+legend-height. Normal flow already
-                            // consumed the legend's height, so pull subsequent content
-                            // up by the difference. (Margins on the legend are not
-                            // accounted; legend margins are rare in practice.)
-                            let content_pull_up =
-                                pbm.border.block_start + legend_height - allocated;
-                            if content_pull_up > Au::zero() {
-                                let legend_ptr = legend as *const Fragment;
-                                for child in children.iter() {
-                                    if std::ptr::eq(child as *const Fragment, legend_ptr) {
-                                        continue;
-                                    }
-                                    // Only shift in-flow boxes below the legend: those
-                                    // whose block-start origin is at or below the
-                                    // legend's original in-flow position.
-                                    if let Some(child_base) = child.base() {
-                                        let mut child_rect = child_base.rect();
-                                        if child_rect.origin.y >= rect.origin.y + legend_height
-                                        {
-                                            child_rect.origin.y -= content_pull_up;
-                                            child_base.set_rect(child_rect);
-                                        }
-                                    }
-                                }
-                            }
+                // Spec: the allocated border space REPLACES the border thickness for
+                // layout — pull subsequent in-flow content up by the difference.
+                let content_pull_up = pbm.border.block_start + legend_block_size - allocated;
+                if content_pull_up > Au::zero() {
+                    for (i, child) in fragments.iter_mut().enumerate() {
+                        if i == legend_index {
+                            continue;
                         }
-                        base.set_rect(new_rect);
+                        if child.logical_rect.start_corner.block >=
+                            legend_block_start + legend_block_size
+                        {
+                            child.logical_rect.start_corner.block -= content_pull_up;
+                        }
                     }
                 }
             }
+            }
         }
 
-        BoxFragment::new(
-            base_fragment_info,
+        let fragment = BoxFragment::new(            base_fragment_info,
             style.clone(),
             fragments,
             content_rect.as_physical_deprecated(containing_block),
-            pbm.padding.to_physical(containing_block_writing_mode),
-            pbm.border.to_physical(containing_block_writing_mode),
-            margin.to_physical(containing_block_writing_mode),
+            PhysicalBoxSides::from_pbm(&pbm, margin, containing_block_writing_mode),
             flow_layout.specific_layout_info,
         )
         .with_baselines(flow_layout.baselines)
-        .with_block_level_layout_info(block_margins_collapsed_with_children, clearance)
+        .with_block_level_layout_info(block_margins_collapsed_with_children, clearance);
+        WithLogicalRect::new(fragment, content_rect)
     }
 }
