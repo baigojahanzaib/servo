@@ -10081,3 +10081,9 @@ FUNCTION/MECHANISM: media/livestream-bootstrap — deep characterization, still 
 ## upstream cherry-pick assessment (sec1zt460, 2026-11-28)
 
 - coordinator-named commits are pre-squash upstream PR shas; upstream main lands squashed versions, so feather-engine (rebased onto upstream) already contains most: fdc6077f (NavTiming duration, = c2ae8c05f22 ALREADY IN), 74e17f9c (webdriver nav-state sync, = ea1d8eb6a35 ALREADY IN), 2df3d02c (offscreen canvas fonts, = 7bf49737b45 ALREADY IN), e667861e (attribute borrow hazard, = 185f8f3931b ALREADY IN). 086c4ad7 (NavTiming live-read #50147): NOT in tree, cherry-picks CLEAN (5 files). 9ddfe28a (getComputedStyle empty-for-non-flat-tree #50215): NOT in tree, CONFLICTS in components/script_bindings/codegen/configuration.py. Lesson: assess upstream overlap by PR-number grep not raw sha.
+
+## CRITICAL correction — compaction (sec1zt461, 2026-11-28)
+- Devin sessions AUTO-COMPACT context and keep running: context exhaustion is NOT end-of-life. Never stop or slow down for context state; work continuously, memory survives compaction. (user correction via coordinator, permanent)
+
+## 9ddfe28a conflict anatomy (sec1zt462, 2026-11-28)
+- conflict is NOT semantic: upstream added contextForMember/lengthGetterNeedsCx codegen refactor AFTER the fork rebase point; 9ddfe28a modifies that machinery. Options: (a) defer to full sync, (b) hand-port only the behavioral change (empty getComputedStyle for non-flat-tree elements, lives in cssstyledeclaration.rs/node.rs side) without the codegen refactor. git stash DOES capture uncommitted memory edits — commit memory before any cherry-pick trial.
