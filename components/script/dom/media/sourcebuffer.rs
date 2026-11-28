@@ -173,7 +173,54 @@ impl SourceBuffer {
         }
         // Boundary scan: webm clusters first, fmp4 moofs as fallback — the two
         // container families youtube actually uses.
-        let full = crate::dom::media::ebml::scan_cluster_full(&stream);
+        let mut full = crate::dom::media::ebml::scan_cluster_full(&stream);
+        // Time-sorted deduplicated emission (sec-media): players re-append
+        // overlapping fragments on rebuffering and quality switches, so the
+        // concatenated cache interleaves overlapping generations -- measured
+        // on youtube: timecodes restart mid-stream and zero-timecode duplicate
+        // clusters interleave with ascending ones, killing the demuxer. The
+        // correct refeed is a monotonic time sequence: scan all clusters,
+        // emit them in ascending timecode order, dropping exact-millisecond
+        // duplicates (keeping the first occurrence). Cluster byte ranges use
+        // the next scanned cluster as the end boundary, so trailing fragment
+        // bytes travel with their cluster. Rescan after rebuild.
+        {
+            let n = full.len();
+            if n > 1 {
+                let first_off = full[0].0;
+                let mut entries: Vec<(u64, usize, usize, usize)> = Vec::new();
+                for i in 0..n {
+                    let off = full[i].0;
+                    let end = if i + 1 < n { full[i + 1].0 } else { stream.len() };
+                    let key = (full[i].1 * 1000.0).round() as u64;
+                    entries.push((key, off, end, i));
+                }
+                let mut sorted = entries.clone();
+                sorted.sort_by_key(|(key, _, _, i)| (*key, *i));
+                let mut rebuilt: Vec<u8> = Vec::with_capacity(stream.len());
+                rebuilt.extend_from_slice(&stream[..first_off]);
+                let mut seen = std::collections::HashSet::new();
+                let mut emitted = 0usize;
+                for (key, off, end, _) in &sorted {
+                    if !seen.insert(*key) {
+                        continue;
+                    }
+                    rebuilt.extend_from_slice(&stream[*off..*end]);
+                    emitted += 1;
+                }
+                if emitted != n {
+                    eprintln!(
+                        "[mse-refeed] time-sorted dedupe: {} clusters -> {} emitted, {} -> {} bytes",
+                        n,
+                        emitted,
+                        stream.len(),
+                        rebuilt.len()
+                    );
+                }
+                stream = rebuilt;
+                full = crate::dom::media::ebml::scan_cluster_full(&stream);
+            }
+        }
         let has_timecodes = full.iter().any(|(_, tc, _, _)| *tc > 0.0);
         let boundaries: Vec<(usize, f64)> = if !full.is_empty() {
             full.iter().map(|(off, tc, _, _)| (*off, *tc)).collect()
@@ -254,11 +301,20 @@ impl SourceBuffer {
         // the divergence must be in the live inputs. /tmp is fine: diagnostic
         // only, not user evidence. FFprobe this file and diff against the sim.
         if std::env::var("SERVO_MSE_REFEED_DUMP").is_ok() {
-            let dump_path = format!("/tmp/mse-refeed-dump-{}.webm", seek_target);
-            if !std::path::Path::new(&dump_path).exists() {
-                let slice_start = boundaries[start_idx].0;
-                let _ = std::fs::write(&dump_path, &stream[slice_start..]);
-                eprintln!("[mse-refeed] dumped {} bytes to {}", stream.len() - slice_start, dump_path);
+            let dump_path = format!(
+                "/tmp/mse-refeed-dump-{}-track{}.webm",
+                seek_target,
+                self.track_id.get()
+            );
+            {
+                // Dump the FULL stream from byte zero: slicing at the first
+                // refed cluster drops the init segment, so ffprobe on the
+                // slice measures a dump artifact rather than what the demuxer
+                // actually receives (gotcha cost a full investigation round).
+                // Per-track filenames + no overwrite guard: the failing
+                // track's stream must actually be captured.
+                let _ = std::fs::write(&dump_path, &stream);
+                eprintln!("[mse-refeed] dumped {} bytes to {}", stream.len(), dump_path);
             }
         }
         // Cut chunk boundaries: each boundary offset at-or-after start, plus

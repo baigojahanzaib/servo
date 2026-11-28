@@ -16,7 +16,7 @@ pub(crate) fn scan_cluster_timecodes(data: &[u8]) -> Vec<f64> {
         if data[pos] == 0x1F && data[pos + 1] == 0x43 && data[pos + 2] == 0xB6 && data[pos + 3] == 0x75 {
             // scan a limited window inside the cluster head for the Timecode
             // element (0xE7) — it appears before any Block data.
-            let window_end = (pos + 4 + 512).min(data.len());
+            let window_end = (pos + 4 + 24).min(data.len());
             let mut i = pos + 4;
             while i + 2 <= window_end {
                 if data[i] == 0xE7 {
@@ -57,7 +57,7 @@ pub(crate) fn scan_cluster_offsets(data: &[u8]) -> Vec<(usize, f64)> {
     let mut pos = 0usize;
     while pos + 4 <= data.len() {
         if data[pos] == 0x1F && data[pos + 1] == 0x43 && data[pos + 2] == 0xB6 && data[pos + 3] == 0x75 {
-            let window_end = (pos + 4 + 512).min(data.len());
+            let window_end = (pos + 4 + 24).min(data.len());
             let mut i = pos + 4;
             let mut tc = None;
             while i + 2 <= window_end {
@@ -99,7 +99,7 @@ pub(crate) fn scan_cluster_full(data: &[u8]) -> Vec<(usize, f64, usize, usize)> 
     let mut pos = 0usize;
     while pos + 4 <= data.len() {
         if data[pos] == 0x1F && data[pos + 1] == 0x43 && data[pos + 2] == 0xB6 && data[pos + 3] == 0x75 {
-            let window_end = (pos + 4 + 512).min(data.len());
+            let window_end = (pos + 4 + 24).min(data.len());
             let mut i = pos + 4;
             let mut found = None;
             while i + 2 <= window_end {
