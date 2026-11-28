@@ -10377,3 +10377,9 @@ SERVO/FEATHER CURRENT (per user evidence + composite arc memory): composite/pres
 - UPSTREAM-WORTHY: upstream/main painter.rs update_images has the identical gap (only the delayer branch generates frames). genuine upstream bug: any embedder not pumping input sees frozen video. contribution candidate.
 - probe harness: /tmp/vidtest/{run.sh,probe.py,index.html,test.mp4}. testsrc regen: ffmpeg -f lavfi -i testsrc=duration=30:size=320x240:rate=30 -c:v libx264 -pix_fmt yuv420p test.mp4. webdriver host header must be 127.0.0.1, NOT localhost (servo webdriver Host-check rejects localhost).
 - COORDINATION: Windows shell-side input-pump workaround now redundant for this mechanism but harmless — theirs masks, this cures. engine now self-generates frames on any video content update.
+
+## VIDEO FIX refined+proven (sec1zt504, 2026-11-29, linux)
+
+- refinement commit on top of 6ec367c9ac1: canvas epoch-carrying updates EXCLUDED from eager frame generation (would defeat frame delayer atomic batching); only epoch-less (video) updates self-generate.
+- METHODOLOGY CORRECTION: webdriver screenshot-diff probes can NOT prove frame generation — the screenshot readback path itself may composite latest textures. the valid probe: temporary eprintln instrumentation in the content_updated branch. RESULT: 442 firings in ~15s probe of JS-free 30fps testsrc page = exactly decode rate, zero input. mechanism proven end-to-end. instrumentation removed before ship.
+- build-system note: incremental mach builds on this VM genuinely complete in seconds-to-minute for leaf-crate edits (verified by binary string embedding + mtime); machs "Succeeded in 0:00:10" line is unreliable timing, trust Dirty/Compiling lines in -v output instead.
