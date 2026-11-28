@@ -10113,3 +10113,10 @@ FUNCTION/MECHANISM: media/livestream-bootstrap — deep characterization, still 
 
 ## upstream merge post-verification (sec1zt466, 2026-11-28)
 - aspect-ratio exact (200px width, ratio 2/1 → height exactly 100). flow-root list-item computes. dominant-baseline modern values pref-gated upstream-intent (central computes to auto — NOT a bug). fieldset legend straddle PORT VALIDATED: legend center exactly at allocated-space center (9.3px = max(border 4, legendH 18.65)/2) — logical-rect port is spec-correct.
+
+## GPU-decode zero-copy evaluation, milestone 5 REVISED verdict (sec1zt467, 2026-11-28)
+
+- CORRECTION to the earlier "frames CPU-copy through appsink" assessment: the Linux render path (components/media/backends/gstreamer/render-unix/lib.rs) is ALREADY GPU-texture-based when GL init succeeds: glsinkbin+glupload → GLVideoFrame → VideoFrameData::Texture/OESTexture → webrender ExternalImage (ImageBufferKind::Texture2D/External). Present-side is zero-copy; CPU fallback (Raw yuv planes) only when GL setup fails.
+- the remaining copy is at DECODE: vaapi/va plugins are deliberately removed upstream (lib.rs ~line 100, "issues on certain platforms"), so decode is software → frame upload to texture is inherent. True end-to-end zero-copy requires hardware decode producing dmabuf — blocked on upstream's vaapi policy, not on any missing servo machinery.
+- fork-side option if ever wanted: revert the plugin removal behind an opt-in env gate (FEATHER_ENABLE_VAAPI), test on real hardware. Cost small, risk = exactly the driver instability upstream cites, untestable on this GPU-less VM. Benefit: video decode CPU savings on user hardware. NOT recommended as default — upstream removed it deliberately; the compounding win is small now that compositing is off the UI thread.
+- verdict unchanged in outcome (no fork-side zero-copy project) but for different reasons than previously documented: present path already optimal; decode path is the only copy and it is policy-blocked, not machinery-blocked.
