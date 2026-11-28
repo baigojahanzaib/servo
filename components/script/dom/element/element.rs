@@ -458,6 +458,7 @@ impl Element {
         let mut state = self.state.get();
         state.insert(ElementState::DEFINED);
         self.state.set(state);
+
     }
 
     /// <https://dom.spec.whatwg.org/#concept-element-custom-element-state>
@@ -5873,6 +5874,34 @@ impl Element {
         }
 
         self.state.set(state);
+
+        // Pseudo-class state changes (hover, focus, active) restyle without any
+        // attribute mutation, so the inline-svg rasterization cache would
+        // otherwise go stale: icon hover fills are a CSS-driven restyle of svg
+        // descendants. Invalidate affected serialization caches — the nearest
+        // svg ancestor when the state change happens inside an svg, or svg
+        // roots in this element's subtree otherwise.
+        let document = self.owner_document_unrooted(no_gc);
+        if document.has_inline_svg() {
+            let node = self.upcast::<Node>();
+            if let Some(svg) = node
+                .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::No)
+                .filter_map(|ancestor| {
+                    ancestor
+                        .downcast::<SVGSVGElement>()
+                        .map(crate::dom::bindings::root::DomRoot::from_ref)
+                })
+                .next()
+            {
+                svg.invalidate_cached_serialized_subtree_and_rasterization_result(no_gc);
+            } else {
+                for descendant in node.traverse_preorder(ShadowIncluding::No) {
+                    if let Some(svg) = descendant.downcast::<SVGSVGElement>() {
+                        svg.invalidate_cached_serialized_subtree_and_rasterization_result(no_gc);
+                    }
+                }
+            }
+        }
     }
 
     /// <https://html.spec.whatwg.org/multipage/#concept-selector-active>
