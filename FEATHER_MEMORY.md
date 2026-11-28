@@ -10231,3 +10231,8 @@ FUNCTION/MECHANISM: media/livestream-bootstrap — deep characterization, still 
 - commit aa32c19be7: removed 100 stale css-writing-modes inis. WPT css-writing-modes: as-expected 1083->1183, unexpected PASS 127->27 (remainder are complex subtest inis + optional tests), 53 unexpected FAILs = genuine remaining writing-mode gaps (unaudited — good future leaf cluster, positions correct now so remainder likely sizing/glyph-orientation/text-combine niceties).
 - transpose fix impact proof: 127 writing-mode tests went green from a4d1ca04477 — the biggest single-commit WPT win of the project.
 - git trap: origin fetch refspec in this repo only covers feather/intersection-observer — plain git fetch does NOT update origin/feather-engine. Always: git fetch origin "+refs/heads/feather-engine:refs/remotes/origin/feather-engine".
+
+## writing-modes remaining-fail clusters (sec1zt483, 2026-11-28)
+
+- 53 unexpected FAILs in css-writing-modes post-transpose-fix. Dominant cluster: 32/53 are abs-pos-* (vertical-writing-mode abspos positioning — the SAME area probed in sec1zt473-477; orthogonal hunks were masking/worsening it). Other clusters: 8 text-*, 4 contiguous-*, rest small. /tmp/wm.log has the raw data.
+- next-step diagnostic: rerun the abspos probe (t.html asymmetric borders) post-fix to see current abspos behavior — transpose gone but static-position semantics in vertical modes may still be wrong (insets, alignment). WPT abs-pos-non-replaced-vlr-* are the canonical cases with exact expectations.
