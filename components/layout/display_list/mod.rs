@@ -2359,7 +2359,7 @@ impl<'a> BuilderForBoxFragment<'a> {
 
                 // Legend rects are relative to the fieldset's content box; convert
                 // to border-box coordinates by the left padding+border inset.
-                let inset_x = (self.fragment.border.left + self.fragment.padding.left).to_f32_px();
+                let inset_x = (self.fragment.border().left + self.fragment.padding().left).to_f32_px();
                 let legend_wr = legend_rect.to_webrender();
                 let legend_x0 = self.border_rect.min.x + inset_x + legend_wr.min.x;
                 let legend_x1 = legend_x0 + legend_wr.size().width;
