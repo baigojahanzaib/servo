@@ -9417,16 +9417,17 @@ dependencies = [
 name = "servo-pixels"
 version = "0.8.0"
 dependencies = [
- "criterion",
  "euclid",
  "image",
  "log",
  "malloc_size_of_derive",
  "rand 0.10.3",
+ "rand 0.10.4",
  "serde",
  "servo-base",
  "servo-malloc-size-of",
  "webrender_api",
+"criterion",
 ]
 
 [[package]]
