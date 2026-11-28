@@ -8,9 +8,21 @@ use script_bindings::reflector::{Reflector, reflect_dom_object};
 use servo_canvas_traits::webgl::WebGLVersion;
 
 use super::{WebGLExtension, WebGLExtensionSpec, WebGLExtensions};
+use crate::dom::bindings::codegen::Bindings::WebGL2RenderingContextBinding::WebGL2RenderingContextConstants as constants;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::webgl::webglrenderingcontext::WebGLRenderingContext;
+
+/// Float internal formats this extension makes color-renderable.
+pub(crate) const COLOR_RENDERABLE_FORMATS: &[u32] = &[
+    constants::R16F,
+    constants::RG16F,
+    constants::RGBA16F,
+    constants::R32F,
+    constants::RG32F,
+    constants::RGBA32F,
+    constants::R11F_G11F_B10F,
+];
 
 #[dom_struct]
 pub(crate) struct EXTColorBufferFloat {
@@ -36,12 +48,7 @@ impl WebGLExtension for EXTColorBufferFloat {
     }
 
     fn is_supported(ext: &WebGLExtensions) -> bool {
-        // On desktop GL, 32-bit float color buffers have been core since GL 3.0 —
-        // and every desktop GL context capable of backing a WebGL2 context is newer
-        // than that. Core-profile contexts do not advertise the fact through any
-        // extension string, so requiring GL_EXT_color_buffer_float here would
-        // wrongly disable the feature on exactly the contexts that support it best.
-        // (GLES3 needs the extension proper.)
+        // Core in desktop GL 3.0; GLES needs the extension.
         !ext.is_gles() || ext.supports_gl_extension("GL_EXT_color_buffer_float")
     }
 

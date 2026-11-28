@@ -4,7 +4,7 @@
 // skip-unless CARGO_FEATURE_WEBGL
 /*
  * WebGL IDL definitions from the Khronos specification:
- * https://registry.khronos.org/webgl/extensions/EXT_color_buffer_float/
+ * https://www.khronos.org/registry/webgl/extensions/EXT_color_buffer_float/
  */
 
 [LegacyNoInterfaceObject, Exposed=Window]
