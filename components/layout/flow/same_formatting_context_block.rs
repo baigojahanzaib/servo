@@ -26,7 +26,7 @@ use crate::flow::{
     ResolvedMargins, solve_containing_block_padding_and_border_for_in_flow_box, solve_margins,
 };
 use crate::fragment_tree::{
-    BoxFragment, CollapsedBlockMargins, CollapsedMargin, Fragment, FragmentFlags,
+    BoxFragment, CollapsedBlockMargins, CollapsedMargin, Fragment, FragmentChildren, FragmentFlags,
     PhysicalBoxSides, WithLogicalRect,
 };
 use crate::geom::{LogicalRect, LogicalSides1D, LogicalVec2};
@@ -464,6 +464,7 @@ impl SameFormattingContextBlock {
         if is_fieldset {
             // Spec: only the FIRST legend child with float:none and position neither
             // absolute nor fixed is the "rendered legend".
+            if let FragmentChildren::Logical(fragments) = &mut fragments {
             if let Some(legend_index) = fragments.iter().position(|child| {
                 if !child
                     .fragment
@@ -511,6 +512,7 @@ impl SameFormattingContextBlock {
                         }
                     }
                 }
+            }
             }
         }
 
