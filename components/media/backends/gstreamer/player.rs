@@ -179,6 +179,7 @@ struct PlayerInner {
     /// reports time-since-seek instead of presentation time. The seek target is
     /// the offset that must be added back. Zero before the first seek.
     mse_position_offset: Cell<f64>,
+    mse_position_anchor: Cell<f64>,
     /// Serializes MSE seek reset+state-cycle workers: overlapping seeks must
     /// not interleave pipeline state changes and appsrc recreation, or the
     /// pipeline wedges mid-transition (clock never restarts — sec1zt220).
@@ -412,6 +413,7 @@ impl PlayerInner {
                 }
             }
             self.mse_position_offset.set(time);
+            self.mse_position_anchor.set(f64::NAN);
             return Ok(());
         }
         if let Some(ref metadata) = self.last_metadata
@@ -938,6 +940,7 @@ impl GStreamerPlayer {
             enough_data: Arc::new(AtomicBool::new(false)),
             seek_lock: None,
             mse_position_offset: Cell::new(0.0),
+            mse_position_anchor: Cell::new(f64::NAN),
             mse_seek_serial: Arc::new(Mutex::new(())),
             mse_seek_gen: Arc::new(AtomicU64::new(0)),
         })));
@@ -1016,7 +1019,25 @@ impl GStreamerPlayer {
                         .upgrade()
                         .and_then(|inner| inner.try_lock().ok().map(|i| i.mse_position_offset.get()))
                         .unwrap_or(0.0);
-                    let _ = notify!(observer, PlayerEvent::PositionChanged(seconds + offset));
+                    // The pipeline clock does not reliably reset to zero
+                    // across the seek cycle (measured: position inflated by
+                    // the pre-seek playback time). Anchor on the first
+                    // post-seek reading and report elapsed-since-anchor plus
+                    // the seek target — monotonic regardless of clock reset.
+                    let anchor = weak_inner_pos
+                        .upgrade()
+                        .and_then(|inner| inner.try_lock().ok().map(|i| {
+                            let a = i.mse_position_anchor.get();
+                            if a.is_nan() {
+                                i.mse_position_anchor.set(seconds);
+                                seconds
+                            } else {
+                                a
+                            }
+                        }))
+                        .unwrap_or(0.0);
+                    let elapsed = (seconds - anchor).max(0.0);
+                    let _ = notify!(observer, PlayerEvent::PositionChanged(offset + elapsed));
                 }
             });
         });
