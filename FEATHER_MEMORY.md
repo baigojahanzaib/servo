@@ -10141,3 +10141,10 @@ FUNCTION/MECHANISM: media/livestream-bootstrap — deep characterization, still 
 - commit 0662d3d19bb on feather-engine. WPT css-flexbox after fix: 0 crashes (was 8), 1376 as-expected (was 1371), 13 unexpected PASS (was 12). No regression possible by construction: fallback context only consulted in previously-panicking paths. percentage-padding-003 + writing_mode_vertical_lays_out_contents now unexpected-PASS — ini cleanup candidates.
 - upstream-worthy: upstream main has identical unreachable — they likely have the same latent crash with writing-mode experimental pref + orthogonal flex; worth contributing.
 - mechanism note: FlexContext in flexbox/layout.rs is only a bundle of (config, layout_context, containing_block, container_inner_size_constraint); intrinsic-sizing consumers (layout_for_block_content_size, inline_content_sizes) never touch container_inner_size_constraint, so synthesizing works.
+
+## flexbox cleanup + state (sec1zt471, 2026-11-28)
+
+- 65210093e42: deleted 13 stale FAIL inis in css-flexbox (all simple test-level, tests verified passing). feather-engine tip.
+- z-ordering-003/004 TIMEOUTs are upstream-EXPECTED (ini expected: TIMEOUT, MathML+reftest-wait, pre-existing, unrelated to orthogonal fix).
+- remaining flexbox delta: ~10 unexpected FAILs unaudited (stretch-obeys-min-max-002, percentage-size-subitems-001, flexbox_align-items-center-3, flexbox-mbp-horiz-003.xhtml, flexbox-align-self-horiz-002.xhtml, abspos-autopos-vl*.html x4 — the abspos-vertical-writing-mode cluster is the big themed group) + ~46 subtest noise.
+- NEXT per coordinator: remaining WPT leaves (canvas layers/text, customizable select, dialog behaviors, permission element, COOP/COEP, link processing) in leaf doc ~/feather/docs/wiki/wpt/wpt-2026-11-27-leaves.md. Standalone audits: abspos-autopos-vlr/vrl cluster (4 tests, vertical-writing-mode abspos — adjacent to the orthogonal work just done, good next target).
