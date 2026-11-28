@@ -10067,5 +10067,9 @@ FUNCTION/MECHANISM: media/livestream-bootstrap — deep characterization, still 
 
 ## SM 153.8 bump execution state (sec1zt457, 2026-11-28)
 
-- mozjs 0.28.0/153.8 bump committed LOCALLY on linux-svg-reapply as 54abff6d0a4 (pin+lockfile only, upstream 9236540138a equivalent) — NOT PUSHED pending probe gate. If the rotation died mid-build: build was in progress; resume with ./mach build --dev then probe-gate (youtube playback, wikipedia, svg mutation probes, MSE append flow) before pushing.
+- mozjs 0.28.0/153.8 bump committed LOCALLY on linux-svg-reapply as 54abff6d0a4 (pin+lockfile only, upstream 9236540138a equivalent) — SHIPPED — probe gate passed, pushed in 3282c6dc62d. If the rotation died mid-build: build was in progress; resume with ./mach build --dev then probe-gate (youtube playback, wikipedia, svg mutation probes, MSE append flow) before pushing.
 - execution method note: upstream cherry-pick was avoided (Cargo.lock conflicts) — direct pin edit + cargo update -p mozjs --precise 0.28.0 reproduces the exact same lockfile delta shape (65 lock lines, 2 toml lines — matches upstream).
+
+## SM 153.8 SHIPPED (sec1zt458, 2026-11-28)
+
+- probe gate passed on mozjs 153.8: js-bench correct, structuredClone/Promise.withResolvers present, wikipedia clean, svg-mutation repaint pixel-exact (10000 green), YouTube ct=20.1 rs4 within 8s of nav (fastest warmup recorded on this VM) + buffered=40.0s MSE flow healthy, zero panics. feather-engine tip 3282c6dc62d. SM bump arc CLOSED — JS engine is now at the latest version published anywhere; future currency is upstream-sync cadence, not arcs.
