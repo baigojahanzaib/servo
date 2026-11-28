@@ -10006,3 +10006,25 @@ FUNCTION/MECHANISM: media/livestream-bootstrap — deep characterization, still 
   rebase). Incremental dir deletion costs little; safe disk-hygiene target.
 - Disk emergency procedure validated: target/debug/incremental (21G) +
   transient wpt-results deletion recovered 22G with minimal rebuild cost.
+
+## sec1zt454 (2026-11-28) — composite-off-UI-thread spike scoping
+- KEY PRIMITIVE CONFIRMED: surfman context sharing exists —
+  SurfmanRenderingContext::new(connection, adapter, None) — the third param is
+  the share-with context (create_context(&descriptor, None) line ~185 in
+  components/shared/paint/rendering_context.rs). Passing Some(&parent_context)
+  creates a shared-object context = exactly what off-thread compositing needs.
+  SoftwareRenderingContext::new_with_connection_and_adapter is documented in
+  the codebase itself as "used for off-thread compositing" — servo upstream
+  already walks this path for its own compositor.
+- SwapChain<Device> is cloneable/threadsafe-handle (pub fn swap_chain() returns
+  a clone) — the UI-thread blit side of the design is directly supported.
+- SPIKE PLAN (milestone 1, hours not days): scratch bin crate inside the servo
+  workspace (reuses compiled deps — minimal disk, fast iteration):
+  (1) create display-like context A + worker context B with share param;
+  (2) render a texture in B, sample it in A — validates EGL/GLX sharing on the
+  dev VM; (3) measure texture handoff cost. Files: cargo new inside servo repo
+  root or examples/, depends on surfman + the paint crate.
+- Rotation state: svg stack landed on feather-engine tip (610aed8784a memory,
+  1308ba08460 stack). Linux-svg-reapply branch tracks remote tip. Probe ports
+  4431-4473 used. PIL installed in pyenv python. Disk 83%, 22G free — shell-new
+  rebuild (~30G) still does not fit; spike-in-servo-workspace avoids it.
