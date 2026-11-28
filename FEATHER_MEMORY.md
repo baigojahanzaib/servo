@@ -10077,3 +10077,7 @@ FUNCTION/MECHANISM: media/livestream-bootstrap — deep characterization, still 
 ## upstream sync conflict surface (sec1zt459, 2026-11-28)
 
 - trial merge of upstream/main (55 commits behind) measured read-only then aborted: 15 conflicting files — NOT a trivial merge. Hotspots: fonts subsystem (font.rs, harfrust.rs, macos font, shared/fonts), layout/flow, webgl EXTColorBufferFloat (upstream deleted/changed files the fork or upstream both touched), script codegen, prefs.rs, Cargo.lock. Font+layout conflicts mean the fork's vendored-stylo/font-cache work collides with upstream refactors. Budget hours not minutes, and sequence carefully with Windows lane activity. Files list retrievable by re-running git merge --no-commit upstream/main.
+
+## upstream cherry-pick assessment (sec1zt460, 2026-11-28)
+
+- coordinator-named commits are pre-squash upstream PR shas; upstream main lands squashed versions, so feather-engine (rebased onto upstream) already contains most: fdc6077f (NavTiming duration, = c2ae8c05f22 ALREADY IN), 74e17f9c (webdriver nav-state sync, = ea1d8eb6a35 ALREADY IN), 2df3d02c (offscreen canvas fonts, = 7bf49737b45 ALREADY IN), e667861e (attribute borrow hazard, = 185f8f3931b ALREADY IN). 086c4ad7 (NavTiming live-read #50147): NOT in tree, cherry-picks CLEAN (5 files). 9ddfe28a (getComputedStyle empty-for-non-flat-tree #50215): NOT in tree, CONFLICTS in components/script_bindings/codegen/configuration.py. Lesson: assess upstream overlap by PR-number grep not raw sha.
