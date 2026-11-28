@@ -184,7 +184,7 @@ mod imp {
                 }
             }
             if std::env::var("SERVO_MSE_SYNC").is_ok() {
-                return self.push_buffer_inner(track, total_tracks, data);
+                return self.push_buffer_inner(track, total_tracks, &data);
             }
             // Spawn the push worker lazily. It owns all event injection and
             // buffer pushing so the script thread never blocks inside a live
@@ -207,7 +207,32 @@ mod imp {
                             if job.eos_marker {
                                 imp.end_of_stream_ordered();
                             } else if job.generation == cur_gen {
-                                let _ = imp.push_buffer_inner(job.track, job.total, job.data);
+                                // Retry through the seek pipeline-cycle window:
+                                // while the Ready->restore cycle runs, appsrc
+                                // streaming tasks are restarting and push_buffer
+                                // fails Err(Flushing). Dropping those bytes holes
+                                // the stream (the refeed itself was observed
+                                // partially dropped mid-cycle; the demuxer then
+                                // hits the gap and dies fatally). The push worker
+                                // can afford to wait - the script thread never
+                                // blocks on this path.
+                                let deadline = std::time::Instant::now() +
+                                    std::time::Duration::from_secs(5);
+                                loop {
+                                    match imp.push_buffer_inner(job.track, job.total, &job.data) {
+                                        Err(gstreamer::FlowError::Flushing)
+                                            if std::time::Instant::now() < deadline =>
+                                        {
+                                            std::thread::sleep(
+                                                std::time::Duration::from_millis(20),
+                                            );
+                                        },
+                                        other => {
+                                            let _ = other;
+                                            break;
+                                        },
+                                    }
+                                }
                             } else {
                                 eprintln!("[mse] drop stale pre-seek job track={} gen={} cur={}", job.track, job.generation, cur_gen);
                             }
@@ -237,7 +262,7 @@ mod imp {
             &self,
             track: u64,
             total_tracks: u64,
-            data: Vec<u8>,
+            data: &[u8],
         ) -> Result<gstreamer::FlowSuccess, gstreamer::FlowError> {
             self.ensure_track(track);
             {
@@ -375,7 +400,7 @@ mod imp {
             if appsrc.current_level_bytes() + size > MAX_SRC_QUEUE_SIZE {
                 return Err(gstreamer::FlowError::Error);
             }
-            let buffer = gstreamer::Buffer::from_slice(data);
+            let buffer = gstreamer::Buffer::from_slice(data.to_vec());
             let r = appsrc.push_buffer(buffer);
             eprintln!("[mse] push track={} size={} result={:?} level={}", track, size, r, appsrc.current_level_bytes());
             r
