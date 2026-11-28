@@ -27,6 +27,7 @@ use crate::flow::{
 };
 use crate::fragment_tree::{
     BoxFragment, CollapsedBlockMargins, CollapsedMargin, Fragment, FragmentChildren, FragmentFlags,
+    PhysicalBoxSides,
 };
 use crate::geom::{LogicalRect, LogicalSides1D, LogicalVec2};
 use crate::layout_box_base::LayoutBoxBase;
@@ -559,9 +560,7 @@ impl SameFormattingContextBlock {
             style.clone(),
             fragments,
             content_rect.as_physical_deprecated(containing_block),
-            pbm.padding.to_physical(containing_block_writing_mode),
-            pbm.border.to_physical(containing_block_writing_mode),
-            margin.to_physical(containing_block_writing_mode),
+            PhysicalBoxSides::from_pbm(&pbm, margin, containing_block_writing_mode),
             flow_layout.specific_layout_info,
         )
         .with_baselines(flow_layout.baselines)
