@@ -10313,3 +10313,26 @@ FUNCTION/MECHANISM: media/livestream-bootstrap — deep characterization, still 
 - CONCLUSION for user black-bar evidence: since ct advances with zero input, decode+MSE fine; black screen = PRESENTATION layer (frames never composite without input) — Windows-owned input-pump mechanism confirmed as the culprit family. Same logic explains evidence items 1/3/4: 'never present a single frame for a full minute', 'constant buffering' perception (spinner because no frames present, NOT missing data — buffer was hundreds of seconds deep), 'frames appear when mouse moves' (input-event-driven composite). USERS BUFFERING COMPLAINTS ARE LIKELY PRESENTATION-INDUCED PERCEPTION, not throughput — verify before any net-stack work.
 - ANOMALY noted: buffered end races ahead ~23x realtime (236328->237511 in 50s) while ct realtime — tfdt cumulative timestamp inflation on live streams? evictions keep start realtime. Worth a look later — may cause memory growth or seekable confusion on long live sessions.
 - probe harness: /tmp/twitchprobe.py + /tmp/runtw.sh (runner avoids pkill self-match).
+
+## VIDEO MISSION dig 2: throughput NOT the constraint (sec1zt498, 2026-11-29, linux)
+
+- youtube probe: rs4 playing, buffer stays 20-100s ahead of ct continuously, videoplayback segment fetches ~120-500ms each. Even on this VMs network, delivery far exceeds consumption rate. USER-PERCEIVED BUFFERING IS PRESENTATION-STALL PERCEPTION: when frames never composite, the player UI shows buffering spinner regardless of buffer depth. Do NOT invest in net-stack parallelism for this symptom class — measure buffer-ahead-of-ct first; if positive, it is never throughput.
+- caveat: VM network is datacenter-grade; user network slower — but mechanism conclusion (buffer deep while spinner shows) is network-independent.
+
+## VIDEO ARCHITECTURE STUDY: how chromium/firefox present video (sec1zt499, 2026-11-29, linux, mission-critical)
+
+CORE ARCHITECTURAL FACT: in both chromium and firefox, video frame presentation is COMPOSITOR-DRIVEN ON A VSYNC CLOCK, fully independent of input events. Input events never gate frame production. The servo/feather input-driven repaint behavior (user evidence: frames appear only on mouse move) is the architectural inversion of how real browsers work — this is THE root mechanism of the entire black-bar/buffering-perception family.
+
+CHROMIUM (media/ + cc/):
+- Pipeline split: DEMUX+DECODE in the renderer (media::Pipeline, often hardware-decoded in GPU process via MojoVideoDecoder), PRESENT in the compositor. Decoder runs ahead freely, producing timestamped VideoFrames into a small queue (backpressure via frame queue limits, not clock gating).
+- cc::Compositor runs a BeginFrame scheduler: the display compositor requests frames on a vsync-aligned cadence (typically 60Hz) INDEPENDENT of any input. Each BeginFrame, the compositor evaluates damage; video layers ALWAYS have a current-frame video quad, so damage exists continuously during playback.
+- Frame selection at composite time: cc::VideoFrameProvider (media::VideoRendererImpl) picks which decoded frame to show for the current vsync timestamp using the media clock — frame cadence decoupled from decode cadence. Decoder never waits for compositor except queue-full backpressure.
+- Texture handoff zero-copy: VideoFrames are gpu::Mailbox-backed textures (or shared-image in modern terms); the renderer hands mailboxes to the compositor, which imports them — no CPU roundtrip. Linux: dma-buf/GLTextureImage chains.
+- KEY: nothing in this chain waits for input. Input only adds damage; it is never a precondition.
+
+FIREFOX (dom/media + webrender):
+- Same shape: MediaDecoderStateMachine decodes ahead into a timestamped frame queue in the RDD/content process; compositor thread (WebRender) pulls via ImageComposite/VideoImageContainer at each vsync, picking frames by timestamp against the audio clock. Compositor frames are generated on vsync regardless of input.
+- Backpressure: decode-ahead bounded by queue depth (a few frames), not by present events.
+
+SERVO/FEATHER CURRENT (per user evidence + composite arc memory): composite/present appears input-pumped — no input = no composite = decoded frames never reach screen despite healthy decode (proven: twitch ct advances realtime with zero input while user sees black). THE FIX DIRECTION: compositor must self-schedule frame production (vsync or timer-driven) whenever damageable content exists — during video playback, ALWAYS. Windows owns the input-pump mechanism; engine-side complement: ensure the paint/composite pipeline continuously emits new video textures so the compositor always has fresh damage (the async-paint machinery from the composite arc already moves in this direction).
+- servo upstream facts: webrender already composites on its own schedule in the embedding when the embedder pumps it; servoshell headless advances ct fine because decode+pipeline clocks run regardless. The presentation gap is in the feather shell event loop (Windows lane) plus possibly missed composite triggers in webview paint scheduling.
