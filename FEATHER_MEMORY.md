@@ -10009,10 +10009,12 @@ FUNCTION/MECHANISM: media/livestream-bootstrap — deep characterization, still 
 
 ## sec1zt454 (2026-11-28) — composite-off-UI-thread spike scoping
 - KEY PRIMITIVE CONFIRMED: surfman context sharing exists —
-  SurfmanRenderingContext::new(connection, adapter, None) — the third param is
-  the share-with context (create_context(&descriptor, None) line ~185 in
-  components/shared/paint/rendering_context.rs). Passing Some(&parent_context)
-  creates a shared-object context = exactly what off-thread compositing needs.
+  device.create_context(&descriptor, share_option) —
+  the second param of create_context is the share-with context (currently None
+  at components/shared/paint/rendering_context.rs line ~185). NOTE correction:
+  SurfmanRenderingContext::new third param is refresh_driver, NOT sharing.
+  Passing Some share context creates shared-object contexts = exactly what
+  off-thread compositing needs.
   SoftwareRenderingContext::new_with_connection_and_adapter is documented in
   the codebase itself as "used for off-thread compositing" — servo upstream
   already walks this path for its own compositor.
