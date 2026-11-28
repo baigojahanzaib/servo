@@ -10030,3 +10030,28 @@ FUNCTION/MECHANISM: media/livestream-bootstrap — deep characterization, still 
   1308ba08460 stack). Linux-svg-reapply branch tracks remote tip. Probe ports
   4431-4473 used. PIL installed in pyenv python. Disk 83%, 22G free — shell-new
   rebuild (~30G) still does not fit; spike-in-servo-workspace avoids it.
+
+## sec1zt455 (2026-11-28) — composite spike state + VM GL quirks
+- Spike infrastructure ready: /tmp/surfman-spike (surfman 0.14 crate copy,
+  builds in 1min). examples/share_spike.rs is a CUSTOM offscreen spike (no
+  winit): two shared contexts, texture created in worker ctx, readback-verified
+  in UI ctx — exactly the composite-off-UI-thread primitive. BUILT but not yet
+  RUN successfully.
+- VM GL QUIRKS (blockers hit): (1) surfman threads.rs example fails with
+  IncompatibleRawDisplayHandle — winit 0.29 raw handle mismatch, even forced
+  X11; (2) Connection::new() fails ConnectionFailed even with XDG_RUNTIME_DIR
+  set — headless servoshell on this VM uses SOFTWARE rendering (swgl), so the
+  VM's GLX/EGL stack is unproven for hardware contexts. NEXT spike step: either
+  open the X display via x11 crate directly (Connection::from_display_handle
+  with raw Xlib handle) or accept llvmpipe-EGL if present — check
+  /dev/dri absence means no GPU at all, but llvmpipe GLX/EGL software GL should
+  still work for correctness verification (perf numbers would be meaningless
+  here either way — correctness is the spike's goal).
+- threads.rs in the surfman crate is a full reference implementation of the
+  exact worker-render/UI-composite pattern — mine it for the shell implementation
+  when the arc starts in earnest.
+- rotation state: feather-engine tip has full svg stack + memory; build fast
+  (9min). Spike crate is OUTSIDE the servo repo (/tmp) — does not survive VM
+  wipes; recreate by copying ~/.cargo/registry/.../surfman-0.14.0 and re-adding
+  examples/share_spike.rs (content in git? NO — copy it into the repo or memory
+  next rotation if still needed).
