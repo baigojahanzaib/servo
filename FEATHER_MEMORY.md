@@ -10073,3 +10073,7 @@ FUNCTION/MECHANISM: media/livestream-bootstrap — deep characterization, still 
 ## SM 153.8 SHIPPED (sec1zt458, 2026-11-28)
 
 - probe gate passed on mozjs 153.8: js-bench correct, structuredClone/Promise.withResolvers present, wikipedia clean, svg-mutation repaint pixel-exact (10000 green), YouTube ct=20.1 rs4 within 8s of nav (fastest warmup recorded on this VM) + buffered=40.0s MSE flow healthy, zero panics. feather-engine tip 3282c6dc62d. SM bump arc CLOSED — JS engine is now at the latest version published anywhere; future currency is upstream-sync cadence, not arcs.
+
+## upstream sync conflict surface (sec1zt459, 2026-11-28)
+
+- trial merge of upstream/main (55 commits behind) measured read-only then aborted: 15 conflicting files — NOT a trivial merge. Hotspots: fonts subsystem (font.rs, harfrust.rs, macos font, shared/fonts), layout/flow, webgl EXTColorBufferFloat (upstream deleted/changed files the fork or upstream both touched), script codegen, prefs.rs, Cargo.lock. Font+layout conflicts mean the fork's vendored-stylo/font-cache work collides with upstream refactors. Budget hours not minutes, and sequence carefully with Windows lane activity. Files list retrievable by re-running git merge --no-commit upstream/main.
