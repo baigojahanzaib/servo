@@ -1486,8 +1486,12 @@ impl Painter {
                 ImageUpdate::UpdateImage(key, desc, data, epoch) => {
                     if let Some(epoch) = epoch {
                         self.frame_delayer.update_image(key, epoch);
+                    } else {
+                        // Epoch-less updates (video frames) are not part of the
+                        // canvas delayer's atomic multi-pipeline frame batching,
+                        // so they must trigger frame generation themselves.
+                        content_updated = true;
                     }
-                    content_updated = true;
                     txn.update_image(key, desc, data.into(), &DirtyRect::All)
                 },
                 ImageUpdate::UpdateImageForAnimation(image_key, desc) => {
