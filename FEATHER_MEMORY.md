@@ -10236,3 +10236,8 @@ FUNCTION/MECHANISM: media/livestream-bootstrap — deep characterization, still 
 
 - 53 unexpected FAILs in css-writing-modes post-transpose-fix. Dominant cluster: 32/53 are abs-pos-* (vertical-writing-mode abspos positioning — the SAME area probed in sec1zt473-477; orthogonal hunks were masking/worsening it). Other clusters: 8 text-*, 4 contiguous-*, rest small. /tmp/wm.log has the raw data.
 - next-step diagnostic: rerun the abspos probe (t.html asymmetric borders) post-fix to see current abspos behavior — transpose gone but static-position semantics in vertical modes may still be wrong (insets, alignment). WPT abs-pos-non-replaced-vlr-* are the canonical cases with exact expectations.
+
+## abs-pos-vlr residual analysis (sec1zt484, 2026-11-28)
+
+- 52/62 vlr tests PASS post-transpose-fix — core vertical abspos correct. 10 vlr fails cluster in 127-197 range: pattern = ONE inset specified + width/height auto (shrink-to-fit sizing with insets in vertical modes). e.g. 127: left:1em right:auto width:auto. Passing 003: all insets auto. So residual bug = shrink-to-fit / inset-modified sizing path in AbsoluteAxisSolver for vertical writing modes (css2 10.3.7/10.3.8 logical mapping). Fix location candidates: AbsoluteAxisSolver inset_sum/available_space/origin_for_margin_box in positioned.rs — the logical axes correct but physical basis (cbis/cbbs inline vs block containing sizes) may be transposed for vertical modes since containing block inline size is the PHYSICAL HEIGHT in vertical modes... check whether cbis/cbbs passed to layout_as_absolute are correctly logical.
+- SAME likely applies to the 8 text-* + others. Good leaf cluster but multi-hour; banked for continuation.
