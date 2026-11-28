@@ -10056,3 +10056,11 @@ FUNCTION/MECHANISM: media/livestream-bootstrap — deep characterization, still 
   wipes; recreate by copying ~/.cargo/registry/.../surfman-0.14.0 and re-adding
   examples/share_spike.rs (content in git? NO — copy it into the repo or memory
   next rotation if still needed).
+
+## composite arc CLOSED + build/process breakthroughs (sec1zt456, 2026-11-28)
+
+- COMPOSITE-OFF-UI-THREAD arc is DONE cross-platform: upstream rebase brought the paint thread (1c6fa6f87e7) + async consumption pref gfx_async_paint_composite (0e883853d46); Windows lane already shipped it on-by-default in feather main (PRs #465 env gate, #520 default-on) with measured pacing wins (25.4→28.6 of 30fps, median gap 38.6→33.9ms). Linux verified same day: correct rendering end-to-end in feather-ui (Wikipedia full fidelity), YouTube playback healthy, zero panics, no fallback warnings even on llvmpipe. Escape hatch: FEATHER_SYNC_COMPOSITE=1. Milestone 5 remainder: GPU decode zero-copy evaluation.
+- CORRECTION to earlier sizing fear: shell-new does NOT need its own 30G target dir — CARGO_TARGET_DIR=/home/ubuntu/repos/servo/target cargo build in shell-new reuses the servo dep tree; full shell build ~20min first time, no 30G disk blocker. feather-ui binary lands in servo target/debug.
+- PROCESS HYGIENE (correction-class): stale servoshell probes from prior rotations accumulated to load-average 51 on 8 cores — this caused false "webdriver wedge" readings. ALWAYS pkill -f "servoshell --headless" (and check for headed ones) before concluding anything about responsiveness; kill probes at rotation end.
+- BRANCH HYGIENE: feather PRs squash-merge, so a devin/* branch that was merged pollutes later branches with duplicate commits. Fix: fresh branch from origin/main + cherry-pick, never rebase-and-push.
+- methodology reinforcement: youtube video jfKfPfyJRdk is source-dead (UNPLAYABLE at youtube) — never use it as a playback probe; working ids: aqz-KE-bpKQ, dQw4w9WgXcQ.
