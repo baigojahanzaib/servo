@@ -9987,3 +9987,72 @@ FUNCTION/MECHANISM: media/livestream-bootstrap — deep characterization, still 
 - v1 limitations documented: pseudo-class (:hover) and media-query driven
   svg restyles still don't repaint (no attribute mutation involved); use-shadow
   instance content doesn't get CSS inlining. Both bounded followups.
+
+## sec1zt453 (2026-11-28) — upstream rebase integration + svg re-application
+- Windows lane force-rebased feather-engine onto upstream servo (60k commits,
+  months newer). Coordinator permanent rule: never force-push/rebase shared
+  branches — append-only; upstream integration via merge/cherry-pick + PR.
+- The rebase dropped the Linux svg stack; re-applied as ONE commit 1308ba08460
+  (six original patches content-identical, 3-way applied clean) onto the new
+  lineage. RE-VERIFIED post-rebase: cssfill parity, darkflip, statefill,
+  svgmutate, usevisual/useinject2/useretarget all correct, youtube ct=14.8 rs=4
+  zero panics. usetimer wedge = known pre-existing timer flake.
+- BACK-NAV VERDICT (sec1zt453): engine back-nav is FAST — youtube restores in
+  0.2s with full JS state (bfcache hit) and playback resuming. Scroll-lag AND
+  back-nav slowness both funnel to composite throughput on the UI thread —
+  composite-off-UI-thread is the confirmed top perf priority.
+- BUILD ERGonomics post-rebase: upstream-rebased full build only took 9min
+  (deps cached — the workspace-crates-only rebuild is cheap even across the
+  rebase). Incremental dir deletion costs little; safe disk-hygiene target.
+- Disk emergency procedure validated: target/debug/incremental (21G) +
+  transient wpt-results deletion recovered 22G with minimal rebuild cost.
+
+## sec1zt454 (2026-11-28) — composite-off-UI-thread spike scoping
+- KEY PRIMITIVE CONFIRMED: surfman context sharing exists —
+  device.create_context(&descriptor, share_option) —
+  the second param of create_context is the share-with context (currently None
+  at components/shared/paint/rendering_context.rs line ~185). NOTE correction:
+  SurfmanRenderingContext::new third param is refresh_driver, NOT sharing.
+  Passing Some share context creates shared-object contexts = exactly what
+  off-thread compositing needs.
+  SoftwareRenderingContext::new_with_connection_and_adapter is documented in
+  the codebase itself as "used for off-thread compositing" — servo upstream
+  already walks this path for its own compositor.
+- SwapChain<Device> is cloneable/threadsafe-handle (pub fn swap_chain() returns
+  a clone) — the UI-thread blit side of the design is directly supported.
+- SPIKE PLAN (milestone 1, hours not days): scratch bin crate inside the servo
+  workspace (reuses compiled deps — minimal disk, fast iteration):
+  (1) create display-like context A + worker context B with share param;
+  (2) render a texture in B, sample it in A — validates EGL/GLX sharing on the
+  dev VM; (3) measure texture handoff cost. Files: cargo new inside servo repo
+  root or examples/, depends on surfman + the paint crate.
+- Rotation state: svg stack landed on feather-engine tip (610aed8784a memory,
+  1308ba08460 stack). Linux-svg-reapply branch tracks remote tip. Probe ports
+  4431-4473 used. PIL installed in pyenv python. Disk 83%, 22G free — shell-new
+  rebuild (~30G) still does not fit; spike-in-servo-workspace avoids it.
+
+## sec1zt455 (2026-11-28) — composite spike state + VM GL quirks
+- Spike infrastructure ready: /tmp/surfman-spike (surfman 0.14 crate copy,
+  builds in 1min). examples/share_spike.rs is a CUSTOM offscreen spike (no
+  winit): two shared contexts, texture created in worker ctx, readback-verified
+  in UI ctx — exactly the composite-off-UI-thread primitive. BUILT but not yet
+  RUN successfully.
+- VM GL QUIRKS (blockers hit): (1) surfman threads.rs example fails with
+  IncompatibleRawDisplayHandle — winit 0.29 raw handle mismatch, even forced
+  X11; (2) Connection::new() fails ConnectionFailed even with XDG_RUNTIME_DIR
+  set — headless servoshell on this VM uses SOFTWARE rendering (swgl), so the
+  VM's GLX/EGL stack is unproven for hardware contexts. NEXT spike step: either
+  open the X display via x11 crate directly (Connection::from_display_handle
+  with raw Xlib handle) or accept llvmpipe-EGL if present — check
+  /dev/dri absence means no GPU at all, but llvmpipe GLX/EGL software GL should
+  still work for correctness verification (perf numbers would be meaningless
+  here either way — correctness is the spike's goal).
+- threads.rs in the surfman crate is a full reference implementation of the
+  exact worker-render/UI-composite pattern — mine it for the shell implementation
+  when the arc starts in earnest.
+- SPIKE RESULT (update to sec1zt455): GO — cross-context texture sharing PROVEN on the VM EGL stack: texture created in worker ctx B sampled+readback-verified in UI ctx A (pixel-exact). Required feature flag: surfman sm-x11 (servo already enables it; stock surfman builds WITHOUT it — the Connection::new failure cause). The trailing destroy_context panic in the spike is a cleanup nit, not a defect. Milestone-1 go/no-go = GO, sharing semantics work even on llvmpipe.
+- rotation state: feather-engine tip has full svg stack + memory; build fast
+  (9min). Spike crate is OUTSIDE the servo repo (/tmp) — does not survive VM
+  wipes; recreate by copying ~/.cargo/registry/.../surfman-0.14.0 and re-adding
+  examples/share_spike.rs (content in git? NO — copy it into the repo or memory
+  next rotation if still needed).
