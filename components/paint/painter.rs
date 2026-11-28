@@ -1458,6 +1458,12 @@ impl Painter {
 
     pub(crate) fn update_images(&mut self, updates: SmallVec<[ImageUpdate; 1]>) {
         let mut txn = Transaction::new();
+        // Image content updates (video frames in particular) must produce a new
+        // frame: the display list is unchanged, so nothing else will ever
+        // composite the new texture contents. Without this, video frames decode
+        // into WebRender but only become visible when some unrelated event
+        // (input, layout damage) happens to generate a frame.
+        let mut content_updated = false;
         for update in updates {
             match update {
                 ImageUpdate::AddImage(key, description, data, is_animated_image) => {
@@ -1481,6 +1487,7 @@ impl Painter {
                     if let Some(epoch) = epoch {
                         self.frame_delayer.update_image(key, epoch);
                     }
+                    content_updated = true;
                     txn.update_image(key, desc, data.into(), &DirtyRect::All)
                 },
                 ImageUpdate::UpdateImageForAnimation(image_key, desc) => {
@@ -1494,6 +1501,7 @@ impl Painter {
                         ImageData::new_shared(image.clone()),
                         &DirtyRect::All,
                     );
+                    content_updated = true;
                 },
             }
         }
@@ -1511,6 +1519,8 @@ impl Painter {
 
             self.screenshot_taker
                 .prepare_screenshot_requests_for_render(&*self);
+        } else if content_updated {
+            self.generate_frame(&mut txn, RenderReasons::SCENE);
         }
 
         self.send_transaction(txn);
