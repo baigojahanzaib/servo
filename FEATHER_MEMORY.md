@@ -10225,3 +10225,9 @@ FUNCTION/MECHANISM: media/livestream-bootstrap — deep characterization, still 
 **NEGATIVE results (do not retest)**: in-band resequencing without the cycle (push-mode demuxers cannot resync mid-stream, EBML magic is garbage mid-cluster-parse); NULL-state cycle (worse than Ready — element reports persistent paused); bare flush injection (streaming tasks never restart — appsrc stalls permanently); SERVO_MSE_RECREATE (dies not-linked).
 **Known-flaky remaining**: youtube bot-walls signed-out playback ('Sign in to confirm you're not a bot' — zero MSE activity, video element src=none — page-level, NOT an engine bug); google sign-in is lost when session.json is deleted (session cookies live in-memory/in-session, cookie_jar alone insufficient).
 **Harness notes**: eval bridge follows focused webview; async results need write-to-window-then-read pattern; session-restore contamination resurrects hidden video instances that interleave [mse] logs — always clear session.json for controlled media runs (back it up first: it holds sign-in state!).
+
+## writing-modes harvest (sec1zt482, 2026-11-28)
+
+- commit aa32c19be7: removed 100 stale css-writing-modes inis. WPT css-writing-modes: as-expected 1083->1183, unexpected PASS 127->27 (remainder are complex subtest inis + optional tests), 53 unexpected FAILs = genuine remaining writing-mode gaps (unaudited — good future leaf cluster, positions correct now so remainder likely sizing/glyph-orientation/text-combine niceties).
+- transpose fix impact proof: 127 writing-mode tests went green from a4d1ca04477 — the biggest single-commit WPT win of the project.
+- git trap: origin fetch refspec in this repo only covers feather/intersection-observer — plain git fetch does NOT update origin/feather-engine. Always: git fetch origin "+refs/heads/feather-engine:refs/remotes/origin/feather-engine".
