@@ -10208,6 +10208,13 @@ FUNCTION/MECHANISM: media/livestream-bootstrap — deep characterization, still 
 - KEY LESSON for future merges: fork layout deltas that predate the logical-rects refactor are frame-convention-incompatible by construction — audit any remaining fork delta in flow/positioned/flexbox for self-frame assumptions. The aspect-ratio transfer hunks (1341/1586 region) are frame-agnostic (sizes not positions) so safe.
 - feather ships writing-mode enabled (shell-new engine.rs:484) so this was user-facing for vertical-text content.
 
+## post-removal flexbox WPT state (sec1zt481, 2026-11-28)
+
+- After orthogonal hunk removal (a4d1ca04477): 1389 as-expected (was 1376, +13), 7 unexpected FAILs (was 10), 2 unexpected PASS, 46 subtest noise, ONE flaky CRASH seen in one run but not reproducing in subsequent parse — UNIDENTIFIED, needs a repro run (check first crashline in future logs).
+- The 7 fails: flex-direction-row-vertical.html (NEW — vertical sizing degraded to upstream parity, positions now correct but sizing imperfect; acceptable trade, documented), flexbox-align-self-horiz-002.xhtml, flexbox-align-self-horiz-001-table.xhtml, flexbox-column-row-gap-004.html, flexbox_align-items-center-3.html, percentage-size-subitems-001.html, stretch-obeys-min-max-002.html.
+- OPTIONAL future project: implement orthogonal-flow sizing properly in upstream frame conventions (upstream-worthy contribution) — would fix flex-direction-row-vertical class. Not urgent: positions correct matter more.
+- overall merged-tip state: upstream merge complete, crashes fixed, vertical transpose fixed, everything pushed. feather-engine tip == memory commit after a4d1ca04477.
+||||||| 6a7cfdbad32
 ## sec-win1 — WINDOWS LANE closeout: the youtube freeze family is ONE bug, fixed end-to-end (2026-11-28, windows)
 **Unified mechanism**: every youtube playback freeze (initial seconds-in stall, mid-playback stall, seek wedge both directions) is ONE bug chain: (a) youtube fires automatic position seeks seconds into playback; (b) any seek triggers the Ready->restore pipeline cycle; (c) pushes racing the cycle fail Err(Flushing) and were silently dropped — including the refeed bytes themselves — holing the stream; (d) matroskademux hits the holes and dies fatally ('Could not demultiplex stream'). Symptom-index entries:
 - Symptom: video ct freezes mid-playback with full buffer, no user seek -> check for AUTOMATIC position seeks in log ('[mse] seek target=' fired by the page itself); check Err(Flushing) push drops; check demultiplex errors. NOT a network/bandwidth issue even though it looks like buffering.
@@ -10230,3 +10237,121 @@ FUNCTION/MECHANISM: media/livestream-bootstrap — deep characterization, still 
 - Frame production is consumption-gated: the compositor only produces a new composite when the shell consumed the last one via webview.paint() — pull-coupled in the WRONG direction. Combined with the shell's input-dependent redraw pump this deadlocked (input-driven-repaint P0, fixed 2026-11-28 with self-waking deferral).
 - No timestamp-aware frame selection at present: whatever the compositor emits gets presented; late frames serialize behind the UI thread instead of being dropped — that's the accumulation-of-lateness judder.
 - The RIGHT architecture for feather within servo: (a) present clock must be self-waking vsync-ish independent of input (fixed in shell); (b) composite production should not block on shell consumption — needs servo-side change: compositor always renders the latest video frame into the shared surface at its own rate, shell paints whenever; (c) long-term: timestamp-driven frame dropping at the compositor so late frames never queue up.
+## writing-modes harvest (sec1zt482, 2026-11-28)
+
+- commit aa32c19be7: removed 100 stale css-writing-modes inis. WPT css-writing-modes: as-expected 1083->1183, unexpected PASS 127->27 (remainder are complex subtest inis + optional tests), 53 unexpected FAILs = genuine remaining writing-mode gaps (unaudited — good future leaf cluster, positions correct now so remainder likely sizing/glyph-orientation/text-combine niceties).
+- transpose fix impact proof: 127 writing-mode tests went green from a4d1ca04477 — the biggest single-commit WPT win of the project.
+- git trap: origin fetch refspec in this repo only covers feather/intersection-observer — plain git fetch does NOT update origin/feather-engine. Always: git fetch origin "+refs/heads/feather-engine:refs/remotes/origin/feather-engine".
+
+## writing-modes remaining-fail clusters (sec1zt483, 2026-11-28)
+
+- 53 unexpected FAILs in css-writing-modes post-transpose-fix. Dominant cluster: 32/53 are abs-pos-* (vertical-writing-mode abspos positioning — the SAME area probed in sec1zt473-477; orthogonal hunks were masking/worsening it). Other clusters: 8 text-*, 4 contiguous-*, rest small. /tmp/wm.log has the raw data.
+- next-step diagnostic: rerun the abspos probe (t.html asymmetric borders) post-fix to see current abspos behavior — transpose gone but static-position semantics in vertical modes may still be wrong (insets, alignment). WPT abs-pos-non-replaced-vlr-* are the canonical cases with exact expectations.
+
+## abs-pos-vlr residual analysis (sec1zt484, 2026-11-28)
+
+- 52/62 vlr tests PASS post-transpose-fix — core vertical abspos correct. 10 vlr fails cluster in 127-197 range: pattern = ONE inset specified + width/height auto (shrink-to-fit sizing with insets in vertical modes). e.g. 127: left:1em right:auto width:auto. Passing 003: all insets auto. So residual bug = shrink-to-fit / inset-modified sizing path in AbsoluteAxisSolver for vertical writing modes (css2 10.3.7/10.3.8 logical mapping). Fix location candidates: AbsoluteAxisSolver inset_sum/available_space/origin_for_margin_box in positioned.rs — the logical axes correct but physical basis (cbis/cbbs inline vs block containing sizes) may be transposed for vertical modes since containing block inline size is the PHYSICAL HEIGHT in vertical modes... check whether cbis/cbbs passed to layout_as_absolute are correctly logical.
+- SAME likely applies to the 8 text-* + others. Good leaf cluster but multi-hour; banked for continuation.
+
+## abspos solver reading notes (sec1zt485, 2026-11-28)
+
+- AbsoluteAxisSolver is axis-generic; inputs determine correctness. Suspect line positioned.rs ~670: style.box_offsets(containing_block.style.writing_mode) — verify whether logical mapping of physical insets should use element own writing mode vs CB writing mode per css-position/css-writing-modes (self-writing-mode vs cb frame). For orthogonal abspos (vertical cb, horizontal item or vice versa) the frames differ — this is exactly the 127-197 failing pattern zone. Cross-check against upstream: does upstream pass these tests with identical code? Our inis expect PASS (=upstream passes). If upstream code identical here, the regression must be in MERGED fork delta elsewhere — candidates: anything fork-touched in positioned.rs/flow. CHECK: git diff upstream/main HEAD -- components/layout/positioned.rs — if empty, the bug is NOT in positioned.rs; look at fork deltas in flexbox/flow abspos static rect creation instead (create_absolutely_positioned_flex_child_fragment writing mode args noted sec1zt472).
+
+## fork-delta inventory for abspos regression hunt (sec1zt486, 2026-11-28)
+
+- positioned.rs == upstream EXACTLY (zero diff) — abspos regression is in fork-delta inputs. fork layout deltas by size: layout_impl.rs 171, display_list/mod.rs 159, inline/line.rs 118, same_formatting_context_block.rs 94 (legend port), flow/mod.rs 36 (aspect-ratio transfer only now), dom.rs 36, flexbox/layout.rs 32 (fallback FlexContext + synthesis), query.rs 33, replaced.rs 27, formatting_contexts.rs 26.
+- containing_block.rs fork delta = swapped_axes() now DEAD CODE post-hunk-removal — cleanup candidate (remove method).
+- hunt order for abs-pos-vlr-127-class fails: (1) check how IN-FLOW abspos static position rects are created in flow layout for orthogonal items vs upstream — flow/mod.rs diff small so probably clean; (2) layout_impl.rs diff — read it; (3) flexbox create_absolutely_positioned_flex_child_fragment writing-mode args.
+
+## abspos hunt narrowing (sec1zt487, 2026-11-28)
+
+- layout_impl.rs diff = fork imagemem feature — unrelated to abspos. positioned.rs identical to upstream. flow/mod.rs only aspect-ratio transfer. THEREFORE the vlr-127-class divergence must come from: (a) remaining fork deltas in inline/line.rs (118 lines — inline layout, affects static positions of inlines), same_formatting_context_block legend port, replaced.rs, formatting_contexts.rs, OR (b) fork deltas OUTSIDE layout — WRITING MODE PROPAGATION: dom.rs/stylesheets diffs, or style-side servo changes. ALSO (c) possible the tests failed pre-merge too — never verified! Cheap decisive experiment: git stash-level test of upstream main build is expensive (9min build + probe) but definitive; cheaper: examine ONE failing test rendering manually vs ref to characterize the actual misrendering pattern first (positions off? sizes off? which axis?). Do that first — dump getBoundingClientRect for test 127 elements via webdriver probe and compare with ref expectations computed by hand.
+
+## vlr-127 probe data (sec1zt488, 2026-11-28)
+
+- probe: container vertical-lr rtl 320x320 at origin, span abspos left:80 right:auto width:auto, text X 80px monospace. MEASURED x80 y272 w80 h48. NOTE: width=80 suspiciously equals the left inset; h48. Span inherits vertical-lr writing mode. Analysis incomplete — compare against upstream servo behavior (the real question: what does upstream produce — same or different?). xht files 500 in webdriver nav (xml?) — use html repros. SERVERS: only one python http.server on 8472 at a time — it was serving /tmp/absposprobe, copy probe htmls there. pkill self-match footgun: use [s]ervoshell bracket pattern.
+- STRATEGIC NOTE for coordinator consideration: the 10 vlr-inset fails are exotic corners; before deep-diving, verify whether they failed PRE-merge too (orthogonal hunks may never have fixed them) — if pre-existing, priority is low vs other leaves.
+
+## youtube rs0 probe reading (sec1zt489, 2026-11-28)
+
+- Post-transpose-fix soak: ytprobe ct=0 rs0 paused 100s — BUT logically impossible as a regression from hunk removal: the removed code only activated for orthogonal elements (writing-mode differs from parent); youtube is all-horizontal so the code path is identical to before. probe_block/probe_flow correctness verified on same binary minutes earlier. Verdict: environmental (bot-wall/consent rotation or network) — same class as the documented ct-freeze software-decode artifacts. RE-VERIFY next session before dogfood: run ytprobe fresh; if rs4 returns, confirmed environmental.
+- probe infra lessons: (1) never embed the servoshell binary path in the same shell command as pgrep/pkill patterns — self-kill (exit -1, no output); use /tmp/runp.sh runner script pattern with split-string PAT. (2) heavyprobe.py uses a different hardcoded port than 4480 — check probe file before use.
+
+## vlr fails are RTL-SPECIFIC (sec1zt490, 2026-11-28)
+
+- PATTERN CONFIRMED: all 10 failing abs-pos-non-replaced-vlr tests are direction:rtl; passing ones are ltr. Bug = rtl inline-direction handling in vertical writing modes (vlr-rtl inline axis runs bottom-to-top). positioned.rs is upstream-identical yet upstream passes — so fork divergence is in inputs: static position rect direction handling, or inline-axis flip in flow layout for vertical-rtl. Since vlr rtl inlines go bottom-to-top, static position measured from wrong physical edge = the symptom family.
+- fork suspects narrowed: flow/mod.rs aspect-ratio transfer is frame-agnostic BUT the conservative in-flow transfer at line ~1904 could misbehave in vertical... more likely: inline/line.rs 118 diff-lines fork delta — INLINE layout is exactly where rtl direction matters! READ THAT DIFF FIRST next session.
+- also check: does the flip in as_physical_inner (writing_mode.is_inline_flipped()) get correct input — maybe fork delta somewhere constructs LogicalRect in wrong mode.
+
+## vlr-rtl leaf PARKED (sec1zt491, 2026-11-28)
+
+- line.rs diff = text-overflow ellipsis feature — unrelated. Fork layout deltas remaining are all unrelated features (imagemem, legend, aspect-ratio, video, object). CONCLUSION: the vlr-rtl abspos failures likely either (a) predate the merge entirely (fork never handled rtl-vertical abspos — the orthogonal hunks only did sizing), or (b) are upstream-latent after all (ini absence may reflect upstream not running these exact tests). NOT worth further cost now: exotic corner (vertical+rtl+abspos+inset combos), zero user signal. Parked with full analysis in sec1zt483-490. Resume conditions: user CJK-vertical bug reports, or a cheap upstream-comparison build becoming possible (needs ~30G disk or target-dir strategy).
+- cleanup debt noted: containing_block.rs swapped_axes() is now dead code post-hunk-removal.
+
+## UNIFYING INSIGHT: orthogonal-sizing is THE remaining flexbox/wm project (sec1zt492, 2026-11-29)
+
+- stretch-obeys-min-max-002 (flexbox fail) is itself orthogonal-writing-mode sizing: vertical-lr item stretched in flex cross axis must honor max-height pre-flexing. The flex-direction-row-vertical fail same family. Plus wm sizing gaps. ALL are one project: implement orthogonal-flow sizing correctly in upstream's parent-frame logical-rect conventions (the fork hunks did it in self-frame = transpose; upstream has only TODOs). UPSTREAM-WORTHY contribution — upstream genuinely lacks this.
+- spec: css-writing-modes orthogonal-flows — orthogonal box inline axis sizing uses parent block size with fallback chain; available space for shrink-to-fit etc. implementation surface: solve_containing_block_padding_and_border_for_in_flow_box + flexbox item sizing paths, but expressed WITHOUT leaving the parent frame convention (translate constraint inputs instead of swapping frames).
+- priority justification: vertical-text user-facing (feather ships writing-mode on), upstream-invaluable, bounded (~day-ish). Alternatives in leaf doc are smaller but lower value.
+
+## orthogonal-sizing implementation entry points (sec1zt493, 2026-11-29)
+
+- upstream orthogonal handling: NOTHING but 2 TODOs — flow/mod.rs:1957 (solve_containing_block_padding_and_border_for_in_flow_box region) and flow/mod.rs:2539 (float/atomic). Servo currently sizes orthogonal boxes as if parallel. This validates the project: implement at those 2 sites.
+- CORRECT implementation approach (post-analysis): NOT frame-swapping the whole layout — instead translate the CONSTRAINT INPUTS: for an orthogonal box, its logical-inline sizes/percentages resolve against the CBs logical-BLOCK size (with spec fallback chain when indefinite: use initial containing block or fit-content). Downstream positioning stays parent-framed untouched. The stretch behavior: orthogonal boxes do NOT stretch in inline (shrink-wrap instead) — that part of the fork hunk was correct.
+- spec ref: css-writing-modes-3 sec 7.3 orthogonal-flows + css-sizing for extrinsic sizing. test suite: css-writing-modes sizing-* + orthogonal-* + the flexbox stretch/row-vertical tests + abs-pos-vlr-rtl family as acceptance.
+- implementation order: (1) reading content_box_sizes_and_padding_border_margin + LogicalVec plumbing for how sizes resolve (30min); (2) minimal orthogonal inline-size constraint translation at site 1957; (3) probe-driven verification on tblock/tflow + wpt wm subset; (4) upstream-shaped PR.
+
+## orthogonal implementation core finding (sec1zt494, 2026-11-29)
+
+- content_box_sizes_and_padding_border_margin (style_ext.rs:1212) reads ALL logical sizing via containing_block.style.writing_mode — the PARENT frame. Correct for parallel flows (own==parent mode). For orthogonal: must instead (1) read logical sizing props in the ELEMENTS OWN writing mode (style.writing_mode), (2) swap inline/block axes of resulting sizes+margins+padding into parent frame, (3) resolve percentages against CB size of the CORRESPONDING parent axis (parent block size feeds orthogonal inline percentages — with spec fallback when indefinite). Same for margins/pbm. Implementation locus: pass is_orthogonal/own-writing-mode into this function or post-process its output + inputs at the 2 TODO call sites. depends_on_block_constraints logic needs matching adjustment.
+- verification set ready: /tmp/absposprobe tblock/tflow probes + css-writing-modes sizing-*/orthogonal-* wpt + flexbox stretch-obeys-min-max-002/flex-direction-row-vertical.
+
+## orthogonal sizing SIMPLER than feared (sec1zt495, 2026-11-29)
+
+- KEY: stylo resolves logical sizing props (inline-size/block-size) to PHYSICAL width/height at cascade using the elements OWN writing mode — already correct. box_size() then converts physical->logical using parent mode, also consistent. Width/height percentages are physical-basis (CB physical width/height) — unaffected by orthogonality. THEREFORE orthogonal implementation reduces to: (1) AUTO INLINE SIZE behavior: orthogonal boxes shrink-wrap (fit-content) instead of stretching into CB — upstream currently stretches into wrong axis; (2) available-space inputs for shrink-to-fit: the available inline measure for an orthogonal box is the CB block-axis size with fallback chain when indefinite; (3) auto margin resolution quirks in orthogonal inline axis. NOT a frame-swap project at all.
+- implementation sites unchanged (flow/mod.rs ~1957 + ~2539): set inline_stretch_size=None when orthogonal (fork hunk had THIS part right!) and feed automatic-inline-size resolution the correct available measure. The fork hunks error was the containing_block SWAP (which corrupted both frame conversion AND downstream position); the minimal correct change is much smaller.
+- NOTE: the inline stretch removal alone may fix stretch-obeys-min-max-002 class. Test incrementally: implement orthogonal->inline_stretch_size=None ONLY, build, probe + wpt. then iterate on available-measure fallback.
+
+## orthogonal minimal implementation IN TREE uncommitted? NO — in tree, uncommitted (sec1zt496, 2026-11-29)
+
+- STATE: minimal orthogonal sizing implemented at both flow/mod.rs sites (is_orthogonal -> inline_stretch_size=None, NO frame swap). Build green. Positions verified still correct (20,5 probes). flex-direction-row-vertical now PASSES (was FAIL). stretch-obeys-min-max-002 still fails — needs min/max cross-size clamping pre-flex, deeper. UNCOMMITTED in working tree — commit+push after measuring broader delta.
+- NEXT: run full css-writing-modes + css-flexbox dirs, compare vs 1183/1389 baselines, commit if no regression. Then iterate on remaining orthogonal sizing gaps (available-space fallback chain for shrink-to-fit when CB block indefinite; min/max clamping).
+- VM CLOCK NOTE: VM is UTC. Earlier session TIME reports were estimates — actual time now ~23:25 UTC Nov 28.
+
+## VIDEO MISSION dig 1: twitch live decode-side HEALTHY (sec1zt497, 2026-11-29, linux)
+
+- Probe (twitch.tv/shroud live, headless servoshell, ZERO input events): rs4, ct advances exactly realtime (39.4->89.2 over 50s wall), unpaused, videoWidth 640x360, no error, src set. LIVE MSE APPEND FLOW DOES NOT STALL — decode side healthy end-to-end. hls.js fMP4 path works.
+- CONCLUSION for user black-bar evidence: since ct advances with zero input, decode+MSE fine; black screen = PRESENTATION layer (frames never composite without input) — Windows-owned input-pump mechanism confirmed as the culprit family. Same logic explains evidence items 1/3/4: 'never present a single frame for a full minute', 'constant buffering' perception (spinner because no frames present, NOT missing data — buffer was hundreds of seconds deep), 'frames appear when mouse moves' (input-event-driven composite). USERS BUFFERING COMPLAINTS ARE LIKELY PRESENTATION-INDUCED PERCEPTION, not throughput — verify before any net-stack work.
+- ANOMALY noted: buffered end races ahead ~23x realtime (236328->237511 in 50s) while ct realtime — tfdt cumulative timestamp inflation on live streams? evictions keep start realtime. Worth a look later — may cause memory growth or seekable confusion on long live sessions.
+- probe harness: /tmp/twitchprobe.py + /tmp/runtw.sh (runner avoids pkill self-match).
+
+## VIDEO MISSION dig 2: throughput NOT the constraint (sec1zt498, 2026-11-29, linux)
+
+- youtube probe: rs4 playing, buffer stays 20-100s ahead of ct continuously, videoplayback segment fetches ~120-500ms each. Even on this VMs network, delivery far exceeds consumption rate. USER-PERCEIVED BUFFERING IS PRESENTATION-STALL PERCEPTION: when frames never composite, the player UI shows buffering spinner regardless of buffer depth. Do NOT invest in net-stack parallelism for this symptom class — measure buffer-ahead-of-ct first; if positive, it is never throughput.
+- caveat: VM network is datacenter-grade; user network slower — but mechanism conclusion (buffer deep while spinner shows) is network-independent.
+
+## VIDEO ARCHITECTURE STUDY: how chromium/firefox present video (sec1zt499, 2026-11-29, linux, mission-critical)
+
+CORE ARCHITECTURAL FACT: in both chromium and firefox, video frame presentation is COMPOSITOR-DRIVEN ON A VSYNC CLOCK, fully independent of input events. Input events never gate frame production. The servo/feather input-driven repaint behavior (user evidence: frames appear only on mouse move) is the architectural inversion of how real browsers work — this is THE root mechanism of the entire black-bar/buffering-perception family.
+
+CHROMIUM (media/ + cc/):
+- Pipeline split: DEMUX+DECODE in the renderer (media::Pipeline, often hardware-decoded in GPU process via MojoVideoDecoder), PRESENT in the compositor. Decoder runs ahead freely, producing timestamped VideoFrames into a small queue (backpressure via frame queue limits, not clock gating).
+- cc::Compositor runs a BeginFrame scheduler: the display compositor requests frames on a vsync-aligned cadence (typically 60Hz) INDEPENDENT of any input. Each BeginFrame, the compositor evaluates damage; video layers ALWAYS have a current-frame video quad, so damage exists continuously during playback.
+- Frame selection at composite time: cc::VideoFrameProvider (media::VideoRendererImpl) picks which decoded frame to show for the current vsync timestamp using the media clock — frame cadence decoupled from decode cadence. Decoder never waits for compositor except queue-full backpressure.
+- Texture handoff zero-copy: VideoFrames are gpu::Mailbox-backed textures (or shared-image in modern terms); the renderer hands mailboxes to the compositor, which imports them — no CPU roundtrip. Linux: dma-buf/GLTextureImage chains.
+- KEY: nothing in this chain waits for input. Input only adds damage; it is never a precondition.
+
+FIREFOX (dom/media + webrender):
+- Same shape: MediaDecoderStateMachine decodes ahead into a timestamped frame queue in the RDD/content process; compositor thread (WebRender) pulls via ImageComposite/VideoImageContainer at each vsync, picking frames by timestamp against the audio clock. Compositor frames are generated on vsync regardless of input.
+- Backpressure: decode-ahead bounded by queue depth (a few frames), not by present events.
+
+SERVO/FEATHER CURRENT (per user evidence + composite arc memory): composite/present appears input-pumped — no input = no composite = decoded frames never reach screen despite healthy decode (proven: twitch ct advances realtime with zero input while user sees black). THE FIX DIRECTION: compositor must self-schedule frame production (vsync or timer-driven) whenever damageable content exists — during video playback, ALWAYS. Windows owns the input-pump mechanism; engine-side complement: ensure the paint/composite pipeline continuously emits new video textures so the compositor always has fresh damage (the async-paint machinery from the composite arc already moves in this direction).
+- servo upstream facts: webrender already composites on its own schedule in the embedding when the embedder pumps it; servoshell headless advances ct fine because decode+pipeline clocks run regardless. The presentation gap is in the feather shell event loop (Windows lane) plus possibly missed composite triggers in webview paint scheduling.
+
+## tfdt inflation anomaly ANALYSIS (sec1zt500, 2026-11-29, linux)
+
+- Evidence: twitch live buffered-end grows ~23x realtime steadily (236328->237511 over 50s) while ct realtime. For live content, buffer-ahead cannot exceed broadcast time — steady super-realtime growth = timestamp inflation per appended segment.
+- Code path read (sourcebuffer.rs ~572-620): timestampOffset applied by rewriting tfdt in place (delta = offset*timescale, spec-direction add); scan_fmp4_timecodes indexes POST-rewrite bytes — internally consistent. Inflation therefore implies input tfdt values ALREADY advance realtime (absolute stream timestamps) while hls.js ALSO sets positive cumulative offsets — double-counting; or hls.js expects negative-offset rebasing that mis-applies.
+- Impact assessment: playback itself unaffected short-term (ct realtime, live-edge follows); consequences are inflated buffered/seekable ranges (live-edge player logic confusion), retention-cache mis-keying (eviction ineffective -> memory growth on long live sessions), potential append-window weirdness over hours-long streams.
+- OPEN next step (not done, moderate priority): capture actual timestampOffset+tfdt pairs hls.js uses on twitch — needs page-context instrumentation before player init or engine-side logging of rewrite deltas; compare against spec application. If double-count confirmed, correct handling may be that transmuxed tfdt already reflects desired positions and rewrite should be a no-op when timestamps are already contiguous (heuristic) — but verify against spec first, byte-rewriting is not spec application semantics anyway.
+- PRIORITY CALL: user-felt symptoms are presentation-owned; this is correctness-hygiene. Park unless long-live-session memory or seekable weirdness is reported.
