@@ -9987,3 +9987,22 @@ FUNCTION/MECHANISM: media/livestream-bootstrap — deep characterization, still 
 - v1 limitations documented: pseudo-class (:hover) and media-query driven
   svg restyles still don't repaint (no attribute mutation involved); use-shadow
   instance content doesn't get CSS inlining. Both bounded followups.
+
+## sec1zt453 (2026-11-28) — upstream rebase integration + svg re-application
+- Windows lane force-rebased feather-engine onto upstream servo (60k commits,
+  months newer). Coordinator permanent rule: never force-push/rebase shared
+  branches — append-only; upstream integration via merge/cherry-pick + PR.
+- The rebase dropped the Linux svg stack; re-applied as ONE commit 1308ba08460
+  (six original patches content-identical, 3-way applied clean) onto the new
+  lineage. RE-VERIFIED post-rebase: cssfill parity, darkflip, statefill,
+  svgmutate, usevisual/useinject2/useretarget all correct, youtube ct=14.8 rs=4
+  zero panics. usetimer wedge = known pre-existing timer flake.
+- BACK-NAV VERDICT (sec1zt453): engine back-nav is FAST — youtube restores in
+  0.2s with full JS state (bfcache hit) and playback resuming. Scroll-lag AND
+  back-nav slowness both funnel to composite throughput on the UI thread —
+  composite-off-UI-thread is the confirmed top perf priority.
+- BUILD ERGonomics post-rebase: upstream-rebased full build only took 9min
+  (deps cached — the workspace-crates-only rebuild is cheap even across the
+  rebase). Incremental dir deletion costs little; safe disk-hygiene target.
+- Disk emergency procedure validated: target/debug/incremental (21G) +
+  transient wpt-results deletion recovered 22G with minimal rebuild cost.
