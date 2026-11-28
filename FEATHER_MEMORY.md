@@ -10064,3 +10064,8 @@ FUNCTION/MECHANISM: media/livestream-bootstrap — deep characterization, still 
 - PROCESS HYGIENE (correction-class): stale servoshell probes from prior rotations accumulated to load-average 51 on 8 cores — this caused false "webdriver wedge" readings. ALWAYS pkill -f "servoshell --headless" (and check for headed ones) before concluding anything about responsiveness; kill probes at rotation end.
 - BRANCH HYGIENE: feather PRs squash-merge, so a devin/* branch that was merged pollutes later branches with duplicate commits. Fix: fresh branch from origin/main + cherry-pick, never rebase-and-push.
 - methodology reinforcement: youtube video jfKfPfyJRdk is source-dead (UNPLAYABLE at youtube) — never use it as a playback probe; working ids: aqz-KE-bpKQ, dQw4w9WgXcQ.
+
+## SM 153.8 bump execution state (sec1zt457, 2026-11-28)
+
+- mozjs 0.28.0/153.8 bump committed LOCALLY on linux-svg-reapply as 54abff6d0a4 (pin+lockfile only, upstream 9236540138a equivalent) — NOT PUSHED pending probe gate. If the rotation died mid-build: build was in progress; resume with ./mach build --dev then probe-gate (youtube playback, wikipedia, svg mutation probes, MSE append flow) before pushing.
+- execution method note: upstream cherry-pick was avoided (Cargo.lock conflicts) — direct pin edit + cargo update -p mozjs --precise 0.28.0 reproduces the exact same lockfile delta shape (65 lock lines, 2 toml lines — matches upstream).
