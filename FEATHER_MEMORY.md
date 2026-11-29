@@ -10777,3 +10777,15 @@ synchronized measurement during confirmed-healthy twitch xqc playback (mse sampl
 **Investment thesis impact**: SpiderMonkey upgrade/layout parallelism as THE bottleneck fix is NOT supported by steady-state evidence. The 2.5-core burn with zero saturated threads points at aggregate inefficiency (too many threads doing fractional work — GC helpers, raster, decode) as the cost center.
 **Methodology lesson banked**: utilization/wall-based busy measurement without wait-state subtraction overstates saturation for event-driven threads; even execution-counter instrumentation needs OS-level CPU cross-check. unaccounted 13-14% in scriptprof windows shows intra-loop wait not covered by buckets.
 >>>>>>> 31ba67d8681 (memory: sec-win7 twitch saturation revised verdict — no single-thread saturation, distributed burn)
+
+## sec-win8 — image-memory wall root cause: quadratic completion-fanout dispatch (FIXED, servo #80)
+
+**Symptom**: memory appears to cost ~1.5MB per `<img>` element on image-dense pages; scales nonlinearly with a cliff around 1000-1500 images; browser churns CPU while "idle" on image-heavy pages.
+
+**Actual mechanism**: NOT per-image texture cost, NOT a leak. `complete_load` responded once per listener; script-side dispatch re-broadcast each message to all callbacks under the shared load id — O(n²) dispatch storm. Transient memory balloons (10.9GB at n=3000) then drains after ~100s. The per-image cost was a time-correlated measurement artifact.
+
+**Suspect locations for similar symptoms**: any cache→script fanout where listeners share a pipeline channel; check dispatch amplification (messages × callbacks-per-message) before believing per-element cost measurements.
+
+**Negative results (do not re-walk)**: content dedupe ALREADY exists and works (Arc-shared raster, one WR key/upload per unique image — verified end-to-end). Animation machinery, intrinsic sizing, inline layout, paint/display-list, DOM element retention, GC — all exonerated by direct measurement. servo's memory profiler is a shell on Windows (empty heap_reports) — synthetic-ladder + env-gated counters are the working method.
+
+**Measurement lesson**: commit-growth measured at a fixed time point during a transient storm reads as per-element cost; always measure the time curve before attributing.
