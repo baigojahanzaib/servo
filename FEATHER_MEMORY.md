@@ -11217,3 +11217,11 @@ Instrumentation (in-tree, env-gated SERVO_SCRIPTPROF): script-side `[reflowprof]
 
 **Boot-phase limitation + finer-grained design (analysis for follow-up)**:
 During page load restyles run near-continuously somewhere in the tree, so the global has_pending_style_invalidation() is almost always true and hit rate collapses. BUT the invalidation that actually matters for element X is narrow: X's computed style can only change if X or an ANCESTOR of X is dirty (style inherits downward) or a tree-global signal fired (stylesheets/viewport/pending-restyles). Finer oracle: keep the cheap tree-global checks, replace the blanket dirty-descendants check with an ancestor walk from the queried element — needs the real Element threaded into resolved_style_query (callers have it; currently only TrustedNodeAddress is passed). Correctness risk concentrated in: shadow-dom boundary crossing, slotted/inheritance-propagating dirt, pending_restyles targeting specific elements (conservative: keep pending_restyles global). Verify with the same mutation harness + boot-window hit-rate measurement.
+
+## sec-win12 — skip-flush-when-clean (shipped #115) + geometry-extension dead end
+
+**Shipped**: resolved-style queries skip the flush round trip entirely when has_pending_style_invalidation() is false. Unique clean queries 24ms->1ms per 1000 (~24x — the ReflowRequest construction ceremony was nearly the entire per-query cost, NOT the IPC). Youtube boot: ResolvedStyle vanished from queryhist, layout-query(js-measure)=0.
+
+**Dead end documented**: extending the skip to geometry/scroll query variants (ClientRect, ScrollingAreaOrOffset, ScrollParentQuery etc) is UNSOUND — scroll-node state flows INTO layout during flushes (UpdatedScrollNodeOffset), so a skipped flush reads stale scroll geometry. Fonts (webfont load completion) and image intrinsic-size discovery are additional non-restyle state with unclear coverage. The blanket-skip generalization is not worth the correctness surface; storm was 99% ResolvedStyle anyway.
+
+**Measurement gotcha**: first-time-styling cost (fresh elements) is ~265us/query; small-dirty restyle flushes are far cheaper — do not conflate them when modeling boot cost.
