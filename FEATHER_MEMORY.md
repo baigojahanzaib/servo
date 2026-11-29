@@ -11051,3 +11051,15 @@ sec1zt586's EOS-drain design tension analysis stands unchanged; only the progres
 **Decisive progressive-vs-MSE comparison**: progressive playback of the same 30s asset plays audio to the very end — 626/626 chunks continuous through 31.2s of capture covering the full media. MSE truncates the tail (sec1zt585). Progressive always receives real gst EOS; MSE has EOS withheld (#69). The mechanism is therefore certain: EOS-withholding prevents the decode tail drain. The design fork (how to drain without terminal-wedging post-EOS appends) is unchanged — but now evidence-certain rather than suspected. Key additional insight for the fork design: post-EOS appends in practice cluster around SEEKS, and seeks already invoke the full refeed/reset machinery — the uncovered case is seekless rebuffer-appends (the YouTube 60s frontier freeze). A correct design may only need to handle the seekless case specially.
 
 **Debug-build performance caveat — applies to ALL cpu/choppiness measurements this session**: every verification ran the shell-new DEBUG build. SpiderMonkey and the media pipeline in debug are multiple-times slower than release. The twitch input starvation (script thread saturated) is therefore partly — possibly largely — a debug-build artifact; release-build behavior may be dramatically better even on this VM. Measurements of architecture correctness (pts locks, pacing, continuity) are build-independent and stand; throughput measurements are not representative of user experience.
+
+## sec1zt589 — position-freeze root cause: wrong duration metadata × position clamp interaction
+
+**Defect**: video.currentTime freezes at exactly 8.36 mid-playback on the controlled MSE harness while the media clock and decode continue correctly.
+
+**Mechanism (probe-verified)**: gst's duration estimate for a 30s fMP4 asset reports **8.356s and never updates**. The #92 position clamp then pins reported position at the wrong duration — the clamp amplified a metadata-quality defect into a user-visible freeze on every MSE VOD. Live streams unaffected (infinite duration skips the clamp via `is_finite` guard). Reverted in devin/pos-probe.
+
+**OPEN DEFECT — wrong MSE duration metadata**: the gst-side duration estimation for push-mode fMP4 is stuck at an early partial-stream estimate and never revises as more bytes arrive. Affects progress bar totals and any duration-keyed logic. Dig: whether DurationChanged events fire on MSE pipelines at all, and whether the mse_source should push duration updates as segments complete.
+
+**Backward-seek integration evidence — CLOSED**: post-revert harness verification: programmatic backward seek (15.58→5) fires through the element, refeed machinery engages, position reanchors, playback continues full-length at wall rate, no wedge. The #72 machinery verified working in the post-coupling architecture.
+
+**Lesson — clamp amplification**: clamping a derived value (position) at an unreliable reference (metadata duration) converts a cosmetic inaccuracy into a hard freeze. Clamp only against references proven truthful, or not at all.
