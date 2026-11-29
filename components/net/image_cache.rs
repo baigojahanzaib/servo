@@ -1630,6 +1630,11 @@ impl ImageCache for ImageCacheImpl {
             (FetchResponseMsg::ProcessRequestBody(..), _) |
             (FetchResponseMsg::ProcessCspViolations(..), _) => (),
             (FetchResponseMsg::ProcessResponse(_, response), _) => {
+                if std::env::var("FEATHER_IMGPROF").is_ok() && response.is_err() {
+                    static RESP_ERR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                    let n = RESP_ERR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)+1;
+                    if n%100==0 { eprintln!("IMGPROF resp-err#{}", n); }
+                }
                 debug!("Received {:?} for {:?}", response.as_ref().map(|_| ()), id);
                 let mut store = self.store.lock();
                 if let Some(pending_load) = store.pending_loads.get_by_key_mut(&id) {
@@ -1683,6 +1688,14 @@ impl ImageCache for ImageCacheImpl {
             },
             (FetchResponseMsg::ProcessResponseEOF(_, result, timing), key) => {
                 debug!("Received EOF for {:?}", key);
+                if std::env::var("FEATHER_IMGPROF").is_ok() {
+                    static EOF_OK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                    static EOF_ERR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                    match &result {
+                        Ok(_) => { let n = EOF_OK.fetch_add(1, std::sync::atomic::Ordering::Relaxed)+1; if n%100==0 { eprintln!("IMGPROF eof-ok#{}", n); } },
+                        Err(e) => { let n = EOF_ERR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)+1; if n%100==0 { eprintln!("IMGPROF eof-err#{} last={:?}", n, e); } },
+                    }
+                }
                 match result {
                     Ok(_) => {
                         let (bytes, cors_status, content_type) = {

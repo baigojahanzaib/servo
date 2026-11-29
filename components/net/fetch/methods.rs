@@ -177,7 +177,43 @@ pub(crate) fn transfers_request_body_stream_to_later_manual_redirect(
 pub type DoneChannel = Option<(TokioSender<Data>, TokioReceiver<Data>)>;
 
 /// [Fetch](https://fetch.spec.whatwg.org#concept-fetch)
+static HOST_FETCH_SEMAPHORES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Semaphore>>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// Per-host concurrent-fetch limit, matching the connection caps real browsers
+/// enforce (chrome/firefox use 6 per host). Without this, image-dense pages
+/// open hundreds of simultaneous TCP/TLS connections per host and connects
+/// fail en masse — the image-loss-on-dense-pages defect.
+const MAX_CONCURRENT_FETCHES_PER_HOST: usize = 6;
+
+async fn acquire_host_fetch_permit(
+    url: &servo_url::ServoUrl,
+) -> Option<tokio::sync::OwnedSemaphorePermit> {
+    let host_key = format!(
+        "{}://{}:{}",
+        url.scheme(),
+        url.host_str().unwrap_or_default(),
+        url.port().unwrap_or(if url.scheme() == "https" { 443 } else { 80 })
+    );
+    let semaphore = {
+        let mut map = HOST_FETCH_SEMAPHORES.lock().unwrap();
+        map.entry(host_key)
+            .or_insert_with(|| {
+                std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_FETCHES_PER_HOST))
+            })
+            .clone()
+    };
+    semaphore.acquire_owned().await.ok()
+}
+
 pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext) -> Response {
+    let _host_permit = if matches!(request.current_url().scheme(), "http" | "https") {
+        acquire_host_fetch_permit(&request.current_url()).await
+    } else {
+        None
+    };
+
     // Step 7. Let timingInfo be a new fetch timing info whose start time
     // and post-redirect start time are the coarsened shared current time
     // given crossOriginIsolatedCapability,
