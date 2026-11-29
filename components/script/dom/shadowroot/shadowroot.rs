@@ -278,6 +278,22 @@ impl ShadowRoot {
         restyle.hint.insert(RestyleHint::restyle_subtree());
     }
 
+    /// Look up an element by id within this shadow tree — the shadow-scoped
+    /// counterpart of `Document::get_element_by_id`. Needed by svg `<use>`
+    /// resolution: sprite references inside shadow trees (video player chrome)
+    /// must resolve against the shadow tree's own id map.
+    pub(crate) fn get_element_by_id(
+        &self,
+        no_gc: &NoGC,
+        id: &Atom,
+    ) -> Option<DomRoot<Element>> {
+        self.document_fragment.id_map().get(
+            no_gc,
+            self.document_fragment.upcast::<Node>(),
+            id,
+        )
+    }
+
     /// Remove any existing association between the provided id and any elements
     /// in this shadow tree.
     pub(crate) fn unregister_element_id(&self, id: &Atom) {
