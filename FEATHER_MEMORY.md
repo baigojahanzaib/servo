@@ -10729,3 +10729,17 @@ startup state, NOT a persistent presentation defect — frames reach webrender
 unconditionally (render() has no pts gating; vprof decode-frame n=1861 non-GL
 NV12 854x480). Presentation path exonerated. YouTube MSE playback is now
 visually real on Linux: decode continuous, position advancing, motion sustained.
+
+sec1zt568 — long-run starvation anatomy (post-#68): YouTube playback runs
+healthy realtime for ~60s of media (video pts advancing 28→38→48→58 at exact
+30fps cadence, motion verified 149/149 frames), then decode freezes HARD at
+media pts ~59s on BOTH tracks simultaneously (video 58.9, audio 59.7) while
+JS-side position continues advancing deep (watchtime cmt 173→185s). Position
+machinery exonerated — YouTube observes progress. Simultaneous two-track
+freeze at a shared media-time frontier = byte supply stopped at ~60s of media
+per track, NOT a decode wedge. Prime suspect: the appsrc recreation/resequence
+events (logged "recreated appsrc +1s/+2s/+4s level=0" repeatedly around the
+freeze window) — post-event pushes not landing. Open: why recreation fires at
+all when the seek was passthrough'd (no seek_reset expected). Discriminator
+needed: push-probe timestamps correlated against freeze moment — tsfilter the
+next run.
