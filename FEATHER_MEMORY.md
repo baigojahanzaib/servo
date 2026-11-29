@@ -10778,3 +10778,21 @@ initial backward seek — position was already misreported low enough that the
 delta computed forward — the position corruption PRECEDES the wedge. This is
 the case-(3) evidence for the rebase arc: in-band resequence for backward
 seeks does not revive decode at all currently.
+
+sec1zt572 — the backward-seek wedge CIRCLE fully traced (tvod.log timestamps):
+(1) backward seek → in-band resequence MARKED but never injected — ZERO
+inject-fire lines post-seek because injection rides the next push and NO PUSHES
+EVER COME; (2) pushes stop because twitch's append loop is buffer-ahead-capped
+on a frozen position AND the script-side refeed never fires (position already
+misreported → delta computes forward → passthrough); (3) position freezes at
+the seek target because gst position only advances with frames — no frames,
+frozen clock, elapsed ~0; (4) player recovery re-seeks the frozen position
+every ~5s forever. THE REFEED IS THE ONLY POSITION-INDEPENDENT BYTE SOURCE —
+it exists precisely to break this circle, and it currently doesn't fire/doesn't
+land. This validates the coordinator option-(a) focus completely: making refed
+bytes actually DECODE (continuation-aligned resequence) is the critical path,
+not a refinement. Implementation order implied: (i) fix refeed firing for
+genuine backward seeks regardless of position-report corruption (compute the
+delta against the SEEK TARGET history not the corrupted position), (ii) ensure
+injection rides refed pushes with coherent per-track segment epochs,
+(iii) position mapping continuity last.
