@@ -47,7 +47,7 @@ mod macos;
 /// otherwise race the currency switch and corrupt each other's GL
 /// state. Conversion is a sub-millisecond blit, so contention cost is
 /// negligible.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 static CONVERSION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(target_os = "windows")]
 mod windows;
@@ -64,6 +64,21 @@ pub struct RenderImport {
     gl: egl::Gles2,
     #[cfg(target_os = "windows")]
     d3d11_api: Option<windows::D3d11Api>,
+    /// The media-dedicated shared EGL context — made current on the
+    /// player thread around the conversion blit. Never current anywhere
+    /// else, so the single-thread currency rule is satisfied by the
+    /// conversion lock.
+    #[cfg(target_os = "windows")]
+    media_context: egl::EGLContext,
+    #[cfg(target_os = "windows")]
+    egl_display: egl::EGLDisplay,
+    #[cfg(target_os = "windows")]
+    make_current: unsafe extern "C" fn(
+        egl::EGLDisplay,
+        egl::EGLSurface,
+        egl::EGLSurface,
+        egl::EGLContext,
+    ) -> u32,
     /// Compiled NV12→RGB conversion program (lazily built on first
     /// frame — GL object creation must happen on a thread where the
     /// GL context is current, which construction cannot guarantee).
@@ -186,11 +201,13 @@ impl RenderImport {
         app_gl_context: Box<dyn PlayerGLContext>,
         plugin_ok: bool,
     ) -> Option<RenderImport> {
-        let egl_display = match (
+        let (media_context, egl_display) = match (
             app_gl_context.get_gl_context(),
             app_gl_context.get_native_display(),
         ) {
-            (GlContext::Egl(_), NativeDisplay::Egl(display)) => display as egl::EGLDisplay,
+            (GlContext::Egl(ctx), NativeDisplay::Egl(display)) => {
+                (ctx as egl::EGLContext, display as egl::EGLDisplay)
+            },
             _ => {
                 eprintln!("[video-import] probe: app GL context is not EGL — zero-copy unavailable");
                 return None;
@@ -251,11 +268,36 @@ impl RenderImport {
             None => eprintln!("[video-import] verdict: d3d11 nt-handle accessor UNRESOLVED — extraction will fail per-frame (cpu fallback)"),
         }
 
-        eprintln!("[video-import] ACTIVATED: windows zero-copy import path live (conversion wiring status: extraction-only — frames cpu-fallback until convert lands)");
+        // eglMakeCurrent — the player-thread currency switch. Without
+        // this the conversion blit would run with NO context current
+        // (the main context belongs to the compositor thread) and every
+        // GL call would be undefined. Surfaceless: ANGLE exposes
+        // EGL_KHR_surfaceless_context universally, and pbuffer creation
+        // here would be pure ceremony.
+        type EglMakeCurrentFn = unsafe extern "C" fn(
+            egl::EGLDisplay,
+            egl::EGLSurface,
+            egl::EGLSurface,
+            egl::EGLContext,
+        ) -> u32;
+        let make_current_ptr = unsafe {
+            angle_get_proc_address(b"eglMakeCurrent\0".as_ptr() as *const _)
+        };
+        if make_current_ptr.is_null() {
+            eprintln!("[video-import] verdict: eglMakeCurrent unresolvable — CPU path");
+            return None;
+        }
+        let make_current: EglMakeCurrentFn =
+            unsafe { std::mem::transmute(make_current_ptr) };
+
+        eprintln!("[video-import] ACTIVATED: windows zero-copy import path live");
         Some(RenderImport {
             egl: egl_import,
             gl,
             d3d11_api,
+            media_context,
+            egl_display,
+            make_current,
             program: std::cell::Cell::new(0),
             y_loc: std::cell::Cell::new(-1),
             uv_loc: std::cell::Cell::new(-1),
@@ -755,12 +797,35 @@ impl Render for RenderImport {
 
         #[cfg(target_os = "windows")]
         {
-            // Accessor-based extraction: without the resolved d3d11
-            // api there is no path to the nt handle, so the frame
-            // falls back (returns None here → cpu path per frame).
+            // Currency: the media-dedicated context must be current on
+            // THIS thread before any GL work — same rule as macOS. The
+            // lock serializes players since the one context can be
+            // current on only one thread at a time.
+            let _conversion_guard = CONVERSION_LOCK.lock().unwrap();
             let api = self.d3d11_api.as_ref()?;
             let frame = unsafe { windows::extract_frame_with_api(&sample, api) }?;
-            return unsafe { self.convert_nv12_frame(&frame, true) };
+            let made = unsafe {
+                (self.make_current)(
+                    self.egl_display,
+                    egl::EGL_NO_SURFACE,
+                    egl::EGL_NO_SURFACE,
+                    self.media_context,
+                )
+            };
+            if made != 1 {
+                eprintln!("[video-import] eglMakeCurrent failed on player thread — frame cpu-fallback");
+                return None;
+            }
+            let out = unsafe { self.convert_nv12_frame(&frame, true) };
+            unsafe {
+                (self.make_current)(
+                    self.egl_display,
+                    egl::EGL_NO_SURFACE,
+                    egl::EGL_NO_SURFACE,
+                    std::ptr::null_mut(),
+                );
+            }
+            return out;
         }
 
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
