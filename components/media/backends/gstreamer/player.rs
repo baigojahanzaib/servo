@@ -153,6 +153,10 @@ struct AudioOutputPipeline {
     appsrc: gstreamer_app::AppSrc,
     caps: gstreamer::Caps,
     broken: bool,
+    in_base: Option<u64>,
+    out_base: u64,
+    last_in_pts: Option<u64>,
+    last_out_pts: u64,
 }
 
 impl AudioOutputPipeline {
@@ -191,6 +195,10 @@ impl AudioOutputPipeline {
             appsrc,
             caps: caps.to_owned(),
             broken: false,
+            in_base: None,
+            out_base: 0,
+            last_in_pts: None,
+            last_out_pts: 0,
         })
     }
 
@@ -203,13 +211,44 @@ impl AudioOutputPipeline {
             return;
         };
         {
-            // Input frames arrive clock-paced (sync=true for progressive;
-            // device-backpressured for MSE), so the correct output timestamp
-            // is simply NOW — appsrc do-timestamp stamps each pushed buffer
-            // with the output pipeline's running time.
+            // MSE input frames are NOT clock-paced (the decode sink is
+            // sync=false — frames burst-arrive as fast as decode runs), so
+            // do-timestamp/NOW stamping compresses bursts in time and the
+            // sink drops nearly everything as late. Instead preserve the
+            // input inter-frame spacing: rebase pts by a fixed offset
+            // anchored at the first frame, resetting the anchor on stream
+            // discontinuities (seeks). Backpressure through the blocked
+            // appsrc then paces the input to the output device.
             let copy_mut = copy.make_mut();
-            copy_mut.set_pts(Option::<gstreamer::ClockTime>::None);
-            copy_mut.set_dts(Option::<gstreamer::ClockTime>::None);
+            let in_pts = buffer.pts().map(|t| t.nseconds());
+            let running = self
+                .pipeline
+                .current_running_time()
+                .map(|t| t.nseconds())
+                .unwrap_or(0);
+            if let Some(pts) = in_pts {
+                let discontinuity = match self.last_in_pts {
+                    Some(last) => pts < last || pts > last + 1_000_000_000,
+                    None => true,
+                };
+                if discontinuity || self.in_base.is_none() {
+                    self.in_base = Some(pts);
+                    self.out_base = running;
+                    self.last_out_pts = running;
+                }
+                let in_base = self.in_base.unwrap();
+                let mut out = self.out_base + pts.saturating_sub(in_base);
+                if out <= self.last_out_pts {
+                    out = self.last_out_pts + 1_000_000;
+                }
+                self.last_out_pts = out;
+                self.last_in_pts = Some(pts);
+                copy_mut.set_pts(gstreamer::ClockTime::from_nseconds(out));
+                copy_mut.set_dts(Option::<gstreamer::ClockTime>::None);
+            } else {
+                copy_mut.set_pts(Option::<gstreamer::ClockTime>::None);
+                copy_mut.set_dts(Option::<gstreamer::ClockTime>::None);
+            }
         }
         if self.appsrc.push_buffer(copy).is_err() {
             eprintln!("[audio] output push failed — disabling audio output");
