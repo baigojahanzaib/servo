@@ -261,6 +261,13 @@ pub(crate) struct HTMLMediaElement {
     /// twitch sets a FINITE duration (measured 35442s), so duration infinity
     /// cannot detect liveness.
     duration_growth_count: Cell<u32>,
+    /// Wall instant of the last backward pipeline reset initiation — the
+    /// reset cooldown. The boot dance fires backward resets seconds apart;
+    /// the first is survivable (measured: playback continues) but overlapping
+    /// resets interrupt each other's re-plumbing ("seek gen=2 state settle
+    /// timeout") and cascade into the terminal wedge. One reset per 15s
+    /// bounds the damage; legit rewinds are singular user events.
+    last_backward_reset: std::cell::Cell<Option<std::time::Instant>>,
     /// <https://html.spec.whatwg.org/multipage/#current-playback-position>
     current_playback_position: Cell<f64>,
     /// Absolute file offset of the next byte the demuxer expects: the fetch
@@ -494,6 +501,7 @@ impl HTMLMediaElement {
             show_poster: Cell::new(true),
             duration: Cell::new(f64::NAN),
             duration_growth_count: Cell::new(0),
+            last_backward_reset: std::cell::Cell::new(None),
             current_playback_position: Cell::new(0.),
             bytes_fed: Cell::new(0),
             need_data_edge_consumed: Cell::new(false),
@@ -2506,7 +2514,18 @@ impl HTMLMediaElement {
                     let d = self.duration.get();
                     !d.is_finite() || self.duration_growth_count.get() >= 2
                 };
-                let unsatisfiable = is_live || self
+                let in_cooldown = self
+                    .last_backward_reset
+                    .get()
+                    .map(|t| t.elapsed().as_secs() < 15)
+                    .unwrap_or(false);
+                if in_cooldown {
+                    eprintln!(
+                        "[mse] backward seek target={} within reset cooldown — passthrough",
+                        time
+                    );
+                }
+                let unsatisfiable = is_live || in_cooldown || self
                     .mse_core
                     .borrow()
                     .as_ref()
@@ -2542,6 +2561,7 @@ impl HTMLMediaElement {
                 self.duration.get(),
                 self.duration_growth_count.get()
             );
+            self.last_backward_reset.set(Some(std::time::Instant::now()));
         }
         if !microseek_passthrough {
             if let Some(ref ms) = *self.media_source.borrow() {

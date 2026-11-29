@@ -492,6 +492,16 @@ impl RenderImport {
             (gl.bind_framebuffer)(egl::GL_FRAMEBUFFER, 0);
             (gl.delete_framebuffers)(1, &fbo);
             (gl.delete_textures)(2, plane_textures.as_ptr());
+
+            // Flush before handoff — same cross-context consistency
+            // requirement as the macOS path: conversion commands sit in
+            // this context's queue until a flush boundary, and WebRender
+            // samples the output texture from the main context. NOTE:
+            // this is not a completion guarantee — the decoder can still
+            // recycle the source texture while the GPU reads it mid-blit
+            // (sub-ms window). The proper sync is the keyed mutex,
+            // deferred to RTX first-light where tearing is assessable.
+            (gl.flush)();
         }
 
         VideoFrame::new(
