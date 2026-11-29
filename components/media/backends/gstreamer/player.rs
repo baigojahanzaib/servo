@@ -260,7 +260,6 @@ impl PlayerInner {
         // never set, so the early-return here used to make replay impossible.
         self.paused.set(false);
         self.can_resume.set(false);
-        eprintln!("[mse] DIAG player.play() invoked");
         self.player.play();
         Ok(())
     }
@@ -290,7 +289,6 @@ impl PlayerInner {
             return Ok(());
         }
 
-        eprintln!("[mse] DIAG player.pause() invoked backtrace={:?}", std::backtrace::Backtrace::force_capture());
         self.paused.set(true);
         self.can_resume.set(true);
         self.player.pause();
