@@ -1209,6 +1209,30 @@ impl<'a> CachedResourcesOrGuard<'a> {
         if !response_is_cacheable(&metadata) {
             return;
         }
+        // Media payloads and other large responses are single-use streams in
+        // practice — MSE segments, progressive video, large downloads are never
+        // re-requested, and the cache is entry-count-capped rather than
+        // byte-capped, so each one parks megabytes in memory for the lifetime
+        // of the cache (measured: +2.1GB in 10min of live twitch — the dominant
+        // memory-growth category). The memory cache exists for small shared
+        // resources (scripts, styles, images); keep those, skip the rest.
+        if let Some(content_type) = metadata.content_type.as_ref() {
+            let mime = content_type.to_string();
+            if mime.starts_with("video/") || mime.starts_with("audio/") {
+                return;
+            }
+        }
+        const MAX_MEMORY_CACHED_BODY: u64 = 1024 * 1024;
+        if let Some(len) = response
+            .headers
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            if len > MAX_MEMORY_CACHED_BODY {
+                return;
+            }
+        }
         let expiry = get_response_expiry(response);
         let stale_while_revalidate = get_stale_while_revalidate(&response.headers);
         let cacheable_metadata = CachedMetadata {
