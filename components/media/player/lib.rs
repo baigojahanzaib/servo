@@ -129,6 +129,10 @@ pub trait Player: Send + MediaInstance + MallocSizeOf {
         let _ = (track, total_tracks);
         self.push_data(data)
     }
+    /// Continuation-rebase shift for MSE position mapping: stream pts runs
+    /// in a forward-monotonic continuation namespace; media time = stream
+    /// pts - shift. Default no-op for non-MSE backends.
+    fn set_mse_stream_shift(&self, _shift: f64) {}
     fn end_of_stream(&self) -> Result<(), PlayerError>;
     /// Get the list of time ranges in seconds that have been buffered.
     fn buffered(&self) -> Vec<Range<f64>>;
