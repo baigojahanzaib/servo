@@ -554,6 +554,13 @@ struct ImageCacheStore {
     /// Maps a pending image id to a set of sizes for which that image was requested
     svg_rasterization_task_store: SvgRasterizationTaskStore,
 
+    /// Superseded svg rasterizations awaiting eviction: `(new_image_id, old_image_id)`
+    /// pairs recorded when a re-serialized svg remaps to a new image id. Eviction is
+    /// deferred until the replacement rasterization completes so the old image keeps
+    /// rendering in the meantime — the icon never goes blank mid-replacement
+    /// (the svg flicker mechanism). Drained in `complete_load_svg`.
+    pending_svg_replacements: Vec<(PendingImageId, PendingImageId)>,
+
     /// The [`RasterImage`] used for the broken image icon, initialized lazily, only when necessary.
     #[conditional_malloc_size_of]
     broken_image_icon_image: OnceCell<Option<Arc<RasterImage>>>,
@@ -718,6 +725,31 @@ impl ImageCacheStore {
                 },
             ));
         }
+
+        // Replace-when-ready eviction: the replacement rasterization for this
+        // image id is now fully live (its WebRender key was set before this
+        // completion, so the key-add strictly precedes the key-deletes below in
+        // the paint update stream — no frame ever sees neither image). Evict
+        // every superseded rasterization recorded against this id.
+        let mut remaining = Vec::new();
+        for (new_id, old_id) in std::mem::take(&mut self.pending_svg_replacements) {
+            if new_id == pending_image_id {
+                self.vector_images.remove(&old_id);
+                self.svg_rasterization_task_store.remove_all_for_id(old_id);
+                let images_to_remove = self
+                    .rasterized_vector_images
+                    .keys()
+                    .filter(|(id, _size)| *id == old_id)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                for (id, size) in images_to_remove {
+                    self.remove_rasterized_vector_image(&id, &size);
+                }
+            } else {
+                remaining.push((new_id, old_id));
+            }
+        }
+        self.pending_svg_replacements = remaining;
     }
 
     /// The rest of complete load. This requires that images have a valid `WebRenderImageKey`.
@@ -1085,6 +1117,7 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
                 key_cache: KeyCache::new(),
             evicted_upload_keys: std::collections::HashSet::new(),
                 svg_rasterization_task_store: SvgRasterizationTaskStore::default(),
+                pending_svg_replacements: Vec::new(),
             })),
             svg_id_image_id_map: Arc::new(Mutex::new(FxHashMap::default())),
             broken_image_icon_data: self.broken_image_icon_data.clone(),
@@ -1335,13 +1368,18 @@ impl ImageCache for ImageCacheImpl {
                 self.svg_id_image_id_map.lock().insert(svg_id, image_id) &&
             old_mapped_image_id != image_id
         {
-            store.vector_images.remove(&old_mapped_image_id);
+            // Replace-when-ready: do NOT evict the superseded rasterization here.
+            // The old image's WebRender keys stay alive and keep rendering while
+            // the replacement is serialized, loaded and rasterized — closing the
+            // blank-icon gap that made svg mutations visible as flicker. The
+            // eviction happens in `complete_load_svg`, after the replacement's
+            // own key is live. The old vector image source tree is the bulk of
+            // the memory and is only needed for re-rasterization of the old
+            // image, which no longer happens — but dropping it is deferred too,
+            // keeping this path a pure reordering with no behavioral removal.
             store
-                .rasterized_vector_images
-                .remove(&(old_mapped_image_id, requested_size));
-            store
-                .svg_rasterization_task_store
-                .remove_all_for_id(old_mapped_image_id);
+                .pending_svg_replacements
+                .push((image_id, old_mapped_image_id));
         }
 
         let natural_size = vector_image.svg_tree.size().to_int_size();
