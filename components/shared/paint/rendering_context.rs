@@ -303,7 +303,18 @@ impl SurfmanRenderingContext {
         let context_descriptor =
             device.create_context_descriptor(&ContextAttributes { flags, version })?;
 
-        let share_with = share_anchor().map(|anchor| &anchor.context);
+        // Sharegroup scoping (sec1zt553): cross-device context sharing — the
+        // anchor is created on its own surfman Device — fails on Linux
+        // GLX/EGL with BadContext at startup, 100% reproducible (llvmpipe).
+        // Zero-copy media is not active on Linux yet (CPU fallback), so the
+        // sharegroup buys nothing there — restrict sharing to the platforms
+        // the sharegroup was built and verified on. Linux keeps pre-sharing
+        // behavior until the cross-device question is answered properly.
+        let share_with = if cfg!(any(target_os = "macos", target_os = "windows")) {
+            share_anchor().map(|anchor| &anchor.context)
+        } else {
+            None
+        };
         let mut context = device
             .create_context(&context_descriptor, share_with)
             .inspect_err(|_| {
