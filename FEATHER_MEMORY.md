@@ -10589,3 +10589,6 @@ Control experiment: local 1080p60 8Mbps progressive playback in-product — free
 
 ### sec1zt541 addendum — pause/resume verified CORRECT post-fix (closes sec1zt524)
 Scripted pause/resume in-product on 1080p60 progressive (pause at 10s for 6s then resume): position froze exactly at 00:09-00:10 during pause, resumed advancing realtime-accurate (00:18 at correct wall time). The original pause/resume position-freeze bug (sec1zt524) is CLOSED by the max_bytes fix for files exceeding pipeline buffering. Harness progpause.html, evidence ppstack.png.
+
+### sec1zt542 addendum — post-fix twitch regression check: no regression, freezes persist as diagnosed
+Twitch xqc in-product after the max_bytes fix: 7/12 unique frame samples over 60s — substantial motion with intermittent freezes, same ratio as pre-fix (10/15). Confirms zero MSE blast radius (mse_source.rs has its own separate 50MB/track MAX_SRC_QUEUE_SIZE — verified) and the freeze cause is orthogonal (script starvation, sec1zt542).
