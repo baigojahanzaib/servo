@@ -11148,3 +11148,16 @@ Instrumentation (in-tree, env-gated SERVO_SCRIPTPROF): script-side `[reflowprof]
 
 
 
+
+## sec1zt592 — playback-memory leak attribution: NOT the media engine — it's DOM/JS growth on live pages
+
+**Controlled measurements (release build, RSS sampled per 20s)**:
+- **Media-loop harness** (continuous decode+present+audio of fMP4, zero page growth): FLAT — 391MB ± 0.2MB across 160s. The media engine does not leak — stash caps, appsrc backpressure, gst queue bounds all hold.
+- **Twitch popout chat ALONE** (no video anywhere): LEAKS — 656→733MB in 100s, ~0.78MB/s sustained linear climb.
+- **Full twitch channel page** (video + chat + player JS): 1090→1453MB in 170s, ~2-4MB/s with a sawtooth dip (GC partial recovery) but strong net growth. At this rate one hour of twitch = +8GB.
+
+**Attribution verdict**: the leak is in servo's DOM/JS handling of rapidly-updating live pages, not media. Prime suspects in order: (1) DOM reference cycles — servo's classic leak class, chat message nodes create JS↔DOM cycles that refcounting can't collect; (2) twitch's chat virtualization depending on APIs servo lacks (IntersectionObserver etc), so nodes accumulate in-DOM instead of recycling — in that case growth is "correct" retention not a leak, but still kills the daily-driver mission; (3) layout/paint artifact retention.
+
+**Next dig**: distinguish (1) vs (2) — count live DOM nodes over time (a page-visible probe or the devtools-less trick: measure via querySelectorAll length through an instrumented harness proxy). If node count is flat while RSS climbs → cycle leak; if node count climbs linearly → virtualization failure.
+
+**CONFIRMED — the cycle leak reproduces in a minimal controlled harness**: domchurn.html (append 10 nodes/100ms, remove to steady-state 100 nodes — the exact pattern correct chat virtualization uses) leaks 289→304MB in 100s (~0.15MB/s) with CONSTANT live node count. Removed DOM nodes are never reclaimed. Rate scales with churn richness — matches the twitch observations (0.78MB/s chat-only, 2-4MB/s full page). This is servo's classic DOM reference-cycle leak class: detached nodes in JS↔DOM cycles invisible to refcounting, and whatever GC integration should collect them does not. Mission-critical for the daily-driver goal — ANY long-lived dynamic page leaks; user-facing impact independent of media. Harness preserved at /tmp/ytwall/domchurn.html.
