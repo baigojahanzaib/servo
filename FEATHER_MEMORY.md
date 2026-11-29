@@ -11024,3 +11024,15 @@ The "0.19x consumption rate" defect on 1080p twitch was NOT a pipeline schedulin
 
 *Presenter instrumentation*: `[mse] presenter tick stash=N now=X front=Some(Y) presented=Z` every ~2s — front≈now is the health signature; front stuck at end-of-media pts with full stash means drops happened upstream.
 >>>>>>> origin/feather-engine
+
+## sec-win9 — image-load stall on dense pages: connect-flood, fixed by per-host fetch limiting (servo #89)
+
+**Symptom**: image-dense pages lose most of their images; unique-image harnesses freeze at ~600 fetches. NOT a freeze — mass silent failure: loads complete as network errors without reaching the network ("client error (Connect)").
+
+**Root cause**: no per-host concurrency limit — hyper opens one connection per simultaneous first-time request, hundreds at once, connect() fails en masse. Server backlog amplifies but doesn't cause it.
+
+**Suspect locations for similar symptoms**: any mass resource failure at scale — count eof-ok vs eof-err in image_cache notify_pending_response before believing a "stall"; check netstat ESTABLISHED vs TIME_WAIT pattern (connect churn = per-request connections).
+
+**Exonerated**: TooManyInFlightKeepAliveRequests throttle is spec-compliant beacon accounting, not a defect. Fanout coalescing/completed-cache all verified working.
+
+**Test-infra trap**: python ThreadingHTTPServer default request_queue_size=5 — tiny accept backlog; load-testing against it measures the server not the browser. Harden to 512+ for valid harnesses. Also: counting servers must run with the content root as cwd or everything 404s silently.
