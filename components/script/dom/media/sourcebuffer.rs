@@ -298,6 +298,21 @@ impl SourceBuffer {
             let first_refed = boundaries[start_idx].1;
             if first_refed > 0.0 || start_idx > 0 {
                 let continuation = self.seek_pre_pos.get() + self.stream_shift.get();
+                // No-op-when-already-forward: when retention does not cover
+                // the seek target (sparse boot windows, eviction), the first
+                // refed bytes can sit far ahead of the continuation point.
+                // They are already forward-monotonic under the existing shift,
+                // and rebasing them down to the presentation position would
+                // drive the shift negative — corrupting position mapping for
+                // all future appends. Keeping the shift preserves decode order;
+                // the position jump to the first available content is inherent
+                // to the missing range either way.
+                if first_refed + self.stream_shift.get() >= continuation {
+                    eprintln!(
+                        "[mse-refeed] rebase skipped: first_refed={:.2} already forward under shift {:.2} (continuation {:.2})",
+                        first_refed, self.stream_shift.get(), continuation
+                    );
+                } else {
                 let new_shift = continuation - first_refed;
                 let delta = new_shift - self.stream_shift.get();
                 if delta.abs() > 0.001 {
@@ -316,6 +331,7 @@ impl SourceBuffer {
                     if let Some(ref ms) = *self.media_source.borrow() {
                         ms.set_stream_shift(new_shift);
                     }
+                }
                 }
             }
         }
