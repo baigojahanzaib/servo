@@ -119,7 +119,7 @@ pub(crate) enum ListenerPhase {
 /// <https://html.spec.whatwg.org/multipage/#internal-raw-uncompiled-handler>
 #[derive(Clone, JSTraceable, MallocSizeOf, PartialEq)]
 struct InternalRawUncompiledHandler {
-    source: DOMString,
+    source: String,
     #[no_trace]
     url: ServoUrl,
     line: usize,
@@ -667,7 +667,7 @@ impl EventTarget {
         };
 
         let handler = InternalRawUncompiledHandler {
-            source: DOMString::from(source),
+            source: source.to_owned(),
             line,
             url,
         };
@@ -699,7 +699,7 @@ impl EventTarget {
         }
 
         // Step 3.3
-        let body: Vec<u16> = handler.source.str().encode_utf16().collect();
+        let body: Vec<u16> = handler.source.encode_utf16().collect();
 
         // Step 3.4 is handler.line
 
