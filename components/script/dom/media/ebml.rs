@@ -315,25 +315,185 @@ fn mdhd_timescale(init: &[u8]) -> Option<u32> {
 /// PTS and the page repositions them on the media timeline through the offset.
 /// Values saturate at zero (tfdt is unsigned); negative timestamps are not
 /// representable in the container and players never intend them.
-pub(crate) fn rewrite_tfdt_offsets(data: &mut [u8], delta_units: i64) {
+/// Box-structure-aware tfdt rewrite: walks the mp4 box hierarchy properly
+/// (moof → traf → tfhd/tfdt) instead of byte-scanning. The old flat scan
+/// matched the "tfdt" byte pattern anywhere — including inside mdat payload,
+/// where a false hit writes 4-8 bytes of corruption into the compressed
+/// bitstream. This walker never descends into mdat, and stops cleanly at
+/// truncated boxes: chunked low-latency players (twitch) split boxes across
+/// appendBuffer boundaries, and a split tfdt must go unrewritten rather than
+/// be misparsed. Per-track timescales: delta is specified in SECONDS on the
+/// media timeline and converted per track — av tracks use different
+/// timescales (twitch: audio 48000, video 1000000), so a single-units delta
+/// would shift the tracks by different amounts and desync them.
+pub(crate) fn rewrite_tfdt_offsets(data: &mut [u8], delta_sec: f64, init: &[u8]) {
+    if delta_sec == 0.0 {
+        return;
+    }
+    let track_timescales = parse_init_track_timescales(init);
+    let fallback_ts = track_timescales
+        .first()
+        .map(|(_, ts)| *ts)
+        .unwrap_or(90000);
+    let ts_for = |track: u32| -> u32 {
+        track_timescales
+            .iter()
+            .find(|(id, _)| *id == track)
+            .map(|(_, ts)| *ts)
+            .unwrap_or(fallback_ts)
+    };
+    let len = data.len();
+    rewrite_boxes(data, 0, len, None, delta_sec, &ts_for);
+}
+
+/// Recursive box walker over data[start..end]. `traf_track` carries the track
+/// id of the enclosing traf once its tfhd has been seen. Returns without
+/// error on any truncation — partial appends are the normal case.
+fn rewrite_boxes(
+    data: &mut [u8],
+    start: usize,
+    end: usize,
+    traf_track: Option<u32>,
+    delta_sec: f64,
+    ts_for: &dyn Fn(u32) -> u32,
+) {
+    let mut pos = start;
+    while pos + 8 <= end {
+        let size32 = u32::from_be_bytes(data[pos..pos + 4].try_into().unwrap());
+        let tag = &data[pos + 4..pos + 8];
+        let (box_size, hdr) = if size32 == 1 {
+            if pos + 16 > end {
+                break;
+            }
+            (
+                u64::from_be_bytes(data[pos + 8..pos + 16].try_into().unwrap()) as usize,
+                16usize,
+            )
+        } else if size32 == 0 {
+            (end - pos, 8usize)
+        } else {
+            (size32 as usize, 8usize)
+        };
+        if box_size < hdr || pos + box_size > end {
+            // Truncated or malformed box — chunked appends split boxes across
+            // boundaries; leave the partial tail untouched.
+            break;
+        }
+        let content_start = pos + hdr;
+        let content_end = pos + box_size;
+        match tag {
+            b"moof" | b"traf" | b"moov" | b"trak" | b"mdia" => {
+                rewrite_boxes(data, content_start, content_end, traf_track, delta_sec, ts_for);
+            },
+            b"tfhd" => {
+                // Note: tfhd within a traf precedes its tfdt in well-formed
+                // streams; attribute by re-walking the traf below instead of
+                // tracking state here — see the tfdt arm.
+            },
+            b"tfdt" => {
+                if content_start + 4 <= content_end {
+                    let ver = data[pos + 8];
+                    // Find the track: the tfhd sibling precedes the tfdt inside
+                    // the same traf — scan backwards within the enclosing
+                    // region we were invoked on is unreliable, so use the
+                    // inherited traf context, falling back to a backward scan.
+                    let track = traf_track.or_else(|| {
+                        find_tfhd_track_backwards(data, start, pos)
+                    });
+                    if let Some(track) = track {
+                        let ts = ts_for(track);
+                        let delta_units = (delta_sec * ts as f64).round() as i64;
+                        if ver == 1 {
+                            if content_start + 4 + 8 <= content_end {
+                                let cur = u64::from_be_bytes(
+                                    data[pos + 12..pos + 20].try_into().unwrap(),
+                                ) as i64;
+                                let newv = (cur + delta_units).max(0) as u64;
+                                data[pos + 12..pos + 20]
+                                    .copy_from_slice(&newv.to_be_bytes());
+                            }
+                        } else if content_start + 4 + 4 <= content_end {
+                            let cur = u32::from_be_bytes(
+                                data[pos + 12..pos + 16].try_into().unwrap(),
+                            ) as i64;
+                            let newv = (cur + delta_units).max(0) as u32;
+                            data[pos + 12..pos + 16].copy_from_slice(&newv.to_be_bytes());
+                        }
+                    }
+                }
+            },
+            _ => {},
+        }
+        pos += box_size;
+    }
+}
+
+/// Backwards scan helper: find the nearest tfhd box before `pos` within the
+/// current box region (start..pos), returning its track id. tfhd and tfdt are
+/// adjacent inside a traf (observed 16 bytes apart), so a bounded scan is
+/// sufficient; 256 bytes is generous.
+fn find_tfhd_track_backwards(data: &[u8], start: usize, pos: usize) -> Option<u32> {
+    let scan_start = pos.saturating_sub(256).max(start);
+    let mut i = scan_start;
+    while i + 16 <= pos {
+        if &data[i + 4..i + 8] == b"tfhd" {
+            return Some(u32::from_be_bytes(data[i + 12..i + 16].try_into().unwrap()));
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Scan for the FIRST tfdt in stream order, returning seconds on the media
+/// timeline using the correct per-track timescale. Used by sequence-mode
+/// rebase: the append's native start position is the reference point the
+/// rebase shifts onto the accumulated timeline end. Byte-scan is acceptable
+/// here (read-only — false positives produce no corruption), but box walking
+/// is preferred for consistency; truncated tails simply yield no result.
+pub(crate) fn scan_first_tfdt_seconds(data: &[u8], init: &[u8]) -> Option<f64> {
+    let track_timescales = parse_init_track_timescales(init);
+    let fallback_ts = track_timescales
+        .first()
+        .map(|(_, ts)| *ts)
+        .unwrap_or(90000);
+    let ts_for = |track: u32| -> u32 {
+        track_timescales
+            .iter()
+            .find(|(id, _)| *id == track)
+            .map(|(_, ts)| *ts)
+            .unwrap_or(fallback_ts)
+    };
+    let mut last_tfhd: Option<(usize, u32)> = None;
     let mut pos = 0usize;
     while pos + 8 <= data.len() {
-        if &data[pos + 4..pos + 8] == b"tfdt" {
-            let ver = data[pos + 8];
-            if ver == 1 {
-                if pos + 20 > data.len() { break; }
-                let cur = u64::from_be_bytes(data[pos + 12..pos + 20].try_into().unwrap()) as i64;
-                let newv = (cur + delta_units).max(0) as u64;
-                data[pos + 12..pos + 20].copy_from_slice(&newv.to_be_bytes());
-            } else {
-                if pos + 16 > data.len() { break; }
-                let cur = u32::from_be_bytes(data[pos + 12..pos + 16].try_into().unwrap()) as i64;
-                let newv = (cur + delta_units).max(0) as u32;
-                data[pos + 12..pos + 16].copy_from_slice(&newv.to_be_bytes());
+        let tag = &data[pos + 4..pos + 8];
+        if tag == b"tfhd" {
+            if pos + 16 <= data.len() {
+                let track = u32::from_be_bytes(data[pos + 12..pos + 16].try_into().unwrap());
+                last_tfhd = Some((pos, track));
             }
+        } else if tag == b"tfdt" {
+            let ver = data[pos + 8];
+            let val = if ver == 1 {
+                if pos + 20 > data.len() {
+                    return None;
+                }
+                u64::from_be_bytes(data[pos + 12..pos + 20].try_into().unwrap())
+            } else {
+                if pos + 16 > data.len() {
+                    return None;
+                }
+                u32::from_be_bytes(data[pos + 12..pos + 16].try_into().unwrap()) as u64
+            };
+            let track = match last_tfhd {
+                Some((tpos, track)) if pos - tpos < 96 => track,
+                _ => 0,
+            };
+            return Some(val as f64 / ts_for(track) as f64);
         }
         pos += 1;
     }
+    None
 }
 
 /// Timescale lookup shared with scanning — exposed for offset conversion.

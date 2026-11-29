@@ -529,6 +529,12 @@ impl HTMLMediaElement {
             self.error.get().is_none();
 
         if playback_intended && !is_playing {
+            eprintln!(
+                "[mse] update_media_state PLAY paused={} ended={} err={}",
+                self.paused.get(),
+                self.ended_playback(LoopCondition::Included),
+                self.error.get().is_some()
+            );
             if let Some(ref player) = *self.player.borrow() {
                 let player = player.lock().unwrap();
 
@@ -542,12 +548,18 @@ impl HTMLMediaElement {
                     error!("Could not play media: {error:?}");
                 }
             }
-        } else if !playback_intended &&
-            is_playing &&
-            let Some(ref player) = *self.player.borrow() &&
-            let Err(error) = player.lock().unwrap().pause()
-        {
-            error!("Could not pause player: {error:?}");
+        } else if !playback_intended && is_playing {
+            eprintln!(
+                "[mse] update_media_state PAUSE paused={} ended={} err={}",
+                self.paused.get(),
+                self.ended_playback(LoopCondition::Included),
+                self.error.get().is_some()
+            );
+            if let Some(ref player) = *self.player.borrow() {
+                if let Err(error) = player.lock().unwrap().pause() {
+                    error!("Could not pause player: {error:?}");
+                }
+            }
         }
 
         self.update_keep_alive();
