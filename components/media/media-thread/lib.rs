@@ -128,9 +128,39 @@ impl WindowGLContext {
     }
 
     pub fn initialize(display: NativeDisplay, api: GlApi, context: GlContext) {
-        if matches!(display, NativeDisplay::Unknown) || matches!(context, GlContext::Unknown) {
+        // CGL contexts carry no meaningful native display — macOS video
+        // import works purely off the context handle, so the display
+        // gate must not reject the macOS handoff. EGL platforms still
+        // require a real display.
+        let display_required = !matches!(context, GlContext::Cgl(..));
+        if matches!(context, GlContext::Unknown) ||
+            (display_required && matches!(display, NativeDisplay::Unknown))
+        {
             return;
         }
+
+        // Zero-copy conversion output textures are sampled by WebRender in
+        // paint-thread contexts, so the media context must share a GL
+        // namespace with them. The embedder-created context only shares with
+        // the shell window context — useless for compositing. On macOS,
+        // replace the handoff with a context created in the process-wide
+        // sharegroup anchor's namespace (see paint_api::rendering_context);
+        // every paint-thread context joins the same sharegroup at creation.
+        #[cfg(target_os = "macos")]
+        let context = if matches!(context, GlContext::Cgl(..)) {
+            match paint_api::rendering_context::create_media_context_in_sharegroup() {
+                Some(handle) => {
+                    eprintln!("[gl-media] media context created in sharegroup anchor namespace");
+                    GlContext::Cgl(handle)
+                },
+                None => {
+                    warn!("sharegroup media context creation failed — zero-copy frames will not composite");
+                    context
+                },
+            }
+        } else {
+            context
+        };
 
         let mut window_gl_context = WINDOW_GL_CONTEXT.lock().unwrap();
         if window_gl_context.glplayer_thread_sender.is_some() {
@@ -154,8 +184,9 @@ impl WindowGLContext {
             return;
         }
 
-        if matches!(window_gl_context.display, NativeDisplay::Unknown) ||
-            matches!(window_gl_context.context, GlContext::Unknown)
+        let display_required = !matches!(window_gl_context.context, GlContext::Cgl(..));
+        if matches!(window_gl_context.context, GlContext::Unknown) ||
+            (display_required && matches!(window_gl_context.display, NativeDisplay::Unknown))
         {
             return;
         }

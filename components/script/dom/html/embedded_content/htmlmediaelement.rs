@@ -239,6 +239,11 @@ pub(crate) struct HTMLMediaElement {
     #[conditional_malloc_size_of]
     #[no_trace]
     video_renderer: Arc<Mutex<MediaFrameRenderer>>,
+    /// Image key of the frame layout damage was last fired for. Steady-state
+    /// video frames update image contents under stable keys compositor-side,
+    /// so per-frame damage is only needed when the key itself changes.
+    #[no_trace]
+    frame_dirty_key: Cell<Option<webrender_api::ImageKey>>,
     #[ignore_malloc_size_of = "servo_media"]
     #[no_trace]
     audio_renderer: DomRefCell<Option<Arc<Mutex<dyn AudioRenderer>>>>,
@@ -251,6 +256,18 @@ pub(crate) struct HTMLMediaElement {
     duration: Cell<f64>,
     /// <https://html.spec.whatwg.org/multipage/#current-playback-position>
     current_playback_position: Cell<f64>,
+    /// Absolute file offset of the next byte the demuxer expects: the fetch
+    /// offset plus every byte successfully pushed into the player since.
+    bytes_fed: Cell<u64>,
+    /// Set when a need-data edge was consumed while a fetch was still
+    /// in-flight (nothing to resume at that point). gst's need-data is
+    /// edge-triggered on the queue full->empty transition: if the fetch is
+    /// later Backoff-cancelled, no second edge will fire, so the cancel
+    /// path itself must perform the resume refetch (measured: without this
+    /// pairing, progressive playback starves permanently — multiqueue src
+    /// tasks idle in gst_data_queue_pop, appsrc src idle, zero open
+    /// connections, consumption frozen mid-stream).
+    need_data_edge_consumed: Cell<bool>,
     /// <https://html.spec.whatwg.org/multipage/#official-playback-position>
     official_playback_position: Cell<f64>,
     /// <https://html.spec.whatwg.org/multipage/#default-playback-start-position>
@@ -464,11 +481,14 @@ impl HTMLMediaElement {
                 document.window().paint_api().clone(),
                 document.window().get_player_context(),
             ))),
+            frame_dirty_key: Cell::new(None),
             audio_renderer: Default::default(),
             event_handler: Default::default(),
             show_poster: Cell::new(true),
             duration: Cell::new(f64::NAN),
             current_playback_position: Cell::new(0.),
+            bytes_fed: Cell::new(0),
+            need_data_edge_consumed: Cell::new(false),
             official_playback_position: Cell::new(0.),
             default_playback_start_position: Cell::new(0.),
             volume: Cell::new(1.0),
@@ -516,7 +536,25 @@ impl HTMLMediaElement {
             .as_ref()
             .is_some_and(|player| !player.lock().unwrap().paused());
 
-        if self.is_potentially_playing() && !is_playing {
+        // Backend pipeline control must key off playback *intent*, not data
+        // availability. The spec's potentially-playing concept excludes a
+        // "blocked" media element (readyState <= HaveCurrentData), but blocked
+        // is precisely when the pipeline must keep pulling data — pausing the
+        // backend then deadlocks stream startup: no data flows because the
+        // pipeline is paused, and the pipeline stays paused because no data
+        // flows. Chromium/Firefox never gate the pipeline on buffered data;
+        // starvation surfaces as waiting events, not pipeline state.
+        let playback_intended = !self.paused.get() &&
+            !self.ended_playback(LoopCondition::Included) &&
+            self.error.get().is_none();
+
+        if playback_intended && !is_playing {
+            eprintln!(
+                "[mse] update_media_state PLAY paused={} ended={} err={}",
+                self.paused.get(),
+                self.ended_playback(LoopCondition::Included),
+                self.error.get().is_some()
+            );
             if let Some(ref player) = *self.player.borrow() {
                 let player = player.lock().unwrap();
 
@@ -530,11 +568,18 @@ impl HTMLMediaElement {
                     error!("Could not play media: {error:?}");
                 }
             }
-        } else if is_playing &&
-            let Some(ref player) = *self.player.borrow() &&
-            let Err(error) = player.lock().unwrap().pause()
-        {
-            error!("Could not pause player: {error:?}");
+        } else if !playback_intended && is_playing {
+            eprintln!(
+                "[mse] update_media_state PAUSE paused={} ended={} err={}",
+                self.paused.get(),
+                self.ended_playback(LoopCondition::Included),
+                self.error.get().is_some()
+            );
+            if let Some(ref player) = *self.player.borrow() {
+                if let Err(error) = player.lock().unwrap().pause() {
+                    error!("Could not pause player: {error:?}");
+                }
+            }
         }
 
         self.update_keep_alive();
@@ -1666,6 +1711,9 @@ impl HTMLMediaElement {
             request.id,
             global.core_resource_thread(),
         ));
+        // The byte stream the demuxer sees restarts at the fetch offset:
+        // every push from this fetch continues contiguously from there.
+        self.bytes_fed.set(offset.unwrap_or(0));
         let listener =
             HTMLMediaElementFetchListener::new(self, request.id, url, offset.unwrap_or(0));
 
@@ -2388,10 +2436,38 @@ impl HTMLMediaElement {
         // keeps buffered across seeks — impossible in a push pipeline). This has
         // to happen before the seeking event so handlers observe empty ranges.
         let is_mse = self.is_mse_backed();
-        if let Some(ref ms) = *self.media_source.borrow() {
-            ms.notify_seek(time);
+        // Microseek passthrough alignment (sec1zt563): the player layer skips
+        // the flush+reset for small forward catch-up corrections (delta in
+        // (0, 1s)) because the continuous decode stream already carries the
+        // target — nothing is discarded. The script-side refeed machinery
+        // must make the SAME decision: re-feeding retained bytes into a
+        // pipeline that was never reset injects overlapping already-consumed
+        // media (init segment + old clusters mid-stream), scrambling demuxer
+        // timestamps — measured on YouTube VOD as playback-position stalls
+        // escalating through the player's recovery seeks into a terminal
+        // wedge. Presentation-time delta equals the player's stream-time
+        // delta because the position offset cancels.
+        // Extended to ALL forward seeks (sec1zt565): forward content is either
+        // in flight or arrives through normal appends — re-feeding retained
+        // bytes only duplicates already-consumed media into the live stream.
+        let microseek_passthrough = is_mse && {
+            let delta = time - self.current_playback_position.get();
+            delta >= 0.0
+        };
+        if microseek_passthrough {
+            eprintln!(
+                "[mse] script-side forward-seek passthrough target={} — no refeed",
+                time
+            );
         }
-        if let Some(ref core) = *self.mse_core.borrow() {
+        if !microseek_passthrough {
+            if let Some(ref ms) = *self.media_source.borrow() {
+                ms.notify_seek(time);
+            }
+        }
+        if let Some(ref core) = *self.mse_core.borrow() &&
+            !microseek_passthrough
+        {
             // The MediaSource lives in another thread: post the seek
             // notification into its event loop, where the refeed machinery
             // runs. Re-fed bytes flow back into this element's player through
@@ -2546,13 +2622,38 @@ impl HTMLMediaElement {
             .to_sendable();
 
         let shared_player_id_clone = shared_player_id.clone();
+        // Latest-wins coalescing for frame-update tasks: the task payload is
+        // frame-data-free (execution reads the renderer's current frame), so
+        // a queued but unexecuted frame task already represents the newest
+        // frame and queueing another is pure waste. On a saturated script
+        // thread these tasks pile up unboundedly otherwise.
+        let frame_task_pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let action_callback = generic_channel::GenericCallback::new(move |message| {
             let event = message.unwrap();
             let weak_event_handler = weak_event_handler.clone();
 
+            // Frame-task flood measurement (SERVO_SCRIPTPROF): count queued
+            // vs executed VideoFrameUpdated tasks. The queued count is the
+            // inflow rate; the executed count tracks how many the loop
+            // actually processes; both feed the coalescing design verdict.
+            let is_frame_update = matches!(event, PlayerEvent::VideoFrameUpdated);
+            if is_frame_update {
+                FRAME_TASKS_QUEUED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if frame_task_pending.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                    FRAME_TASKS_COALESCED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    return;
+                }
+            }
+
             let shared_player_id_clone = shared_player_id_clone.clone();
+            let frame_task_pending_task = frame_task_pending.clone();
             task_source.queue(task!(handle_player_event: move |cx| {
                 trace!("HTMLMediaElement event: {event:?}");
+
+                if is_frame_update {
+                    frame_task_pending_task.store(false, std::sync::atomic::Ordering::Release);
+                    FRAME_TASKS_EXECUTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
 
                 let Some(event_handler) = weak_event_handler.upgrade() else {
                     return;
@@ -3101,6 +3202,7 @@ impl HTMLMediaElement {
     }
 
     fn playback_video_frame_updated(&self, no_gc: &NoGC) {
+        frame_prof_maybe_dump();
         let Some(video_element) = self.downcast::<HTMLVideoElement>() else {
             return;
         };
@@ -3125,39 +3227,79 @@ impl HTMLMediaElement {
             ) {
                 self.queue_media_element_task_to_fire_event(atom!("resize"));
             } else {
-                // If the natural dimensions have not been changed, the node should be marked as
-                // damaged to force a repaint with the new frame contents.
-                self.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
+                // Steady-state frame contents update under stable image keys
+                // through painter resource transactions, so the display list
+                // only needs rebuilding when the key itself changes (first
+                // frame, format/size re-key). Per-frame damage would force a
+                // restyle plus layout invalidation for every decoded frame
+                // without changing anything layout can observe.
+                if self.frame_dirty_key.get() != Some(frame.image_key) {
+                    FRAME_DIRTIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    self.frame_dirty_key.set(Some(frame.image_key));
+                    self.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
+                }
             }
         }
     }
 
-    fn playback_need_data(&self) {
+    fn playback_need_data(&self, cx: &JSContext) {
         // The media engine signals that the source needs more data. If we already have a valid
         // fetch request, we do nothing. Otherwise, if we have no request and the previous request
         // was cancelled because we got an EnoughData event, we restart fetching where we left.
-        if let Some(ref current_fetch_context) = *self.current_fetch_context.borrow() &&
-            let Some(reason) = current_fetch_context.cancel_reason()
-        {
-            // XXX(ferjm) Ideally we should just create a fetch request from
-            // where we left. But keeping track of the exact next byte that the
-            // media backend expects is not the easiest task, so I'm simply
-            // seeking to the current playback position for now which will create
-            // a new fetch request for the last rendered frame.
-            if *reason == CancelReason::Backoff {
-                self.seek(
-                    self.current_playback_position.get(),
-                    /* approximate_for_speed */ false,
-                );
+        // Compute the resume decision in a narrow scope: fetch_request
+        // borrows the fetch context mutably, so it must not run while this
+        // immutable borrow is still live.
+        let backoff_cancelled = self
+            .current_fetch_context
+            .borrow()
+            .as_ref()
+            .is_some_and(|current_fetch_context| {
+                current_fetch_context.cancel_reason() == &Some(CancelReason::Backoff)
+            });
+        if backoff_cancelled {
+            // Byte-accurate resume: the demuxer's position never moved
+            // during the backoff — only the feed paused — so the correct
+            // resume is a fetch restart at the exact byte offset where
+            // pushing stopped, with no seek at all. The old time-seek-by-
+            // playback-position actively broke the feed: need-data never
+            // re-fired after it, wedging playback once the buffered burst
+            // drained (measured: buffering 0% -> buffering-pause at the
+            // exact moment the initial burst ran out).
+            self.need_data_edge_consumed.set(false);
+            eprintln!("[mse] need-data: byte-resume refetch at {}", self.bytes_fed.get());
+            self.fetch_request(cx, Some(self.bytes_fed.get()), None);
+            // The fresh data source starts locked (the lock exists to hold
+            // pushes until first need-data primes the pipeline). A resume
+            // refetch happens precisely BECAUSE the pipeline is already
+            // primed and starving — and need-data is edge-triggered, so no
+            // second edge will ever arrive to perform the fallthrough
+            // unlock. Leaving it locked starves playback permanently with
+            // bytes queued in memory (measured: server serves the 206, zero
+            // pushes, consumption frozen mid-stream).
+            if let Some(ctx) = self.current_fetch_context.borrow().as_ref() {
+                ctx.data_source().borrow_mut().set_locked(false);
             }
             return;
         }
+        if self
+            .current_fetch_context
+            .borrow()
+            .as_ref()
+            .is_some_and(|current_fetch_context| current_fetch_context.cancel_reason().is_some())
+        {
+            return;
+        }
 
+        // Fallthrough: a need-data edge is being consumed without a
+        // refetch (fetch still in-flight or queue drain only). If this
+        // fetch is Backoff-cancelled later, gst will not re-fire the edge —
+        // the cancel path must pair the resume itself.
+        self.need_data_edge_consumed.set(true);
         if let Some(ref mut current_fetch_context) = *self.current_fetch_context.borrow_mut() &&
             let Err(e) = {
                 let mut data_source = current_fetch_context.data_source().borrow_mut();
                 data_source.set_locked(false);
-                data_source.process_into_player_from_queue(self.player.borrow().as_ref().unwrap())
+                data_source.process_into_player_from_queue(self.player.borrow().as_ref().unwrap(), &self.bytes_fed)
             }
         {
             // If we are pushing too much data and we know that we can
@@ -3165,20 +3307,46 @@ impl HTMLMediaElement {
             // the current request. Otherwise, we continue the request
             // assuming that we may drop some frames.
             if e == PlayerError::EnoughData {
+                eprintln!("[mse] need-data drain: push hit EnoughData — backoff-cancel");
                 current_fetch_context.cancel(CancelReason::Backoff);
             }
         }
     }
 
-    fn playback_enough_data(&self) {
+    fn playback_enough_data(&self, cx: &JSContext) {
         // The media engine signals that the source has enough data and asks us to stop pushing bytes
         // to avoid excessive buffer queueing, so we cancel the ongoing fetch request if we are able
         // to restart it from where we left. Otherwise, we continue the current fetch request,
         // assuming that some frames will be dropped.
+        //
+        // Never backoff-cancel before first data reaches the demuxer: the
+        // resume path re-seeks by playback position rather than resuming the
+        // byte stream, and at startup the position is still zero — over real
+        // network latency the initial fill overflows the player queue before
+        // the demuxer finishes probing, and cancel-then-reseek-to-zero
+        // livelocks playback permanently in a cancel-refetch storm.
+        let mut cancelled_for_backoff = false;
         if let Some(ref mut current_fetch_context) = *self.current_fetch_context.borrow_mut() &&
             current_fetch_context.is_seekable()
         {
+            eprintln!("[mse] enough-data: backoff-cancel (edge_consumed={})", self.need_data_edge_consumed.get());
             current_fetch_context.cancel(CancelReason::Backoff);
+            cancelled_for_backoff = true;
+        }
+        // Pairing requirement: every Backoff cancel must eventually be
+        // matched by a resume refetch. Normally the next need-data edge
+        // does that, but if the edge already fired while the fetch was
+        // still in-flight (events cross in the task queue), it is consumed
+        // and gst will not emit another — refetch now or starve forever.
+        if cancelled_for_backoff && self.need_data_edge_consumed.replace(false) {
+            eprintln!("[mse] enough-data: PAIRED resume refetch at {}", self.bytes_fed.get());
+            self.fetch_request(cx, Some(self.bytes_fed.get()), None);
+            // Same unlock requirement as the need-data resume path: the
+            // pipeline is already primed, no future need-data edge is
+            // guaranteed, so the fresh data source must not stay locked.
+            if let Some(ctx) = self.current_fetch_context.borrow().as_ref() {
+                ctx.data_source().borrow_mut().set_locked(false);
+            }
         }
     }
 
@@ -4258,27 +4426,38 @@ impl BufferedDataSource {
     fn process_into_player_from_queue(
         &mut self,
         player: &Arc<Mutex<dyn Player>>,
+        bytes_fed: &Cell<u64>,
     ) -> Result<(), PlayerError> {
         // Early out if any request for processing should be ignored.
         if self.locked.get() {
             return Ok(());
         }
 
-        while let Some(buffer) = self.buffers.pop_front() {
-            match buffer {
-                DataBuffer::Payload(payload) => {
-                    if let Err(error) = player.lock().unwrap().push_data(payload) {
-                        warn!("Could not push input data to player: {error:?}");
-                        return Err(error);
-                    }
-                },
-                DataBuffer::EndOfStream => {
-                    if let Err(error) = player.lock().unwrap().end_of_stream() {
-                        warn!("Could not signal EOS to player: {error:?}");
-                        return Err(error);
-                    }
-                },
+        // A buffer is only removed from the deque after a successful push:
+        // when the player rejects one (queue full — EnoughData), it stays at
+        // the front so no bytes are lost. Dropping it would leave a
+        // permanent hole in the byte stream fed to the demuxer, which then
+        // re-seeks to recover the missing range — over network latency this
+        // never converges and livelocks playback in a cancel-refetch storm.
+        loop {
+            {
+                let player = player.lock().unwrap();
+                match self.buffers.front() {
+                    Some(DataBuffer::Payload(payload)) => {
+                        if let Err(error) = player.push_data(payload.clone()) {
+                            return Err(error);
+                        }
+                        bytes_fed.set(bytes_fed.get() + payload.len() as u64);
+                    },
+                    Some(DataBuffer::EndOfStream) => {
+                        if let Err(error) = player.end_of_stream() {
+                            return Err(error);
+                        }
+                    },
+                    None => break,
+                }
             }
+            self.buffers.pop_front();
         }
 
         Ok(())
@@ -4412,6 +4591,16 @@ impl FetchResponseListener for HTMLMediaElementFetchListener {
             Err(_) => (None, CorsStatus::Safe),
         };
 
+        // Same stale-fetch guard as in process_response_chunk: a late response
+        // from the cancelled fetch must not mutate the new fetch context's
+        // state (is_seekable in particular) nor drive error paths for a
+        // resource that is being refetched.
+        if let Some(ref current_fetch_context) = *element.current_fetch_context.borrow() &&
+            current_fetch_context.request_id != self.request_id
+        {
+            return;
+        }
+
         let (status_is_success, is_seekable) =
             metadata
                 .as_ref()
@@ -4494,6 +4683,19 @@ impl FetchResponseListener for HTMLMediaElementFetchListener {
     ) {
         let element = self.element.root();
 
+        // Drop chunks from a stale fetch: cancellation is best-effort and
+        // in-flight chunks of the cancelled fetch still arrive here after a
+        // new fetch context has been installed (seek refetch). Without this
+        // guard they would be pushed into the player labeled at the new
+        // seek offset — byte-position mislabeling that corrupts the demuxer
+        // and, over real network latency, livelocks playback in a
+        // cancel-refetch storm.
+        if let Some(ref current_fetch_context) = *element.current_fetch_context.borrow() &&
+            current_fetch_context.request_id != self.request_id
+        {
+            return;
+        }
+
         self.fetched_content_length += chunk.len() as u64;
 
         // If an error was received previously, we skip processing the payload.
@@ -4522,7 +4724,7 @@ impl FetchResponseListener for HTMLMediaElementFetchListener {
                 let mut data_source = current_fetch_context.data_source().borrow_mut();
                 data_source.add_buffer_to_queue(DataBuffer::Payload(payload.to_vec()));
                 data_source
-                    .process_into_player_from_queue(element.player.borrow().as_ref().unwrap())
+                    .process_into_player_from_queue(element.player.borrow().as_ref().unwrap(), &element.bytes_fed)
             } {
                 // If we are pushing too much data and we know that we can
                 // restart the download later from where we left, we cancel
@@ -4555,8 +4757,39 @@ impl FetchResponseListener for HTMLMediaElementFetchListener {
     ) {
         let element = self.element.root();
 
+        // Same stale-fetch guard as in process_response_chunk: a late EOF
+        // from the cancelled fetch must not end-of-stream the new fetch's
+        // data source.
+        if let Some(ref current_fetch_context) = *element.current_fetch_context.borrow() &&
+            current_fetch_context.request_id != self.request_id
+        {
+            return;
+        }
+
+        // A cancelled fetch is not end-of-stream: backoff cancellations are
+        // flow control — the byte feed resumes later — and abort/error
+        // cancellations are superseded or fatal elsewhere. Treating the
+        // abort as a clean completion here latches EndOfStream into the
+        // player mid-stream: the demuxer believes the media ends where the
+        // feed was paused, never asks for more data, and playback wedges
+        // exactly where the pre-cancel bytes run out.
+        let fetch_cancelled = element
+            .current_fetch_context
+            .borrow()
+            .as_ref()
+            .is_some_and(|current_fetch_context| current_fetch_context.cancel_reason().is_some());
         // <https://html.spec.whatwg.org/multipage/#media-data-processing-steps-list>
-        if status.is_ok() && self.fetched_content_length != 0 {
+        if fetch_cancelled {
+            // A cancelled fetch is neither end-of-stream nor a failure:
+            // backoff cancellation is flow control (the byte feed resumes
+            // later), and abort/error cancellations are superseded or
+            // handled elsewhere. Running the completion branch here would
+            // latch EndOfStream into the player mid-stream — the demuxer
+            // believes the media ends where the feed paused, never asks
+            // for more data, and playback wedges exactly where the
+            // pre-cancel bytes run out — and the fall-through branches
+            // would report a spurious failure.
+        } else if status.is_ok() && self.fetched_content_length != 0 {
             // => "Once the entire media resource has been fetched..."
 
             // There are no more chunks of the response body forthcoming, so we can
@@ -4586,7 +4819,7 @@ impl FetchResponseListener for HTMLMediaElementFetchListener {
 
                 data_source.add_buffer_to_queue(DataBuffer::EndOfStream);
                 let _ = data_source
-                    .process_into_player_from_queue(element.player.borrow().as_ref().unwrap());
+                    .process_into_player_from_queue(element.player.borrow().as_ref().unwrap(), &element.bytes_fed);
             }
 
             // Step 1. Fire an event named progress at the media element.
@@ -4709,6 +4942,40 @@ impl MediaElementWeakRef {
     }
 }
 
+// Frame-task flood measurement counters — process-global atomics because
+// the player callbacks run on media backend threads. Dumped every 10s of
+// playback from playback_video_frame_updated when SERVO_SCRIPTPROF is set.
+static FRAME_TASKS_QUEUED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static FRAME_TASKS_EXECUTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static FRAME_DIRTIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static FRAME_TASKS_COALESCED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn frame_prof_maybe_dump() {
+    if std::env::var("SERVO_SCRIPTPROF").is_err() {
+        return;
+    }
+    static LAST_DUMP: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let now = std::time::Instant::now();
+    let mut last = LAST_DUMP.lock().unwrap();
+    let start = last.unwrap_or(now);
+    if last.is_none() {
+        *last = Some(now);
+        return;
+    }
+    if (now - start).as_secs() >= 10 {
+        use std::sync::atomic::Ordering::Relaxed;
+        let q = FRAME_TASKS_QUEUED.swap(0, Relaxed);
+        let x = FRAME_TASKS_EXECUTED.swap(0, Relaxed);
+        let d = FRAME_DIRTIES.swap(0, Relaxed);
+        let c = FRAME_TASKS_COALESCED.swap(0, Relaxed);
+        eprintln!(
+            "[frameprof] 10s: frame-tasks queued={} executed={} coalesced-skips={} dirty-invalidations={}",
+            q, x, c, d
+        );
+        *last = Some(now);
+    }
+}
+
 /// The [`HTMLMediaElementEventHandler`] is a structure responsible for handling media events for
 /// the [`HTMLMediaElement`] and exists to decouple ownership of the [`HTMLMediaElement`] from IPC
 /// router callback.
@@ -4740,12 +5007,12 @@ impl HTMLMediaElementEventHandler {
         match event {
             PlayerEvent::DurationChanged(duration) => element.playback_duration_changed(duration),
             PlayerEvent::EndOfStream => element.playback_end(cx),
-            PlayerEvent::EnoughData => element.playback_enough_data(),
+            PlayerEvent::EnoughData => element.playback_enough_data(cx),
             PlayerEvent::Error(ref error) => element.playback_error(cx, error),
             PlayerEvent::MetadataUpdated(ref metadata) => {
                 element.playback_metadata_updated(cx, metadata)
             },
-            PlayerEvent::NeedData => element.playback_need_data(),
+            PlayerEvent::NeedData => element.playback_need_data(cx),
             PlayerEvent::PositionChanged(position) => {
                 element.playback_position_changed(cx, position)
             },

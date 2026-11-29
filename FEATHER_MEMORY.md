@@ -1976,7 +1976,6 @@ OPEN MISSION-CLASS questions: (1) how many concurrent gst pipelines does a feed 
 
 
 ## sec1zt4 Ã¢â‚¬â€� RSS forensic numbers: the 5GB gap decomposition starting point (2026-11-26 continuation of sec1zt3)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt4 — RSS forensic numbers: the 5GB gap decomposition starting point (2026-11-26 continuation of sec1zt3)
 ## sec1zt4 — RSS forensic numbers: the 5GB gap decomposition starting point (2026-11-26 continuation of sec1zt3)
@@ -2020,7 +2019,6 @@ Final end-to-end number, r/pics deep scroll 15Ãƒâ€”1500px = scrollY ~2250
 
 
 ## Devtools server wired into shell-new Ã¢â‚¬â€� diagnostic capability unlock (2026-11-26, macOS lane)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## Devtools server wired into shell-new — diagnostic capability unlock (2026-11-26, macOS lane)
 ## Devtools server wired into shell-new — diagnostic capability unlock (2026-11-26, macOS lane)
@@ -2109,7 +2107,6 @@ Mechanism hunt for the invisible-results defect (results in DOM but nothing pain
 
 
 ## sec1zt12 Ã¢â‚¬â€� YouTube invisible-results DEFINITIVE isolation: single-attribute defect (2026-11-26)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 
 ## sec1zt12 — YouTube invisible-results DEFINITIVE isolation: single-attribute defect (2026-11-26)
@@ -2158,7 +2155,6 @@ Aging experiment: youtube search boot sampled at T+5/20/50/80s Ã¢â‚¬â€�
 
 
 ## sec1zt14 Ã¢â‚¬â€� vp9 abort hunt FINAL state + real-YouTube dependency documented (2026-11-26)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt14 — vp9 abort hunt FINAL state + real-YouTube dependency documented (2026-11-26)
 ## sec1zt14 — vp9 abort hunt FINAL state + real-YouTube dependency documented (2026-11-26)
@@ -2190,7 +2186,6 @@ Live probe on stuck search page: `ytd-search` element `.data` is FULLY POPULATED
 
 
 ## sec1zt18 Ã¢â‚¬â€� investigation halt state + tooling unlock needed (2026-11-26)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt18 — investigation halt state + tooling unlock needed (2026-11-26)
 ## sec1zt18 — investigation halt state + tooling unlock needed (2026-11-26)
@@ -2223,7 +2218,6 @@ FULL CONTRACT: ytd-search actionMap registers "yt-show-search-contents-command"�
 
 
 ## sec1zt20 Ã¢â‚¬â€� IO spec-compliance verified; investigation consolidated for continuation (2026-11-26)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 
 ## sec1zt20 — IO spec-compliance verified; investigation consolidated for continuation (2026-11-26)
@@ -2258,7 +2252,6 @@ Direct call ys.onYtShowSearchContentsCommand() Ã¢â€ â€™ hidden=false,
 
 
 ## Console visibility live Ã¢â‚¬â€� boot nearly clean, one real error (2026-11-26 final)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## Console visibility live — boot nearly clean, one real error (2026-11-26 final)
 ## Console visibility live — boot nearly clean, one real error (2026-11-26 final)
@@ -2312,7 +2305,6 @@ STATIC + LIVE decode of the complete unhide mechanism: ytd-search template binds
 
 
 ## Chrome comparison Ã¢â‚¬â€� DECISIVE END STATE (endgame-7 FINAL)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## Chrome comparison — DECISIVE END STATE (endgame-7 FINAL)
 ## Chrome comparison — DECISIVE END STATE (endgame-7 FINAL)
@@ -2334,7 +2326,6 @@ CHROME COMPARISON CAPTURE (headless chrome + CDP Page.addScriptToEvaluateOnNewDo
 
 
 ## Shim iteration results Ã¢â‚¬â€� ONE iteration from working mitigation (endgame-10 FINAL)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## Shim iteration results — ONE iteration from working mitigation (endgame-10 FINAL)
 ## Shim iteration results — ONE iteration from working mitigation (endgame-10 FINAL)
@@ -2359,7 +2350,6 @@ Comprehensive identity-tracked capture (setter patch + MO + polls, one boot): ex
 
 
 ## YouTube hidden-stall ROOT CAUSE Ã¢â‚¬â€� SOLVED to the single wrong bit (endgame-13, FINAL)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## YouTube hidden-stall ROOT CAUSE — SOLVED to the single wrong bit (endgame-13, FINAL)
 ## YouTube hidden-stall ROOT CAUSE — SOLVED to the single wrong bit (endgame-13, FINAL)
@@ -2382,7 +2372,6 @@ Definitive write-capture with state snapshots (userscript injection): servo sequ
 
 
 ## sec1zt29 Ã¢â‚¬â€� BREAKTHROUGH: the truthy write value is a Trusted-Types policy object (typeof object, stringifies "zClosurez")
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt29 — BREAKTHROUGH: the truthy write value is a Trusted-Types policy object (typeof object, stringifies "zClosurez")
 ## sec1zt29 — BREAKTHROUGH: the truthy write value is a Trusted-Types policy object (typeof object, stringifies "zClosurez")
@@ -2559,14 +2548,12 @@ then document.all primitive probes + YouTube end-to-end render check.
 
 
 ## HTMLAllCollection VERIFIED Ã¢â‚¬â€� YouTube alpha gate DOWN (endgame-17, THE fix)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## HTMLAllCollection VERIFIED — YouTube alpha gate DOWN (endgame-17, THE fix)
 ## HTMLAllCollection VERIFIED — YouTube alpha gate DOWN (endgame-17, THE fix)
 
 
 ## HTMLAllCollection FINAL Ã¢â‚¬â€� stable + fully verified (endgame-18)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## HTMLAllCollection FINAL — stable + fully verified (endgame-18)
 ## HTMLAllCollection FINAL — stable + fully verified (endgame-18)
@@ -2575,7 +2562,6 @@ then document.all primitive probes + YouTube end-to-end render check.
 
 
 ## Playback regression check (endgame-20): Rick Astley watch page Ã¢â‚¬â€� full chrome + ad pre-roll playing, sidebar recommendations, no regression from document.all fix. YouTube is now end-to-end functional in feather except attestation-botwall videos.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## Playback regression check (endgame-20): Rick Astley watch page — full chrome + ad pre-roll playing, sidebar recommendations, no regression from document.all fix. YouTube is now end-to-end functional in feather except attestation-botwall videos.
 ## Playback regression check (endgame-20): Rick Astley watch page — full chrome + ad pre-roll playing, sidebar recommendations, no regression from document.all fix. YouTube is now end-to-end functional in feather except attestation-botwall videos.
@@ -2596,14 +2582,12 @@ the engine Ã¢â‚¬â€� verify engine changes through shell-new dev build
 
 
 ## HTMLAllCollection VERIFIED Ã¢â‚¬â€� YouTube alpha gate DOWN (endgame-17, THE fix)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## HTMLAllCollection VERIFIED — YouTube alpha gate DOWN (endgame-17, THE fix)
 ## HTMLAllCollection VERIFIED — YouTube alpha gate DOWN (endgame-17, THE fix)
 
 
 ## HTMLAllCollection FINAL Ã¢â‚¬â€� stable + fully verified (endgame-18)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## HTMLAllCollection FINAL — stable + fully verified (endgame-18)
 ## HTMLAllCollection FINAL — stable + fully verified (endgame-18)
@@ -2612,7 +2596,6 @@ the engine Ã¢â‚¬â€� verify engine changes through shell-new dev build
 
 
 ## Playback regression check (endgame-20): Rick Astley watch page Ã¢â‚¬â€� full chrome + ad pre-roll playing, sidebar recommendations, no regression from document.all fix. YouTube is now end-to-end functional in feather except attestation-botwall videos.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## Playback regression check (endgame-20): Rick Astley watch page — full chrome + ad pre-roll playing, sidebar recommendations, no regression from document.all fix. YouTube is now end-to-end functional in feather except attestation-botwall videos.
 ## Playback regression check (endgame-20): Rick Astley watch page — full chrome + ad pre-roll playing, sidebar recommendations, no regression from document.all fix. YouTube is now end-to-end functional in feather except attestation-botwall videos.
@@ -2624,7 +2607,6 @@ the engine Ã¢â‚¬â€� verify engine changes through shell-new dev build
 
 ## window.open panic root cause + fix (post-alpha): `windowproxy.open` did `maybe_entry_global().map(|g| g.as_window().Document())` Ã¢â‚¬â€� as_window() PANICS when the entry global isn't a Window (devtools evaluateJS frames, possibly WASM instantiation). Reproduced 2/2 via devtools eval of window.open on trivial page (example.com) Ã¢â‚¬â€� Script thread panic "expected a Window scope" then webrender cascade kills the app. Fixed on feather-engine: only use entry global when it downcasts to Window, else fall back to the browsing context's active document. NOTE: real-link target=_blank clicks don't hit this (entry global IS the window during event dispatch) Ã¢â‚¬â€� devtools-eval-driven testing did. Upstreamable bugfix, small.
 youtube.com/watch?v=dQw4w9WgXcQ in feather shell-new: full page render Ã¢â‚¬â€� sidebar recommendations
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## window.open panic root cause + fix (post-alpha): `windowproxy.open` did `maybe_entry_global().map(|g| g.as_window().Document())` — as_window() PANICS when the entry global isn't a Window (devtools evaluateJS frames, possibly WASM instantiation). Reproduced 2/2 via devtools eval of window.open on trivial page (example.com) — Script thread panic "expected a Window scope" then webrender cascade kills the app. Fixed on feather-engine: only use entry global when it downcasts to Window, else fall back to the browsing context's active document. NOTE: real-link target=_blank clicks don't hit this (entry global IS the window during event dispatch) — devtools-eval-driven testing did. Upstreamable bugfix, small.
 youtube.com/watch?v=dQw4w9WgXcQ in feather shell-new: full page render — sidebar recommendations
@@ -2684,7 +2666,6 @@ sec1zt35 Ã¢â‚¬â€� document.all extended verification: YouTube WATCH p
 
 
 sec1zt37 Ã¢â‚¬â€� document.all named-getter verified: document.all['id'] returns exact element (identity
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 sec1zt37 — document.all named-getter verified: document.all['id'] returns exact element (identity
 sec1zt37 — document.all named-getter verified: document.all['id'] returns exact element (identity
@@ -2995,7 +2976,6 @@ ANALYSIS for closure honesty: the writeback-convergence design makes oscillation
 
 
 ## sec1zt67 Ã¢â‚¬â€� ctrl+shift+T reopen-closed-tab: IN-PROGRESS state (session context exhausted mid-debug)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt67 — ctrl+shift+T reopen-closed-tab: IN-PROGRESS state (session context exhausted mid-debug)
 ## sec1zt67 — ctrl+shift+T reopen-closed-tab: IN-PROGRESS state (session context exhausted mid-debug)
@@ -3009,7 +2989,6 @@ ANALYSIS for closure honesty: the writeback-convergence design makes oscillation
 
 
 ## sec1zt68 Ã¢â‚¬â€� ctrl+shift+T: root cause found+fixed, PR open (verification partial)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt68 — ctrl+shift+T: root cause found+fixed, PR open (verification partial)
 ## sec1zt68 — ctrl+shift+T: root cause found+fixed, PR open (verification partial)
@@ -3028,7 +3007,6 @@ F6/F7/F15 negatives this session: scrolling verified working end-to-end (wikiped
 
 
 ## sec1zt69 Ã¢â‚¬â€� MSE seek-stall: controlled repro + flow evidence + pipeline-level deltas exonerated (2026-11-26, linux)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt69 — MSE seek-stall: controlled repro + flow evidence + pipeline-level deltas exonerated (2026-11-26, linux)
 ## sec1zt69 — MSE seek-stall: controlled repro + flow evidence + pipeline-level deltas exonerated (2026-11-26, linux)
@@ -3047,7 +3025,6 @@ F6/F7/F15 negatives this session: scrolling verified working end-to-end (wikiped
 
 
 ## sec1zt70 Ã¢â‚¬â€� MSE seek-stall: mechanism fully narrowed, correct fix design specified (2026-11-26, linux)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt70 — MSE seek-stall: mechanism fully narrowed, correct fix design specified (2026-11-26, linux)
 ## sec1zt70 — MSE seek-stall: mechanism fully narrowed, correct fix design specified (2026-11-26, linux)
@@ -3072,7 +3049,6 @@ F6/F7/F15 negatives this session: scrolling verified working end-to-end (wikiped
 
 
 ## sec1zt71 Ã¢â‚¬â€� seek-stall REFRAME: flow works, downstream consumption is the sole bug; test contamination warning (2026-11-26, linux)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt71 — seek-stall REFRAME: flow works, downstream consumption is the sole bug; test contamination warning (2026-11-26, linux)
 ## sec1zt71 — seek-stall REFRAME: flow works, downstream consumption is the sole bug; test contamination warning (2026-11-26, linux)
@@ -3090,7 +3066,6 @@ NEXT INSTRUMENT (planned, not done): probe the video appsink input + matroskadem
 
 
 ## sec1zt72 Ã¢â‚¬â€� MSE seek final closeout: validation methodology flaw + mechanism verdict + the one real partial win (2026-11-26, linux)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt72 — MSE seek final closeout: validation methodology flaw + mechanism verdict + the one real partial win (2026-11-26, linux)
 ## sec1zt72 — MSE seek final closeout: validation methodology flaw + mechanism verdict + the one real partial win (2026-11-26, linux)
@@ -3109,7 +3084,6 @@ NEXT INSTRUMENT (planned, not done): probe the video appsink input + matroskadem
 
 
 ## sec1zt73 Ã¢â‚¬â€� seek closeout addendum: pause/play negative, race-flakiness everywhere, dot-graph is the next tool (2026-11-26, linux)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt73 — seek closeout addendum: pause/play negative, race-flakiness everywhere, dot-graph is the next tool (2026-11-26, linux)
 ## sec1zt73 — seek closeout addendum: pause/play negative, race-flakiness everywhere, dot-graph is the next tool (2026-11-26, linux)
@@ -3122,7 +3096,6 @@ NEXT INSTRUMENT (planned, not done): probe the video appsink input + matroskadem
 
 
 ## sec1zt74 Ã¢â‚¬â€� seek hunt: dot-graph forensics, the exact failure point, fixes tried, the one remaining theory (2026-11-26, linux)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt74 — seek hunt: dot-graph forensics, the exact failure point, fixes tried, the one remaining theory (2026-11-26, linux)
 ## sec1zt74 — seek hunt: dot-graph forensics, the exact failure point, fixes tried, the one remaining theory (2026-11-26, linux)
@@ -3145,7 +3118,6 @@ NEXT INSTRUMENT (planned, not done): probe the video appsink input + matroskadem
 
 
 ## sec1zt75 Ã¢â‚¬â€� seek hunt final synthesis: two independent confirmed halves, exact failure sequencing (2026-11-26, linux)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt75 — seek hunt final synthesis: two independent confirmed halves, exact failure sequencing (2026-11-26, linux)
 ## sec1zt75 — seek hunt final synthesis: two independent confirmed halves, exact failure sequencing (2026-11-26, linux)
@@ -3158,7 +3130,6 @@ NEXT INSTRUMENT (planned, not done): probe the video appsink input + matroskadem
 
 
 ## sec1zt76 Ã¢â‚¬â€� discord logo rendering: NEGATIVE RESULT on Linux + SVG feature analysis (2026-11-26, linux)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt76 — discord logo rendering: NEGATIVE RESULT on Linux + SVG feature analysis (2026-11-26, linux)
 ## sec1zt76 — discord logo rendering: NEGATIVE RESULT on Linux + SVG feature analysis (2026-11-26, linux)
@@ -3174,7 +3145,6 @@ Harness: /tmp/elltest/discordlogo.html + inlinesvg.html + mainlogo.svg (served :
 
 
 ## sec1zt77 Ã¢â‚¬â€� discord login SPA boot failure: first hard evidence + instrumentation gotcha (2026-11-26, linux)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt77 — discord login SPA boot failure: first hard evidence + instrumentation gotcha (2026-11-26, linux)
 ## sec1zt77 — discord login SPA boot failure: first hard evidence + instrumentation gotcha (2026-11-26, linux)
@@ -3188,7 +3158,6 @@ Harness: /tmp/elltest/discordlogo.html + inlinesvg.html + mainlogo.svg (served :
 
 
 ## sec1zt78 Ã¢â‚¬â€� discord login boot ROOT CAUSE chain (2026-11-26, linux) Ã¢â‚¬â€� mechanism confirmed, layered
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt78 — discord login boot ROOT CAUSE chain (2026-11-26, linux) — mechanism confirmed, layered
 ## sec1zt78 — discord login boot ROOT CAUSE chain (2026-11-26, linux) — mechanism confirmed, layered
@@ -5391,7 +5360,6 @@ ROOT CAUSE: components/net/http_loader.rs fn set_the_sec_fetch_site_header Ã¢�
 
 ## aspect-ratio transfer COMPLETE for non-replaced boxes Ã¢â‚¬â€� 2026-11-27 (windows child, servo def19d8de79)
 SYMBOL-LEVEL FINDING for engine lane: simple in-flow non-replaced blocks (plain divs Ã¢â‚¬â€� the common case!) bypass IndependentFormattingContext::layout_in_flow_block_level entirely. They layout in components/layout/flow/same_formatting_context_block.rs::layout_in_flow_non_replaced_block_level, which destructured ContainingBlockPaddingAndBorder discarding preferred_aspect_ratio and resolved the block size purely from content. FIX: capture the ratio and transfer through automatic block sizes with the definite inline content size as determining size (css-sizing-4). VERIFIED full matrix on exact binary: plain in-flow block fixed-width + height-auto + aspect-ratio 2/1 Ã¢â€ â€™ correct 100x50 (was 100x0); flex-item and independent-context transfers unchanged; flex/gap/writing-mode regression battery all PASS. The aspect-ratio leaf is now CLOSED for all non-replaced cases with definite inline sizes. Remaining theoretical edge: cyclic cases where inline size itself depends on content (fit-content floats etc) Ã¢â‚¬â€� genuinely hard, upstream-unsolved, negligible real-world frequency.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## aspect-ratio transfer COMPLETE for non-replaced boxes — 2026-11-27 (windows child, servo def19d8de79)
 SYMBOL-LEVEL FINDING for engine lane: simple in-flow non-replaced blocks (plain divs — the common case!) bypass IndependentFormattingContext::layout_in_flow_block_level entirely. They layout in components/layout/flow/same_formatting_context_block.rs::layout_in_flow_non_replaced_block_level, which destructured ContainingBlockPaddingAndBorder discarding preferred_aspect_ratio and resolved the block size purely from content. FIX: capture the ratio and transfer through automatic block sizes with the definite inline content size as determining size (css-sizing-4). VERIFIED full matrix on exact binary: plain in-flow block fixed-width + height-auto + aspect-ratio 2/1 → correct 100x50 (was 100x0); flex-item and independent-context transfers unchanged; flex/gap/writing-mode regression battery all PASS. The aspect-ratio leaf is now CLOSED for all non-replaced cases with definite inline sizes. Remaining theoretical edge: cyclic cases where inline size itself depends on content (fit-content floats etc) — genuinely hard, upstream-unsolved, negligible real-world frequency.
@@ -5400,7 +5368,6 @@ SYMBOL-LEVEL FINDING for engine lane: simple in-flow non-replaced blocks (plain 
 
 
 ## probe round: img / object / media-behavioral leaves Ã¢â‚¬â€� 2026-11-27 (windows child, binary def19d8)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## probe round: img / object / media-behavioral leaves — 2026-11-27 (windows child, binary def19d8)
 ## probe round: img / object / media-behavioral leaves — 2026-11-27 (windows child, binary def19d8)
@@ -5413,7 +5380,6 @@ PROBE-FIRST results, all measured on exact binary with getBoundingClientRect/eve
 ## window.open/close lifecycle Ã¢â‚¬â€� partial probe, harness-limited Ã¢â‚¬â€� 2026-11-27 (windows child)
 EVIDENCE: window.open DOES create a new webview in feather (constellation log shows second WebViewId(0,2) appearing at open). DETAILED lifecycle probe INCONCLUSIVE: the popup immediately becomes the ACTIVE webview, and the FEATHER_EVAL harness evaluates in the active webview Ã¢â‚¬â€� so the opener page results become unreadable the moment a popup opens. Harness limitation, not engine defect. Needs either eval-target pinning or popup-aware test design. Meanwhile confirmed at minimum: open() returns without throwing, new browsing context spawns. close()/opener/features-parsing unverified. ALSO NOTE: fieldset/legend probe CONFIRMED REAL visual gap Ã¢â‚¬â€� legend renders full-width in-flow (measured 1236px wide for short text) instead of shrink-wrapped border-straddle; forms visibly wrong; rated L-difficulty, remains deferred. img loading/decoding reflection gap confirmed trivial-but-real (IDL absent).
 REBASE NOTE: fixbatch-1 rebased onto feather-engine 1ebf6793490 cleanly (svg-use work + mem entries); all 5 fix commits + memory entries intact, force-pushed; binary verification predates rebase but merge was non-overlapping (svg/mem only) Ã¢â‚¬â€� risk accepted.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## window.open/close lifecycle — partial probe, harness-limited — 2026-11-27 (windows child)
 EVIDENCE: window.open DOES create a new webview in feather (constellation log shows second WebViewId(0,2) appearing at open). DETAILED lifecycle probe INCONCLUSIVE: the popup immediately becomes the ACTIVE webview, and the FEATHER_EVAL harness evaluates in the active webview — so the opener page results become unreadable the moment a popup opens. Harness limitation, not engine defect. Needs either eval-target pinning or popup-aware test design. Meanwhile confirmed at minimum: open() returns without throwing, new browsing context spawns. close()/opener/features-parsing unverified. ALSO NOTE: fieldset/legend probe CONFIRMED REAL visual gap — legend renders full-width in-flow (measured 1236px wide for short text) instead of shrink-wrapped border-straddle; forms visibly wrong; rated L-difficulty, remains deferred. img loading/decoding reflection gap confirmed trivial-but-real (IDL absent).
@@ -5424,7 +5390,6 @@ REBASE NOTE: fixbatch-1 rebased onto feather-engine 1ebf6793490 cleanly (svg-use
 
 
 ## probe round 2: document.open/write + flex align-content Ã¢â‚¬â€� 2026-11-27 (windows child)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## probe round 2: document.open/write + flex align-content — 2026-11-27 (windows child)
 ## probe round 2: document.open/write + flex align-content — 2026-11-27 (windows child)
@@ -5435,7 +5400,6 @@ META-PATTERN CONFIRMED AGAIN: every geometrically-probeable leaf so far is eithe
 
 ## beforeunload/unload lifecycle: probe-NEGATIVE Ã¢â‚¬â€� 2026-11-27 (windows child)
 Measured with a localStorage-capture chain (cross-navigation persistence): full sequence fires in exact spec order Ã¢â‚¬â€� beforeunload Ã¢â€ â€™ pagehide(persisted=false, correct: no bfcache) Ã¢â€ â€™ unload. The 4-file leaf was cascade-artifact dominated as the doc suspected. NOTE the harness pattern for cross-navigation probes: write evidence to localStorage during the event, navigate to a reader page that surfaces it Ã¢â‚¬â€� reusable for all lifecycle-event probing.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## beforeunload/unload lifecycle: probe-NEGATIVE — 2026-11-27 (windows child)
 Measured with a localStorage-capture chain (cross-navigation persistence): full sequence fires in exact spec order — beforeunload → pagehide(persisted=false, correct: no bfcache) → unload. The 4-file leaf was cascade-artifact dominated as the doc suspected. NOTE the harness pattern for cross-navigation probes: write evidence to localStorage during the event, navigate to a reader page that surfaces it — reusable for all lifecycle-event probing.
@@ -5445,7 +5409,6 @@ Measured with a localStorage-capture chain (cross-navigation persistence): full 
 
 ## object-image rendering: deep root cause mapped, fix PARTIALLY landed Ã¢â‚¬â€� 2026-11-27 (windows child)
 VERIFIED: img loading/decoding enumerated reflection FIXED and live (lazy.loading reflects correctly). object-image partial: the type-gate fix (image/* mime types pass) is correct-but-insufficient. DEEP ROOT CAUSE mapped for the next implementer: (1) layout replaced.rs::try_to_parse_image_data_url ONLY accepts data: URLs Ã¢â‚¬â€� normal URLs never parse; (2) even if parsed, RELATIVE urls (the dominant real-world case) cannot resolve in layout Ã¢â‚¬â€� the layout crate has zero URL-resolution machinery (no base_url access); (3) the INTENDED architecture per TODOs is script-side: htmlobjectelement.rs::process_data_url has "TODO(gw): Prefetch the image here" and an unused `image: DomRefCell<Option<Arc<RasterImage>>>` field. CORRECT FIX SHAPE: script resolves data-attr against document base_url, requests image from image cache into the object element's image field (mirroring htmlimageelement's pipeline), layout consumes it via a new as_object_image node accessor in ReplacedContents::for_element. Estimated half-day with compile cycles. Everything needed is documented in the two TODO sites.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## object-image rendering: deep root cause mapped, fix PARTIALLY landed — 2026-11-27 (windows child)
 VERIFIED: img loading/decoding enumerated reflection FIXED and live (lazy.loading reflects correctly). object-image partial: the type-gate fix (image/* mime types pass) is correct-but-insufficient. DEEP ROOT CAUSE mapped for the next implementer: (1) layout replaced.rs::try_to_parse_image_data_url ONLY accepts data: URLs — normal URLs never parse; (2) even if parsed, RELATIVE urls (the dominant real-world case) cannot resolve in layout — the layout crate has zero URL-resolution machinery (no base_url access); (3) the INTENDED architecture per TODOs is script-side: htmlobjectelement.rs::process_data_url has "TODO(gw): Prefetch the image here" and an unused `image: DomRefCell<Option<Arc<RasterImage>>>` field. CORRECT FIX SHAPE: script resolves data-attr against document base_url, requests image from image cache into the object element's image field (mirroring htmlimageelement's pipeline), layout consumes it via a new as_object_image node accessor in ReplacedContents::for_element. Estimated half-day with compile cycles. Everything needed is documented in the two TODO sites.
@@ -5454,7 +5417,6 @@ VERIFIED: img loading/decoding enumerated reflection FIXED and live (lazy.loadin
 
 
 ## object-image pipeline IMPLEMENTED + VERIFIED Ã¢â‚¬â€� 2026-11-27 (windows child, leaf CLOSED)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## object-image pipeline IMPLEMENTED + VERIFIED — 2026-11-27 (windows child, leaf CLOSED)
 ## object-image pipeline IMPLEMENTED + VERIFIED — 2026-11-27 (windows child, leaf CLOSED)
@@ -5463,7 +5425,6 @@ The full pipeline works end to end. Design as documented: script resolves the ob
 
 ## Sec-Fetch-Site FIXED + VERIFIED Ã¢â‚¬â€� 2026-11-27 (windows child, leaf closed, fingerprint contradiction removed)
 Implementation exactly as documented: browser_initiated flag plumbed RequestBuilder->Request (components/shared/net/request.rs), set in script/navigation.rs from !matches!(load_origin, LoadOrigin::Script(_)) Ã¢â‚¬â€� the discriminator already existed as LoadOrigin. http_loader spec step 4 implemented. VERIFIED on exact binary with hdrsrv capture: browser-chrome navigation (FEATHER_START_URL/omnibox class) sends Sec-Fetch-Site: none (was cross-site Ã¢â‚¬â€� anomalous vs Firefox/Chrome); script-initiated location.href navigation correctly still sends same-origin Ã¢â‚¬â€� the discriminator works both directions, zero regression on subresources. One more google-wall fingerprint contradiction eliminated. Remaining wall inventory: sec-ch-ua family (chrome-flavor doomed at TLS anyway Ã¢â‚¬â€� non-issue while firefox flavor active), TLS JA3 rustls (hard floor), botguard JS attestation for signin specifically (XL hostile).
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## Sec-Fetch-Site FIXED + VERIFIED — 2026-11-27 (windows child, leaf closed, fingerprint contradiction removed)
 Implementation exactly as documented: browser_initiated flag plumbed RequestBuilder->Request (components/shared/net/request.rs), set in script/navigation.rs from !matches!(load_origin, LoadOrigin::Script(_)) — the discriminator already existed as LoadOrigin. http_loader spec step 4 implemented. VERIFIED on exact binary with hdrsrv capture: browser-chrome navigation (FEATHER_START_URL/omnibox class) sends Sec-Fetch-Site: none (was cross-site — anomalous vs Firefox/Chrome); script-initiated location.href navigation correctly still sends same-origin — the discriminator works both directions, zero regression on subresources. One more google-wall fingerprint contradiction eliminated. Remaining wall inventory: sec-ch-ua family (chrome-flavor doomed at TLS anyway — non-issue while firefox flavor active), TLS JA3 rustls (hard floor), botguard JS attestation for signin specifically (XL hostile).
@@ -5473,7 +5434,6 @@ Implementation exactly as documented: browser_initiated flag plumbed RequestBuil
 
 ## window.open lifecycle: partial-positive + SHELL BUG FOUND Ã¢â‚¬â€� 2026-11-27 (windows child)
 Measured with self-closing-popup harness design (popup writes evidence then self-closes): window.open() creates the webview (constellation log), the popup loads and executes, and window.close() self-close WORKS (close_pipeline/close_browsing_context fire in log). **REAL SHELL BUG: after the popup closes, the shell does not restore the opener as the active webview Ã¢â‚¬â€� the eval bridge (which targets the active webview) keeps targeting the dead popup webview forever (InternalError), and constellation logs "Resizing browsing context for unknown WebView".** User-facing: closing a popup leaves the browser focused on nothing. Suspect location: feather shell-new webview-close handling Ã¢â‚¬â€� needs active-webview fallback to the opener/last tab when the active webview closes. This is a SHELL bug not engine Ã¢â‚¬â€� belongs in the feather repo lane. Harness note: the eval-target-stealing behavior of popups makes window lifecycle probing dependent on active-webview correctness Ã¢â‚¬â€� fix the shell bug and the probes unblock.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## window.open lifecycle: partial-positive + SHELL BUG FOUND — 2026-11-27 (windows child)
 Measured with self-closing-popup harness design (popup writes evidence then self-closes): window.open() creates the webview (constellation log), the popup loads and executes, and window.close() self-close WORKS (close_pipeline/close_browsing_context fire in log). **REAL SHELL BUG: after the popup closes, the shell does not restore the opener as the active webview — the eval bridge (which targets the active webview) keeps targeting the dead popup webview forever (InternalError), and constellation logs "Resizing browsing context for unknown WebView".** User-facing: closing a popup leaves the browser focused on nothing. Suspect location: feather shell-new webview-close handling — needs active-webview fallback to the opener/last tab when the active webview closes. This is a SHELL bug not engine — belongs in the feather repo lane. Harness note: the eval-target-stealing behavior of popups makes window lifecycle probing dependent on active-webview correctness — fix the shell bug and the probes unblock.
@@ -5483,7 +5443,6 @@ Measured with self-closing-popup harness design (popup writes evidence then self
 
 ## window.open/close lifecycle leaf CLOSED Ã¢â‚¬â€� 2026-11-27 (windows child)
 Full lifecycle probe-verified correct after the shell focus fix (feather PR#342): window.open returns object, popup loads+executes, opener linkage correct (window.opener set), window.close() self-close works, w.closed accurately reflects state post-close, focus returns to opener. Measured end-to-end: open.ret=object|sync.closed=false|pop.loaded=yes|pop.opener=opener-set|after.closed=true. The 11-file WPT leaf's core lifecycle is sound; residuals are feature-string parsing edges (width/height positioning Ã¢â‚¬â€� popup geometry is shell-controlled in feather anyway). Harness design note: self-closing popup + cross-page localStorage evidence + eval-on-opener-after-focus-restored is the working pattern.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## window.open/close lifecycle leaf CLOSED — 2026-11-27 (windows child)
 Full lifecycle probe-verified correct after the shell focus fix (feather PR#342): window.open returns object, popup loads+executes, opener linkage correct (window.opener set), window.close() self-close works, w.closed accurately reflects state post-close, focus returns to opener. Measured end-to-end: open.ret=object|sync.closed=false|pop.loaded=yes|pop.opener=opener-set|after.closed=true. The 11-file WPT leaf's core lifecycle is sound; residuals are feature-string parsing edges (width/height positioning — popup geometry is shell-controlled in feather anyway). Harness design note: self-closing popup + cross-page localStorage evidence + eval-on-opener-after-focus-restored is the working pattern.
@@ -5493,7 +5452,6 @@ Full lifecycle probe-verified correct after the shell focus fix (feather PR#342)
 
 ## pageswap/pagereveal basic firing IMPLEMENTED + VERIFIED Ã¢â‚¬â€� 2026-11-27 (windows child, leaf closed at basic level)
 Both events now fire in spec positions: pageswap on the outgoing document between beforeunload and pagehide (verified exact order: beforeunload|pageswap|pagehide); pagereveal on the incoming document before pageshow (verified: pagereveal|pageshow). TYPED as plain PageTransitionEvent Ã¢â‚¬â€� the PageSwapEvent/PageRevealEvent interfaces with activation/viewTransition attributes are NOT implemented (documented in code comments). Implementation notes: (1) atoms must be registered in vendor/stylo/stylo_atoms/static_atoms.txt or atom!() fails to compile Ã¢â‚¬â€� non-obvious compile-time registry; (2) pageshow has TWO firing paths Ã¢â‚¬â€� initial load (document.rs step 9.11 path) and history reactivation (fire_pageshow_event task) Ã¢â‚¬â€� pagereveal must be patched in BOTH; patching only one is the easy mistake and I made it. WPT impact: the 14-file pageswap/pagereveal leaf gains basic ordering subtests; interface-attribute subtests remain failing until the typed events land.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## pageswap/pagereveal basic firing IMPLEMENTED + VERIFIED — 2026-11-27 (windows child, leaf closed at basic level)
 Both events now fire in spec positions: pageswap on the outgoing document between beforeunload and pagehide (verified exact order: beforeunload|pageswap|pagehide); pagereveal on the incoming document before pageshow (verified: pagereveal|pageshow). TYPED as plain PageTransitionEvent — the PageSwapEvent/PageRevealEvent interfaces with activation/viewTransition attributes are NOT implemented (documented in code comments). Implementation notes: (1) atoms must be registered in vendor/stylo/stylo_atoms/static_atoms.txt or atom!() fails to compile — non-obvious compile-time registry; (2) pageshow has TWO firing paths — initial load (document.rs step 9.11 path) and history reactivation (fire_pageshow_event task) — pagereveal must be patched in BOTH; patching only one is the easy mistake and I made it. WPT impact: the 14-file pageswap/pagereveal leaf gains basic ordering subtests; interface-attribute subtests remain failing until the typed events land.
@@ -5503,7 +5461,6 @@ Both events now fire in spec positions: pageswap on the outgoing document betwee
 
 ## gmail boot wedge Ã¢â‚¬â€� FIRST EVER clean rapid-boot matrix 2026-11-27 (windows child, heisenbug caveat)
 bootmatrix harness on verify7 binary (feather-engine rebase + fixbatch-1 tip): gmail 3/3 rapid back-to-back boots with ZERO stall entries in 50s windows; maps/docs clean too. Same harness wedged 3/3 with 42-47 stalls pre-merge-train, and rapid back-to-back boots were previously the WORST case (4/4 wedged Ã¢â‚¬â€� warm font cache compresses completion arrival into simultaneous bursts). Caveats: (1) signed-out mail.google.com redirects to the workspace marketing page, not the full inbox JS Ã¢â‚¬â€� the user's signed-in path is heavier; (2) heisenbug class needs many trials. Candidate cause: something in the feather-engine merge train since batch7 beyond the FontFaceSet-tracking commit. Implication for testing: keep the bootmatrix harness as the wedge regression detector; the dogfood gate 3x gmail attempts remain the production gate.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## gmail boot wedge — FIRST EVER clean rapid-boot matrix 2026-11-27 (windows child, heisenbug caveat)
 bootmatrix harness on verify7 binary (feather-engine rebase + fixbatch-1 tip): gmail 3/3 rapid back-to-back boots with ZERO stall entries in 50s windows; maps/docs clean too. Same harness wedged 3/3 with 42-47 stalls pre-merge-train, and rapid back-to-back boots were previously the WORST case (4/4 wedged — warm font cache compresses completion arrival into simultaneous bursts). Caveats: (1) signed-out mail.google.com redirects to the workspace marketing page, not the full inbox JS — the user's signed-in path is heavier; (2) heisenbug class needs many trials. Candidate cause: something in the feather-engine merge train since batch7 beyond the FontFaceSet-tracking commit. Implication for testing: keep the bootmatrix harness as the wedge regression detector; the dogfood gate 3x gmail attempts remain the production gate.
@@ -5513,7 +5470,6 @@ bootmatrix harness on verify7 binary (feather-engine rebase + fixbatch-1 tip): g
 
 ## fieldset/legend probe characterization + implementation options Ã¢â‚¬â€� 2026-11-27 (windows child)
 Probe numbers: fieldset top=8 border-top=2px; legend top=15.6 fully INSIDE content flow, zero border overlap (real browsers: legend vertical center straddles the fieldset top border, border unpainted behind legend). Three implementation paths: (A) correct layout surgery Ã¢â‚¬â€� detect legend children of fieldset in flow layout, position at border edge, suppress border behind it Ã¢â‚¬â€� multi-week class, touches the hot block layout path, high regression risk; (B) UA-stylesheet transform approximation (translateY(-50%)+border offset) Ã¢â‚¬â€� hours, but wrong for author-overridden borders and transparent legend backgrounds leak border through; (C) hybrid: layout-level negative-margin positioning of legend box + paint-order border suppression only Ã¢â‚¬â€� the medium path, still deep. Recommendation: defer until after COOP/COEP Ã¢â‚¬â€� forms cosmetically wrong is lower user-impact than security surface. If the swarm wants forms-pretty sooner, path B is the 80/20.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## fieldset/legend probe characterization + implementation options — 2026-11-27 (windows child)
 Probe numbers: fieldset top=8 border-top=2px; legend top=15.6 fully INSIDE content flow, zero border overlap (real browsers: legend vertical center straddles the fieldset top border, border unpainted behind legend). Three implementation paths: (A) correct layout surgery — detect legend children of fieldset in flow layout, position at border edge, suppress border behind it — multi-week class, touches the hot block layout path, high regression risk; (B) UA-stylesheet transform approximation (translateY(-50%)+border offset) — hours, but wrong for author-overridden borders and transparent legend backgrounds leak border through; (C) hybrid: layout-level negative-margin positioning of legend box + paint-order border suppression only — the medium path, still deep. Recommendation: defer until after COOP/COEP — forms cosmetically wrong is lower user-impact than security surface. If the swarm wants forms-pretty sooner, path B is the 80/20.
@@ -5523,7 +5479,6 @@ Probe numbers: fieldset top=8 border-top=2px; legend top=15.6 fully INSIDE conte
 
 ## dialog leaf PROBE-NEGATIVE Ã¢â‚¬â€� 2026-11-27 (windows child)
 Core dialog machinery fully verified working: showModal/show/close, open-attribute reflection, display none<->block switching, viewport centering, ::backdrop pseudo with correct spec UA background rgba(0,0,0,0.1), focus delegation into dialog, close/returnValue round-trip, async close event firing, CloseWatcher constructor present, requestClose present, closedBy attribute present. The 40 failing files are edges: Esc-key close-watcher integration (shell input routing, needs real-input testing not eval probes) and top-layer corner cases. NOTE for probe authors: the close event is spec-queued as a task Ã¢â‚¬â€� synchronous checks false-negative; use setTimeout before reading. NOT an implementable leaf at probe level.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## dialog leaf PROBE-NEGATIVE — 2026-11-27 (windows child)
 Core dialog machinery fully verified working: showModal/show/close, open-attribute reflection, display none<->block switching, viewport centering, ::backdrop pseudo with correct spec UA background rgba(0,0,0,0.1), focus delegation into dialog, close/returnValue round-trip, async close event firing, CloseWatcher constructor present, requestClose present, closedBy attribute present. The 40 failing files are edges: Esc-key close-watcher integration (shell input routing, needs real-input testing not eval probes) and top-layer corner cases. NOTE for probe authors: the close event is spec-queued as a task — synchronous checks false-negative; use setTimeout before reading. NOT an implementable leaf at probe level.
@@ -5533,7 +5488,6 @@ Core dialog machinery fully verified working: showModal/show/close, open-attribu
 
 ## flexbox-intrinsic + link-load-event leaves PROBE-NEGATIVE Ã¢â‚¬â€� 2026-11-27 (windows child)
 flexbox intrinsic sizing spec-exact on canonical probes: flex-shrink distribution ratio-correct (basis150+150 in 200px container, shrink factors 2:1 -> widths 83/117 matching scaled-shrink-factor math), flex-grow fills container, min-width:auto vs 0 both correct. link stylesheet load/error events: canonical dynamic-insertion pattern FULLY correct (load fires on success, error on 404, no spurious load). Caveat for probe authors: parser-inserted <link> in <head> completes before body scripts attach listeners Ã¢â‚¬â€� timing confound, not a bug. The ~30-file flexbox intrinsic estimate and 21-file link leaf are noise/edges at probe level. META UPDATE: the probe-negative ledger now covers every geometrically/event-probeable leaf in the wpt-2026-11-27-leaves doc. What remains is exactly: fieldset-legend visual (real, M), close-watcher Esc input routing (shell integration), COOP/COEP (architectural L), pageswap typed interfaces (M follow-up), dir-bidi formatting chars (M), canvas (deferred), bfcache (XL).
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## flexbox-intrinsic + link-load-event leaves PROBE-NEGATIVE — 2026-11-27 (windows child)
 flexbox intrinsic sizing spec-exact on canonical probes: flex-shrink distribution ratio-correct (basis150+150 in 200px container, shrink factors 2:1 -> widths 83/117 matching scaled-shrink-factor math), flex-grow fills container, min-width:auto vs 0 both correct. link stylesheet load/error events: canonical dynamic-insertion pattern FULLY correct (load fires on success, error on 404, no spurious load). Caveat for probe authors: parser-inserted <link> in <head> completes before body scripts attach listeners — timing confound, not a bug. The ~30-file flexbox intrinsic estimate and 21-file link leaf are noise/edges at probe level. META UPDATE: the probe-negative ledger now covers every geometrically/event-probeable leaf in the wpt-2026-11-27-leaves doc. What remains is exactly: fieldset-legend visual (real, M), close-watcher Esc input routing (shell integration), COOP/COEP (architectural L), pageswap typed interfaces (M follow-up), dir-bidi formatting chars (M), canvas (deferred), bfcache (XL).
@@ -5543,7 +5497,6 @@ flexbox intrinsic sizing spec-exact on canonical probes: flex-shrink distributio
 
 ## dir=auto content-resolution Ã¢â‚¬â€� root cause + correct fix shape Ã¢â‚¬â€� 2026-11-27 (windows child)
 PROBE: dir=auto with hebrew first-strong resolves ltr Ã¢â‚¬â€� first-strong scan never existed. MECHANISM MAPPED: (1) UA stylesheet uses STATIC attribute selectors [dir=rtl i]{direction:rtl} Ã¢â‚¬â€� explicit values work, auto gets only unicode-bidi:isolate and inherits; (2) the commented-out intended rule at user-agent.css:178-181 shows the planned shape Ã¢â‚¬â€� :dir()-based rules Ã¢â‚¬â€� blocked at the time on :dir() parsing; (3) Linux's :dir() matching (c652b3e1aa3) uses a SIMPLIFIED model: dir=auto falls through to parent, no content scan; (4) THE ARCHITECTURAL WALL: pseudo matching runs in the LAYOUT thread via ServoDangerousStyleElement which cannot safely walk script-thread text content Ã¢â‚¬â€� content-scan directionality must be precomputed script-side and stored on the element for layout to read (Gecko model). CORRECT FIX SHAPE: script computes resolved directionality (first-strong scan) on dir-attribute/content mutation, stores in element data readable by layout; :dir() matching consumes it; UA stylesheet gains the full spec rules. Cost: M-deep stylo-adjacent surgery. PARTIAL FIX COMMITTED in htmlelement.rs directionality(): first-strong descendant scan implemented per spec (skips dir-attr/bdi/script/style subtrees) Ã¢â‚¬â€� this corrects the directionality() API consumers (form dirname submission etc.) but does NOT fix computed style, which needs the architectural piece above. unicode-bidi dep already present; bidi_class pattern copied from htmlinputelement.rs:245.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## dir=auto content-resolution — root cause + correct fix shape — 2026-11-27 (windows child)
 PROBE: dir=auto with hebrew first-strong resolves ltr — first-strong scan never existed. MECHANISM MAPPED: (1) UA stylesheet uses STATIC attribute selectors [dir=rtl i]{direction:rtl} — explicit values work, auto gets only unicode-bidi:isolate and inherits; (2) the commented-out intended rule at user-agent.css:178-181 shows the planned shape — :dir()-based rules — blocked at the time on :dir() parsing; (3) Linux's :dir() matching (c652b3e1aa3) uses a SIMPLIFIED model: dir=auto falls through to parent, no content scan; (4) THE ARCHITECTURAL WALL: pseudo matching runs in the LAYOUT thread via ServoDangerousStyleElement which cannot safely walk script-thread text content — content-scan directionality must be precomputed script-side and stored on the element for layout to read (Gecko model). CORRECT FIX SHAPE: script computes resolved directionality (first-strong scan) on dir-attribute/content mutation, stores in element data readable by layout; :dir() matching consumes it; UA stylesheet gains the full spec rules. Cost: M-deep stylo-adjacent surgery. PARTIAL FIX COMMITTED in htmlelement.rs directionality(): first-strong descendant scan implemented per spec (skips dir-attr/bdi/script/style subtrees) — this corrects the directionality() API consumers (form dirname submission etc.) but does NOT fix computed style, which needs the architectural piece above. unicode-bidi dep already present; bidi_class pattern copied from htmlinputelement.rs:245.
@@ -5553,7 +5506,6 @@ PROBE: dir=auto with hebrew first-strong resolves ltr — first-strong scan neve
 
 ## input-wedge timer fix verification Ã¢â‚¬â€� gmail matrix clean again 2026-11-27 (windows child)
 Rebased fixbatch-1 onto feather-engine tip incl. Linux 825fe34188f (zero-delay rendering timer round-trip fix). bootmatrix on the rebuilt binary: gmail 3/3 rapid boots ZERO stalls, maps/docs clean Ã¢â‚¬â€� second consecutive fully-clean matrix generation (6/6 clean gmail boots across the two most recent binary generations vs 42-47 stalls per boot pre-merge-train). Attribution caveat: the previous generation was already clean so the input fix's specific contribution is unmeasurable by this harness Ã¢â‚¬â€� but no regression and the wedge remains dormant. YouTube large-seek not re-verified this cycle (MSE untouched by this rebase; was verified FIXED in batch7 production).
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## input-wedge timer fix verification — gmail matrix clean again 2026-11-27 (windows child)
 Rebased fixbatch-1 onto feather-engine tip incl. Linux 825fe34188f (zero-delay rendering timer round-trip fix). bootmatrix on the rebuilt binary: gmail 3/3 rapid boots ZERO stalls, maps/docs clean — second consecutive fully-clean matrix generation (6/6 clean gmail boots across the two most recent binary generations vs 42-47 stalls per boot pre-merge-train). Attribution caveat: the previous generation was already clean so the input fix's specific contribution is unmeasurable by this harness — but no regression and the wedge remains dormant. YouTube large-seek not re-verified this cycle (MSE untouched by this rebase; was verified FIXED in batch7 production).
@@ -5563,7 +5515,6 @@ Rebased fixbatch-1 onto feather-engine tip incl. Linux 825fe34188f (zero-delay r
 
 ## fieldset/legend CSS-transform approximation MEASURED + rejected Ã¢â‚¬â€� 2026-11-27 (windows child)
 Numerical experiment: legend{transform:translateY(-50%) translateY(-1px)} lands the legend center 5.6px below the ideal border-center on default UA styling (legend height ~18px, so visibly off by ~30% of legend height). Cause: translate percentages reference the legend box, but the correct straddle position depends on the fieldset's border+padding metrics which CSS cannot reference Ã¢â‚¬â€� and any author override of border/padding breaks it further. Verdict: the approximation is not shippable even as 80/20; fieldset/legend stays deferred pending real layout integration (spec-correct cost: detect legend-in-fieldset during flow layout, position at border edge, suppress border behind Ã¢â‚¬â€� medium-deep layout surgery).
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## fieldset/legend CSS-transform approximation MEASURED + rejected — 2026-11-27 (windows child)
 Numerical experiment: legend{transform:translateY(-50%) translateY(-1px)} lands the legend center 5.6px below the ideal border-center on default UA styling (legend height ~18px, so visibly off by ~30% of legend height). Cause: translate percentages reference the legend box, but the correct straddle position depends on the fieldset's border+padding metrics which CSS cannot reference — and any author override of border/padding breaks it further. Verdict: the approximation is not shippable even as 80/20; fieldset/legend stays deferred pending real layout integration (spec-correct cost: detect legend-in-fieldset during flow layout, position at border edge, suppress border behind — medium-deep layout surgery).
@@ -5573,14 +5524,11 @@ Numerical experiment: legend{transform:translateY(-50%) translateY(-1px)} lands 
 
 ## fieldset/legend implementation entry points Ã¢â‚¬â€� 2026-11-27 (windows child, pre-seeded for implementation)
 Zero special-casing exists in components/layout (grep-confirmed). Integration points: components/layout/flow/mod.rs (BlockContainer enum line ~113, layout fns at ~395/525/909/1172) and flow/construct.rs for box construction. Implementation sketch: (1) construct.rs Ã¢â‚¬â€� when building children of a fieldset element, mark legend boxes (first-in-flow legend child per spec) with a flag on the box or a rare-data; (2) flow layout Ã¢â‚¬â€� after normal child placement, if parent box is a fieldset with a flagged legend: shift legend block-position up so its border-box center aligns with fieldset's top border edge center, add equivalent extra space reservation at content start (spec: the legend is laid out as if it were the first in-flow child but positioned straddling the border; its height contributes to fieldset content padding-top); (3) paint Ã¢â‚¬â€� suppress the fieldset's top border segment behind the legend's border-box width (spec: border rendered with a gap; alternatively paint legend background opaque Ã¢â‚¬â€� spec-correct is the gap). Identification plumbing: use the LayoutDom accessor pattern (htmlimageelement.rs:1647 canonical Ã¢â‚¬â€� implement on LayoutDom<'dom, HTMLFieldSetElement>/HTMLLegendElement with unsafe_get). Spec ref: html/rendering section 'the fieldset and legend elements' Ã¢â‚¬â€� has exact positioning algorithm including min-inline sizing interactions (legend shrink-wrap contributes to fieldset intrinsic width). Realistic cost: M (multi-session) Ã¢â‚¬â€� layout surgery plus paint gap plus intrinsic sizing.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## fieldset/legend implementation entry points — 2026-11-27 (windows child, pre-seeded for implementation)
 Zero special-casing exists in components/layout (grep-confirmed). Integration points: components/layout/flow/mod.rs (BlockContainer enum line ~113, layout fns at ~395/525/909/1172) and flow/construct.rs for box construction. Implementation sketch: (1) construct.rs — when building children of a fieldset element, mark legend boxes (first-in-flow legend child per spec) with a flag on the box or a rare-data; (2) flow layout — after normal child placement, if parent box is a fieldset with a flagged legend: shift legend block-position up so its border-box center aligns with fieldset's top border edge center, add equivalent extra space reservation at content start (spec: the legend is laid out as if it were the first in-flow child but positioned straddling the border; its height contributes to fieldset content padding-top); (3) paint — suppress the fieldset's top border segment behind the legend's border-box width (spec: border rendered with a gap; alternatively paint legend background opaque — spec-correct is the gap). Identification plumbing: use the LayoutDom accessor pattern (htmlimageelement.rs:1647 canonical — implement on LayoutDom<'dom, HTMLFieldSetElement>/HTMLLegendElement with unsafe_get). Spec ref: html/rendering section 'the fieldset and legend elements' — has exact positioning algorithm including min-inline sizing interactions (legend shrink-wrap contributes to fieldset intrinsic width). Realistic cost: M (multi-session) — layout surgery plus paint gap plus intrinsic sizing.
-||||||| parent of b950e25dcd3 (mem: media cross-doc wedge dissected — misclassified not-responding)
 ## fieldset/legend implementation entry points — 2026-11-27 (windows child, pre-seeded for implementation)
 Zero special-casing exists in components/layout (grep-confirmed). Integration points: components/layout/flow/mod.rs (BlockContainer enum line ~113, layout fns at ~395/525/909/1172) and flow/construct.rs for box construction. Implementation sketch: (1) construct.rs — when building children of a fieldset element, mark legend boxes (first-in-flow legend child per spec) with a flag on the box or a rare-data; (2) flow layout — after normal child placement, if parent box is a fieldset with a flagged legend: shift legend block-position up so its border-box center aligns with fieldset's top border edge center, add equivalent extra space reservation at content start (spec: the legend is laid out as if it were the first in-flow child but positioned straddling the border; its height contributes to fieldset content padding-top); (3) paint — suppress the fieldset's top border segment behind the legend's border-box width (spec: border rendered with a gap; alternatively paint legend background opaque — spec-correct is the gap). Identification plumbing: use the LayoutDom accessor pattern (htmlimageelement.rs:1647 canonical — implement on LayoutDom<'dom, HTMLFieldSetElement>/HTMLLegendElement with unsafe_get). Spec ref: html/rendering section 'the fieldset and legend elements' — has exact positioning algorithm including min-inline sizing interactions (legend shrink-wrap contributes to fieldset intrinsic width). Realistic cost: M (multi-session) — layout surgery plus paint gap plus intrinsic sizing.
-||||||| parent of b950e25dcd3 (mem: media cross-doc wedge dissected — misclassified not-responding)
 
 ## sec1zt274 Ã¢â‚¬â€� media cross-document-move wedge dissected (2026-11-27)
 pause-move-to-other-document.html reproduces solo (25s). gdb of wedged state: aqueue:src +
@@ -5714,7 +5662,6 @@ Eval-driven (FEATHER_EVAL) youtube probes CANNOT drive playback: video element n
 
 ## typed PageSwapEvent/PageRevealEvent + Origin-Agent-Cluster IMPLEMENTED + VERIFIED Ã¢â‚¬â€� 2026-11-27 (windows child, fixbatch-2)
 TYPED EVENTS: PageSwapEvent/PageRevealEvent interfaces implemented (inherit PageTransitionEvent, second-level dom_struct pattern mirrors mouseevent: parent field + new_inherited chain; activation/viewTransition attributes deferred Ã¢â‚¬â€� NavigationActivation/ViewTransition don't exist). Firing sites converted: pageswap in unload(), pagereveal in BOTH pageshow paths. Verified live: typeof PageSwapEvent/PageRevealEvent == 'function' AND events instanceof their interfaces, ordering unchanged correct. OAC: window.originAgentCluster implemented end-to-end Ã¢â‚¬â€� header parse in servoparser metadata destructure (?1 structured-header boolean) -> NavigationParams -> Document field -> Window getter. Verified both directions: ?1 header => true, absent => false. GOTCHAS for future implementers: (1) webidl files MUST be utf-8 Ã¢â‚¬â€� python on windows defaults to cp1252, a single em-dash breaks the entire bindings codegen with UnicodeDecodeError in run.py; (2) servoparser metadata tuple destructure order must exactly match the closure construction order Ã¢â‚¬â€� inserting mid-tuple silently misaligns types; (3) Window.document is MutNullableDom Ã¢â‚¬â€� access via self.document.get().map_or pattern; (4) trait method impls must sit INSIDE the impl block Ã¢â‚¬â€� sed-style insertion after the closing brace produces confusing E0046+E0133 pairs. Merged-head wedge matrix: clean third consecutive generation (gmail 3/3 zero stalls) Ã¢â‚¬â€� wedge confirmed dormant across merged state.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## typed PageSwapEvent/PageRevealEvent + Origin-Agent-Cluster IMPLEMENTED + VERIFIED — 2026-11-27 (windows child, fixbatch-2)
 TYPED EVENTS: PageSwapEvent/PageRevealEvent interfaces implemented (inherit PageTransitionEvent, second-level dom_struct pattern mirrors mouseevent: parent field + new_inherited chain; activation/viewTransition attributes deferred — NavigationActivation/ViewTransition don't exist). Firing sites converted: pageswap in unload(), pagereveal in BOTH pageshow paths. Verified live: typeof PageSwapEvent/PageRevealEvent == 'function' AND events instanceof their interfaces, ordering unchanged correct. OAC: window.originAgentCluster implemented end-to-end — header parse in servoparser metadata destructure (?1 structured-header boolean) -> NavigationParams -> Document field -> Window getter. Verified both directions: ?1 header => true, absent => false. GOTCHAS for future implementers: (1) webidl files MUST be utf-8 — python on windows defaults to cp1252, a single em-dash breaks the entire bindings codegen with UnicodeDecodeError in run.py; (2) servoparser metadata tuple destructure order must exactly match the closure construction order — inserting mid-tuple silently misaligns types; (3) Window.document is MutNullableDom — access via self.document.get().map_or pattern; (4) trait method impls must sit INSIDE the impl block — sed-style insertion after the closing brace produces confusing E0046+E0133 pairs. Merged-head wedge matrix: clean third consecutive generation (gmail 3/3 zero stalls) — wedge confirmed dormant across merged state.
@@ -5724,7 +5671,6 @@ TYPED EVENTS: PageSwapEvent/PageRevealEvent interfaces implemented (inherit Page
 
 ## fetch + window.name PROBE-NEGATIVE Ã¢â‚¬â€� 2026-11-27 (windows child)
 fetch canonical behaviors all correct: AbortController abort (correct AbortError), redirect follow, manual redirect mode, no-store cache mode, text()/headers access. The 13 fetch timeout files are edge/harness noise Ã¢â‚¬â€� per-test triage unlikely to yield real bugs. window.name persists correctly across same-tab navigation. The probe-negative ledger now covers literally every cheaply-probeable primitive in the leaves doc; remaining real work is exclusively the deep inventory: fieldset/legend (M, pre-seeded entry points), dir-style architectural, close-watcher Esc input routing, typed-interfaces follow-ups (activation/viewTransition need NavigationActivation+ViewTransition implementations first), canvas (deferred), bfcache (XL).
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## fetch + window.name PROBE-NEGATIVE — 2026-11-27 (windows child)
 fetch canonical behaviors all correct: AbortController abort (correct AbortError), redirect follow, manual redirect mode, no-store cache mode, text()/headers access. The 13 fetch timeout files are edge/harness noise — per-test triage unlikely to yield real bugs. window.name persists correctly across same-tab navigation. The probe-negative ledger now covers literally every cheaply-probeable primitive in the leaves doc; remaining real work is exclusively the deep inventory: fieldset/legend (M, pre-seeded entry points), dir-style architectural, close-watcher Esc input routing, typed-interfaces follow-ups (activation/viewTransition need NavigationActivation+ViewTransition implementations first), canvas (deferred), bfcache (XL).
@@ -5734,7 +5680,6 @@ fetch canonical behaviors all correct: AbortController abort (correct AbortError
 
 ## memory leak UNFIXED on merged head Ã¢â‚¬â€� 56MB/nav real content, 0 trivial Ã¢â‚¬â€� 2026-11-27 (windows child, for Linux lane)
 leakcheck_real harness on merged-tip binary (post PR#2+#3 squash): 8 sequential heavy wikipedia navigations RSS 266->717MB monotonic, ~56MB/nav Ã¢â‚¬â€� NOT fixed. CRITICAL NUANCE: trivial test pages show FLAT rss (0MB/nav over 20 same-origin navs) Ã¢â‚¬â€� the leak scales with page complexity/real JS content. Consistent with per-navigation document/script-teardown structural theory: heavy documents leave most of their graph behind, trivial ones little enough to be invisible in noise. Harnesses leakcheck.py+leakcheck_real.py in work dir Ã¢â‚¬â€� 90s repeatable. Method: eval-file-driven window.location navigations + tasklist CSV RSS sampling (mem col = parts[-1]).
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## memory leak UNFIXED on merged head — 56MB/nav real content, 0 trivial — 2026-11-27 (windows child, for Linux lane)
 leakcheck_real harness on merged-tip binary (post PR#2+#3 squash): 8 sequential heavy wikipedia navigations RSS 266->717MB monotonic, ~56MB/nav — NOT fixed. CRITICAL NUANCE: trivial test pages show FLAT rss (0MB/nav over 20 same-origin navs) — the leak scales with page complexity/real JS content. Consistent with per-navigation document/script-teardown structural theory: heavy documents leave most of their graph behind, trivial ones little enough to be invisible in noise. Harnesses leakcheck.py+leakcheck_real.py in work dir — 90s repeatable. Method: eval-file-driven window.location navigations + tasklist CSV RSS sampling (mem col = parts[-1]).
@@ -6191,7 +6136,6 @@ on this box (feature-variant deps double-compile 8GB tree).
 ## sec1zt299 Ã¢â‚¬â€� unroot quadratic fix SHIPPED; residual aol cost is genuine JS eval (2026-11-28)
 O(1) unroot fix live on feather-engine (hash side-index ptrÃ¢â€ â€™(count,pos), validate-or-scan
 fallback, swap-remove fixup). Verified the aol spin no longer contains unroot frames Ã¢â‚¬â€� the
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt299 — unroot quadratic fix SHIPPED; residual aol cost is genuine JS eval (2026-11-28)
 O(1) unroot fix live on feather-engine (hash side-index ptr→(count,pos), validate-or-scan
@@ -6222,7 +6166,6 @@ eliminated, needs load-status instrumentation lane.
 
 
 ## sec1zt300 Ã¢â‚¬â€� aol residual: NOT xpath, NOT jit Ã¢â‚¬â€� genuinely stuck JS (2026-11-28)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt300 — aol residual: NOT xpath, NOT jit — genuinely stuck JS (2026-11-28)
 ## sec1zt300 — aol residual: NOT xpath, NOT jit — genuinely stuck JS (2026-11-28)
@@ -6242,7 +6185,6 @@ the wedge class matters but needs the profiler tooling first.
 
 
 ## sec1zt301 Ã¢â‚¬â€� youtube boot-error probe negative: no js errors reach stderr (2026-11-28)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt301 — youtube boot-error probe negative: no js errors reach stderr (2026-11-28)
 ## sec1zt301 — youtube boot-error probe negative: no js errors reach stderr (2026-11-28)
@@ -6253,15 +6195,11 @@ are already plumbed to the embedder as JavaScriptErrorInfo Ã¢â‚¬â€� p
 prints them. Patch servoshell to eprintln them; then boot-error probes become trivial.
 
 
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
-||||||| parent of 8f63aa6 (servoshell: console messages to stderr (eprintln) — survive kill; mem: youtube error-probe refuted)
-||||||| parent of 8f63aa6 (servoshell: console messages to stderr (eprintln) — survive kill; mem: youtube error-probe refuted)
 
 
 ## sec1zt302 Ã¢â‚¬â€� console errors now reach stderr; youtube boot-error hypothesis REFUTED (2026-11-28)
 TOOLING FIX (this commit): servoshell printed console messages via println! Ã¢â‚¬â€� block-
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt302 — console errors now reach stderr; youtube boot-error hypothesis REFUTED (2026-11-28)
 TOOLING FIX (this commit): servoshell printed console messages via println! — block-
@@ -6287,7 +6225,6 @@ NOT YET APPLIED Ã¢â‚¬â€� cherry-pick attempt hit harness shutdown; qu
 
 
 ## sec1zt304 Ã¢â‚¬â€� upstream picks already present; git fetch refspec lesson (2026-11-28)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt304 — upstream picks already present; git fetch refspec lesson (2026-11-28)
 ## sec1zt304 — upstream picks already present; git fetch refspec lesson (2026-11-28)
@@ -6432,7 +6369,6 @@ or oversight, worth a review pass next lane.
 
 
 ## sec1zt311 Ã¢â‚¬â€� fieldset containing-block FIXED: allocated-border-space rule (2026-11-28)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt311 — fieldset containing-block FIXED: allocated-border-space rule (2026-11-28)
 ## sec1zt311 — fieldset containing-block FIXED: allocated-border-space rule (2026-11-28)
@@ -6455,7 +6391,6 @@ argparse; file:// urls kill the webdriver session, serve over http instead).
 
 
 ## FINAL HANDOFF Ã¢â‚¬â€� complete shell-lane state (2026-11-28)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## FINAL HANDOFF — complete shell-lane state (2026-11-28)
 ## FINAL HANDOFF — complete shell-lane state (2026-11-28)
@@ -6488,7 +6423,6 @@ memory reclaim; 20/20 site sweep (COMPATIBILITY.md); youtube playback end-to-end
 
 
 ## sec1zt312 Ã¢â‚¬â€� fieldset leaf effectively closed: matches chrome visually (2026-11-28)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt312 — fieldset leaf effectively closed: matches chrome visually (2026-11-28)
 ## sec1zt312 — fieldset leaf effectively closed: matches chrome visually (2026-11-28)
@@ -6509,7 +6443,6 @@ items are sub-pixel/niche; recommend moving to next leaf.
 
 ## sec1zt313 Ã¢â‚¬â€� legend border gap generalized to groove/all styles (2026-11-28)
 Default fieldset forms now render the border gap behind legends correctly Ã¢â‚¬â€�
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt313 — legend border gap generalized to groove/all styles (2026-11-28)
 Default fieldset forms now render the border gap behind legends correctly —
@@ -7041,10 +6974,8 @@ Final state: scan + inheritance + invalidation all spec-correct per the three al
 ## sec1zt353 — directionality leaf FULLY CLOSED ab9f8ff6da3 (2026-11-28)
 
 Final piece: bind-order propagation trap — at a parent's bind-scan time, children's cached containing_shadow_root is NOT yet propagated (insertion loop copies+binds in preorder; parent first). Any scan/traversal reading child caches during bind must walk the live parent chain instead. With the root-walk fix all dir-slots-directionality subtests pass — including tree-order sensitivity verified: `<slot></slot>A` → host direction wins, `A<slot></slot>` → ltr (A first in tree order). dir-shadow 15/16/32/06/36/38 all green; only 39 remains (getComputedStyle-not-rendered infra) + textarea reftest pixel note. The full dir=auto/directionality leaf family is CLOSED — biggest spec-compliance win of the session: scan, inheritance, invalidation all match the spec algorithms exactly.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 - 9ddfe28a9ec (getComputedStyle flat-tree) genuinely conflicts: 6 files auto-merge clean, configuration.py has a 3-way semantic conflict (HEAD diverged — contextForMember restructured). Resolution needs compile-verify cycles. Deferred post-baseline. To redo: git cherry-pick -n 9ddfe28a9ec, resolve configuration.py keeping HEAD's restructure + adding the incoming lengthGetterNeedsCx/implicitNoGCGetters logic, compile, verify.
 - 9ddfe28a9ec (getComputedStyle flat-tree) genuinely conflicts: 6 files auto-merge clean, configuration.py has a 3-way semantic conflict (HEAD diverged — contextForMember restructured). Resolution needs compile-verify cycles. Deferred post-baseline. To redo: git cherry-pick -n 9ddfe28a9ec, resolve configuration.py keeping HEAD's restructure + adding the incoming lengthGetterNeedsCx/implicitNoGCGetters logic, compile, verify.
-||||||| parent of fc9656e23ad (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 - 9ddfe28a9ec (getComputedStyle flat-tree) genuinely conflicts: 6 files auto-merge clean, configuration.py has a 3-way semantic conflict (HEAD diverged Ã¢â‚¬â€� contextForMember restructured). Resolution needs compile-verify cycles. Deferred post-baseline. To redo: git cherry-pick -n 9ddfe28a9ec, resolve configuration.py keeping HEAD's restructure + adding the incoming lengthGetterNeedsCx/implicitNoGCGetters logic, compile, verify.
 
 ## sec1zt317: rotation state Ã¢â‚¬â€� srcdoc leaf closed, one residual error unidentified (2026-11-28)
@@ -7514,7 +7445,6 @@ Final piece: bind-order propagation trap — at a parent's bind-scan time, child
 - DIAGNOSTIC LESSON (mechanism): SpiderMonkey's error names the RHS source text — "operand b" means the variable literally named b was undefined/primitive AT RUNTIME, so scan the throwing frame's exact source (error.stack line:col), not just the file's instanceof keywords. Repro technique: fetch the page's own bundle and `new Function(txt)()` in-page — exact throw reproduction on demand.
 - Symptom index: any `instanceof` TypeError in enterprise/minified bundles → FIRST probe `["Blob","String","Element","Request","WebSocket","HTMLStyleElement","CSSStyleDeclaration","CSSStyleSheet","HTMLScriptElement","SVGScriptElement","HTMLFormElement","HTMLIFrameElement"].map(n=>typeof window[n])` for undefined constructors — interface-presence gaps are the likely class, not operator semantics.
 - GOTCHA: SVGElement subclasses use `SVGElement::new_inherited_with_state(ElementState::empty(), ...)` — plain `new_inherited` is private.
-||||||| parent of 4365bbd38ee (script: gate cross-origin top-level navigation on transient activation)
 
 ## sec1zt356 — cross-origin top-navigation activation gate (leaf closed)
 - Spec archaeology verdict: the gate is NOT in the spec — "allowed by sandboxing to navigate" (browsing-the-web.html) only gates via sandboxing flags; non-sandboxed cross-origin iframe→top navigation is spec-ALLOWED. The WPT cross-origin-top-navigation-* tests are 2021 Chromium fixit conversions encoding Chrome's tabnabbing intervention. Implemented anyway: security value + WPT delta + Chrome-compat.
@@ -7895,7 +7825,6 @@ URL 'foo' parse behavior, or wptserve port/host specifics. Lowest-priority
 open item now — engine behavior is verified correct outside the harness.
 Probe infrastructure note: *.localhost subdomains resolve to 127.0.0.1 —
 same-site x-origin pairs available locally without /etc/hosts edits.
-||||||| Stash base
 
 ## sec1zt378 — cherry-pick arc status (10 items)
 
@@ -9300,7 +9229,6 @@ feather#513 OPEN = superset batch (clipboard + tab-cy + google-default + downloa
 LOFI STREAM jfKfPfyJRdk IS NOT LIVE — it's the original ended lofi stream ("Video unavailable — live stream recording is not available", "Streamed 4y ago"). The "livestreams never attach MediaSource" repro conclusion is CONFOUNDED — player-unstarted may be correct behavior for an ended stream. vp09 codec-string fix (servo#30) still stands on independent evidence (isTypeSupported false→true verified). END-TO-END livestream verification needs a GENUINELY LIVE stream — candidates: youtube.com/live directory, news channels (e.g. watch?v=ydpy6GcvlC8 or current sky/news live ids — verify isLive in ytInitialPlayerResponse).
 CLIPBOARD VERIFIED REAL-INPUT: powershell Set-Clipboard 'clipboard-test-12345' → ctrl+v in feather omnibox → text arrived with working autocomplete dropdown. Inbound cross-app clipboard FIXED by egui-winit clipboard feature (feather#513). Outbound (copy from feather) untested.
 pyautogui+ctypes window automation works on this box: EnumWindows+SetForegroundWindow+pyautogui.click/hotkey, screenshot to png — cheap alternative to computer tool. cp1252 gotcha: printing window titles with emoji crashes python stdout — don't print titles.
-||||||| parent of ffda7333d63 (docs: memory sec1zt398 sync breakthrough)
 
 ## sec1zt398 — BREAKTHROUGH: sync=false unblocks everything — wedge is clock-sync consumption
 
@@ -10001,3 +9929,831 @@ anymore; mechanism open) + burst-stall cadence. YouTube bot-walled the VM IP
 after ~6 test sessions ("confirm you're not a bot") — twitch is the regression
 reference per the user standard. EOS-defer verified: twitch live 99/99 frames
 changed, no regression; eos path itself unexercised (twitch never calls it).
+
+## sec1zt453 (2026-11-28) — upstream rebase integration + svg re-application
+- Windows lane force-rebased feather-engine onto upstream servo (60k commits,
+  months newer). Coordinator permanent rule: never force-push/rebase shared
+  branches — append-only; upstream integration via merge/cherry-pick + PR.
+- The rebase dropped the Linux svg stack; re-applied as ONE commit 1308ba08460
+  (six original patches content-identical, 3-way applied clean) onto the new
+  lineage. RE-VERIFIED post-rebase: cssfill parity, darkflip, statefill,
+  svgmutate, usevisual/useinject2/useretarget all correct, youtube ct=14.8 rs=4
+  zero panics. usetimer wedge = known pre-existing timer flake.
+- BACK-NAV VERDICT (sec1zt453): engine back-nav is FAST — youtube restores in
+  0.2s with full JS state (bfcache hit) and playback resuming. Scroll-lag AND
+  back-nav slowness both funnel to composite throughput on the UI thread —
+  composite-off-UI-thread is the confirmed top perf priority.
+- BUILD ERGonomics post-rebase: upstream-rebased full build only took 9min
+  (deps cached — the workspace-crates-only rebuild is cheap even across the
+  rebase). Incremental dir deletion costs little; safe disk-hygiene target.
+- Disk emergency procedure validated: target/debug/incremental (21G) +
+  transient wpt-results deletion recovered 22G with minimal rebuild cost.
+
+## sec1zt454 (2026-11-28) — composite-off-UI-thread spike scoping
+- KEY PRIMITIVE CONFIRMED: surfman context sharing exists —
+  device.create_context(&descriptor, share_option) —
+  the second param of create_context is the share-with context (currently None
+  at components/shared/paint/rendering_context.rs line ~185). NOTE correction:
+  SurfmanRenderingContext::new third param is refresh_driver, NOT sharing.
+  Passing Some share context creates shared-object contexts = exactly what
+  off-thread compositing needs.
+  SoftwareRenderingContext::new_with_connection_and_adapter is documented in
+  the codebase itself as "used for off-thread compositing" — servo upstream
+  already walks this path for its own compositor.
+- SwapChain<Device> is cloneable/threadsafe-handle (pub fn swap_chain() returns
+  a clone) — the UI-thread blit side of the design is directly supported.
+- SPIKE PLAN (milestone 1, hours not days): scratch bin crate inside the servo
+  workspace (reuses compiled deps — minimal disk, fast iteration):
+  (1) create display-like context A + worker context B with share param;
+  (2) render a texture in B, sample it in A — validates EGL/GLX sharing on the
+  dev VM; (3) measure texture handoff cost. Files: cargo new inside servo repo
+  root or examples/, depends on surfman + the paint crate.
+- Rotation state: svg stack landed on feather-engine tip (610aed8784a memory,
+  1308ba08460 stack). Linux-svg-reapply branch tracks remote tip. Probe ports
+  4431-4473 used. PIL installed in pyenv python. Disk 83%, 22G free — shell-new
+  rebuild (~30G) still does not fit; spike-in-servo-workspace avoids it.
+
+## sec1zt455 (2026-11-28) — composite spike state + VM GL quirks
+- Spike infrastructure ready: /tmp/surfman-spike (surfman 0.14 crate copy,
+  builds in 1min). examples/share_spike.rs is a CUSTOM offscreen spike (no
+  winit): two shared contexts, texture created in worker ctx, readback-verified
+  in UI ctx — exactly the composite-off-UI-thread primitive. BUILT but not yet
+  RUN successfully.
+- VM GL QUIRKS (blockers hit): (1) surfman threads.rs example fails with
+  IncompatibleRawDisplayHandle — winit 0.29 raw handle mismatch, even forced
+  X11; (2) Connection::new() fails ConnectionFailed even with XDG_RUNTIME_DIR
+  set — headless servoshell on this VM uses SOFTWARE rendering (swgl), so the
+  VM's GLX/EGL stack is unproven for hardware contexts. NEXT spike step: either
+  open the X display via x11 crate directly (Connection::from_display_handle
+  with raw Xlib handle) or accept llvmpipe-EGL if present — check
+  /dev/dri absence means no GPU at all, but llvmpipe GLX/EGL software GL should
+  still work for correctness verification (perf numbers would be meaningless
+  here either way — correctness is the spike's goal).
+- threads.rs in the surfman crate is a full reference implementation of the
+  exact worker-render/UI-composite pattern — mine it for the shell implementation
+  when the arc starts in earnest.
+- SPIKE RESULT (update to sec1zt455): GO — cross-context texture sharing PROVEN on the VM EGL stack: texture created in worker ctx B sampled+readback-verified in UI ctx A (pixel-exact). Required feature flag: surfman sm-x11 (servo already enables it; stock surfman builds WITHOUT it — the Connection::new failure cause). The trailing destroy_context panic in the spike is a cleanup nit, not a defect. Milestone-1 go/no-go = GO, sharing semantics work even on llvmpipe.
+- rotation state: feather-engine tip has full svg stack + memory; build fast
+  (9min). Spike crate is OUTSIDE the servo repo (/tmp) — does not survive VM
+  wipes; recreate by copying ~/.cargo/registry/.../surfman-0.14.0 and re-adding
+  examples/share_spike.rs (content in git? NO — copy it into the repo or memory
+  next rotation if still needed).
+
+## composite arc CLOSED + build/process breakthroughs (sec1zt456, 2026-11-28)
+
+- COMPOSITE-OFF-UI-THREAD arc is DONE cross-platform: upstream rebase brought the paint thread (1c6fa6f87e7) + async consumption pref gfx_async_paint_composite (0e883853d46); Windows lane already shipped it on-by-default in feather main (PRs #465 env gate, #520 default-on) with measured pacing wins (25.4→28.6 of 30fps, median gap 38.6→33.9ms). Linux verified same day: correct rendering end-to-end in feather-ui (Wikipedia full fidelity), YouTube playback healthy, zero panics, no fallback warnings even on llvmpipe. Escape hatch: FEATHER_SYNC_COMPOSITE=1. Milestone 5 remainder: GPU decode zero-copy evaluation.
+- CORRECTION to earlier sizing fear: shell-new does NOT need its own 30G target dir — CARGO_TARGET_DIR=/home/ubuntu/repos/servo/target cargo build in shell-new reuses the servo dep tree; full shell build ~20min first time, no 30G disk blocker. feather-ui binary lands in servo target/debug.
+- PROCESS HYGIENE (correction-class): stale servoshell probes from prior rotations accumulated to load-average 51 on 8 cores — this caused false "webdriver wedge" readings. ALWAYS pkill -f "servoshell --headless" (and check for headed ones) before concluding anything about responsiveness; kill probes at rotation end.
+- BRANCH HYGIENE: feather PRs squash-merge, so a devin/* branch that was merged pollutes later branches with duplicate commits. Fix: fresh branch from origin/main + cherry-pick, never rebase-and-push.
+- methodology reinforcement: youtube video jfKfPfyJRdk is source-dead (UNPLAYABLE at youtube) — never use it as a playback probe; working ids: aqz-KE-bpKQ, dQw4w9WgXcQ.
+
+## SM 153.8 bump execution state (sec1zt457, 2026-11-28)
+
+- mozjs 0.28.0/153.8 bump committed LOCALLY on linux-svg-reapply as 54abff6d0a4 (pin+lockfile only, upstream 9236540138a equivalent) — SHIPPED — probe gate passed, pushed in 3282c6dc62d. If the rotation died mid-build: build was in progress; resume with ./mach build --dev then probe-gate (youtube playback, wikipedia, svg mutation probes, MSE append flow) before pushing.
+- execution method note: upstream cherry-pick was avoided (Cargo.lock conflicts) — direct pin edit + cargo update -p mozjs --precise 0.28.0 reproduces the exact same lockfile delta shape (65 lock lines, 2 toml lines — matches upstream).
+
+## SM 153.8 SHIPPED (sec1zt458, 2026-11-28)
+
+- probe gate passed on mozjs 153.8: js-bench correct, structuredClone/Promise.withResolvers present, wikipedia clean, svg-mutation repaint pixel-exact (10000 green), YouTube ct=20.1 rs4 within 8s of nav (fastest warmup recorded on this VM) + buffered=40.0s MSE flow healthy, zero panics. feather-engine tip 3282c6dc62d. SM bump arc CLOSED — JS engine is now at the latest version published anywhere; future currency is upstream-sync cadence, not arcs.
+
+## upstream sync conflict surface (sec1zt459, 2026-11-28)
+
+- trial merge of upstream/main (55 commits behind) measured read-only then aborted: 15 conflicting files — NOT a trivial merge. Hotspots: fonts subsystem (font.rs, harfrust.rs, macos font, shared/fonts), layout/flow, webgl EXTColorBufferFloat (upstream deleted/changed files the fork or upstream both touched), script codegen, prefs.rs, Cargo.lock. Font+layout conflicts mean the fork's vendored-stylo/font-cache work collides with upstream refactors. Budget hours not minutes, and sequence carefully with Windows lane activity. Files list retrievable by re-running git merge --no-commit upstream/main.
+
+## upstream cherry-pick assessment (sec1zt460, 2026-11-28)
+
+- coordinator-named commits are pre-squash upstream PR shas; upstream main lands squashed versions, so feather-engine (rebased onto upstream) already contains most: fdc6077f (NavTiming duration, = c2ae8c05f22 ALREADY IN), 74e17f9c (webdriver nav-state sync, = ea1d8eb6a35 ALREADY IN), 2df3d02c (offscreen canvas fonts, = 7bf49737b45 ALREADY IN), e667861e (attribute borrow hazard, = 185f8f3931b ALREADY IN). 086c4ad7 (NavTiming live-read #50147): NOT in tree, cherry-picks CLEAN (5 files). 9ddfe28a (getComputedStyle empty-for-non-flat-tree #50215): NOT in tree, CONFLICTS in components/script_bindings/codegen/configuration.py. Lesson: assess upstream overlap by PR-number grep not raw sha.
+
+## CRITICAL correction — compaction (sec1zt461, 2026-11-28)
+- Devin sessions AUTO-COMPACT context and keep running: context exhaustion is NOT end-of-life. Never stop or slow down for context state; work continuously, memory survives compaction. (user correction via coordinator, permanent)
+
+## 9ddfe28a conflict anatomy (sec1zt462, 2026-11-28)
+- conflict is NOT semantic: upstream added contextForMember/lengthGetterNeedsCx codegen refactor AFTER the fork rebase point; 9ddfe28a modifies that machinery. Options: (a) defer to full sync, (b) hand-port only the behavioral change (empty getComputedStyle for non-flat-tree elements, lives in cssstyledeclaration.rs/node.rs side) without the codegen refactor. git stash DOES capture uncommitted memory edits — commit memory before any cherry-pick trial.
+
+## upstream merge batch 1 shipped (sec1zt463, 2026-11-28)
+
+- batch-1 pushed to feather-engine tip 5eccff25242: 35 clean cherry-picks + 4 conflict-resolved (3df13972747 webgl-clear ini-only, 9facd8f075a pixels lockfile-only, 98dc7f94673 malloc-sizeof codegen quote-noise, 53098de8a55 python-formatting keep-HEAD-semantics) + integration commit c368d17ba05 (SVGScriptElement weakref Rc reflection + GetPropertyValue cx.no_gc — required by upstream codegen centralization 3f21bf4ee33).
+- CRITICAL mechanism: upstream PRs land in feather-engine under DUPLICATE shas (rebase replayed upstream history) — always grep PR-number before treating a conflict as genuinely missing. 1200b407c13 skipped: same PR as in-tree f9d46910783, superseded by 086c4ad7 live-read which IS applied.
+- media note: youtube ct-freeze-with-growing-buffer observed pre-batch AND post-batch identically; long-run probe reached ct=59.97 then jumped back to 26 (YouTube-side re-append) — playback pipeline DOES progress; stall pattern = documented software-decode VM behavior, NOT a batch regression. mp4 progressive probe invalid (rs0 — servo progressive path quirk, pre-existing).
+- disk: target/debug/incremental was 31G — wiped, disk back to 77%. freetype-sys direct-cargo build fails pkg-config (system freetype2 24.1.18 < required 24.3.18) but mach build sets proper env — always use mach, never direct cargo.
+- remaining 11 conflicts, all verified genuinely missing (no same-PR duplicates): stylo-vendor-sync cluster (af807c2a00d, a2568465ba dominant-baseline, ca435d4c41 stylo-pin, bb9e153f1c flow-root) — requires syncing vendor/stylo with upstream stylo repo; layout-refactor cluster (fa0d646f384 PhysicalBoxSides, a2c0d6849e1 aspect-ratio, aee0b7d8e50 logical-rects, 6665562a41 + 26c78689032 aspect-ratio margins/quirk) — sequential interdependent refactors; singletons: 14a78b42a0 extcolorbufferfloat, 6be1c9ba30 animation-fill test.
+- skipped as noise: all dependabot build: bumps, ci:, android:, gradle commits (logged in /tmp/pickloop.log).
+
+## upstream merge batch 2 progress (sec1zt464, 2026-11-28)
+
+- resolved+pushed since batch 1: extcolorbufferfloat (upstream canonical supersedes fork variant), navtiming-1200b407c1 skipped as duplicate, codegen keyword-escape fix 28de3fd952d (fork-critical: Cache.match promise wrapper generated uncompilable rust — CGAbstractMethod escapes keywords but wrapper body used raw ident; upstream-worthy fix), PhysicalBoxSides + aspect-ratio #47980 + #50247 + #50271 + logical-rects #50065 all resolved and building.
+- KEY RESOLUTION PATTERN: fork pre-implemented several upstream features differently (aspect-ratio non-replaced, ext-color-buffer-float) — resolve in favor of upstream machinery per coordinator rule, fork deltas dropped where superseded. Exception kept: fork's conservative in-flow aspect-ratio transfer (upstream lacks it).
+- fieldset-legend straddle ported to logical rects: mutation targets logical_rect.start_corner.block BEFORE BoxFragment::new converts to physical — block-axis shift unifies writing modes (fork's horizontal/vertical split deleted). fragments is FragmentChildren::Logical enum, not bare Vec.
+- remaining: stylo-vendor-sync cluster (af807c2a00d, a2568465ba, ca435d4c41, bb9e153f1c — needs vendor/stylo sync with upstream stylo repo, its own sub-project), anim-test 6be1c9ba30 (test-only portion applicable without stylo bump).
+
+## upstream merge COMPLETE (sec1zt465, 2026-11-28)
+
+- all 87 upstream commits accounted for: ~44 content-picked (incl. 11 conflict-resolved), ~15 noise-skipped (dependabot/ci/android/gradle), rest empty-already-present (duplicate-sha mechanism sec1zt463). gate green post-merge: build clean, youtube rs4, wikipedia, svg-mutation, mse buffer. feather-engine tip pushed.
+- stylo vendor sync DONE inline: gap was only 5 upstream stylo commits (0ab78ce→f1e7c6bb). Method: extract fork patches as diffs vs upstream@base (/tmp/stylo-fork-patches pattern — recompute if redone), copy upstream crates wholesale, reapply patches with sed-mangled -p0 patch (all applied clean). Fork patches are tiny (~350 lines total, mostly Cargo.toml workspace-inheritance adaptations + 6 substantive style files). ca435d4c41+af807c2a00d skipped as content-complete (rev-pin semantics already satisfied); rev strings in Cargo.toml updated to f1e7c6bb for future cherry-pick hygiene.
+- resolutiongotcha: `git checkout --ours` in a cherry-pick means HEAD not upstream; `git add -A` sweeps unrelated changes — vendor sync accidentally folded into 9f75595787a (acceptable, logically coupled).
+- HEAD..upstream/main sha-range is MEANINGLESS post-cherry-pick (always shows full count) — track completion by content/PR-number not sha range.
+
+## upstream merge post-verification (sec1zt466, 2026-11-28)
+- aspect-ratio exact (200px width, ratio 2/1 → height exactly 100). flow-root list-item computes. dominant-baseline modern values pref-gated upstream-intent (central computes to auto — NOT a bug). fieldset legend straddle PORT VALIDATED: legend center exactly at allocated-space center (9.3px = max(border 4, legendH 18.65)/2) — logical-rect port is spec-correct.
+
+## GPU-decode zero-copy evaluation, milestone 5 REVISED verdict (sec1zt467, 2026-11-28)
+
+- CORRECTION to the earlier "frames CPU-copy through appsink" assessment: the Linux render path (components/media/backends/gstreamer/render-unix/lib.rs) is ALREADY GPU-texture-based when GL init succeeds: glsinkbin+glupload → GLVideoFrame → VideoFrameData::Texture/OESTexture → webrender ExternalImage (ImageBufferKind::Texture2D/External). Present-side is zero-copy; CPU fallback (Raw yuv planes) only when GL setup fails.
+- the remaining copy is at DECODE: vaapi/va plugins are deliberately removed upstream (lib.rs ~line 100, "issues on certain platforms"), so decode is software → frame upload to texture is inherent. True end-to-end zero-copy requires hardware decode producing dmabuf — blocked on upstream's vaapi policy, not on any missing servo machinery.
+- fork-side option if ever wanted: revert the plugin removal behind an opt-in env gate (FEATHER_ENABLE_VAAPI), test on real hardware. Cost small, risk = exactly the driver instability upstream cites, untestable on this GPU-less VM. Benefit: video decode CPU savings on user hardware. NOT recommended as default — upstream removed it deliberately; the compounding win is small now that compositing is off the UI thread.
+- verdict unchanged in outcome (no fork-side zero-copy project) but for different reasons than previously documented: present path already optimal; decode path is the only copy and it is policy-blocked, not machinery-blocked.
+
+## IN-FLIGHT: flexbox crash cluster investigation (sec1zt468, 2026-11-28)
+
+- STATE: upstream merge COMPLETE and shipped (tip 0028593c14c + memory commits, everything pushed append-only). soak-verify PASSED. GPU-decode verdict banked sec1zt467.
+- flexbox WPT post-merge: 1445 tests, 1371 as-expected (94.9%), 12 unexpected PASS (merge wins: overflow-top-left, percentage-padding-004, auto-margins-003, grid-flex-item-001 etc), 9 unexpected FAIL, 8 CRASHES.
+- CRASH CLUSTER being root-caused RIGHT NOW: orthogonal-writing-mode flex items — orthogonal-flex-item-crash.html, align-items-baseline-row-vert/horz, percentage-heights-003, intrinsic-width-orthogonal-writing-mode, dynamic-orthogonal-flex-item, flexbox-align-self-horiz-002, percentage-padding-003. repro: ./mach test-wpt tests/wpt/tests/css/css-flexbox/orthogonal-flex-item-crash.html --binary /home/ubuntu/repos/servo/target/debug/servoshell --processes 1. crash in flow layout sizing: Size::resolve_for_preferred unwrap chain via solve_containing_block_padding_and_border_for_in_flow_box — interaction of fork's conservative in-flow aspect-ratio transfer (flow/mod.rs line ~1904, kept during merge) with upstream logical-rects refactor. No upstream ini = upstream passes = OUR regression to fix. test content: flex vertical-rl container, horizontal-tb child with min-height:0, reparenting script.
+- next: capture exact panic line, fix the None-context aspect-ratio transfer for orthogonal flows, verify all 8 crashes, push.
+- wpt harness gotcha: mach test-wpt -r means RELEASE (no release binary exists) — omit it; --binary needs absolute path.
+
+## flexbox orthogonal crash FIX IN PROGRESS (sec1zt469, 2026-11-28)
+
+- Root cause CONFIRMED: unreachable!() in compute_inline_content_sizes Row arm (flexbox/layout.rs ~423) — "Unexpected FlexContext query during row flex intrinsic size calculation". Orthogonal-writing-mode flex items (item block axis == container main axis) take the else-branch in flex_base_size LazyCell (cross_axis_is_item_block_axis false) which calls layout_for_block_content_size(flex_context_getter(), ...) — panic during intrinsic sizing since no real FlexContext exists. Trigger: flex container writing-mode vertical-rl + horizontal-tb child; hit whenever intrinsic inline sizes of row-flex container are queried (almost any layout). WPT: --enable-experimental-web-platform-features is passed in all wpt runs, writing-mode pref is experimental (default false). Upstream has IDENTICAL code so upstream hits it too in theory — but upstream CI presumably passes (no ini for orthogonal-flex-item-crash). May still be upstream-latent; fix is upstream-worthy.
+- FIX APPLIED (uncommitted, in tree): compute_inline_content_sizes Row arm now synthesizes a fallback FlexContext: ContainingBlock{inline_size: Au::zero(), indefinite block, style: constraint_space.style} + config clone + default container_inner_size_constraint; closure returns it instead of unreachable. Imports fixed: added HasQuirkyBlockSize to containing_block use-block. SizeConstraint already imported.
+- NEXT STEPS: (1) ./mach build --dev (NEVER direct cargo); (2) run the 8 crashing tests individually; (3) run full css-flexbox dir compare vs 94.9% baseline; (4) commit+push append-only to feather-engine; (5) fix is upstream-worthy — note for later upstream contribution.
+- 8 crashing tests: orthogonal-flex-item-crash.html, dynamic-orthogonal-flex-item.html, flexbox-align-self-horiz-002.html (no inis = upstream passes), intrinsic-width-orthogonal-writing-mode.html, align-items-baseline-row-vert.html, percentage-heights-003.html (have subtest-FAIL inis but crashed entirely), percentage-padding-003.html (ini FAIL).
+
+## orthogonal flex crash FIXED and shipped (sec1zt470, 2026-11-28)
+
+- commit 0662d3d19bb on feather-engine. WPT css-flexbox after fix: 0 crashes (was 8), 1376 as-expected (was 1371), 13 unexpected PASS (was 12). No regression possible by construction: fallback context only consulted in previously-panicking paths. percentage-padding-003 + writing_mode_vertical_lays_out_contents now unexpected-PASS — ini cleanup candidates.
+- upstream-worthy: upstream main has identical unreachable — they likely have the same latent crash with writing-mode experimental pref + orthogonal flex; worth contributing.
+- mechanism note: FlexContext in flexbox/layout.rs is only a bundle of (config, layout_context, containing_block, container_inner_size_constraint); intrinsic-sizing consumers (layout_for_block_content_size, inline_content_sizes) never touch container_inner_size_constraint, so synthesizing works.
+
+## flexbox cleanup + state (sec1zt471, 2026-11-28)
+
+- 65210093e42: deleted 13 stale FAIL inis in css-flexbox (all simple test-level, tests verified passing). feather-engine tip.
+- z-ordering-003/004 TIMEOUTs are upstream-EXPECTED (ini expected: TIMEOUT, MathML+reftest-wait, pre-existing, unrelated to orthogonal fix).
+- remaining flexbox delta: ~10 unexpected FAILs unaudited (stretch-obeys-min-max-002, percentage-size-subitems-001, flexbox_align-items-center-3, flexbox-mbp-horiz-003.xhtml, flexbox-align-self-horiz-002.xhtml, abspos-autopos-vl*.html x4 — the abspos-vertical-writing-mode cluster is the big themed group) + ~46 subtest noise.
+- NEXT per coordinator: remaining WPT leaves (canvas layers/text, customizable select, dialog behaviors, permission element, COOP/COEP, link processing) in leaf doc ~/feather/docs/wiki/wpt/wpt-2026-11-27-leaves.md. Standalone audits: abspos-autopos-vlr/vrl cluster (4 tests, vertical-writing-mode abspos — adjacent to the orthogonal work just done, good next target).
+
+## abspos-autopos-vl investigation notes (sec1zt472, 2026-11-28)
+
+- Test shape: flex container writing-mode vertical-lr/rl + direction ltr/rtl, position:relative, abspos child width/height 100% auto-positioned — should sit at content-box origin per css-position staticpos rules. htb variants PASS, vertical FAIL = writing-mode conversion bug in static-position chain.
+- Key code: create_absolutely_positioned_flex_child_fragment (flexbox/layout.rs ~970): builds static_position_rect LogicalRect{zero, container_size flow-relative} + StaticPositionRect::new(rect, self.style.writing_mode), hoisted with self.config.writing_mode. NOTE the two different writing-mode args — verify they match; if config.writing_mode != style.writing_mode that's a suspect.
+- Conversion machinery: StaticPositionRect::in_writing_mode / relative_to_parent (positioned.rs ~60-110) — physical roundtrip conversions; vertical-mode container-size translation is the fragile part. Adjustments happen in adjust_static_position_of_hoisted_fragments per ancestor.
+- Next diagnostic: dump the computed static position offsets for the vlr-ltr test (small repro HTML + servo dump of fragment tree, or trace in layout) and compare htb-ltr (passing) vs vlr-ltr (failing).
+- abspos probe harness at /tmp/absposprobe/ (t.html + probe.py) — probe.py got HTTP 501 on POST /session, likely webdriver startup timing; retry with longer sleep. Serve via python3 -m http.server 8433 -d /tmp/absposprobe. Goal: compare getBoundingClientRect of abspos child in vertical-lr flex vs expected (content-box origin).
+
+## abspos-vl ROOT CAUSE localized (sec1zt473, 2026-11-28)
+
+- PROBE RESULT: vertical-lr ltr flex, abspos child 100%x100%: measured x=5,y=20 — spec-correct is x=20,y=5 (content-box physical top-left: border-left=20,border-top=5; vertical-lr inline-start=top,block-start=left). AXES TRANSPOSED in physical conversion of the static-position rect. Size correct, position swapped.
+- repro harness: /tmp/absposprobe/{t.html,probe.py} — working, ports 8471/8472, python http.server -d /tmp/absposprobe. pkill footgun: never pkill -f a pattern that appears literally elsewhere in the same shell command line (self-kill, exit -1 no output).
+- suspect code: layout_as_absolute consumption of static_position_rect (positioned.rs ~645+) OR HoistedAbsolutelyPositionedBox physical conversion — the rect is LogicalRect in container writing-mode; placement converts to physical with wrong container size or wrong writing mode, transposing start corner axes. For direct-child-of-cb case no ancestor adjustment runs, so bug is in final placement conversion.
+- next: read layout_as_absolute placement math (positioned.rs after line 660), find where logical start_corner -> physical happens, verify which writing mode + container size used. Then fix, verify probe x=20,y=5, run abspos dir tests, push.
+
+## abspos-vl suspect pinned (sec1zt474, 2026-11-28)
+
+- positioned.rs origin_for_margin_box (~line 930): self_value_matches_container closure compares only is_bidi_ltr() for the INLINE axis — meaningless for vertical writing modes where inline direction is vertical. Literally adjacent to a code comment TODO: https://drafts.csswg.org/css-writing-modes/#orthogonal-flows. Prime suspect for the transposed start corner.
+- ALSO check: whether transpose is in static rect border/padding origin offset rather than alignment — physical border-left(20) landed on y, border-top(5) on x in the probe. The static rect start corner conversion through in_writing_mode physical roundtrip uses child_container_size in wrong axes possibly. Narrow by testing vertical-lr with symmetric borders: if position correct with symmetric borders, the bug is axis-swap in border/pbm application; asymmetric needed to distinguish.
+- probe harness proven working: /tmp/absposprobe probe prints measured rect; iterate there. Edit t.html borders to test.
+
+## abspos-vl DISCRIMINATOR RESULT (sec1zt475, 2026-11-28)
+
+- Symmetric borders (10px all): position CORRECT (x=10,y=10). Asymmetric: x=border-top-width, y=border-left-width — the physical content-box origin axes are TRANSPOSED for vertical writing modes. Not an alignment-direction bug: it is a border/pbm axis swap when converting logical inline/block starts to physical x/y in the abspos placement chain for vertical modes.
+- Mechanism hypothesis: final fragment placement converts logical start corner to physical using horizontal-mode axis order — i.e. physical_x = inline_start, physical_y = block_start, when vertical modes need physical_x = block_start-ish, physical_y = inline_start. Look at where layout_as_absolute result logical rect -> physical happens (end of layout_as_absolute, containing_block_origin addition) and LogicalVec2/LondonRect as_physical with writing mode — verify the writing mode passed is actually vertical-aware and the conversion isn't done with the wrong mode (e.g. original_parent_writing_mode vs containing_block_writing_mode mixup — for the flex case original parent IS the flex container so both vertical, hmm).
+- ALTERNATE simpler hypothesis: static_position_rect.get_axis(Inline) and the solver treat inline size of CB = cbis correctly, but the static rect itself was built flow-relative in flex layout via vec2_to_flow_relative which may map main/cross to inline/block INCORRECTLY for vertical containers (swap). Check geom.rs vec2_to_flow_relative: main axis in vertical row-flex maps to inline — verify.
+
+## abspos-vl code reading notes (sec1zt476, 2026-11-28)
+
+- as_physical_inner (geom.rs ~630) handles vertical correctly (x=block_offset,y=inline_offset) — conversion NOT the bug for vlr.
+- positioned.rs HoistedAbsolutelyPositionedBox::layout (~527-575): static rect adjust: fully_adjusted.start_corner -= logical_containing_block_rect.start_corner, where logical cb rect = from_physical(cb_rect, wm, content_box_size) — the container_size arg is conceptually wrong (should be parent coordinate space size not cb content size) BUT no-op in vlr since no flips. containing_block_origin = physical cb rect origin (padding box origin).
+- KEY OPEN QUESTION: whether transposed borders enter via AbsoluteContainingBlock::rect_for_item/content_box_size computing padding/content box with transposed borders in vertical modes, OR in the subtraction logic confusing which logical corner. NEXT: read AbsoluteContainingBlock::rect_for_item + content_box_size (positioned.rs ~1189+) — check border/padding side application in vertical writing modes.
+
+## abspos-vl REFINED hypothesis (sec1zt477, 2026-11-28)
+
+- positioned.rs chain READS CORRECT for vlr (padding==content when no padding, conversions vertical-aware). New prime suspect: the FLEX CONTAINER's OWN fragment content_rect physical origin — built during flex layout in the upstream logical-rects refactor (#50065). If logical→physical conversion of the container's content rect transposes border/padding offsets for vertical modes, EVERYTHING inside vertical flex containers is misplaced (abspos just makes it measurable). Would also be upstream-latent.
+- DISCRIMINATING TEST: normal-flow child (not abspos) in vertical-lr flex with asymmetric borders — check getBoundingClientRect transposed or not. If transposed -> fragment construction bug in flex layout, broader impact. Probe at /tmp/absposprobe (edit t.html: child without position:absolute).
+- correct expectation reference: probe t.html container border-left:20 border-top:5 at physical(0,0): correct child content pos = (20,5); measured abspos = (5,20) TRANSPOSED.
+
+## flex vertical-mode transpose CONFIRMED in flex layout proper (sec1zt478, 2026-11-28)
+
+- Normal-flow child in vertical-lr flex: measured (5,20), correct (20,5) — TRANSPOSED, same as abspos. Bug is in flex layout item placement for vertical writing modes, NOT abspos chain. Affects ALL vertical-mode flex content. Almost certainly upstream-latent (writing-mode pref experimental). htb horizontal flex correct (WPT passes).
+- mechanism: in vertical-lr, container content box physical origin should be (border-left, border-top) = (20,5). Children land at (border-top, border-left) = (5,20) — the physical x/y of the content-box origin are swapped, i.e. logical inline/block offsets mapped to physical x/y in HORIZONTAL order despite vertical mode. Suspect: the flex fragment content_rect or item logical_rect -> physical conversion path using a horizontal assumption — possibly PhysicalRect conversion of the container BoxFragment built in flex layout (layout.rs end, BoxFragment::new with as_physical_deprecated(containing_block)?) — check what writing mode the container fragment conversion uses; OR the logical rects stored are actually correct and the bug is in the CONTAINER-level conversion in flow/mod.rs (same_formatting_context_block etc).
+- NOTE asymmetric-border dependency: conversion correct when borders symmetric. Actually deeper: logical(0,0)->physical in vertical-lr should be (0,0) offset within content box — the transposition is in the CONTAINER's content_rect origin itself. verify by inspecting flex layout end: how BoxFragment for container built.
+- next: read flexbox/layout.rs fragment construction end (search as_physical in flexbox layout), check writing mode used.
+
+## vertical-transpose merge-interaction hypothesis + experiment (sec1zt479, 2026-11-28)
+
+- FACTS: vertical-lr transpose affects block AND flex layout; feather ships writing-mode enabled (shell-new engine.rs:484) so user-facing. Upstream main has only TODOs for orthogonal flows. Fork added orthogonal sizing hunks in flow/mod.rs: one at ~1851-1870 (solve_containing_block_padding_and_border_for_in_flow_box, from fork PR #7 commit 4d9d67f8438) and a second at ~2498. Plus aspect-ratio transfer hunks at 1341+1586 (fork delta, harmless).
+- HYPOTHESIS: upstream logical-rects refactor made fragment logical rects consistently PARENT-writing-mode-framed (as_physical_deprecated(containing_block) converts with parent mode — self-consistent). Fork orthogonal hunk swaps element into its OWN writing mode frame for sizing, producing self-frame logical rects that downstream converts as parent-frame — axis mismatch = transpose. Pre-refactor the fork hunk was correct; post-merge it corrupts.
+- EXPERIMENT (decisive): remove/disable both is_orthogonal hunks (make them no-ops: force is_orthogonal=false or delete the swap), ./mach build --dev, run /tmp/absposprobe/probe_block.py — if child lands at (20,5) hypothesis confirmed; ship removal (deferring to upstream for proper orthogonal support, matching upstream semantics). If still transposed, the bug is elsewhere in conversion chain — revert experiment.
+- probe files: tblock.html (block case), tflow.html (flex case), probe_block.py/probe_flow.py in /tmp/absposprobe; server python3 -m http.server 8472 -d /tmp/absposprobe.
+
+## vertical transpose FIXED (sec1zt480, 2026-11-28)
+
+- Root cause CONFIRMED by experiment: fork orthogonal-sizing hunks (flow/mod.rs, from fork PR #7 era) double-applied against upstream logical-rects frame conventions — upstream fragment rects are parent-writing-mode-framed and converted with as_physical_deprecated(containing_block); fork hunks produced self-frame sizes/rects = axis transpose in every orthogonal context. Removed both hunks + their inline_stretch_size special-casing (commit pushed, see git log). Probes: vertical-lr block AND flex children now correct (20,5) with asymmetric borders; horizontal paths unchanged (is_orthogonal was false there anyway). Orthogonal SIZING edge cases (percentage/stretch) revert to upstream parity — upstream itself has TODOs there.
+- KEY LESSON for future merges: fork layout deltas that predate the logical-rects refactor are frame-convention-incompatible by construction — audit any remaining fork delta in flow/positioned/flexbox for self-frame assumptions. The aspect-ratio transfer hunks (1341/1586 region) are frame-agnostic (sizes not positions) so safe.
+- feather ships writing-mode enabled (shell-new engine.rs:484) so this was user-facing for vertical-text content.
+
+## post-removal flexbox WPT state (sec1zt481, 2026-11-28)
+
+- After orthogonal hunk removal (a4d1ca04477): 1389 as-expected (was 1376, +13), 7 unexpected FAILs (was 10), 2 unexpected PASS, 46 subtest noise, ONE flaky CRASH seen in one run but not reproducing in subsequent parse — UNIDENTIFIED, needs a repro run (check first crashline in future logs).
+- The 7 fails: flex-direction-row-vertical.html (NEW — vertical sizing degraded to upstream parity, positions now correct but sizing imperfect; acceptable trade, documented), flexbox-align-self-horiz-002.xhtml, flexbox-align-self-horiz-001-table.xhtml, flexbox-column-row-gap-004.html, flexbox_align-items-center-3.html, percentage-size-subitems-001.html, stretch-obeys-min-max-002.html.
+- OPTIONAL future project: implement orthogonal-flow sizing properly in upstream frame conventions (upstream-worthy contribution) — would fix flex-direction-row-vertical class. Not urgent: positions correct matter more.
+- overall merged-tip state: upstream merge complete, crashes fixed, vertical transpose fixed, everything pushed. feather-engine tip == memory commit after a4d1ca04477.
+## sec-win1 — WINDOWS LANE closeout: the youtube freeze family is ONE bug, fixed end-to-end (2026-11-28, windows)
+**Unified mechanism**: every youtube playback freeze (initial seconds-in stall, mid-playback stall, seek wedge both directions) is ONE bug chain: (a) youtube fires automatic position seeks seconds into playback; (b) any seek triggers the Ready->restore pipeline cycle; (c) pushes racing the cycle fail Err(Flushing) and were silently dropped — including the refeed bytes themselves — holing the stream; (d) matroskademux hits the holes and dies fatally ('Could not demultiplex stream'). Symptom-index entries:
+- Symptom: video ct freezes mid-playback with full buffer, no user seek -> check for AUTOMATIC position seeks in log ('[mse] seek target=' fired by the page itself); check Err(Flushing) push drops; check demultiplex errors. NOT a network/bandwidth issue even though it looks like buffering.
+- Symptom: Err(Eos) push storms -> endOfStream already fired; post-EOS appends must recreate the appsrc (fixed in player/media eos-recreation).
+- Symptom: stream valid in ffprobe but live demuxer dies -> byte holes mid-stream from dropped pushes or eviction gaps; ffprobe of the WHOLE stream misses interior holes unless scanned cluster-by-cluster.
+- Symptom: seek works on controlled probe but fails on youtube -> youtube evicts buffered ranges aggressively + re-appends overlapping fragments; retained-cache concatenation needs time-sorted dedup emission (append-order is wrong-by-design).
+**Fix chain on feather-engine (append-only)**: eos-recreation + ordered-eos + pipeline-cycle default + zero-rebase + init-recovery + sorted-dedupe emission + position-anchor + Flushing-retry (0399ba99c93). Verified: 3 mixed-direction seeks all recover, zero drops, zero demux errors (msesoak.html harness).
+**NEGATIVE results (do not retest)**: in-band resequencing without the cycle (push-mode demuxers cannot resync mid-stream, EBML magic is garbage mid-cluster-parse); NULL-state cycle (worse than Ready — element reports persistent paused); bare flush injection (streaming tasks never restart — appsrc stalls permanently); SERVO_MSE_RECREATE (dies not-linked).
+**Known-flaky remaining**: youtube bot-walls signed-out playback ('Sign in to confirm you're not a bot' — zero MSE activity, video element src=none — page-level, NOT an engine bug); google sign-in is lost when session.json is deleted (session cookies live in-memory/in-session, cookie_jar alone insufficient).
+**Harness notes**: eval bridge follows focused webview; async results need write-to-window-then-read pattern; session-restore contamination resurrects hidden video instances that interleave [mse] logs — always clear session.json for controlled media runs (back it up first: it holds sign-in state!).
+
+## sec-win2 — VIDEO PIPELINE ARCHITECTURE: how Chromium/Firefox do it vs feather/servo (2026-11-28, windows, user-directed study)
+**Chromium (media/ + cc/ + viz, sources: docs/how_cc_works.md, videong, video_renderer_impl.cc)**:
+1. PULL-based pipeline: on EVERY display refresh the CompositorFrameSink asks the video renderer for a frame; VideoRendererImpl picks the best decoded frame by comparing presentation timestamps against the media clock (audio clock when present). Frames late for their slot are DROPPED silently; frames ahead of time wait in queue. Rendering = 'choosing where in time to present decoded frames' — timestamp selection, NOT push-on-decode.
+2. Frame clock is vsync-aligned and input-independent: viz::BeginFrameSource drives BeginImplFrame on the compositor thread with each vsync; SchedulerStateMachine decides commit/activate/draw. NOTHING in the frame clock depends on input events — input only schedules extra work, never gates frame production.
+3. Backpressure discipline: the decoder runs ahead bounded by decode-queue capacity (min_buffered_frames heuristics), NEVER by whether the shell consumed the last presented frame. Consumption-side backpressure would deadlock exactly the way feather's did (composite waits for paint-consume, paint waits for redraw, redraw waits for input).
+4. Zero-copy texture handoff: decoder output stays in GPU memory (opaque platform buffers / shared images); the compositor samples textures directly or passes overlays to the platform compositor. Video is 'a fixed-size hole with opacity' in the content layer — the compositor owns the pixels end-to-end.
+**Firefox (dom/media)**: same shape — MediaDecoderStateMachine pulls decoded frames by timestamp against the audio clock; compositor is vsync-driven; frames handed as textures.
+**What feather/servo does DIFFERENTLY (the defect family)**:
+- Frame production is consumption-gated: the compositor only produces a new composite when the shell consumed the last one via webview.paint() — pull-coupled in the WRONG direction. Combined with the shell's input-dependent redraw pump this deadlocked (input-driven-repaint P0, fixed 2026-11-28 with self-waking deferral).
+- No timestamp-aware frame selection at present: whatever the compositor emits gets presented; late frames serialize behind the UI thread instead of being dropped — that's the accumulation-of-lateness judder.
+- The RIGHT architecture for feather within servo: (a) present clock must be self-waking vsync-ish independent of input (fixed in shell); (b) composite production should not block on shell consumption — needs servo-side change: compositor always renders the latest video frame into the shared surface at its own rate, shell paints whenever; (c) long-term: timestamp-driven frame dropping at the compositor so late frames never queue up.
+## writing-modes harvest (sec1zt482, 2026-11-28)
+
+- commit aa32c19be7: removed 100 stale css-writing-modes inis. WPT css-writing-modes: as-expected 1083->1183, unexpected PASS 127->27 (remainder are complex subtest inis + optional tests), 53 unexpected FAILs = genuine remaining writing-mode gaps (unaudited — good future leaf cluster, positions correct now so remainder likely sizing/glyph-orientation/text-combine niceties).
+- transpose fix impact proof: 127 writing-mode tests went green from a4d1ca04477 — the biggest single-commit WPT win of the project.
+- git trap: origin fetch refspec in this repo only covers feather/intersection-observer — plain git fetch does NOT update origin/feather-engine. Always: git fetch origin "+refs/heads/feather-engine:refs/remotes/origin/feather-engine".
+
+## writing-modes remaining-fail clusters (sec1zt483, 2026-11-28)
+
+- 53 unexpected FAILs in css-writing-modes post-transpose-fix. Dominant cluster: 32/53 are abs-pos-* (vertical-writing-mode abspos positioning — the SAME area probed in sec1zt473-477; orthogonal hunks were masking/worsening it). Other clusters: 8 text-*, 4 contiguous-*, rest small. /tmp/wm.log has the raw data.
+- next-step diagnostic: rerun the abspos probe (t.html asymmetric borders) post-fix to see current abspos behavior — transpose gone but static-position semantics in vertical modes may still be wrong (insets, alignment). WPT abs-pos-non-replaced-vlr-* are the canonical cases with exact expectations.
+
+## abs-pos-vlr residual analysis (sec1zt484, 2026-11-28)
+
+- 52/62 vlr tests PASS post-transpose-fix — core vertical abspos correct. 10 vlr fails cluster in 127-197 range: pattern = ONE inset specified + width/height auto (shrink-to-fit sizing with insets in vertical modes). e.g. 127: left:1em right:auto width:auto. Passing 003: all insets auto. So residual bug = shrink-to-fit / inset-modified sizing path in AbsoluteAxisSolver for vertical writing modes (css2 10.3.7/10.3.8 logical mapping). Fix location candidates: AbsoluteAxisSolver inset_sum/available_space/origin_for_margin_box in positioned.rs — the logical axes correct but physical basis (cbis/cbbs inline vs block containing sizes) may be transposed for vertical modes since containing block inline size is the PHYSICAL HEIGHT in vertical modes... check whether cbis/cbbs passed to layout_as_absolute are correctly logical.
+- SAME likely applies to the 8 text-* + others. Good leaf cluster but multi-hour; banked for continuation.
+
+## abspos solver reading notes (sec1zt485, 2026-11-28)
+
+- AbsoluteAxisSolver is axis-generic; inputs determine correctness. Suspect line positioned.rs ~670: style.box_offsets(containing_block.style.writing_mode) — verify whether logical mapping of physical insets should use element own writing mode vs CB writing mode per css-position/css-writing-modes (self-writing-mode vs cb frame). For orthogonal abspos (vertical cb, horizontal item or vice versa) the frames differ — this is exactly the 127-197 failing pattern zone. Cross-check against upstream: does upstream pass these tests with identical code? Our inis expect PASS (=upstream passes). If upstream code identical here, the regression must be in MERGED fork delta elsewhere — candidates: anything fork-touched in positioned.rs/flow. CHECK: git diff upstream/main HEAD -- components/layout/positioned.rs — if empty, the bug is NOT in positioned.rs; look at fork deltas in flexbox/flow abspos static rect creation instead (create_absolutely_positioned_flex_child_fragment writing mode args noted sec1zt472).
+
+## fork-delta inventory for abspos regression hunt (sec1zt486, 2026-11-28)
+
+- positioned.rs == upstream EXACTLY (zero diff) — abspos regression is in fork-delta inputs. fork layout deltas by size: layout_impl.rs 171, display_list/mod.rs 159, inline/line.rs 118, same_formatting_context_block.rs 94 (legend port), flow/mod.rs 36 (aspect-ratio transfer only now), dom.rs 36, flexbox/layout.rs 32 (fallback FlexContext + synthesis), query.rs 33, replaced.rs 27, formatting_contexts.rs 26.
+- containing_block.rs fork delta = swapped_axes() now DEAD CODE post-hunk-removal — cleanup candidate (remove method).
+- hunt order for abs-pos-vlr-127-class fails: (1) check how IN-FLOW abspos static position rects are created in flow layout for orthogonal items vs upstream — flow/mod.rs diff small so probably clean; (2) layout_impl.rs diff — read it; (3) flexbox create_absolutely_positioned_flex_child_fragment writing-mode args.
+
+## abspos hunt narrowing (sec1zt487, 2026-11-28)
+
+- layout_impl.rs diff = fork imagemem feature — unrelated to abspos. positioned.rs identical to upstream. flow/mod.rs only aspect-ratio transfer. THEREFORE the vlr-127-class divergence must come from: (a) remaining fork deltas in inline/line.rs (118 lines — inline layout, affects static positions of inlines), same_formatting_context_block legend port, replaced.rs, formatting_contexts.rs, OR (b) fork deltas OUTSIDE layout — WRITING MODE PROPAGATION: dom.rs/stylesheets diffs, or style-side servo changes. ALSO (c) possible the tests failed pre-merge too — never verified! Cheap decisive experiment: git stash-level test of upstream main build is expensive (9min build + probe) but definitive; cheaper: examine ONE failing test rendering manually vs ref to characterize the actual misrendering pattern first (positions off? sizes off? which axis?). Do that first — dump getBoundingClientRect for test 127 elements via webdriver probe and compare with ref expectations computed by hand.
+
+## vlr-127 probe data (sec1zt488, 2026-11-28)
+
+- probe: container vertical-lr rtl 320x320 at origin, span abspos left:80 right:auto width:auto, text X 80px monospace. MEASURED x80 y272 w80 h48. NOTE: width=80 suspiciously equals the left inset; h48. Span inherits vertical-lr writing mode. Analysis incomplete — compare against upstream servo behavior (the real question: what does upstream produce — same or different?). xht files 500 in webdriver nav (xml?) — use html repros. SERVERS: only one python http.server on 8472 at a time — it was serving /tmp/absposprobe, copy probe htmls there. pkill self-match footgun: use [s]ervoshell bracket pattern.
+- STRATEGIC NOTE for coordinator consideration: the 10 vlr-inset fails are exotic corners; before deep-diving, verify whether they failed PRE-merge too (orthogonal hunks may never have fixed them) — if pre-existing, priority is low vs other leaves.
+
+## youtube rs0 probe reading (sec1zt489, 2026-11-28)
+
+- Post-transpose-fix soak: ytprobe ct=0 rs0 paused 100s — BUT logically impossible as a regression from hunk removal: the removed code only activated for orthogonal elements (writing-mode differs from parent); youtube is all-horizontal so the code path is identical to before. probe_block/probe_flow correctness verified on same binary minutes earlier. Verdict: environmental (bot-wall/consent rotation or network) — same class as the documented ct-freeze software-decode artifacts. RE-VERIFY next session before dogfood: run ytprobe fresh; if rs4 returns, confirmed environmental.
+- probe infra lessons: (1) never embed the servoshell binary path in the same shell command as pgrep/pkill patterns — self-kill (exit -1, no output); use /tmp/runp.sh runner script pattern with split-string PAT. (2) heavyprobe.py uses a different hardcoded port than 4480 — check probe file before use.
+
+## vlr fails are RTL-SPECIFIC (sec1zt490, 2026-11-28)
+
+- PATTERN CONFIRMED: all 10 failing abs-pos-non-replaced-vlr tests are direction:rtl; passing ones are ltr. Bug = rtl inline-direction handling in vertical writing modes (vlr-rtl inline axis runs bottom-to-top). positioned.rs is upstream-identical yet upstream passes — so fork divergence is in inputs: static position rect direction handling, or inline-axis flip in flow layout for vertical-rtl. Since vlr rtl inlines go bottom-to-top, static position measured from wrong physical edge = the symptom family.
+- fork suspects narrowed: flow/mod.rs aspect-ratio transfer is frame-agnostic BUT the conservative in-flow transfer at line ~1904 could misbehave in vertical... more likely: inline/line.rs 118 diff-lines fork delta — INLINE layout is exactly where rtl direction matters! READ THAT DIFF FIRST next session.
+- also check: does the flip in as_physical_inner (writing_mode.is_inline_flipped()) get correct input — maybe fork delta somewhere constructs LogicalRect in wrong mode.
+
+## vlr-rtl leaf PARKED (sec1zt491, 2026-11-28)
+
+- line.rs diff = text-overflow ellipsis feature — unrelated. Fork layout deltas remaining are all unrelated features (imagemem, legend, aspect-ratio, video, object). CONCLUSION: the vlr-rtl abspos failures likely either (a) predate the merge entirely (fork never handled rtl-vertical abspos — the orthogonal hunks only did sizing), or (b) are upstream-latent after all (ini absence may reflect upstream not running these exact tests). NOT worth further cost now: exotic corner (vertical+rtl+abspos+inset combos), zero user signal. Parked with full analysis in sec1zt483-490. Resume conditions: user CJK-vertical bug reports, or a cheap upstream-comparison build becoming possible (needs ~30G disk or target-dir strategy).
+- cleanup debt noted: containing_block.rs swapped_axes() is now dead code post-hunk-removal.
+
+## UNIFYING INSIGHT: orthogonal-sizing is THE remaining flexbox/wm project (sec1zt492, 2026-11-29)
+
+- stretch-obeys-min-max-002 (flexbox fail) is itself orthogonal-writing-mode sizing: vertical-lr item stretched in flex cross axis must honor max-height pre-flexing. The flex-direction-row-vertical fail same family. Plus wm sizing gaps. ALL are one project: implement orthogonal-flow sizing correctly in upstream's parent-frame logical-rect conventions (the fork hunks did it in self-frame = transpose; upstream has only TODOs). UPSTREAM-WORTHY contribution — upstream genuinely lacks this.
+- spec: css-writing-modes orthogonal-flows — orthogonal box inline axis sizing uses parent block size with fallback chain; available space for shrink-to-fit etc. implementation surface: solve_containing_block_padding_and_border_for_in_flow_box + flexbox item sizing paths, but expressed WITHOUT leaving the parent frame convention (translate constraint inputs instead of swapping frames).
+- priority justification: vertical-text user-facing (feather ships writing-mode on), upstream-invaluable, bounded (~day-ish). Alternatives in leaf doc are smaller but lower value.
+
+## orthogonal-sizing implementation entry points (sec1zt493, 2026-11-29)
+
+- upstream orthogonal handling: NOTHING but 2 TODOs — flow/mod.rs:1957 (solve_containing_block_padding_and_border_for_in_flow_box region) and flow/mod.rs:2539 (float/atomic). Servo currently sizes orthogonal boxes as if parallel. This validates the project: implement at those 2 sites.
+- CORRECT implementation approach (post-analysis): NOT frame-swapping the whole layout — instead translate the CONSTRAINT INPUTS: for an orthogonal box, its logical-inline sizes/percentages resolve against the CBs logical-BLOCK size (with spec fallback chain when indefinite: use initial containing block or fit-content). Downstream positioning stays parent-framed untouched. The stretch behavior: orthogonal boxes do NOT stretch in inline (shrink-wrap instead) — that part of the fork hunk was correct.
+- spec ref: css-writing-modes-3 sec 7.3 orthogonal-flows + css-sizing for extrinsic sizing. test suite: css-writing-modes sizing-* + orthogonal-* + the flexbox stretch/row-vertical tests + abs-pos-vlr-rtl family as acceptance.
+- implementation order: (1) reading content_box_sizes_and_padding_border_margin + LogicalVec plumbing for how sizes resolve (30min); (2) minimal orthogonal inline-size constraint translation at site 1957; (3) probe-driven verification on tblock/tflow + wpt wm subset; (4) upstream-shaped PR.
+
+## orthogonal implementation core finding (sec1zt494, 2026-11-29)
+
+- content_box_sizes_and_padding_border_margin (style_ext.rs:1212) reads ALL logical sizing via containing_block.style.writing_mode — the PARENT frame. Correct for parallel flows (own==parent mode). For orthogonal: must instead (1) read logical sizing props in the ELEMENTS OWN writing mode (style.writing_mode), (2) swap inline/block axes of resulting sizes+margins+padding into parent frame, (3) resolve percentages against CB size of the CORRESPONDING parent axis (parent block size feeds orthogonal inline percentages — with spec fallback when indefinite). Same for margins/pbm. Implementation locus: pass is_orthogonal/own-writing-mode into this function or post-process its output + inputs at the 2 TODO call sites. depends_on_block_constraints logic needs matching adjustment.
+- verification set ready: /tmp/absposprobe tblock/tflow probes + css-writing-modes sizing-*/orthogonal-* wpt + flexbox stretch-obeys-min-max-002/flex-direction-row-vertical.
+
+## orthogonal sizing SIMPLER than feared (sec1zt495, 2026-11-29)
+
+- KEY: stylo resolves logical sizing props (inline-size/block-size) to PHYSICAL width/height at cascade using the elements OWN writing mode — already correct. box_size() then converts physical->logical using parent mode, also consistent. Width/height percentages are physical-basis (CB physical width/height) — unaffected by orthogonality. THEREFORE orthogonal implementation reduces to: (1) AUTO INLINE SIZE behavior: orthogonal boxes shrink-wrap (fit-content) instead of stretching into CB — upstream currently stretches into wrong axis; (2) available-space inputs for shrink-to-fit: the available inline measure for an orthogonal box is the CB block-axis size with fallback chain when indefinite; (3) auto margin resolution quirks in orthogonal inline axis. NOT a frame-swap project at all.
+- implementation sites unchanged (flow/mod.rs ~1957 + ~2539): set inline_stretch_size=None when orthogonal (fork hunk had THIS part right!) and feed automatic-inline-size resolution the correct available measure. The fork hunks error was the containing_block SWAP (which corrupted both frame conversion AND downstream position); the minimal correct change is much smaller.
+- NOTE: the inline stretch removal alone may fix stretch-obeys-min-max-002 class. Test incrementally: implement orthogonal->inline_stretch_size=None ONLY, build, probe + wpt. then iterate on available-measure fallback.
+
+## orthogonal minimal implementation IN TREE uncommitted? NO — in tree, uncommitted (sec1zt496, 2026-11-29)
+
+- STATE: minimal orthogonal sizing implemented at both flow/mod.rs sites (is_orthogonal -> inline_stretch_size=None, NO frame swap). Build green. Positions verified still correct (20,5 probes). flex-direction-row-vertical now PASSES (was FAIL). stretch-obeys-min-max-002 still fails — needs min/max cross-size clamping pre-flex, deeper. UNCOMMITTED in working tree — commit+push after measuring broader delta.
+- NEXT: run full css-writing-modes + css-flexbox dirs, compare vs 1183/1389 baselines, commit if no regression. Then iterate on remaining orthogonal sizing gaps (available-space fallback chain for shrink-to-fit when CB block indefinite; min/max clamping).
+- VM CLOCK NOTE: VM is UTC. Earlier session TIME reports were estimates — actual time now ~23:25 UTC Nov 28.
+
+## VIDEO MISSION dig 1: twitch live decode-side HEALTHY (sec1zt497, 2026-11-29, linux)
+
+- Probe (twitch.tv/shroud live, headless servoshell, ZERO input events): rs4, ct advances exactly realtime (39.4->89.2 over 50s wall), unpaused, videoWidth 640x360, no error, src set. LIVE MSE APPEND FLOW DOES NOT STALL — decode side healthy end-to-end. hls.js fMP4 path works.
+- CONCLUSION for user black-bar evidence: since ct advances with zero input, decode+MSE fine; black screen = PRESENTATION layer (frames never composite without input) — Windows-owned input-pump mechanism confirmed as the culprit family. Same logic explains evidence items 1/3/4: 'never present a single frame for a full minute', 'constant buffering' perception (spinner because no frames present, NOT missing data — buffer was hundreds of seconds deep), 'frames appear when mouse moves' (input-event-driven composite). USERS BUFFERING COMPLAINTS ARE LIKELY PRESENTATION-INDUCED PERCEPTION, not throughput — verify before any net-stack work.
+- ANOMALY noted: buffered end races ahead ~23x realtime (236328->237511 in 50s) while ct realtime — tfdt cumulative timestamp inflation on live streams? evictions keep start realtime. Worth a look later — may cause memory growth or seekable confusion on long live sessions.
+- probe harness: /tmp/twitchprobe.py + /tmp/runtw.sh (runner avoids pkill self-match).
+
+## VIDEO MISSION dig 2: throughput NOT the constraint (sec1zt498, 2026-11-29, linux)
+
+- youtube probe: rs4 playing, buffer stays 20-100s ahead of ct continuously, videoplayback segment fetches ~120-500ms each. Even on this VMs network, delivery far exceeds consumption rate. USER-PERCEIVED BUFFERING IS PRESENTATION-STALL PERCEPTION: when frames never composite, the player UI shows buffering spinner regardless of buffer depth. Do NOT invest in net-stack parallelism for this symptom class — measure buffer-ahead-of-ct first; if positive, it is never throughput.
+- caveat: VM network is datacenter-grade; user network slower — but mechanism conclusion (buffer deep while spinner shows) is network-independent.
+
+## VIDEO ARCHITECTURE STUDY: how chromium/firefox present video (sec1zt499, 2026-11-29, linux, mission-critical)
+
+CORE ARCHITECTURAL FACT: in both chromium and firefox, video frame presentation is COMPOSITOR-DRIVEN ON A VSYNC CLOCK, fully independent of input events. Input events never gate frame production. The servo/feather input-driven repaint behavior (user evidence: frames appear only on mouse move) is the architectural inversion of how real browsers work — this is THE root mechanism of the entire black-bar/buffering-perception family.
+
+CHROMIUM (media/ + cc/):
+- Pipeline split: DEMUX+DECODE in the renderer (media::Pipeline, often hardware-decoded in GPU process via MojoVideoDecoder), PRESENT in the compositor. Decoder runs ahead freely, producing timestamped VideoFrames into a small queue (backpressure via frame queue limits, not clock gating).
+- cc::Compositor runs a BeginFrame scheduler: the display compositor requests frames on a vsync-aligned cadence (typically 60Hz) INDEPENDENT of any input. Each BeginFrame, the compositor evaluates damage; video layers ALWAYS have a current-frame video quad, so damage exists continuously during playback.
+- Frame selection at composite time: cc::VideoFrameProvider (media::VideoRendererImpl) picks which decoded frame to show for the current vsync timestamp using the media clock — frame cadence decoupled from decode cadence. Decoder never waits for compositor except queue-full backpressure.
+- Texture handoff zero-copy: VideoFrames are gpu::Mailbox-backed textures (or shared-image in modern terms); the renderer hands mailboxes to the compositor, which imports them — no CPU roundtrip. Linux: dma-buf/GLTextureImage chains.
+- KEY: nothing in this chain waits for input. Input only adds damage; it is never a precondition.
+
+FIREFOX (dom/media + webrender):
+- Same shape: MediaDecoderStateMachine decodes ahead into a timestamped frame queue in the RDD/content process; compositor thread (WebRender) pulls via ImageComposite/VideoImageContainer at each vsync, picking frames by timestamp against the audio clock. Compositor frames are generated on vsync regardless of input.
+- Backpressure: decode-ahead bounded by queue depth (a few frames), not by present events.
+
+SERVO/FEATHER CURRENT (per user evidence + composite arc memory): composite/present appears input-pumped — no input = no composite = decoded frames never reach screen despite healthy decode (proven: twitch ct advances realtime with zero input while user sees black). THE FIX DIRECTION: compositor must self-schedule frame production (vsync or timer-driven) whenever damageable content exists — during video playback, ALWAYS. Windows owns the input-pump mechanism; engine-side complement: ensure the paint/composite pipeline continuously emits new video textures so the compositor always has fresh damage (the async-paint machinery from the composite arc already moves in this direction).
+- servo upstream facts: webrender already composites on its own schedule in the embedding when the embedder pumps it; servoshell headless advances ct fine because decode+pipeline clocks run regardless. The presentation gap is in the feather shell event loop (Windows lane) plus possibly missed composite triggers in webview paint scheduling.
+
+## tfdt inflation anomaly ANALYSIS (sec1zt500, 2026-11-29, linux)
+
+- Evidence: twitch live buffered-end grows ~23x realtime steadily (236328->237511 over 50s) while ct realtime. For live content, buffer-ahead cannot exceed broadcast time — steady super-realtime growth = timestamp inflation per appended segment.
+- Code path read (sourcebuffer.rs ~572-620): timestampOffset applied by rewriting tfdt in place (delta = offset*timescale, spec-direction add); scan_fmp4_timecodes indexes POST-rewrite bytes — internally consistent. Inflation therefore implies input tfdt values ALREADY advance realtime (absolute stream timestamps) while hls.js ALSO sets positive cumulative offsets — double-counting; or hls.js expects negative-offset rebasing that mis-applies.
+- Impact assessment: playback itself unaffected short-term (ct realtime, live-edge follows); consequences are inflated buffered/seekable ranges (live-edge player logic confusion), retention-cache mis-keying (eviction ineffective -> memory growth on long live sessions), potential append-window weirdness over hours-long streams.
+- OPEN next step (not done, moderate priority): capture actual timestampOffset+tfdt pairs hls.js uses on twitch — needs page-context instrumentation before player init or engine-side logging of rewrite deltas; compare against spec application. If double-count confirmed, correct handling may be that transmuxed tfdt already reflects desired positions and rewrite should be a no-op when timestamps are already contiguous (heuristic) — but verify against spec first, byte-rewriting is not spec application semantics anyway.
+- PRIORITY CALL: user-felt symptoms are presentation-owned; this is correctness-hygiene. Park unless long-live-session memory or seekable weirdness is reported.
+
+## VIDEO presentation dig 3: refresh driver anatomy (sec1zt501, 2026-11-29, linux, in-progress)
+
+- servo HAS compositor frame-clock machinery: components/paint/refresh_driver.rs — BaseRefreshDriver with vsync/timer-driven frame starts, wakes event loop via EventLoopWaker. BUT it only ticks when observers registered; the only observer in tree is AnimationRefreshDriverObserver (painter.rs:100) — for content animations (CSS/rAF-driven).
+- MediaFrameRenderer.render() (media_frame_renderer.rs) pushes frames to webrender textures via paint_api.update_images — texture data arrives proactively. BUT nothing in that path schedules a paint/composite — no observer, no repaint trigger. HYPOTHESIS (unverified): video texture updates are invisible to the refresh-driver/frame-production logic, so composites only happen when something ELSE (input events, layout damage) triggers paint — exactly the user evidence (frames on mouse move only).
+- NEXT: (1) find how painter decides to produce frames / what triggers paint in compositing loop (painter.rs render path, webview.paint callers); (2) check if theres any existing video-frame -> repaint hook (search media frame render callers in script for invalidate/repaint/dirty); (3) if absent — engine-side fix: video frame update should trigger frame production (either register refresh-driver-observer-like mechanism or direct paint scheduling). THEN servoshell/headless probes can verify pixels-changing without input.
+- key files: components/paint/{refresh_driver,painter,webview_renderer,paint_thread}.rs, components/script/dom/html/embedded_content/media_elements/media_frame_renderer.rs.
+
+## VIDEO SMOKING GUN: image updates never generate frames (sec1zt502, 2026-11-29, linux)
+
+- painter.rs update_images (~1459): video frame texture updates (ImageUpdate::UpdateImage from MediaFrameRenderer) are added to a webrender Transaction, but generate_frame() is ONLY called when frame_delayer.needs_new_frame() — a canvas-specific async mechanism. Plain video updates send the txn WITHOUT frame generation. In webrender, txns accumulate but nothing composites until generate_frame. CONSEQUENCE: decoded video frames reach webrender but are never composited until some OTHER trigger (input event, layout damage, animation observer) happens to generate a frame — exact match for user evidence (frames appear on mouse move; black bar despite healthy decode; buffering-perception while buffer full).
+- video element dirty() hook (htmlvideoelement.rs:136) only fires on DIMENSION CHANGE, not per-frame — no layout-side damage either.
+- FIX DIRECTION (mine, engine-side): video frame updates must trigger frame production. Design constraints: webrender frame generation should stay vsync-ish throttled, not one-per-decoded-frame (30-60fps decode); the refresh_driver machinery already exists for animation — video needs equivalent frame scheduling. Options: (a) generate_frame directly in update_images when any UpdateImage is a video texture (needs video/not-video discrimination — media frames come through same path as canvas/img); (b) MediaFrameRenderer -> paint/scheduling signal at frame rate; (c) register a refresh-driver observer while any video plays. Investigate what generate_frame costs and how animation does it before choosing.
+- VERIFY PATH AFTER FIX: servoshell headless probe measuring actual pixel changes on screen texture without input — or simpler: instrument frame generation count during youtube playback.
+
+## VIDEO FIX SHIPPED: frame generation on image content updates (sec1zt503, 2026-11-29, linux)
+
+- commit 6ec367c9ac1 on feather-engine (remote tip, verified via ls-remote). painter.rs update_images: any content-bearing update (UpdateImage / UpdateImageForAnimation) now triggers generate_frame when the canvas delayer path didnt already. Video frames composite at decode rate independent of input/layout/rAF.
+- VERIFIED: JS-free test page (plain video autoplay loop of ffmpeg testsrc mp4, h264) in headless servoshell — webdriver screenshots at t+0/+3/+6s ALL DIFFER with zero input events. ct advanced 7->14s over 6s wall, rs4 throughout.
+- UPSTREAM-WORTHY: upstream/main painter.rs update_images has the identical gap (only the delayer branch generates frames). genuine upstream bug: any embedder not pumping input sees frozen video. contribution candidate.
+- probe harness: /tmp/vidtest/{run.sh,probe.py,index.html,test.mp4}. testsrc regen: ffmpeg -f lavfi -i testsrc=duration=30:size=320x240:rate=30 -c:v libx264 -pix_fmt yuv420p test.mp4. webdriver host header must be 127.0.0.1, NOT localhost (servo webdriver Host-check rejects localhost).
+- COORDINATION: Windows shell-side input-pump workaround now redundant for this mechanism but harmless — theirs masks, this cures. engine now self-generates frames on any video content update.
+
+## VIDEO FIX refined+proven (sec1zt504, 2026-11-29, linux)
+
+- refinement commit on top of 6ec367c9ac1: canvas epoch-carrying updates EXCLUDED from eager frame generation (would defeat frame delayer atomic batching); only epoch-less (video) updates self-generate.
+- METHODOLOGY CORRECTION: webdriver screenshot-diff probes can NOT prove frame generation — the screenshot readback path itself may composite latest textures. the valid probe: temporary eprintln instrumentation in the content_updated branch. RESULT: 442 firings in ~15s probe of JS-free 30fps testsrc page = exactly decode rate, zero input. mechanism proven end-to-end. instrumentation removed before ship.
+- build-system note: incremental mach builds on this VM genuinely complete in seconds-to-minute for leaf-crate edits (verified by binary string embedding + mtime); machs "Succeeded in 0:00:10" line is unreliable timing, trust Dirty/Compiling lines in -v output instead.
+
+## tfdt inflation dig interim (sec1zt505, 2026-11-29, linux)
+
+- servo scan/rewrite unit-verified CORRECT on well-formed synthetic fmp4 (ffmpeg frag_keyframe+empty_moov): mdhd timescale 15360 parsed correctly, per-segment tfdt scan yields exact keyframe times 0/8.33/16.67s. byte-scan false-positive hypothesis DEAD (2^-32 per position, negligible even for large payloads).
+- rewrite_tfdt_offsets version-0 u32 path: (cur+delta) as u32 TRUNCATES on overflow past u32::MAX — produces wrapped-small timestamps, not inflation. real but minor edge (u32 tfdt at 90kHz wraps at 13h naturally anyway).
+- inflation therefore requires twitch-specific data or the timestampOffset interaction: if player sets nonzero offset AND segments carry correct increasing PTS, post-rewrite pts+offset inflates; if offset itself grows per-segment the end races superlinearly. NEEDS real twitch append capture (offset values + segment PTS pattern) — capture harness not yet built.
+- harness parked at /tmp/vidtest/{mse.html,mseprobe.py,runm.sh,init.mp4,seg0-2.mp4}: MSE append flow confirmed working engine-side ([mse] push logs Ok) but updateend-based probe sequencing hung — probe needs event-flow debugging before reuse.
+
+## tfdt inflation ROOT CAUSE: cross-track min-max span (sec1zt506, 2026-11-29, linux)
+
+- INSTRUMENTED CAPTURE on live twitch (TFDTSCAN eprintln in scan_fmp4_timecodes): every append slice contains tfdt hits from MULTIPLE INTERLEAVED SERIES — small correct PTS (0.015,0.122,...realtime) AND huge PTS (255176,255179,... growing ~20-26x realtime in scanned units; later reset to ~1200 baseline). timescale used = 48000 = first mdhd in init = AUDIO track timescale, applied to ALL hits.
+- THE INDEX BUG: scan returns single range (first, last+span) = (min, max+span) over ALL tfdt hits regardless of track. for multi-track (av-interleaved) appends every append indexes a range spanning correct-small PTS -> huge PTS in one ranges.add — producing the observed contiguous [6.0, 285379.2] (79h) buffered range, end racing 23x realtime as the huge series advances. matches capture EXACTLY (bufend 285379 first session, 288509 second).
+- timestampOffset never set by twitch player (capture: offsets empty) — rewrite path INNOCENT, inflation purely scan/index-side.
+- structural defects: (1) scan byte-scans tfdt with zero box-structure validation — no traf/tfhd track attribution; (2) single timescale for all tracks; (3) first/last span mixes tracks into one mega-range; (4) partial boxes at slice boundaries read garbage (unverified but certain — scanner doesnt validate box extents).
+- twitch stream architecture: av-interleaved fmp4 into what looks like one sourcebuffer; the two series may be audio/video with different PTS bases or timescales — exact per-track attribution needs tfhd parsing (not yet done).
+- FIX DIRECTION (mine, append-side indexing — not windows seek/refeed): structural moof/traf box walk, group tfdt by tfhd track_ID, per-track timescale from init (parse ALL mdhd+tkhd, map track_ID->timescale), index per-track ranges separately (or at minimum never span cross-track in one range). partial-box safety: only scan tfdt fully contained within a validated moof box extent.
+- capture harness: /tmp/twitchcap.py + /tmp/runtc.sh — hooks appendBuffer/timestampOffset post-load, captures buffered growth + append sizes. instrumentation eprintln in ebml.rs scan (TEMPORARY — must remove before any ship).
+
+
+## sec-win3 — INPUT-DRIVEN-REPAINT P0: the TWO-HALF defect, cross-lane synthesis (2026-11-29, windows)
+The user-visible 'video frames only appear when mouse moves' defect on real hardware was TWO INDEPENDENT bugs in series — either one alone freezes presentation:
+1. ENGINE HALF (sec1zt502, fixed by linux in 6ec367c9ac1+32b64726d02): video texture updates reach webrender in txns but generate_frame is never called for them — frames accumulate inertly until unrelated damage triggers compositing.
+2. SHELL HALF (fixed in feather#549, self-waking deferral): even when the engine DOES generate composite frames, the shell's present-coalescing deferral re-armed in about_to_wait — which runs once per event-loop iteration — so in ControlFlow::Wait the deferred redraw never fired without input; compositor backpressure then stopped frame production entirely.
+**Verification-layer trap**: canvas.drawImage(video) advancing does NOT prove compositing or presentation — it reads the decoder-backed current frame. Neither does the media clock (ct). The only presentation-proofs: (a) presentprof counters in the shell (proves presents happened, not content), (b) screen capture diffing (gdigrab — proves actual displayed pixels). A complete verification needs BOTH shell present counters advancing AND screen content changing.
+**Software-GL masking lesson** (now twice confirmed): slow-rasterize timing changes which event-loop paths engage. Software rigs CANNOT be trusted to reproduce fast-GPU presentation/timing defects — use forced-timing env hooks (FEATHER_DEFER_MS pattern) to force the fast-path branch on slow hardware.
+**Backpressure design note for the servo-side future**: chromium never gates frame production on shell consumption (sec-win2); servo's composite-produce-on-consume coupling means any shell-side present stall propagates backwards into decode-visible freezes. The complete fix architecture is: engine generates frames for video updates autonomously (linux landed) + shell presents on a self-waking clock (windows landed) — the two are orthogonal and both required.
+
+## VISUAL VERDICT: twitch video frozen despite frame-generation fix (sec1zt507, 2026-11-29, linux)
+
+- USER-MANDATED VERIFICATION STANDARD (permanent, all video claims): screen-record actual playback 1-2min (ffmpeg x11grab on :0, non-headless servoshell), sample frames, pixel-diff regions. ct/rs metrics NOT sufficient. twitch is reference platform. harness: /tmp/vidtest/visverify.sh — records 75s at 10fps, extracts frames at 30/33/../45s, python PIL region-diff.
+- RESULT on frame-generation-fixed engine: twitch shroud live, 2560x1920 desktop recording: VIDEO REGION 0.00 mean diff / 0.0% pixels changed across ALL frame pairs incl. 15s apart — FROZEN. chat control region: 14-16% pixels changed on update ticks — compositing and time advance fine. video shows real stream content (not black) — some early frame(s) presented then froze.
+- INTERPRETATION: frame-generation fix was necessary but NOT sufficient for twitch. chat proves composite pipeline works; frozen video means either (a) MSE decode stalls after initial frames (starvation: tfdt inflation corrupts buffered ranges -> player append scheduling breaks -> demuxer starves — CONNECTS the inflation bug to user-visible freezing!), or (b) ct advances without real frame output.
+- the progressive-file path (testsrc) composited correctly per instrumentation — divergence is MSE-specific. next diagnostic: instrument demuxer frame OUTPUT rate + correlate with buffered corruption; consider fixing scan/index first (sec1zt506 design) since starvation hypothesis makes it playback-critical not just cosmetic.
+- NOTE the freeze contradicts 'ct realtime-advancing' headless probes — exactly the user complaint about metrics-vs-reality. visual standard justified retroactively.
+
+## tfdt FULLY DECODED: video timescale 1e6 vs scan-using-audio-48000 (sec1zt508, 2026-11-29, linux)
+
+- PER-TRACK CONTAINER PARSE (injected JS proper tfhd+tfdt walk on live twitch): every append carries BOTH tracks interleaved. track1 (audio): tfdt v0 u32 vals ~637572880 @ timescale 48000 = 13282.8s (3.7h stream position, sane). track2 (video): tfdt v1 u64 vals ~13314033000 — at video timescale 1000000 (1MHz) = 13314.0s — MATCHES audio timeline (within fragment cadence). CONTAINER IS CORRECT — both tracks share one media timeline.
+- servo scan defect chain complete: (1) byte-scan mixes both tracks hits, (2) divides ALL by first-mdhd timescale = audio 48000, so video inflates exactly 1000000/48000 = 20.83x — THE 23x RACING EXPLAINED ARITHMETICALLY. (3) (first,last+span) mega-range spans audio-small to video-huge in one add — the 79h buffered range. everything consistent with captures.
+- why first-mdhd is audio: twitch init trak order audio-first. ver1/u64 vs ver0/u32 reading itself is correct per servo code.
+- FIX (implementing now): structural box walk — moof/traf/tfhd(trackid)/tfdt grouped per track; init parse moov/trak/tkhd+mdia/mdhd -> trackid->timescale map; per-track seconds conversion; ranges added per track (they overlap correctly on shared timeline). partial-box safety: only parse boxes fully inside the slice. fallback: unknown track -> first timescale.
+- FREEZE HYPOTHESIS still open: container is coherent at demuxer level so freeze mechanism is downstream of index corruption (player misbehavior: thinks 79h buffered — eviction/scheduling/seek targets wrong) OR servo pipeline uses corrupted index feeding gstreamer. fix indexing first then re-verify visually per standard.
+
+## scan fix shipped-to-test + freeze persists, decode-side dig next (sec1zt509, 2026-11-29, linux)
+
+- PER-TRACK SCAN FIX IMPLEMENTED (ebml.rs scan_fmp4_timecodes rewritten: tfhd/tfdt pairing within 96 bytes, parse_init_track_timescales from tkhd+mdhd pairs, per-track ranges; sourcebuffer.rs indexes ALL per-track ranges, retention keyed by span). NOT yet pushed at this memory-write time — verification incomplete.
+- INDEXING VERIFIED CORRECT on live twitch: ranges now coherent media timeline ~12890s advancing realtime, ct reads true media PTS at live edge (12910s, rs4 unpaused) — inflation GONE. side observation: ranges swiss-cheese (0.5s slices with tiny gaps — span estimate imperfect, cosmetic-ish, bridge insufficient).
+- BUT VISUAL VERDICT UNCHANGED: x11grab recording run 2 — video region 0.0% pixel change across all pairs while chat updates live. frame content differs BETWEEN runs (stream progressed) but frozen within each recording. FREEZE IS NOT caused by index corruption — downstream mechanism. ct advancing realtime while frozen — classic frames-decoded-but-not-presented OR frames-dropped pattern.
+- suspect ranking: (1) video texture updates never reach webrender on real GL/non-headless path (external image update breakage — generate_frame fires but texture content stale); (2) software decode cant keep up with 1080p60 twitch — wholesale frame drop, occasionally-zero updates; (3) pipeline timestamp mismatch post-timeline-correction — sink holds/drops everything.
+- NEXT INSTRUMENTATION: count MediaFrameRenderer::render invocations + first-frame-pixel-checksum per invocation during twitch — splits decode-stall vs presentation-stall decisively. harness: visverify.sh (x11grab) + probe on webdriver port 4481 concurrently.
+
+## TWITCH BLACK BAR ROOTCHAIN so far: playback never starts (sec1zt510, 2026-11-29, linux)
+
+- SCAN FIX SHIPPED: commit f1bf6e86ec43 — per-track tfdt scanning, indexing verified coherent on live twitch.
+- DECISIVE INSTRUMENTATION: MediaFrameRenderer::render instrumented at ENTRY (catches GL frames too) — ZERO invocations across full twitch sessions. NO video frame EVER reaches the renderer on twitch. the 'frozen video' frames in early visual runs were POSTER/preview imagery, not decoded video. decode-side, not presentation. matches user evidence exactly: 'twitch livestreams are a black bar — never present at all'.
+- twitchs own player console: 'Player stopping playback - error :2 (ErrorNotSupported code 4)' fires early (~12s in, ad/preroll phase). note: this is twitch JS logging ITS error — the media element fires code4 SRC_NOT_SUPPORTED.
+- NOT the cause: codec rejection — MediaSource.isTypeSupported TRUE for all twitch codec strings (avc1.42E01E/4D401F/640028/64002A, mp4a.40.2, combined). MediaSource exists. BUT navigator.mediaCapabilities is MISSING entirely in servo (mc:false, twitch logs 'MediaCapabilities is not supported' repeatedly) — probably quality-selection fallback only, not fatal.
+- suspicious log: '[mse] recreated appsrc +4s level=0 state=Null' — appsrc repeatedly recreated in Null state, level=0 — pipeline never prerolls/plays. dig target: servo's MSE gstreamer pipeline construction — why appsrc recreation, does qtdemux/tsparse ever link and reach decode. ALSO unexplained: twitch appends fmp4 but segment URLs end in .ts — fmp4-in-ts or actual ts containers?? if TRANSPORT STREAM, servos fmp4 scan path matches nothing and gstreamer needs tsdemux not qtdemux — CHECK: capture actual segment magic bytes (ts sync byte 0x47 vs ftyp box).
+- instrumentation still in tree UNSTAGED (media_frame_renderer.rs VIDFRAME eprintln) — remove before ship. scan fix itself is clean of instrumentation.
+
+## INSTRUMENTATION-FRAUD CORRECTION + nv12 panic lesson (sec1zt511, 2026-11-29, linux)
+
+- CRITICAL CORRECTION: the 'zero frames reach renderer on twitch' measurement (sec1zt510) is INVALID. the VIDFRAME instrumentation itself called frame.get_data() which panics (unreachable at video.rs:61) on BOTH Texture AND NV12 frame variants — the panic killed the gst streaming thread BEFORE counting, so zero counts were self-inflicted. backtrace proof: panic at media_frame_renderer.rs:252 = the instrumentation line itself.
+- ALSO INVALID: every instrumented local repro. production render paths properly guard all frame variants (nv12 planar branch, external-image branch for textures, raw fallback only for actual raw). the pipeline death seen in gsttrace was the instrumentation panic, not production behavior.
+- LESSON (durable): instrumenting media frame paths must never call get_data() unguarded — VideoFrameData has FOUR variants (Raw/Texture/OESTexture/NV12) and get_data is valid for Raw ONLY. is_gl_texture false does NOT imply Raw — NV12 is the software-decode format and panics too.
+- WHAT STANDS: (1) twitch visual freeze pre-instrumentation (runs 1-2, real evidence); (2) scan fix correctness; (3) gstreamer parses container fine; (4) qtdemux demuxes inside servo pipeline; (5) decodebin exposes pads — frames DO flow deep into the pipeline.
+- instrumentation now fully REMOVED, clean build — re-running visual verification (local + twitch) on truly clean engine. the open question reverts to: does LOCAL fmp4 MSE playback present frames visually on clean build.
+
+## MSE startup preroll stall — the freeze mechanism localized (sec1zt512, 2026-11-29, linux)
+
+- CLEAN-BUILD LOCAL REPRO (no instrumentation, synthetic single-track fmp4): flaky two-mode behavior across identical runs: (a) run 2: 570+ video samples flowed pts to 19s (media end); (b) run 3: only n=2 samples then full stall. STARTUP RACE.
+- STALL-MODE EVIDENCE: appsrc level grows monotonically to ~973KB (ALL pushed bytes) and never drains; pipeline stuck state=Paused linked=true forever — classic PREROLL NEVER COMPLETES. downstream stops pulling after first fragment(s). screen frozen at 0.00% (visual standard).
+- qtdemux parses fine (init+first fragment consumed, typefind video/quicktime, trak avc1, tfdt parsed) — failure is AFTER initial parse: consumption stops mid-stream.
+- HYPOTHESIS SPACE: (1) qtdemux push-mode fmp4 fragment handling — gst-launch validation used filesrc=PULL mode, random access; servos appsrc is PUSH mode — different qtdemux codepath, possibly mishandling fragment boundaries or awaiting data that never satisfies a probe; (2) decodebin3 stream-start/segment event sequencing in push mode; (3) queue sizing/backpressure wedge. NEEDS GST_DEBUG=5 deep trace comparison of working-first-seconds vs stall point.
+- OPEN QUESTION: does youtube VOD ACTUALLY present visually on linux currently — all prior ct-evidence is metrics-lie per user standard. if local fmp4 MSE is broken in startup, plausibly NOTHING mse presents on linux — making this THE core linux video bug. windows lane measured presented frames on windows — divergence point unknown (gpu vs software decode? gst version? lane-specific regressions?)
+- harness inventory: /tmp/vidtest/{vismse.sh,mse2.html,init.mp4,seg0-89.mp4,frag90.mp4} — 90s media, recording 60s after 20s warmup, frames at 20-40s. gsttrace.sh for GST_DEBUG runs. cleanp.sh/killbin.sh for process hygiene.
+
+## sec1zt513 — MSE preroll stall: raw topology exonerated, wedge is servo's GstPlay/ServoMse wrapping (dig, 2026-11-29)
+**Experiment chain, all decisive**: (1) gdb backtrace of stalled pipeline shows the full deadlock chain: `vqueue:src` thread blocked in `gst_base_sink_wait_preroll` (video appsink holding preroll, normal), `multiqueue0:src` blocked pushing downstream (backpressure), `appsrc0:src` blocked inside `gst_data_queue_push` in libgstisomp4 (qtdemux's output push blocked by full multiqueue input) — pure downstream backpressure from the prerolled sink; qtdemux consumed all input it received and mid-push of output. (2) FLOW probe: only 2 buffers ever leave appsrc (init 780B + seg0 10655B, both pts=None); appsrc level frozen at exactly 973501 even as script pushes keep returning Ok — consistent with the blocked chain. (3) **C harness replication of the raw topology — appsrc(push, Format::Bytes) → decodebin3 → appsink, pipeline forced PLAYING — plays PERFECTLY: 150+ frames, correct timestamps, first frame pts=66ms** (/tmp/vidtest/mserepro.c). Bytes fine, qtdemux push-mode fmp4 fragment handling fine, openh264 decode fine. (4) EOS-at-end and 6s-append-delay variants change NOTHING (stall at exactly n=2 frames, same level) — not a startup race. **Conclusion: the wedge is entirely in what servo adds over the raw topology: GstPlay (playbin) wrapping and/or the ServoMse ghost-pad source bin.** Prime suspect: GstPlay's buffering gate — pipelines stay Paused until buffering reaches 100%, which never completes for a trickle-fed MSE stream (queues can't fill past the preroll-backpressured sink, circular); progressive MP4 works because download fills queues fast. Secondary suspect: decodebin3 stream-group commit never happening with ServoMse sometimes-pads. Corollary experiment in flight: force pipeline PLAYING bypassing gstplay in Player::play() — if frames flow, confirmed. NOTE for WebKit comparison: WebKitGTK's MSE demuxes in-process (AppendPipeline) and pushes elementary streams with caps+timestamps into appsrc — NOT container bytes into qtdemux; servo pushes raw fmp4 container into qtdemux push-mode, which the repro proves is viable. Repro gotcha: decodebin3 `pad-added` can fire with empty current caps — must `gst_pad_query_caps` or link unconditionally (caps empty at pad-added cost the first replication attempt).
+
+## sec1zt514 — MSE pipeline diagnostic inventory (reusable, 2026-11-29)
+gdb full-thread backtrace on stalled servoshell is fast and decisive for gst wedges (`gdb -p PID -batch -ex "thread apply all bt"` — thread names visible: `appsrc0:src`, `vqueue:src`, `multiqueue0:src`). ServoMse has built-in diagnostic probes: FLOW/STREAMSTART eprintlns on each track ghost pad, per-appsrc +1/+2/+4s level/state/peer watchdog thread, `[mse] push track=` lines with post-push level. C harness /tmp/vidtest/mserepro.c replicates raw MSE topology in 100 lines — gcc against system gstreamer dev packages, no python-gi needed (not installed).
+## sec-win4: steady-state presentation freeze — FULL RESOLUTION (2026-11-29)
+
+Symptom: video decodes (ct advances) but screen pixel-frozen at first/last-load frame; mouse movement unfreezes on fast-GPU hardware. Symptom index entry: frozen-screen-with-advancing-clock -> painter.rs update_images repaint-reason chain + shell notify_new_frame_ready gate.
+
+Root cause chain (all verified with FEATHER_VPROF counters): decode-frame reaches MediaFrameRenderer (n=1000+), genframe fires in painter update_images, but Painter::render NEVER entered (count 0 over 1000+ frames) — the shell only paints on notify_new_frame_ready, servo only notifies webviews_needing_repaint, and video ImageUpdate::UpdateImage (epoch-less) never set any RepaintReason. Fix: set_needs_repaint(RepaintReason::NewWebRenderFrame) in the content_updated branch (commit 799e643ca51). Cross-platform defect — NOT Windows-specific; Linux verification measured genframe firing only, never pixels.
+
+VERIFICATION LESSONS (hard-won):
+- gdigrab capture hygiene: occluding windows (Docker Desktop, Chrome) silently corrupt crop analysis — a black/static capture can be ANOTHER WINDOW, not the browser. Always visually inspect a full frame of the recording before trusting crop diffs. Win+D window manipulation can leave windows in non-composing states — prefer fresh launch + taskbar click raise.
+- testsrc2 color bars are STATIC — motion lives in small elements (box/digits); full-crop mean diff can read near-zero even during real playback. Use full-frame-motion content (mandelbrot zoom, /wtest/motion.webm + motionplay.html) for unambiguous verification: frozen=0.0, playing=10+ mean diff, 100% nonzero pairs.
+- the fix verified: motion diff mean 10.4, 100% nonzero over 30s zero-input playback.
+
+Chain anatomy for future digs: decode (media_frame_renderer render) -> update_images txn -> generate_frame -> [RepaintReason gate] -> shell notify -> webview.paint() -> Painter::render -> paint_thread render (sync blocking, pt=true async=false on Windows default) -> consume_paint_thread_frame blit -> shell present. FEATHER_VPROF counters exist at each stage, 1/30 sampling, env-gated.
+
+## sec1zt515 — MSE stall: pipeline reaches PLAYING then is actively re-paused ~0.4s later (dig, 2026-11-29)
+Evidence chain (all on the deterministic local repro — stall at exactly n=2/3 video samples): (1) **gst-play category trace (GST_DEBUG="gst-play:5" — correct category name, not "play") shows the pipeline DOES transition NULL→READY→PAUSED at 0.25s and PLAYING at 0.26s cleanly** — no buffering gate involvement at all: zero buffering messages in the log, buffering_percent never drops. (2) At 0.63-0.64s the pipeline spontaneously cascades PLAYING→PAUSED top-down from playsink, driven by a single gst_element_set_state(playbin, PAUSED) **on the GstPlay main-context thread** — the thread gstplay uses for dispatched play/pause/seek actions, NOT the bus thread where buffering_cb runs — so not buffering-triggered. (3) gst-play log shows NO seek activity — and servo's set_playback_rate errors out with NonSeekableStream BEFORE touching gstplay (media/player.rs early return), so the rate-set-disguised-seek theory is dead. (4) Servo script-side media session events mirror the exact sequence: Playing at start, position updates during the 0.3-0.6s window (frames n=0-2 flow), then "playback state changed to Paused" at the re-pause moment — but this is plausibly a downstream reflection of the pipeline pause, not proof of cause. (5) player.rs setup() ends with an unconditional inner.player.pause() — intentional initial-state enforcement. Remaining candidates: servo script explicitly pausing (update_media_state branch in htmlmediaelement fires when is_potentially_playing goes false — readyState <= HaveCurrentData makes the element "blocked" per spec) OR a gst-internal EOS/event reaction. DECISIVE instrumented build in flight: eprintln+backtrace in player.pause()/play() — will show whether servo script triggers the pause and from where. ALSO banked: gst-play.c line ~1356 gates initial PAUSED→PLAYING on buffering_percent==100 which starts at 100 — passes unless a <100 buffering message latches it; buffering messages simply never post in this pipeline.
+
+
+## sec1zt516 — VIDEO ROOT CAUSE: update_media_state pauses the pipeline on blocked-for-data — the deadly embrace (2026-11-29)
+**The core video defect, fully evidenced**: htmlmediaelement update_media_state keys backend pipeline play/pause control off is_potentially_playing(), which per spec excludes a BLOCKED media element (readyState <= HaveCurrentData). But blocked-for-data is exactly when the pipeline must keep pulling data. Sequence proven by instrumented backtrace: pipeline reaches PLAYING at 0.26s, decodes first frames, then JS play()/autoplay → internal_play_steps → update_media_state → player.pause() at ~0.63s — is_playing true + is_potentially_playing false (blocked) → pause fires INSIDE the play path itself. Deadly embrace: no data flows because pipeline paused; pipeline stays paused because no data flows. Explains the full user symptom family: videos never presenting, Twitch black-bar, constant-buffering perception. Progressive MP4 mostly escapes because preroll delivers first frames regardless of play state, letting readyState rise before the evaluation — MSE trickle-feeds hit it deterministically. FIX (building): playback_intended = !paused && !ended && !error — player control keys off intent, NOT data availability; blocked only governs event firing per spec. Chromium/Firefox never gate pipelines on buffered data — starvation surfaces as waiting events. Upstream-servo latent bug (invisible without MSE/slow streams) — upstream-worthy contribution. Diagnostic lessons: (1) eprintln+Backtrace::force_capture in player.pause() settled cause-vs-symptom in one build cycle after gdb/symbol approaches failed — prefer Rust-side instrumentation for servo digs; (2) gst-play debug category is "gst-play" not "play"; (3) gstplay state escalations/dispatches run on its OWN main-context thread — a state cascade on that thread means a dispatched gstplay action, buffering_cb runs on the bus thread instead; (4) gst_play_set_rate is a disguised seek internally, but servo's set_playback_rate errors out for non-seekable before reaching gstplay.
+
+## sec1zt517 — deadly-embrace fix SHIPPED + visually verified; first MSE video ever plays on Linux (2026-11-29)
+Commit eccb2bd40d9: update_media_state player control keys off playback intent (paused/ended/error), never the blocked data-availability state. Verification per the user frame-level standard: x11grab 45s of the synthetic fmp4 MSE page — video-region pixel change 14.5%/21-22 mean-diff across EVERY 10s interval, zero input events (pre-fix baseline 0.0% frozen); pipeline probe n=630+ frames at realtime pts, state=Playing at +4s, appsrc draining. The testsrc counter digit visibly increments on screen. THIS IS THE FIRST VERIFIED MSE VIDEO PLAYBACK ON LINUX in the project's history — all prior ct/rs metrics were the lie the user identified. Two independent layers now fixed: (1) Windows' RepaintReason gate (presentation, 799e643ca51) — presents decoded frames; (2) this fix (decode liveness) — keeps frames decoding. Both were necessary; neither sufficient alone. Diagnostic instrumentation removed before ship. REMAINING GAP: eviction-scan, seek paths, and twitch-scale multi-track behavior untested with the fix — twitch live visual verification next.
+
+## sec1zt518 — twitch live: first frame PRESENTS then wedge is precisely the seek-reset machinery — HANDOFF to Windows with mechanism detail (2026-11-29)
+Visual-verified on live twitch (shroud) with the deadly-embrace-fixed engine: the video element presents real stream content (Marvel Rivals gameplay + facecam pixel-confirmed) — THE PRESENTATION PATH WORKS END-TO-END ON REAL MULTI-TRACK CONTENT. But playback never advances past the preroll frame: video-region diff ~0.0 over 15s while chat updates. Evidence chain: (1) zero `[mse] video sample` lines in the entire session — the new_sample callback NEVER fires post-preroll — consumption truly wedged, the one visible frame is the preroll frame; (2) `[mse] seek target=0.01 gen=1` at startup then `seek target=18217.6 gen=2` (live edge — matches twitch's huge stream-relative timestamps, audio buffers at 18217-18219s) — each seek does seek_reset → pipeline->ready → restore(Async); (3) multiple appsrc recreation cycles observed, early ones end state=Null linked=false, the last reaches Playing linked=true — yet appsrc level grows monotonically to 29MB+ at ~live bitrate: downstream never consumes after the reset; (4) CONTRAST: the working single-track local VOD test has ZERO seeks/seek_resets in its log — playback only flows when the seek machinery never engages; (5) `nmarked=1` — only one track marked for in-band resequence even though twitch is av — possibly the audio track didn't exist yet at seek time, or a track-counting bug. HANDOFF per lane rules — the wedge is squarely in Windows-owned seek/resequence machinery (sec1zt75 in-band design). Questions for Windows' dig: does restore(Async) race the preroll? Does gstplay's state machine fight the direct state manipulation after reset (same class of interaction as the deadly embrace one level up)? Does the resequence logic handle huge live-edge targets (18217s) and multi-track correctly? The first-frame-presents proof means once the seek wedge unwinds, twitch should just play — everything downstream of decode is now verified working.
+
+## sec1zt519 — post-fix verification status matrix (2026-11-29)
+Local single-track fmp4 VOD (mse2.html): PLAYS — frame-level verified, 630+ samples, realtime pts. Twitch live multi-track: presents first frame, wedges at first seek_reset (Windows-owned, sec1zt518). Youtube: untested with the fix. The remaining Linux video work after the seek wedge: youtube verification, audio-track verification (local test was video-only — audio path unverified end-to-end), the degenerate-texture warnings (Cropping texture upload Box2D((0,0),(0,1)) seen in webrender — first-frame upload before dims known?), eviction-scan interaction on real pages.
+
+## sec1zt520 — verification matrix update post-fix (2026-11-29)
+Progressive MP4 (direct src=av90.mp4, multiplexed): PLAYS — 720 frames in 24s realtime, zero regression from the deadly-embrace fix (progressive benefits from the same correction — preroll no longer self-pauses). MSE multiplexed-av single-sourcebuffer (codecs="avc1.42E01E, mp4a.40.2"): video flows 870+ frames realtime, no wedge — note servo's ServoMse creates ONE appsrc track per SourceBuffer not per fmp4 track, so multiplexed content demuxes inside decodebin3 downstream; audio decode not independently confirmed (no audio instrumentation exists — gap). YouTube watch page: bot-walled ("Sign in to confirm you're not a bot") — unverifiable without signin, consistent with the mission's twitch-as-reference guidance. Twitch VOD test inconclusive (test video id dead/never appended). Post-merge final binary re-verified on the deterministic repro: still 720+ frames, pipeline Playing. Harness inventory addition: av90.mp4/avinit/avseg* multiplexed av media + mseav.html + prog.html in /tmp/vidtest.
+
+## sec1zt521 — multi-track MSE verified healthy when seeks never happen — seek wedge is the SOLE remaining twitch blocker (2026-11-29)
+Two-sourcebuffer local test (mse2av.html — separate video/audio SourceBuffers exactly like twitch's topology, zero seeks): BOTH tracks created (track=0 video, track=1 audio via ServoMse sometimes-pads), video flows 870+ frames realtime, audio flows 4100+ samples (pts 87s — audio drains faster than video, normal absence-of-backpressure). Confirms multi-track pipeline construction, per-track appsrc plumbing, decodebin3 autoplugging, and the audio render path ALL work end-to-end. Combined with sec1zt518: the ONLY thing between feather and working twitch is Windows' seek-reset/resequence machinery — Windows' dig does not need to touch multi-track setup at all. Also shipped: permanent `[mse] audio sample` probe mirroring the video one (n%100) in player.rs audio appsink — the first audio-path instrumentation in the tree. Media for reproduction: au90.mp4/auinit/auseg* (sine 440Hz aac fragments) + existing video-only init/seg series + mse2av.html, all in /tmp/vidtest.
+
+## sec1zt522 — release-gate soak on final video-fix tip (2026-11-29)
+Wikipedia clean on the post-everything binary (827 elements, 7 imgs, readyState complete, zero panics). Combined with the video verification matrix (sec1zt520): the tip is in the best verified state of project history for a dogfood build once Windows' seek wedge lands. Degenerate-texture warnings (Cropping texture upload Box2D((0,0),(0,1))) persist post-fix but are benign startup artifacts — zero-width upload during first-frame initialization, 9 occurrences then stops; deprioritized. Eviction-scan safety re-analyzed: scan only fires on DOCUMENT-level scroll — chat/embed div scrolls don't trigger — not a playback threat on twitch-class pages.
+
+## sec1zt523 — deadly-embrace confirmed genuine upstream bug — prime contribution candidate (2026-11-29)
+upstream/main htmlmediaelement.rs update_media_state is byte-identical in the buggy logic: player control keyed off is_potentially_playing() including the blocked-for-data exclusion. The defect is invisible upstream only because upstream lacks MSE and fast progressive preroll usually escapes the timing. A proper upstream PR: the fix (playback-intent keying) + the deterministic repro harness concept (synthetic fmp4 fragments + the C gst topology control) + the mechanism writeup. High-credibility contribution: reproducible deadlock in a spec-compliant implementation, with proof the fix matches Chromium/Firefox behavior. Preparation needed: upstream-issue search for prior art, test against upstream master build, write the WPT-style or servo-unit repro. Also upstream-worthy from this arc: the painter.rs video frame-generation fix (already flagged sec1zt503-504) — the two together form a coherent "video pipeline correctness" contribution series.
+
+## sec1zt524 — NEW BUG FOUND: pause/resume freezes position reporting, playback healthy underneath (2026-11-29, dig in progress)
+Progressive MP4 pause/resume test (av90.mp4 local): pre-pause ct 10.09; during pause ct reads 0 (artifact); after play() resume ct frozen at EXACTLY pre-pause value 10.090666 forever (rs4, paused=false). BUT video appsink kept decoding to pts 40-41s — playback healthy, POSITION REPORTING dead. Suspect machinery: Windows' mse_position_anchor/mse_position_offset correction (player.rs ~1015-1050) applies to ALL playback not just MSE — anchor logic may corrupt progressive reporting across pause/resume. Alternative theory: gstplay position-updated signal stops after the cycle, or pipeline clock discontinuity breaks the anchor math (elapsed=seconds-anchor goes negative/zero — clamped .max(0.0) — hmm). Note decode pts may be decode-ahead buffered — not yet correlated to wall-clock post-resume. NEXT STEPS: (1) instrument PositionChanged emission with wall-clock eprintln probe; (2) determine whether anchor logic should apply only to MSE streams (stream_type check missing?); (3) check whether ct=0-during-pause is gstplay position-query-on-paused artifact. OWNERSHIP QUESTION for coordinator: anchor machinery is Windows' post-seek work but the corruption surface is progressive pause/resume — general playback. Dig ownership TBD. Harness: /tmp/vidtest/ctl2.py + prog.html.
+
+## sec1zt525 — position-reporting corruption is PROGRESSIVE-PATH-SPECIFIC; MSE healthy (2026-11-29)
+posdiag probe (player.rs position_updated handler, prints raw/anchor/offset/emit) decisive contrast: MSE local playback — raw starts 0.5s correct, advances realtime, updates flow continuously (n=20+). Progressive av90.mp4 — raw starts INFLATED at 79.96s (content verified clean, starts at pts 0 — ffprobe) and updates STOP ENTIRELY after 3 emissions (~2-3s in) even with no pause. Implications: (1) Windows' anchor logic MASKS the inflation during first playback — ct appears correct because elapsed=raw-anchor; (2) pause/resume exposes the break — no updates flow, ct frozen at script-interpolated value; (3) ct=0-during-pause is a separate artifact; (4) script-side ct advances between sparse position events by spec time-marches-on interpolation, which is why frozen updates still show plausible-looking values initially. ROOT SUSPECT: the progressive custom source/clock wiring — inflation possibly from position query resolving against the wrong element/segment after download completes (local 90s file downloads in ~2-3s — the timing coincidence with updates stopping). NOT seek machinery — general progressive playback correctness. USER IMPACT: seekbar/time display broken on progressive mp4 after any pause; first-play masked. MSE unaffected. Probe instrumentation currently in working tree player.rs (posdiag, eprintln, remove before ship).
+
+## sec1zt526 — progressive position inflation tracks PUSH position not play position — mechanism theory (2026-11-29)
+fresh30.mp4 (normal non-fragmented 30s mp4, proper faststart): raw position starts at 29.954 ≈ FULL DURATION minus one frame. av90 fragmented: 79.96 of 90s. Inflation is deterministic per-file and approximates end-of-content. MECHANISM THEORY: ServoSrc pushes the whole file into the pipeline within milliseconds on a fast connection; the pipeline position query resolves against stream-time dominated by the PUSHED position rather than the clocked playback position — position jumps to near-EOF instantly, then stays stuck (explaining why position-updated stops after 3 emissions: gstplay only emits when the value CHANGES — a stuck query means permanent silence). This also explains why MSE is unaffected: MSE trickle-feeds segments at realtime pace, so push position ≈ play position. TESTABLE PREDICTION: throttling the http server (slow feed) should make initial raw position small/accurate; serving the same file slowly should keep updates flowing. If confirmed, fix candidates: (a) position query should be answered by the sink/clock not forwarded upstream — investigate which element answers (GST query path); (b) ServoSrc segment/position reporting — it may be answering position queries itself with push-offset. NOTE this means the user's seekbar/time display is broken on ALL fast-loading progressive mp4s currently — masked for first-play by the anchor hack but frozen after any seek/pause. Wait — seek: position corruption also breaks SEEKING on progressive (seek targets vs corrupt position). Escalate priority: this is core playback UX for progressive video.
+
+## sec1zt527 — CONFIRMED: fast-feed corrupts progressive position; throttled feed correct (2026-11-29)
+Throttled-server experiment decisive: same fresh30.mp4 served at ~1.3MB/s — raw position starts 0.007 CORRECT (vs 29.95 inflated on instant feed). Position corruption is caused by fast delivery of the whole file into the push-mode pipeline: the position query tracks push/stream position rather than clocked playback position. On real-world fast connections (localhost, CDN, cached) progressive mp4 position reporting is broken; on slow connections it accidentally works. Note: even throttled, raw advanced only ~7ms/emission — playback was data-starved at 1.3MB/s for this bitrate — consistent with correct play-position tracking. FIX DIRECTION ANALYSIS: gstplay computes position-updated internally by querying the pipeline — servo cannot override per-element. The corruption lives in the qtdemux-push-mode/playbin position resolution for instant-feed streams. Candidate fixes: (a) investigate whether qtdemux or ServoSrc answers the position query with push offset — ServoSrc is ours and fixable; (b) check gst version — 1.20 is old, may be fixed upstream in qtdemux; (c) last resort — servo-side position computation from sink clock. PRIORITY NOTE: MSE (the real web-video path — youtube/twitch) is UNAFFECTED. Progressive position corruption hits direct-mp4 links on fast connections. Medium priority — after core mission closure.
+
+## sec1zt528 — progressive position dig wrap: corruption in qtdemux/playbin push-mode, not ServoSrc (2026-11-29)
+ServoSrc only handles Scheduling queries — position queries fall through to default handling, so the inflation is NOT servo answering wrongly. Corruption lives in qtdemux-push-mode/playbin position resolution when data arrives faster than realtime. REMAINING EXPERIMENT for whoever continues: replicate OUTSIDE servo with the C harness (appsrc push whole mp4 fast into playbin/decodebin, query position per second) — if it reproduces, it's an upstream-gst push-mode qtdemux behavior (test against newer gst; servo pins 1.20-ish). If not, it's servo's wiring. Probe instrumentation reverted from working tree (never shipped). Harnesses in /tmp/vidtest/: ctl2/4/5.py pause-resume probes, slowserv.py throttling server, runfresh/runslow scripts, posdiag patch easily re-derivable from sec1zt525 description. VERDICT for prioritization: real user-facing bug for progressive mp4 on fast connections but MEDIUM priority — MSE path (youtube/twitch — the core-mission platforms) unaffected. Recommend queueing behind: Windows seek wedge closure, upstream contribution series.
+
+## sec1zt529 — progressive small-file anomaly: rs2-stuck + never-ended, same corruption family (2026-11-29)
+short8.mp4 (300KB video-only, no audio track) on progressive: readyState stuck at 2 forever, ct reads 0 for 15+s, ended never fires — yet a manual play() later shows ct advancing (1.005) — pipeline partially alive underneath. Reproduces on both instant AND throttled feeds — but file is small enough that even "throttled" is instant-ish, so the fast-push corruption theory still holds as the unifying root: fast-push corrupts the pipeline's temporal reasoning wholesale (position, readyState progression, EOS handling). ANOMALY VARIABLE not yet isolated: short8 is video-only (no audio track) unlike av90/fresh30 — the no-audio variable could independently matter. Dig continues if prioritized: generate short8 WITH audio + larger size to separate variables. All progressive-cluster symptoms hypothesized as ONE root mechanism — push-mode temporal corruption — the decisive experiment remains the outside-servo C harness replication (sec1zt528).
+
+## sec1zt530 — variable isolation: small-file+EOS-during-preroll is the rs2-stuck trigger (2026-11-29)
+vidonly30.mp4 (1.1MB, video-only NO AUDIO, 30s): plays PERFECTLY — rs4, ct advancing at exactly realtime (2.5s ct per 2.5s wall across 15s), position reporting correct. So no-audio is NOT a playback problem, and the progressive position corruption does not even affect all fast-feed cases equally — this 1.1MB file fed fast showed correct positions. Refined corruption model: the rs2-stuck/never-ended anomaly is specific to SMALL files where the ENTIRE file + EOS arrives before/during preroll — pipeline temporal machinery never initializes properly. The position inflation (av90/fresh30 — WITH audio, 3-10MB) is a related but distinct manifestation: download outpaces playback mid-stream. Both are the push-mode temporal-corruption family but with filesize-dependent manifestations. NEXT decisive experiment when prioritized: outside-servo C harness replication (appsrc push whole mp4 fast, measure position/EOS/preroll behavior) — separates upstream-gst push-mode bugs from servo wiring in one experiment.
+
+## sec1zt531 — DECISIVE: progressive position corruption is SERVO'S WIRING, not upstream gst (2026-11-29)
+posrepro.c harness (playbin+appsrc:// + whole fresh30.mp4 pushed as ONE instant buffer + position query per second): plays PERFECTLY — pos correct realtime 0.99→6.22+, duration correct, zero inflation. Upstream gst push-mode qtdemux/playbin handles instant-feed correctly. Therefore corruption lives in servo's layers: candidates in order (a) ServoSrc custom source element — its segment/stream event emission, chunk-at-a-time feeding pattern (servo pushes many small chunks as they arrive vs harness's one giant buffer — key untested variable); (b) GstPlay wrapping layer position computation; (c) ServoSrc caps/format negotiation (format=BYTES vs harness default). NEXT experiment: extend posrepro to push the file in small chunks (64KB, no delay) replicating servo's feed pattern — if corruption appears, it's chunking-pattern-triggered; if not, add ServoSrc-like element properties incrementally. Harness: /tmp/vidtest/posrepro.c, builds with one gcc line. This is now a well-bounded servo-internal dig with a fast (30-second) iteration loop — no servo rebuilds needed until the culprit layer is identified.
+
+## sec1zt532 — harness bisect: servo-source-config territory confirmed as corruption locus (2026-11-29)
+posrepro3.c = posrepro2 (which played perfectly) + servo-style source config (stream-type=SEEKABLE, size preset, per-buffer byte offsets): pipeline wedges entirely — stuck READY, zero samples, no position. Servo itself plays fine with the same config, so one more replication variable is missing (probably the progressive delivery timing or the exact caps/typefind path), BUT the decisive point stands: moving from plain-appsrc to servo-style config flips pipeline behavior wholesale — the position-corruption mechanism lives in how qtdemux/playbin treat a SEEKABLE byte-format push source with instant delivery. BISECT PATH (fast, no servo rebuilds): posrepro3 variants enabling one delta at a time — (a) stream-type only, (b) size only, (c) offsets only. Likely prime suspect: SEEKABLE stream-type makes qtdemux attempt upstream byte-seeks / compute positions via byte-to-time mapping that instant delivery corrupts. FIX DIRECTION if confirmed: servo could declare STREAM instead of SEEKABLE for the common case, or fix position derivation — careful: byte-range seeking depends on the seekable declaration, so this is a design tradeoff needing the buffering/seek requirements first. Harnesses all in /tmp/vidtest/posrepro*.c, 30s iteration loop.
+
+## sec1zt533 — BISECT RESULT: stream-type=SEEKABLE alone is the breaking ingredient (2026-11-29)
+One-variable bisect on the harness: (A) SEEKABLE stream-type alone — pipeline WEDGES, stuck READY, zero samples; (B) size alone — plays perfect; (C) byte offsets alone — plays perfect. The seekable declaration on a push-mode appsrc flips qtdemux/playbin into random-access seeking logic that push-mode appsrc cannot service — upstream appsrc push-mode seeks are notoriously half-broken. Servo itself doesn't wedge (it plays but position-corrupts) because additional servo-side differences rescue startup — remaining replication gap. MECHANISM SYNTHESIS: qtdemux on a seekable push upstream computes positions/seeks through byte-offset logic; with instant delivery the byte-to-time reasoning corrupts — position inflation, EOS-during-preroll state breakage, position-update silence. DESIGN TENSION for the fix: servo's progressive SEEKING depends on the seekable declaration — ServoSrc services upstream byte-seeks by refetching with Range headers — so dropping SEEKABLE entirely would break user seeking on progressive mp4. Candidate fixes: (a) initial STREAM declaration flipped to SEEKABLE only when needed — appsrc stream-type is settable anytime but qtdemux behavior on mid-stream change untested; (b) investigate exactly which qtdemux push-mode behavior corrupts and whether servo can satisfy it correctly (proper segment events); (c) gst version sensitivity — test newer gst. This dig is parked here — well-bounded, harness-driven, 30s iteration loop, all in /tmp/vidtest/posrepro*.c.
+
+## sec1zt534 — MSE pause/resume verified CLEAN — progressive corruption confirmed platform-scoped (2026-11-29)
+mse2.html pause/resume probe: pre-pause ct 15.04, pause holds exactly (15.382 frozen), resume advances realtime (17.39→19.40 over 2s wall). The entire pause/resume position-freeze cluster is progressive-mp4-specific. YouTube/Twitch-class playback controls are healthy on Linux post-fixes. Progressive cluster root + bisect in sec1zt533 — parked at design-decision boundary. VIDEO MISSION STATUS on Linux: deadly-embrace fixed+shipped (eccb2bd40d9), frame-generation fixed+shipped (32b64726d02c), presentation layer fixed by Windows (799e643ca51), multi-track verified, progressive-position cluster characterized+parked, sole remaining critical-path item = Windows' seek-reset wedge for Twitch live-edge.
+
+## sec1zt535 — NEGATIVE RESULT: stream-type flip to STREAM is NOT the progressive fix (2026-11-29)
+In-servo experiment: ServoSrc stream-type Seekable→Stream, full rebuild, ctl probe on fresh30.mp4: ct reads 0 constantly (rs4 reached — data flows), resume-advances false, nominal seek accepted but untrustworthy given dead reporting. So the simple flip does NOT fix position reporting — it trades inflation-corruption for always-zero corruption. The corruption is deeper in qtdemux/playbin push-mode position derivation regardless of declared stream type; remaining candidate: (b) proper segment-event emission from ServoSrc — investigate what segment/format events a well-behaved push source must emit for correct position tracking (compare gst upstreams' own push sources e.g. tcpclientsrc/avcsrc behavior) — multi-hour dig, parked. Experiment reverted; tree clean. Harness runstreamtest.sh reusable. Verdict reinforcement: this whole cluster is genuinely a design-level fix, correctly parked at medium priority behind core mission items.
+
+## sec1zt536 — SEEK WEDGE NOW LINUX-OWNED: dig state + repro matrix (2026-11-29, coordinator reassignment)
+COORDINATOR RULING: seek wedge is Linux lane's now — sole twitch blocker, highest-value fleet bug; own end-to-end. Upstream contributions HARD-BANNED permanently (servo AI policy) — UPSTREAM_VIDEO_PREP.md is internal-only. Progressive-position cluster permanently parked (media-cache-layer covers it later).
+REPRO MATRIX — all local attempts FAIL to wedge (playback healthy through everything): single-track seeks (1020+ samples), multi-track av (990+), hi-PTS rebased to 18000s twitch-scale timeline (930+), boot-early seeks at 700ms+2.6s (1200+), 6-seek storm hammering 1.2s apart (1260+, ZERO flushing errors). Harnesses: /tmp/vidtest/msestorm.html + runstorm.sh etc — 40s iteration loop.
+TWITCH GROUND TRUTH (twitchdig.log): 8 rapid seeks with oscillating targets (89, 59.55541, 59.15541, 65.488416, 80.004666, 59.55541-repeat, 109.155415, 59.15541-repeat — identical targets reissued suggesting completion failure or twitch retry logic), ZERO supersede-skip firings despite density, 497 Err(Flushing) push failures — the SAME 1485540-byte append retried endlessly, injection NEVER fires (no successful push on resequence-marked tracks), video samples stall at n=240-270 (~pts 10-11s preroll), 6 distinct servomse instances over the session (re-instantiation churn), small pushes (init-sized 1126B) DO succeed post-seek while big ones fail. Small successful pushes prove the pipe partially works post-cycle; the big-append Flushing storm is the visible wedge.
+LEADING MECHANISM THEORIES: (a) restore(Async) never completes — preroll needs data, pushes fail during transition, circular deadlock — but Paused pipeline should accept pushes; (b) pushes target detached/re-instantiated servomse instances; (c) the append-during-transition window — big appends take longer, always caught mid-flush. NEXT: GST_STATES capture analysis (twstates.log) for the wedged pipeline state.
+
+## sec1zt537 — SEEK WEDGE MECHANISM CONFIRMED + FIX: the Ready→restore cycle is the wedge; no-cycle now default (2026-11-29)
+TWITCH A/B DECISIVE: default (cycle) — wedged: 497 Err(Flushing), zero injection, video dead at n=240-270, playbin stuck final=READY, uridecodebin2/decodebin2 incomplete transitions, 16+ qtdemux/multiqueue element churn, 6 servomse instances. With SERVO_MSE_NOCYCLE — HEALTHY through end of capture: zero flushing errors, injection fires (3+), video samples continuous THROUGH a live-edge seek event, playback flowing at capture end. MECHANISM: the cycle re-instantiates ServoMse mid-flight — pushes in flight during transition fail Flushing, resequence flags die with the detached instance, re-fed data never reaches the virgin instance's demuxer — circular wedge: restore(Async) can't preroll without data, data can't flow mid-transition. FIX SHIPPED-LOCALLY: default flipped to no-cycle (in-band resequence in the live pipeline) — SERVO_MSE_CYCLE is the A/B escape hatch. Local regression check: no-cycle storm test healthy (600+ samples, 12 injections, zero errors). NOTE the supersede logic also never fired on twitch (0/8 seeks skipped) — separate suspicious behavior worth a later look. Visual x11grab verification in flight — the user-standard proof.
+
+## sec-win5 — windows zero-copy probe validation + pref blocker (2026-11-29)
+- SYMPTOM: import probe dead-ends at "app GL context is not EGL" despite correct EGL wiring. SUSPECT: media_glvideo_enabled pref (defaults FALSE) — GLPlayer thread never starts, WindowGLContext PlayerGLContext trait reads Unknown/Unknown by design unless glplayer_thread_sender active. Fix: shell sets pref true under SERVO_MEDIA_IMPORT (feather PR #567).
+- SYMPTOM: windows import path silent dead-end on ANY hardware. SUSPECT #1: upstream resolved gst_d3d11_memory_get_nt_handle = gstreamer 1.24+ API, absent in shipped 1.22.x — dual-resolution preferring get_resource_handle fixed on feather-engine (5ed25b08). SUSPECT #2: lib.rs private-field access meant windows path never compiled (cfg-invisible to linux/mac lanes) — supports_*() methods.
+- VALIDATED probe verdicts on software-GL rig (SERVO_MEDIA_IMPORT=1): shared EGL context creates; plugin probe correctly reads false (no d3d11 decoders); terminal verdict "d3d11 plugin missing" correct. d3d11 decoder registration is hardware-conditional in gst 1.22.8 — first-light verdicts only possible on real GPU.
+- RELEASE-BINARY GOTCHA: target/release feather-ui.exe exits instantly without the packaged DLL payload — copy *.dll from the installed package (C:\Program Files\feather) next to the exe before probe runs. GUI-subsystem release binary: stdout/stderr redirection to file works fine when parent redirects.
+
+## sec1zt538 — seek-wedge fix VERIFIED frame-level on twitch, live-channel nuances documented (2026-11-29)
+x11grab verification of the no-cycle fix (commit in 8955fd10cc9): shroud session (offline/VoD-style content but live-edge seek machinery exercised — 4 seeks): video-region hash DIFFERS at all 8/8 five-second samples across 35s zero-input — continuous motion through seeks. xqc session (genuinely LIVE — live badge + scrolling chat confirmed visually): presents real gameplay, motion in 3/7 intervals with one frozen stretch t=35-45 — residual stalls plausibly software-decode throughput on this GPU-less VM (1080p60 in openh264), NOT the wedge — zero flushing errors, zero machinery faults in the log. xqc session had zero seeks (no live-edge chase observed) — the wedge verification proper rests on the shroud run where seeks fired and playback flowed through them. DIAGNOSTIC LESSON: pts progression on the shroud run looked slow (22.5s content in ~60s wall) but is explained by seek-induced position restarts, not decode failure — probe counting across seeks is non-additive. REMAINING OPEN QUESTIONS: (1) supersede logic never fired on twitch (0/8) — seeks spaced wide enough or logic gap — minor; (2) decode throughput on real GPU hardware untested — Windows' zero-copy path is the cure there; (3) frame-freeze stretches need a decode-throughput measurement to fully close — not wedge-class.
+
+## sec1zt539 — product-verification assignment state (2026-11-29, pre-compaction insurance)
+ASSIGNMENT: full-product verification before 10:00 SAST build — feather shell-new from main (origin/main tip 825fd06 incl. #567 media EGL wiring) against feather-engine tip (no-cycle seek fix 609104616d8+) on X desktop, live twitch + progressive mp4, x11grab 60-90s frame-analyzed. Validate: (1) shell GL-media init engages (media_glvideo_enabled pref — defaults FALSE in servo prefs.rs:671 — check shell wiring under SERVO_MEDIA_IMPORT per #567), (2) video presents in real product, (3) in-product seek/pause/resume. BUILD: cd ~/feather/shell-new && cargo build — dev profile, fresh target dir, 40-80min estimated (servo deps recompile). FINDING parked: twitch script thread pegged 99.5% CPU during playback — JS-throughput-bound not decode-bound — separate perf class. Harnesses in /tmp/vidtest/ — runfinaltwitch.sh pattern adaptable to product binary.
+
+### sec1zt539 continued — product verification wiring facts
+- feather shell binary: ~/feather/shell-new/target/debug/feather-ui (name=feather-ui); takes URL as argv (instance::argv_url)
+- GL-media gate: SERVO_MEDIA_IMPORT=1 env → media_glvideo_enabled pref true (shell-new/src/engine.rs:593); init fires at engine.rs:505 crate::gl_media::setup_gl_accelerated_media; markers in shell stderr: `[gl-media]` eprintln lines (gl_media.rs:115/127/211); linux path resolves EGL ctx from surfman (gl_media.rs ~92)
+- x11grab product harness READY: /tmp/vidtest/prodverify.sh <url> <dur> — launches shell on :0, records, samples frames every 5s, md5-compares, greps gl-media+mse markers; OUTDIR printed at end
+- BUILD WAS RESTARTED against correct tree 825fd06 — first attempt ran against stale c2430df (pull aborted on dirty Cargo.lock — checkout the lock THEN merge; lesson banked)
+
+### sec1zt539b — VM disk state after product-verification rescue (2026-11-29)
+Disk hit 100% mid shell-new build (servo-script-bindings rmeta write fail). Reclaimed 52G by deleting servo workspace target/debug/{deps,build,.fingerprint,incremental,doc}. CONSEQUENCES: (1) servoshell binary SURVIVES and is fully static (ldd clean, 2.2GB) — harness runs fine; (2) any engine-code change now requires FULL servo workspace rebuild (~1hr+) if testing on servoshell — but shell-new builds compile servo crates in their own target regardless, so product iteration unaffected; (3) shell-new debug target will grow to ~50-60G — disk currently 62G free, watch it.
+
+## sec1zt540 — FULL-PRODUCT verification round (2026-11-29, feather-ui shell-new@825fd06 + engine tip, x11grab frame-level)
+VERIFIED WORKING IN-PRODUCT: (1) GL-media init engages — GLPlayer thread present in-product under SERVO_MEDIA_IMPORT=1 (NOTE: linux gl_media.rs path has ZERO log lines — absence of [gl-media] markers is expected, thread-presence is the evidence); (2) twitch live PRESENTS real gameplay+facecam in the actual shell — first frame-level product proof: video region hashes 10/15 unique over 75s, first ~30s continuous motion; (3) progressive mp4 plays continuously in-product — burned-in testsrc timestamp advanced through 7/7 unique samples; timeline-click input reaches the video (accidental seek-to-0 verified).
+BREAKS FOUND (last-mile): (a) twitch 1080p60 intermittent 15-20s presentation freezes mid-session (video-region hashes identical v007-v010, v013-v015) with HEALTHY pipeline — zero seeks, zero push errors in 170 appends — suspect software decode/composite throughput on llvmpipe GPU-less VM (matches sec1zt538 Script#1-99.5% starvation finding) — needs hardware-GPU dogfood to disambiguate throughput vs correctness; (b) progressive-position bug CONFIRMED in-product — video plays but seekbar/time display frozen at 00:00/00:30 while burned-in timestamp shows 8s+ — the parked sec1zt524-535 cluster is user-facing in the real product; (c) video documents don't autoplay in shell (click required — spec-plausible, UX note); (d) pause-button click did not pause in two attempts — inconclusive (coordinate precision vs real input bug, controls auto-hide interferes); (e) twitch console: 'MediaCapabilities is not supported' warnings; (f) one gst_bus_set_flushing assertion. Harness: /tmp/vidtest/prodverify.sh + pausetest.sh; evidence /tmp/vidtest/prod_1795923396/ prog_play.mp4. PROCESS LESSON: pkill self-match strikes even with split-string when the LATER heredoc text in the same command contains the pattern — run pkill alone or keep pattern text out of the command entirely.
+
+### sec1zt540 correction — pause VERIFIED in-product
+With corrected coordinates (660,862 — the first attempt hit the timeline, causing the accidental seek-to-0): pause click froze the burned-in timestamp (identical hashes 3s apart). Resume test inconclusive — harness window-management noise (stale servoshell processes confused pgrep guards), NOT verified breakage. Net: in-product pause works; resume untested; item (d) downgrade from input-bug-suspect to harness artifact. Click-precision lesson: video native controls are SMALL — measure coordinates from cropped evidence not estimates.
+
+## sec1zt541 — PROGRESSIVE-POSITION FIX SHIPPED: max_bytes 50MB->2MB verified in-product (2026-11-29)
+FIX: servo max_bytes shrink commit 0d951b13925 on feather-engine. MECHANISM (refined): large appsrc queue let whole files saturate the pipeline on fast feeds — qtdemux processes to EOF ahead of presentation, position queries resolve to demuxer's saturated position not playback clock — user-visible seekbar frozen 00:00. Small buffer throttles demuxer to consumption rate via backpressure; fetch layer pauses/resumes on EnoughData correctly (htmlmediaelement.rs:3151) — network becomes the buffer (correct shape until cache layer). IN-PRODUCT FRAME-LEVEL VERIFIED on 1080p60 24MB progressive: seekbar 00:11->00:23 realtime-accurate over 12s wall, playback healthy; scripted seek currentTime=40 — seekbar 00:50->00:56 realtime-accurate matching burned-in testsrc counter EXACTLY (50 then 56), playback continuous through the seek, Range-refetch works. NEGATIVE-RESULT caveat: small files (<total pipeline buffering, e.g. 190KB fresh30) still saturate — position stays broken for tiny clips — root fix remains cache-layer/pull-mode; document but don't chase. ALSO banked: the in-product zero-reading mechanism chain — inflation corrupts raw positions, Windows' anchor logic then pins elapsed=0 forever (anchor=inflated-first-reading, raw frozen below it) — the anchor machinery amplifies gst-level corruption into permanent-zero. Harnesses: progseek.html (scripted-seek deterministic), progbig.html, bpcmp/skcmp evidence pngs.
+
+## sec1zt542 — twitch freeze DISAMBIGUATED: not decode/present throughput (2026-11-29)
+Control experiment: local 1080p60 8Mbps progressive playback in-product — freezedetect over 45s recording found ZERO freezes of 1.5s+, hash-uniqueness 12/12 samples — the Linux engine+shell decodes and presents 1080p60 H.264 continuously even on the GPU-less llvmpipe VM. Therefore the twitch 15-20s freeze stretches (sec1zt540a) are NOT decode/presentation throughput. Remaining suspects in order: (1) twitch script-thread starvation — Script#1 pegged 99.5% during twitch playback (sec1zt538) — twitch's JS monopolizes the script thread, starving media tasks (append driving, presentation callbacks); (2) MSE-path-specific behavior under multi-track live load. Note llvmpipe threads pegged 18-25% during the frozen 1080p60 progressive — yet zero freezes — raster load is NOT the bottleneck either. Implication for dogfood: on user hardware twitch freezes may persist even with GPU — the fix direction is script-thread scheduling/perf, not media pipeline. Harness: progbig.html autoplay + freezedetect crop analysis, evidence /tmp/vidtest/bigfreeze.mp4.
+
+### sec1zt541 addendum — pause/resume verified CORRECT post-fix (closes sec1zt524)
+Scripted pause/resume in-product on 1080p60 progressive (pause at 10s for 6s then resume): position froze exactly at 00:09-00:10 during pause, resumed advancing realtime-accurate (00:18 at correct wall time). The original pause/resume position-freeze bug (sec1zt524) is CLOSED by the max_bytes fix for files exceeding pipeline buffering. Harness progpause.html, evidence ppstack.png.
+
+### sec1zt542 addendum — post-fix twitch regression check: no regression, freezes persist as diagnosed
+Twitch xqc in-product after the max_bytes fix: 7/12 unique frame samples over 60s — substantial motion with intermittent freezes, same ratio as pre-fix (10/15). Confirms zero MSE blast radius (mse_source.rs has its own separate 50MB/track MAX_SRC_QUEUE_SIZE — verified) and the freeze cause is orthogonal (script starvation, sec1zt542).
+
+## sec1zt543 — TWITCH FREEZE CAUSE FOUND: GC high-frequency thrashing — single-run strong signal (2026-11-29)
+A/B in-product on twitch xqc, identical harness/crop: default GC limits (low=50MB high=300MB) — 7/12 unique frame samples (freeze stretches); FEATHER_GC_LOW=1000 FEATHER_GC_HIGH=2000 (high-frequency GC effectively disabled for realistic heaps) — **11/12 unique, freeze stretches gone**. Mechanism: twitch's JS heap exceeds the 300MB high-frequency trigger, SpiderMonkey GCs constantly, Script#1 pegged 99.5% (sec1zt538), media append-driving + presentation callbacks starve — presentation freezes despite healthy pipeline. CAVEATS: single-run pairs, no repetition yet; instantaneous Script#1 CPU readings unreliable. THE TRADEOFF IS A PRODUCT DECISION not mine: GC frequency limits exist for the idle-RAM budget — relaxing them grows JS heap memory. Diagnostic hatch shipped in feather shell engine.rs (FEATHER_GC_LOW/HIGH env overrides, default unchanged 50/300) — uncommitted local change in ~/feather shell-new/src/engine.rs, NOT pushed (diagnostic-only, coordinator decides). Options for the build: (a) ship as-is with freezes documented, (b) raise limits accepting memory cost, (c) middle values e.g. 150/600 — needs measurement. Note js_mem_max stays 1GB hard cap either way.
+
+## sec1zt544 — GC tuning rigor pass COMPLETE: 150/600 verified, shipping as default (2026-11-29)
+Results matrix (twitch xqc in-product, identical harness, frame-motion unique/12 + RSS at 85s): control 50/300 — 7/12, 8/12, RSS 1087MB; middle 150/600 — 10/12, 10/12, RSS 1061+1057MB. Freezes substantially clear at middle values with ZERO measured RSS cost (marginally lower — noise). Mechanism note: the 1GB js_mem_max caps heap growth either way, so relaxed GC frequency can't blow the memory budget worst-case; short-session RSS can't capture long-session divergence but the cap bounds it. Residual: 10/12 not perfect — occasional frozen sample may be bitrate adaptation or remaining pressure; fully-disabled was 11/12. COORDINATOR-APPROVED SHIP: 150/600 as new shell default with FEATHER_GC_LOW/HIGH env hatch committed as documented tuning surface. Harness: /tmp/vidtest/middlerun.sh, killshell.sh (pkill-self-match workaround — script file with split pattern, NEVER put the pattern in interactive commands even concatenated).
+
+## sec1zt545 — GC-freeze theory WEAKENED: freezes correlate with segment-fetch gaps, variance dominates (2026-11-29)
+CORRECTION to sec1zt543-544: rigorous re-examination breaks the GC theory. (1) Hash-uniqueness metric conflates content stillness with presentation freeze — unreliable. (2) freezedetect re-analysis of all runs: ctrl(50/300) 48.9s frozen, mid1 24.0s, mid2 51.2s (!), GC-disabled 47.3s (!), final-default 24.1s, noenv 23.5s — mid2 and the GC-disabled run BREAK the pattern — run variance dominates any GC effect. (3) DECISIVE correlation on ab_noenv: twitch segment fetches steady every 2s then a 16s GAP (04:31:31->04:31:47) exactly overlapping the freeze window — the freeze is a DELIVERY/buffering stall — either the player JS stopped issuing fetches (still consistent with script starvation but not specifically GC) or network/fetch-sequencing stall. NOTE: twitch low-latency live targets ~2s buffer — ANY delivery hiccup freezes presentation; this is the user's original 'constant buffering' complaint surfacing in-product. HONEST STATE: 150/600 ships as zero-cost tuning (no measured RSS cost, theoretically motivated) but the freeze-fix claim is RETRACTED — the live-edge buffering/fetch-pacing layer is the real remaining dig. Harness note: abrun.sh 90s windows + freezedetect crop analysis; segment-fetch correlation method: grep video-edge GET timestamps, uniq -c bucket.
+
+## sec1zt546 — fetch-gap causality ANSWERED: playback-stall-first, not network, not JS starvation (2026-11-29)
+Coordinator's branch question answered with log-forensics on cpucorr run (cc_shell.log): during the 74s segment-fetch gap (+29s->+103s wall), the player's playlist-refresh fetches (use22.playlist.ttvnw.net) continued PERFECTLY on their 2s cadence (+31,+33,+35...+101 uninterrupted) and other JS-driven fetches (assets, analytics) continued — the player JS is ALIVE and its timers fire throughout. Segment GETs at +29s COMPLETED normally (got-200) — network delivery fine. The player deliberately stops requesting segments because the buffer reads full — CAUSALITY INVERSION: playback stops consuming first, buffer fills, player stops fetching — the fetch gap is a SYMPTOM not the cause. Also: Script#1 CPU pegged 93-99.9% CONSTANTLY during freeze AND healthy playback alike (avg 98.6 vs 98.5) — constant saturation, no freeze correlation — rules out CPU-starvation as the freeze trigger (though it's its own perf problem). Additional evidence: freeze ends +48.6s but fetches only resume +103s — inconsistent with simple buffer-drain timing, suggests the append/buffer pipeline has its own stuck state. NEXT DIG BRANCH: why playback consumption stalls with bytes flowing — candidates (a) append-path silent failure (twitch appendBuffer hitting missing-API exceptions — the TypeError null-length console errors seen in earlier sessions), (b) A/V sync starvation — video sink waiting on audio track data, (c) decode wedge despite healthy pushes. Note the freeze pattern is EARLY (within seconds of playback start, consistent across runs) then intermittent recovery.
+
+## sec1zt547 — buffering dig deep state (2026-11-29, pre-compaction insurance)
+DIG STATE: twitch freeze root — consumption dies ~2s in, NOT network/JS/gc/seek. Facts: (1) zero-seek run still wedges — qtdemux parses fragments fine to pts 2.6s then parsing stops (backpressure), sink samples die at pts ~1-2s; (2) SERVO_MEDIA_IMPORT ruled out — same freeze without env (cpu-fallback active either way on llvmpipe); (3) render_sample chain in player.rs:1168-1195 is the prime wedge candidate: get_frame_from_sample failure → FlowError::Error, video_renderer upgrade failure → Flushing — either kills the appsink callback chain and backpressure-propagates up through multiqueue/qtdemux exactly as observed. NEXT: read get_frame_from_sample — what can fail mid-stream (NV12 format? size changes? GL context?). Also check VideoFrameUpdated observer chain — does anything downstream block. EVIDENCE LOGS: /tmp/vidtest/buf_shell.log (20 seeks, dead consumption), qt_shell.log (zero seeks, qtdemux parse trace), ni_shell.log (no-import), cc_shell.log (cpu corr). RUNS: all twitch xqc in-product feather-ui; recording harness /tmp/vidtest/*.sh. MERGED: feather#570 GC tuning. feather-engine tip ~5ed929e5d.
+
+## sec1zt548 — wedge dig: sync eliminated, buffered accounting exonerated, tfdt-rewrite suspect (2026-11-29)
+Negative results: (1) SERVO_MEDIA_NO_SYNC=1 run — wedge identical (video dead pts 1.0s, audio died at n=2 pts 0.047s — WORSE) — appsink clock sync is not the wedge. (2) MSE buffered accounting is spec-side correct — htmlmediaelement.Buffered uses ms.buffered_value() from script-side tfdt scanning (sourcebuffer.rs append-time indexing), NOT the pipeline percent query — the buffered-lie theory is dead for MSE (player.rs:481 buffered() only affects progressive). NEW PRIME SUSPECT: timestampOffset tfdt rewriting (sourcebuffer.rs ~573-585) or fragment-splitting corruption — qtdemux pulls post-wedge bytes but emits nothing, consistent with malformed/non-monotonic timestamps or incomplete fragments after the initial 2.6s. gdb dig FAILED twice — zombie gdb ptrace-stopped the target (lesson: never background gdb attach; kill leftover gdb before retrying — the t-state process needed kill -9). NEXT: probe timestampOffset values + verify moof completeness in twitch appends; compare tfdt sequences pre/post wedge.
+
+## sec1zt549 — WEDGE MECHANISM FOUND: sequence-mode unimplemented + timestamp chaos (2026-11-29)
+Evidence chain: (1) qtdemux:5 trace on twitch — qtdemux NEVER wedges — it parses fragments continuously through 78s wall. (2) BUT the tfdt progression is chaos: initial burst spans 0-2.26s media, then wall-20s+ fragments DROP BACK to 0.40-1.67 and creep forward at ~1/40th speed — non-monotonic, overlapping, hovering at ~1-2.2s for a full minute. A healthy live stream's decode times advance monotonically at wall rate. (3) ROOT CAUSE CANDIDATE in sourcebuffer.rs: AppendMode is stored (line 33) and get/set (498-504) but NEVER USED in the append path — sequence-mode automatic timestampOffset rebase (spec: each append placed at end of prior content) is unimplemented. Twitch/hls.js-class live players rely on sequence mode (or explicit timestampOffset); without the rebase each chunk lands at its native encoder tfdt — overlapping/non-monotonic — qtdemux emits pts-chaos, the sink drops everything as late once the clock passes ~2.2s, consumption presents as dead. (4) Latent second bug in the same area: rewrite_tfdt_offsets (ebml.rs:318) naive byte-scans for "tfdt" including inside mdat payload — false-positive writes corrupt the bitstream; split-tfdt appends break out unwritten. FIX DIRECTION: implement sequence-mode rebase properly (track per-track append-end, apply as offset rewrite) + box-structure-aware tfdt parsing. Local harnesses never caught this because they append contiguous-from-zero media needing no rebase.
+
+## sec-win6 — EOS-loop wedge: progressive playback halts at end instead of looping, PRE-EXISTING on tip (2026-11-29)
+SYMPTOM INDEX entry. Symptom: looped progressive video (motionplay harness: 30s webm, autoplay loop muted) plays correctly through the first pass, then freezes at end-of-stream instead of looping — screen-record frame analysis: motion first-third then consecutive-diff 0.00 in last third. Frequency ~50-75% per run.
+MECHANISM EVIDENCE: injection completes nearly the whole file (sample pushes reach pts 27-29s of 30s — n=810-870 of 900) then stops; the remaining tail + EndOfStream never flow, so end_of_playback/loop-restart never fires and playback halts at true EOS. Decode-side frame events (VideoFrameUpdated execution, frameprof windows) STOP at ~20-25s EVEN WHILE injection continues several more seconds — script thread is alive (injection push logging proves media/fetch task processing continues), so the wedge is pipeline-internal: decode/output stalls first, appsrc backpressure then halts injection. Presentation itself is NOT the failure (frames never arrive). CONTROL PROOF: unmodified feather-engine tip 183b6b08c2a local build reproduces at the same rate as instrumented/patched builds — NOT caused by the frame-task coalescing work. The release binary (older tip cd7efbb8a82) passed 5/5 in the same window — either statistical luck or a regression in the cd7efbb..183b6b0 window (mostly instrumentation merges, macOS-cfg paint — no obvious suspect).
+SUSPECT LOCATIONS: appsrc end-of-stream / fire_pending_eos path (servosrc callbacks, player.rs ~1255-1295); enough-data/need-data flag interplay when injection nears completion (enough_data AtomicBool never re-cleared if enough fires after final need); the seek-wedge family (sec1zt547-549 cluster) — possibly the same underlying pipeline backpressure wedge manifesting at progressive EOF rather than MSE live. Harness: work/wtest/motionplay.html + gdigrab replication loop, 40s captures.
+NEGATIVE RESULTS (verified this dig): NOT the frame-task coalescing patch (control reproduces); NOT the invalidation elision (bisect with elision disabled reproduces); NOT script-thread task processing death (injection continues after frame events stop); NOT presentation path (motion intact while frames flow).
+## sec1zt551 — wedge dig: LOCAL REPRO achieved, deep evidence state (2026-11-29)
+REPRO: 1080p60 fragmented-mp4 MSE wedges locally — /tmp/vidtest/msefast.html (vonly_src.mp4 1080p60 video-only, bigmse_src.mp4 av-interleaved). KEY FACTS: (1) video dies after ~150 pulled frames at pts 2.688020833 EXACTLY — identical across 4 different encodes (g30/g60/g120, 3M/6M/28M bitrates, 720p30/1080p60) — structural constant not content. (2) video-only (zero audio) wedges identically — audio irrelevant. (3) audio in av-interleaved runs continues to pts 29-38s — video-path-specific. (4) HEISENBUG: qtdemux/decoder debug logging run got n=960 vs n=150 — timing/race sensitive. (5) NOT starvation: 10x faster append cadence identical. (6) NOT throughput: 720p30 dies at same pts; progressive 1080p plays clean. (7) gdb on twitch: appsrc push threads land in gst_base_sink_wait_preroll — pipeline stuck/re-stuck in PAUSED absorbing bytes; multiqueue src threads starve in data_queue_pop; NO decoder thread exists in wedged state. (8) servo never re-pauses (update_media_state probes clean). (9) twitch gdb showed FIVE appsrc threads — multiple pipelines/media elements. ELIMINATED: timestamps (native tfdts monotonic lockstep), sequence mode (implemented+shipped but twitch uses Segments), sync (no-sync identical), buffering quota (no errors), servo pausing. OPEN: why pipeline sits in PAUSED — internal gstplay state machine? decodebin3 re-plugging? buffering-message-driven internal pause (gstplay pauses on underrun and never resumes)? NEXT EXPERIMENTS: SERVO_MEDIA_NO_SYNC on local repro (running), gstplay/uridecodebin buffering messages trace, decodebin3 element lifecycle. Harnesses: bigtest/medtest/fasttest/votest/goptest.sh in /tmp/vidtest.
+
+## sec1zt552 — VIDEO-APPSINK SYNC IS THE MSE WEDGE — fix shipped (2026-11-29)
+MECHANISM CONFIRMED: the video appsink sync=true wedges 1080p60 MSE playback dead after ~150 frames. The audio appsink already carried sync=false for the exact same mechanism (player.rs:831 comment — basesink clock-wait starves, backpressuring the demuxer, freezing playback) — the video path was never given the treatment. A/B on local repro: sync=true dies at n=150 pts 2.688s deterministic, sync=false flows n=1800 pts 30s realtime-paced (multiqueue backpressure self-paces — no fast-forward). FIX: sync=false now default for video appsink, SERVO_MEDIA_SYNC opt-in restores clock-sync for A/B. CRITICAL CAVEAT: no-sync does NOT rescue twitch (still wedged pts 1.8s) — twitch has an additional/different wedge layer still under dig (multi-pipeline confusion — gdb showed FIVE appsrc threads — live-edge specific). The sync fix is still correct for MSE playback generally (youtube-class, local 1080p). HEISENBUG NOTE: gst debug logging perturbs the race and rescues runs — tracing this bug makes it disappear, use probes not GST_DEBUG.
+
+## sec1zt553 — sync fix VERIFIED+SHIPPED, linux unblocked, twitch wedge distinct (2026-11-29)
+SHIPPED (tip ~56caef1dd72): (1) video appsink sync=false default (SERVO_MEDIA_SYNC opt-in) — verified long-running pts 36.7s continuous on 1080p60 fmp4 MSE vs deterministic death at 2.688s pre-fix. (2) linux sharegroup guard — Windows' #52 cross-device anchor sharing broke linux startup 100% (BadContext at engine.rs:493); scoped sharing to macos/windows. TWITCH WEDGE IS DISTINCT: sync fix does NOT rescue twitch (dead pts 2.0s) — gdb showed wait_preroll (PAUSED pipeline) not clock-wait — consistent. OPEN QUESTIONS: (a) why pipeline sits in PAUSED — preroll never completing on one chain? gstplay state machine? decodebin3 plugging? (b) FIVE appsrc threads for two tracks — multi-pipeline/multi-media-element confusion — probes use static counters shared across pipelines. HARNESS LESSON: single-instance forwarding — leftover instances hijack launches (empty logs) — always pgrep + kill + rm /tmp/feather-1000.sock before test runs. kill -9 cascades degrade GL on :0 (BadContext storm) — was actually the sharegroup regression, not env damage. Harnesses: run1.sh/run99.sh (clean launcher, arg=logfile), twfinal.sh, fasttest.sh etc in /tmp/vidtest.
+
+## sec1zt554 — twitch wedge post-sync-fix anatomy: decodebin re-plug churn hypothesis (2026-11-29)
+gdb on post-sync-fix wedged twitch (video dead n=30): threads present: appsrc0/2/3/4:src (FOUR appsrcs — two pipelines confirmed pipeline0+pipeline1; appsrc1 missing/destroyed), vqueue/aqueue:src both idle in g_cond_wait STARVING, multiqueue0/1:src starving in gst_data_queue_pop, ZERO decoder threads alive, zero typefind. Yet servo pushes continue Ok with tiny levels (543-1916 bytes — twitch chunked fragments) — data flows appsrc→qtdemux but NOTHING downstream of qtdemux restarts: no decoders exist. Frames initially decoded (30) then decoder chain GONE. LEADING HYPOTHESIS: twitch micro-seek storm (0.1s increments, every few sec, low-latency catch-up) → servo re-injects resequence (streamstart+caps+segment) per seek → in-band caps/stream change → decodebin3 tears down + re-plugs decoder chain per seek → eventually teardown/re-plug wedges mid-push (or fails silently) → pipeline left starved forever with player still feeding. Explains: early consistent death (first seeks), starvation downstream of demux, pushes continuing Ok, no decoder threads. TEST PLAN: local harness + periodic 0.1s forward seeks during playback — if wedges locally, iteration drops to 30s and the fix becomes servo-side (skip redundant resequence when append is continuous / segment-continuity-aware resequence). ALTERNATE probe: decodebin:5 GST_DEBUG (heisenbug — logging rescues — but even rescue behavior is informative about what decodebin does).
+
+## sec1zt555 — twitch/mse seek wedge: full mechanism chain + partial fixes (2026-11-29)
+LOCAL REPRO (75s iterations, no twitch): msemicroseek.html/msefast-family in /tmp/vidtest — wedge reproduces with even a SINGLE forward seek (msesingleseek.html): video dies exactly at the seek target, Err(Flushing) storm forever after. CHAIN (evidence-backed): (1) qtdemux soft reset on FLUSH_STOP/STREAM_START does NOT clear mid-mdat parse state unless upstream_format_is_time — gst trace showed "mdat remaining 5669935" on first refed byte → refed init+moov swallowed as mdat payload → "unknown stream found" fatal. (2) FIX SHIPPED-LOCALLY: appsrc format Bytes→Time at creation (both sites) — upstream_format_is_time true from pipeline start → full parse reset on flush → unknown-stream error GONE. (3) NEXT DOMINO: "bogus atom size" — caused by INTERLEAVING: harness/player live appends continue flowing DURING the refeed — refeed bytes (restarting at moof5) and live append bytes (continuing at 43MB+) interleave into garbage. Refed bytes themselves verified structurally clean (box walk of dump: perfect ftyp/moov/moof/mdat). (4) fmp4 refeed correctness fixes shipped-locally: scan_moof_tfdt (ebml.rs) pairs moof offsets with tfdt seconds → refeed starts AT the seek target (start_idx=5 vs 0 before, chunks=2 vs 7) — bigmse tfhd uses default-base-is-moof so fragments are position-independent. (5) engine push worker: Flushing retry now unlimited (generation-interruptible) instead of 5s-then-DROP — dropped bytes hole the stream fatally. (6) deep design tension documented: post-seek byte stream coherence requires either full-stream refeed (start_idx=0, volume cost) or holding live appends during refeed + fragment-aligned resume — the architecture question. qtdemux.c 1.20.3 facts: reset(hard=FALSE) keeps streams table, clears adapter+offset; full parse reset needs upstream_format_is_time; unknown_stream fires from tfhd track lookup or sample-offset matching. DISCRIMINATING TEST RUNNING: msesingleseek2.html completes feeding BEFORE the seek — isolates interleaving as the remaining variable.
+
+## sec1zt556 — TWITCH WEDGE FIXED, frame-level verified in-product (2026-11-29)
+SHIPPED on feather-engine (c82c1b5399f + a10cab1e4cf): the five-part fix stack. VERIFICATION (user standard): 75s x11grab of live xqc in-product — freezedetect clean after startup (single freeze 2.8-8.3s = page load), zero 4s+ freezes in remaining 67s of video region; t=30 vs t=60 crops show completely different gameplay scenes + facecam — continuous real motion. Shell log: ZERO push errors, ZERO player errors, 1 reset 0 passthroughs. Fix stack: (1) appsrc TIME-format segments — qtdemux full parse reset on flush (was: mid-mdat state survives → refed init swallowed → unknown-stream fatal). (2) fmp4 refeed starts at seek target via per-moof tfdt (was: full re-feed from zero). (3) push worker never drops bytes on flushing (was: 5s deadline → fatal holes). (4) appends during refeed divert into coherent stream (was: interleaving garbage → bogus atom). (5) microseek passthrough — forward sub-1s seeks skip flush entirely (twitch catch-up corrections). CAVEATS: consumption counters n=360 pts 7.19s over 75s wall — below-realtime consumption on this llvmpipe VM (visual motion continuous but likely frame-skippy — consistent with 1080p60 software-decode throughput limits; real GPU/zero-copy is the cure, not a correctness wedge). Storm harness (adversarial unbounded drift creep) still wedges eventually — harsher than reality; real twitch corrections converge. Residual: faad audio decode error seen once in storm — refed audio corruption edge. Harness lessons: pgrep self-match requires quote-splitting patterns in exec; kill+rm socket in SEPARATE exec from launch commands.
+
+## sec1zt557 — post-fix twitch quality measurement: continuous but choppy, environmental (2026-11-29)
+Measured on the fixed build (75s xqc recording, video-region unique-frame analysis): mean 5.2 unique fps of 15 recorded, longest identical-frame runs 2.3-2.7s — continuous motion with short freeze bursts, NOT smooth. NOT a correctness wedge: local 1080p60 MSE harness consumes realtime-paced on the same llvmpipe VM (pts 30s per 35s wall — sec1zt552), so decode throughput alone is adequate. Twitch-specific choppiness suspects: live-edge starvation (low-latency mode targets ~1-2s buffer — any decode hiccup stalls presentation waiting for network) amplified by marginal throughput, plus two-pipeline counter confusion. Implication: expect major improvement on real GPU hardware; not a blocker for the dogfood build. Oddity: only ONE seek in a 75s twitch session post-fix (target 0.1, flush path) — microseek passthroughs did not fire because twitch did not microseek much in this window — passthrough coverage is situational.
+
+## sec1zt558 — second twitch validation confirms steady-state health (2026-11-29)
+Run 2 (90s xqc): ZERO push errors, ZERO player errors, 1 initial flush seek, no seek storm — steady-state twitch no longer microseeks constantly once playback keeps up (corrections converge rather than creep — the harness's unbounded creep was an artifact of relative-to-current blind seeks). Frame-level: t=40 vs t=70 crops show continuous driving gameplay progression (van advancing along desert road, minimap/chat live). Choppiness (short freeze bursts) persists but is environmental — live-edge latency + llvmpipe throughput — not a correctness wedge. DESIGN VALIDATED: microseek passthrough absorbs small corrections; occasional real flush-seek when drift genuinely accumulates — self-correcting either way since single seeks verified working. Video-region crop coordinates are layout-dependent — verify visually before trusting freeze metrics (crop placement artifact bit once).
+
+## sec1zt559 — consumption-rate quantification + progressive-linux verdict (2026-11-29)
+THREAD-LEVEL UTILIZATION during twitch playback (per-tid /proc sampling, 20s): Script#1 ~197% CPU (two cores SATURATED running twitch player JS), feather-ui main threads ~125% aggregate, llvmpipe raster threads only 3-5% each, WRSceneBuilder 11%, gst pipeline threads (vqueue/multiqueue/appsrc/decoder) essentially IDLE (vqueue 6%, rest ~0%). VERDICT: starvation is JS-driven — the pipeline idles waiting for player JS to feed it; decode and raster have abundant headroom even on llvmpipe. The choppiness fraction attributable to software decode: small. Fixable engine overhead direction: script-thread efficiency (JS execution+GC on a pegged thread), not media. PROGRESSIVE LINUX VERDICT (cross-lane, build-critical): progressive plays fine on the current tip — av90.mp4 n=0→2670 pts advancing, audio-less clock.mp4 (testsrc, Mac's exact shape) n=0→3570 pts 0.06→59.07 full file consumed. Mac's zero-diff progressive wedge is macOS-SPECIFIC (render-unix or mac sink wiring), NOT a fleet regression. Harness artifact warning: video documents/elements sometimes need engagement to start — a frozen first frame with zero diff can be autoplay-never-started, not a wedge — always confirm currentTime advancing before calling it a playback bug.
+
+## sec1zt561 — progressive wedge deep dig: byte-resume shipped, multiqueue deadlock localized (2026-11-29)
+
+**SHIPPED (branch devin/byte-resume-watchdog, servo PR #59):**
+- Byte-exact resume: backoff-cancelled range fetches now restart at exact pushed-byte offset, NO seek. Kills the cancel-refetch seek storm (verified: zero TIME seeks, monotonic 206 GETs). pushed_bytes tracked in BufferedDataSource across cancels; NOT reset in reset().
+- Pipeline-state watchdog: timer thread re-issues play() when pipeline PAUSED while servo-unpaused. MUST be a timer — position-updated signal stops firing exactly when wedged (position frozen), so a watchdog there never runs. seek_lock is the seek CHANNEL endpoint (permanent Some) not an in-flight indicator — never test it as one.
+- SERVO_MEDIA_NOSYNC_PROG hatch: forces sync=false on progressive video appsink.
+
+**MECHANISM — the deep progressive wedge (UNSOLVED, precisely localized):**
+- Pipeline reaches PLAYING cleanly; gdb: ZERO set_state(PAUSED) calls — the pause theories are dead. GST_STATES PAUSED lines were async-completion artifacts.
+- Supply side healthy: need-data 265x/enough-data 99x in 25s — 10Hz fill/drain churn, byte-resume refetches confirmed on wire.
+- THE WEDGE: multiqueue deadlocks at the EXACT INSTANT the pipeline completes the PLAYING transition (~0.547s). qtdemux input stops, openh264dec never decodes past init (start+set_format only), total gst freeze. Video appsink consumes exactly the preroll buffer (frame 0) then nothing. Audio consumes exactly the first burst (sync=false free-run) then starves.
+- sync=true/false identical — clock-wait eliminated (sync=false test: still dead at frame 0).
+- Video-only progressive: n=120 frames vs n=1 with audio — interleaving aggravates, not root.
+- Small files sometimes escape (fit in queue before backoff) — hence "nondeterministic".
+- Next dig direction: playbin2 streamsynchronizer/inputselector gating + multiqueue sizing for push-fed sources. gstplay.c fetched to /tmp (wiped — refetch from gitlab.freedesktop.org gstreamer raw, works).
+
+**FOOTGUNS:**
+- gdb: need `set breakpoint pending on` for shared-lib symbols + `--args` before binary+args or URL parsed as inferior file.
+- pgrep/pgrep -f "cargo build" self-matches watcher loops — bracket-split or check differently.
+
+## sec1zt562 — progressive wedge SOLVED: edge-race + locked-resume (2026-11-29)
+
+**THE PROGRESSIVE CONSUMPTION STALL IS DEAD** — branch devin/needdata-race-fix, servo PR #63, frame-level verified: 68MB 1080p30 progressive plays realtime deep into stream (pts tracks wall 39→64→79s, x11grab hashes unique). Root was TWO interlocking supply-side defects, never downstream:
+
+1. **need-data edge-consumption race**: gst need-data is edge-triggered (full→empty transition only, NO re-emission). Edge fires while fetch in-flight → nothing to resume → edge consumed → fetch later Backoff-cancelled → no second edge EVER → permanent starvation. Fix: need_data_edge_consumed flag; enough-data cancel path pairs the resume refetch itself.
+2. **locked-resume deadlock**: BufferedDataSource starts LOCKED; unlock only in need-data fallthrough which byte-resume bypasses. Resumed bytes served on wire but never pushed; queue never refills → no new edge → dead. Fix: resume refetches unlock immediately.
+
+**KEY DEBUGGING LESSONS:**
+- gdb thread taxonomy: multiqueue:src in gst_data_queue_pop = STARVING (supply-side); in push/downstream-wait = blocked. This wedge was always starvation — the circular-backpressure theory was wrong.
+- Verify supply state cheaply: `ss -tn | grep <port>` — zero connections + empty queues = fetch layer dead.
+- Watchdog probes: position-updated can't host a watchdog (signal stops when wedged).
+- The freeze point nondeterminism (frames 0/60/210/300 across runs) = task-queue event ordering race signature.
+- qtdemux/multiqueue/gstplay were ALL innocent — every layer of gst pipeline verified healthy; the entire wedge was servo-side fetch pacing.
+
+## sec1zt563 — YouTube 50s wall: microseek-refeed chaos (function: MSE seek handling)
+
+SYMPTOM: YouTube VOD initializes, plays, then terminally stalls — YouTube's own
+"something went wrong" dialog (frame-level confirmed). Position freeze positions
+nondeterministic (20/38/50/70 across runs).
+MECHANISM: playback stalls briefly at the append frontier (normal buffering);
+YouTube's recovery logic seeks to its own stuck position — a tiny forward
+microseek (delta ~0.02s). The player layer correctly passes these through with
+NO pipeline reset (sec1zt556), but the script-side refeed machinery
+(SourceBuffer.handle_seek) fired UNCONDITIONALLY on every seek notification,
+injecting overlapping already-consumed bytes — init segment + old clusters —
+mid-stream into a live pipeline. qtdemux timestamps scrambled (measured: video
+pts crashing 59→2 mid-stream, audio oscillating backwards 47.99→29.99), frames
+never reach sinks, position frozen forever, terminal error after escalation.
+FIX: script-side microseek passthrough (htmlmediaelement.rs seek) — same (0,1s)
+forward-delta test as the player; presentation-time delta equals stream-time
+delta because the position offset cancels. Branch devin/mse-microseek-refeed.
+POST-FIX: no terminal error for 280s+ (was: fatal in 2-4min), YouTube appends
+continuously to end of observation.
+REMAINING DEFECTS (open): (1) burst-and-stall presentation — long frozen
+windows then lurches — supply-side exonerated (appends continuous), wedge sits
+between byte stream and sink; (2) deterministic exactly-20.0 initial seek on
+every YouTube load — earliest_possible_position suspect (initial buffered index
+inflated); (3) post-big-seek position freeze: after resume-at-position seeks
+the position never advances and YouTube never re-appends (append-scheduler
+death), separate from the microseek path.
+DEBUGGING LESSON: YouTube's own watchtime telemetry (api/stats/watchtime cmt/st/
+state params) is JS-side ground truth for position/stall state — correlated
+seeks as RECOVERY symptoms rather than causes. The seeks in the log were the
+player trying to unstick itself, not the disease.
+
+## sec-win6 RESOLUTION — EOS-loop wedge FIXED by #63, statistically decisive (2026-11-29)
+Post-merge replication on the merged tip (10 consecutive runs of the exact harness that froze 50-75% pre-#63): 10/10 pass with sustained end-to-end motion through the EOS loop (96-99% nonzero consecutive-diff pairs, first-third ≈ last-third). Zero reproductions. If the wedge rate were still 50%, P(10/10 passes) ≈ 0.001 — resolved beyond doubt. #63's actual mechanism (byte-resume refetch replacing the seek-hack, need-data edge-trigger pairing, data-source unlock on resume) matches the sec-win6 characterization: backoff-cancels stranded because need-data is edge-triggered and the edge was consumed while the fetch was in-flight. Harness note: cvmf probe dir + wr-*.mp4 replication runs.
+
+## sec1zt564 — YouTube post-wall cascade: full mechanism map (function: MSE seek/refeed/timestamps)
+
+The terminal wall (#65 fix) was layer one. Post-fix cascade anatomy, measured on live YouTube:
+1. SEEK-TO-20 EXPLAINED (negative result — NOT a servo bug): players set currentTime
+   pre-metadata; spec step-8 of the metadata algorithm seeks to
+   default_playback_start_position when HAVE_METADATA fires — once per player instance
+   including each of YouTube's rebuild instances. The seeks are legitimate page behavior.
+2. YOUTUBE REBUILDS THE ENTIRE MSE PLAYER every few minutes when recovery fails — measured
+   3 instances in one run, each re-seeking. Position across 13 wall-minutes advanced only
+   20→30s of media: total starvation cascade.
+3. THE 83x REPEATED-CHUNK STORM IS YOUTUBE, NOT THE REFEED MACHINERY: divert count was
+   exactly 1 all run; the identical re-pushes come through the normal appendBuffer path —
+   position frozen → buffer tracking never sees consumption → player re-appends the same
+   fragment endlessly → byte-stream chaos deepens. The retry storm is a SYMPTOM of the
+   position freeze, no separable retry bug exists.
+4. PTS NAMESPACE CHAOS post-seek (the root target of the tsrebase spike): audio demuxed pts
+   restarts 0-based while video pts continues media-timeline 20→62 — the two tracks carry
+   incompatible time domains in one pipeline, A/V sync impossible, position clock cannot
+   advance coherently. Mechanism unconfirmed but evidence points at per-track resequence
+   incoherence + tfdt rewrite interactions.
+5. INSTRUMENTATION LANDMINE: GstPad has no 'segment' property — property lookup from a
+   streaming thread PANICS and kills the whole pipeline with 'general supporting library
+   error' + permanent Flushing rejections (measured 5729 Err(Flushing), zero frames).
+   Revert to plain pts probing.
+COORDINATOR DECISION (a): rebase refed timestamps to continue the media timeline
+monotonically — completes base_ns design intent. Option (b) spec-orthodox deletion is
+the documented fallback.
+
+## sec1zt565 — tsrebase spike: implementation plan + scan-fidelity negative result
+
+SCAN-FIDELITY LEAD DEAD (negative result): the fmp4 scanner reads correct times —
+first-generation small tc values (0.2/4/8/13) were genuine positions near zero,
+second-generation scans read correct media positions (audio tc=24.5/31.4, video
+tc=20/30 for target 27.94). The scan is NOT the poison. rewrite_tfdt_offsets
+returns immediately for delta==0 and is box-aware (never descends into mdat) —
+not corrupting either.
+OPEN CENTRAL QUESTION: why does audio demuxed pts restart at exactly 0 post-seek
+while video pts continues 20-62 continuous — both tracks get identical segment
+injection (start=target, base=live). Anything qtdemux does per-segment should be
+track-independent. Hypotheses ranked: (1) pre-seek residual video frames drain
+in original namespace while refed video not yet flowing — the 'continuous' pts
+was RESIDUAL, not refed — verify by correlating sample counts vs push timing;
+(2) audio/video refed content coverage differs (audio scan starts 24.5 vs target
+27.94 — frames pre-target get segment-clipped entirely, so the first EMITTED
+audio pts is relative/0-based per gst TIME-segment rebasing while video residuals
+mask the same effect on the video pad).
+IMPLEMENTATION PLAN for slice 1 (continuation-rebase): rewrite refed chunk tfdt
+per track so the first refed fragment continues the pre-seek stream monotonically:
+continuation_base = highest emitted pts per track pre-seek (needs per-track pts
+tracking in mse_source push path or player sample path); delta = continuation -
+fragment_scan_start; rewrite via existing box-aware rewrite_tfdt_offsets (it takes
+delta_sec and is timescale-correct per track). Position reporting then needs the
+stream-pts→media-time mapping recorded at rewrite time, replacing the anchor
+heuristics. INTRICACY WARNINGS: b-frame reorder means decode-time vs presentation-
+time both matter (tfdt is decode time); backward overlaps of a few seconds corrupt
+the decoder reference chain — the rewrite must align on GOP boundaries which the
+cluster-aligned refeed already approximates.
+ALTERNATIVE cheaper slice-0 experiment not yet tried: SERVO_MSE_FLUSH=1 env A/B —
+the flush path exists behind an env flag; if flushing downstream on real seeks
+clears residual namespace mixing without wedging (the documented wedge was in an
+older architecture), most of the chaos may evaporate without any rebase design.
+RUN THIS FIRST — it's zero code.
+
+FLUSH A/B RESULT (slice-0, negative): SERVO_MSE_FLUSH=1 live YouTube run — post-seek
+ZERO video/audio samples despite 52 healthy pushes; decode fully silenced. The
+documented flush-wedge is still live in the current architecture: flushing a
+push-fed pipeline kills it. Flush revival is OFF the table — the rebase slice-1
+is the only path. Also observed: seek target was 10.2 not 20 this run — the
+exactly-20 value varies with content/session, mildly favoring page-driven
+resume-position over any servo constant.
+
+sec1zt566 — forward-seek passthrough (devin/mse-tsrebase 94690179): ALL forward
+seeks now pass through both layers (player + script) with no reset and no refeed.
+Mechanism: refeed is vestigial for forward seeks in the no-flush design — forward
+content is in-flight or forthcoming via appends. Verified live YouTube: zero
+refeeds, decode continuous to pts 10:33 (was dead at ~62s), JS position advancing
+(cmt 263-614s). REMAINING: presentation black-box — decode healthy + position
+healthy + screen black ⇒ defect isolated to the compositor/sync presentation path,
+NOT the byte stream or refeed machinery. Next frontier: why appsink-consumed
+frames (n=17550 pulled) never reach the video element — suspects: frame pts vs
+presentation clock mismatch (frames pts far ahead of clock never present when
+sync engaged at render time), or the video-frame upload path keyed on position.
+
+sec1zt567 — frame-level proof post forward-passthrough: YouTube BBB presents
+continuous visible motion — x11grab 30s, video-region crop, 149/149 consecutive
+frames changed (5fps capture). The black-box observed earlier was transient
+startup state, NOT a persistent presentation defect — frames reach webrender
+unconditionally (render() has no pts gating; vprof decode-frame n=1861 non-GL
+NV12 854x480). Presentation path exonerated. YouTube MSE playback is now
+visually real on Linux: decode continuous, position advancing, motion sustained.
+
+sec1zt568 — long-run starvation anatomy (post-#68): YouTube playback runs
+healthy realtime for ~60s of media (video pts advancing 28→38→48→58 at exact
+30fps cadence, motion verified 149/149 frames), then decode freezes HARD at
+media pts ~59s on BOTH tracks simultaneously (video 58.9, audio 59.7) while
+JS-side position continues advancing deep (watchtime cmt 173→185s). Position
+machinery exonerated — YouTube observes progress. Simultaneous two-track
+freeze at a shared media-time frontier = byte supply stopped at ~60s of media
+per track, NOT a decode wedge. Prime suspect: the appsrc recreation/resequence
+events (logged "recreated appsrc +1s/+2s/+4s level=0" repeatedly around the
+freeze window) — post-event pushes not landing. Open: why recreation fires at
+all when the seek was passthrough'd (no seek_reset expected). Discriminator
+needed: push-probe timestamps correlated against freeze moment — tsfilter the
+next run.

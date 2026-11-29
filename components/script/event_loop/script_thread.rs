@@ -277,8 +277,8 @@ impl Default for SharedRwLocks {
 }
 
 #[derive(JSTraceable)]
-// ScriptThread instances are rooted on creation, so this is okay
-#[cfg_attr(crown, expect(crown::unrooted_must_root))]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::allow_unrooted_in_rc)]
 pub struct ScriptThread {
     /// A reference to the currently operating `ScriptThread`. This should always be
     /// upgradable to an `Rc` as long as the `ScriptThread` is running.
@@ -1387,6 +1387,19 @@ impl ScriptThread {
 
     /// Handle incoming messages from other tasks and the task queue.
     fn handle_messages(&self, cx: &mut JSContext) -> ControlFlow<()> {
+        // Wall-clock cost accounting for the lag-frontier profile: where
+        // the script thread's time actually goes during heavy loads.
+        // Three buckets cover the whole loop iteration: idle waiting for
+        // events, message processing (JS execution, DOM, timers), and
+        // the rendering update (layout + display-list building). Dumped
+        // every 10s per script thread as [scriptprof] lines. Zero-cost
+        // when unread: the counters are a few ns per loop iteration.
+        thread_local! {
+            static PROF_WAIT_NS: Cell<u128> = Cell::new(0);
+            static PROF_MSGS_NS: Cell<u128> = Cell::new(0);
+            static PROF_RENDER_NS: Cell<u128> = Cell::new(0);
+            static PROF_WINDOW_START: Cell<Option<Instant>> = Cell::new(None);
+        }
         // Prioritize rendering tasks and others, and gather all other events as `sequential`.
         let mut sequential: SmallVec<[MixedMessage; 10]> = SmallVec::new();
 
@@ -1396,11 +1409,13 @@ impl ScriptThread {
         // Receive at least one message so we don't spinloop.
         debug!("Waiting for event.");
         let fully_active = self.get_fully_active_document_ids();
+        let prof_wait_start = Instant::now();
         let mut event = self.receivers.recv(
             &self.task_queue,
             &self.timer_scheduler.borrow(),
             &fully_active,
         );
+        PROF_WAIT_NS.with(|c| c.set(c.get() + prof_wait_start.elapsed().as_nanos()));
 
         loop {
             debug!("Handling event: {event:?}");
@@ -1439,6 +1454,7 @@ impl ScriptThread {
         }
 
         debug!("Processing {} messages", sequential.len());
+        let prof_msgs_start = Instant::now();
         for message in sequential.drain(..) {
             let result = match message
                 .pipeline_id()
@@ -1456,6 +1472,7 @@ impl ScriptThread {
                 return result;
             }
         }
+        PROF_MSGS_NS.with(|c| c.set(c.get() + prof_msgs_start.elapsed().as_nanos()));
         debug!("Done processing messages");
 
         for (_, doc) in self.documents.borrow().iter() {
@@ -1465,8 +1482,51 @@ impl ScriptThread {
                 .perform_a_dom_garbage_collection_checkpoint();
         }
 
+        let prof_render_start = Instant::now();
         let built_any_display_lists =
             self.needs_rendering_update.load(Ordering::Relaxed) && self.update_the_rendering(cx);
+        PROF_RENDER_NS.with(|c| c.set(c.get() + prof_render_start.elapsed().as_nanos()));
+
+        // 10s-window dump: percentages of wall-clock per bucket.
+        PROF_WINDOW_START.with(|start| {
+            let now = Instant::now();
+            let window_start = start.get().unwrap_or(now);
+            if start.get().is_none() {
+                start.set(Some(now));
+                return;
+            }
+            // Runtime-gated: the dumps are first-light/profiling
+            // diagnostics, too noisy for production logs.
+            thread_local! {
+                static PROF_ENABLED: Cell<Option<bool>> = Cell::new(None);
+            }
+            let enabled = PROF_ENABLED.with(|e| {
+                if let Some(v) = e.get() {
+                    v
+                } else {
+                    let v = std::env::var("SERVO_SCRIPTPROF").is_ok();
+                    e.set(Some(v));
+                    v
+                }
+            });
+            let elapsed = (now - window_start).as_nanos();
+            if enabled && elapsed > 4_000_000_000 {
+                let wait = PROF_WAIT_NS.with(|c| c.get());
+                let msgs = PROF_MSGS_NS.with(|c| c.get());
+                let render = PROF_RENDER_NS.with(|c| c.get());
+                let pct = |n: u128| (n as f64 / elapsed as f64) * 100.0;
+                eprintln!(
+                    "[scriptprof] {:?} 4s window: idle-wait {:.0}% | messages(js+dom+timers) {:.0}% | rendering-update(layout) {:.0}% | unaccounted {:.0}%",
+                    std::thread::current().id(),
+                    pct(wait), pct(msgs), pct(render),
+                    100.0 - pct(wait) - pct(msgs) - pct(render)
+                );
+                PROF_WAIT_NS.with(|c| c.set(0));
+                PROF_MSGS_NS.with(|c| c.set(0));
+                PROF_RENDER_NS.with(|c| c.set(0));
+                start.set(Some(now));
+            }
+        });
 
         self.maybe_fulfill_font_ready_promises(cx);
         self.maybe_resolve_pending_screenshot_readiness_requests(cx);
@@ -2214,6 +2274,9 @@ impl ScriptThread {
             },
             DevtoolScriptControlMsg::GetXPath(id, node_id, reply) => {
                 devtools::handle_get_xpath(&self.devtools_state, id, &node_id, reply)
+            },
+            DevtoolScriptControlMsg::GetBackgroundColor(id, node_id, reply) => {
+                devtools::handle_get_background_color(cx, &self.devtools_state, id, &node_id, reply)
             },
             DevtoolScriptControlMsg::GetInnerOrOuterHTML(id, node_id, reply, html_type) => {
                 devtools::handle_get_inner_or_outer_html(

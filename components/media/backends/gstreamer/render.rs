@@ -17,11 +17,27 @@ use servo_media_player::video::{Buffer, VideoFrame, VideoFrameData};
     target_os = "dragonfly",
     target_os = "freebsd",
     target_os = "netbsd",
-    target_os = "openbsd"
+    target_os = "openbsd",
 ))]
 mod platform {
     extern crate servo_media_gstreamer_render_unix;
     pub use self::servo_media_gstreamer_render_unix::RenderUnix as Render;
+    use super::*;
+
+    pub fn create_render(gl_context: Box<dyn PlayerGLContext>) -> Option<Render> {
+        Render::new(gl_context)
+    }
+}
+
+// Windows and macOS use the manual-import renderer: gst-gl cannot help
+// on either platform (WGL-only on Windows, CGL on macOS — neither can
+// share textures with the ANGLE context servo renders through), so
+// frames are imported from their native surface representations
+// directly. See render-import/lib.rs and the compositing study.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+mod platform {
+    extern crate servo_media_gstreamer_render_import;
+    pub use self::servo_media_gstreamer_render_import::RenderImport as Render;
     use super::*;
 
     pub fn create_render(gl_context: Box<dyn PlayerGLContext>) -> Option<Render> {
@@ -47,6 +63,8 @@ mod platform {
     target_os = "netbsd",
     target_os = "openbsd",
     target_os = "android",
+    target_os = "windows",
+    target_os = "macos",
 )))]
 mod platform {
     use servo_media_gstreamer_render::Render as RenderTrait;
@@ -109,12 +127,21 @@ impl Buffer for GStreamerBuffer {
         let data = self.frame.plane_data(0).ok()?;
         if self.is_nv12 {
             // NV12: plane 0 is full-resolution Y (row_bytes == width), plane 1
-            // is half-height interleaved CbCr with the same byte width per row.
+            // is half-height interleaved CbCr. The chroma row is ceil(width/2)
+            // interleaved pairs — for odd widths that is width+1 bytes, NOT
+            // width: copying only `width` bytes per row leaves an odd row
+            // length, which flips the Cb/Cr byte parity on every alternating
+            // row of the packed plane and renders as horizontal green/pink
+            // striping (measured on 853-wide video). The same ceil applies
+            // to the row count for odd heights.
             let height = self.frame.height() as usize;
+            let width = self.frame.width() as usize;
+            let uv_row_bytes = width.div_ceil(2) * 2;
+            let uv_rows = height.div_ceil(2);
             let uv_stride = usize::try_from(*self.frame.plane_stride().get(1)?).ok()?;
             let uv_data = self.frame.plane_data(1).ok()?;
             let y = pack_plane(data, self.stride, self.row_bytes, height);
-            let uv = pack_plane(uv_data, uv_stride, self.row_bytes, height / 2);
+            let uv = pack_plane(uv_data, uv_stride, uv_row_bytes, uv_rows);
             return Some(VideoFrameData::NV12 {
                 y: Arc::new(y),
                 uv: Arc::new(uv),
@@ -140,9 +167,28 @@ pub struct GStreamerRender {
 
 impl GStreamerRender {
     pub fn new(gl_context: Box<dyn PlayerGLContext>) -> Self {
-        GStreamerRender {
-            render: platform::create_render(gl_context),
-        }
+        let render = platform::create_render(gl_context);
+
+        // One-line startup diagnostic, same style as the shell's gpu-info
+        // probe: which video frame path engaged, and — when it is the CPU
+        // fallback — which probe failed, so first-light verification produces
+        // verdicts instead of guesses. Printed once per process.
+        static PROBE_ONCE: std::sync::Once = std::sync::Once::new();
+        PROBE_ONCE.call_once(|| {
+            let path = match render.as_ref() {
+                Some(r) if r.is_gl() => "gl-zero-copy",
+                _ => "cpu-fallback",
+            };
+            let glsinkbin = gstreamer::ElementFactory::find("glsinkbin").is_some();
+            let d3d11dec = gstreamer::ElementFactory::find("d3d11h264dec").is_some();
+            let vtdec = gstreamer::ElementFactory::find("vtdec").is_some() ||
+                gstreamer::ElementFactory::find("vtdech264").is_some();
+            eprintln!(
+                "[video] render path: {path} | glsinkbin: {glsinkbin} | d3d11decode: {d3d11dec} | videotoolbox: {vtdec}"
+            );
+        });
+
+        GStreamerRender { render }
     }
 
     pub fn is_gl(&self) -> bool {
@@ -154,9 +200,20 @@ impl GStreamerRender {
     }
 
     pub fn get_frame_from_sample(&self, sample: gstreamer::Sample) -> Option<VideoFrame> {
+        // Per-frame fallback: when the GL renderer is active but cannot
+        // handle THIS frame — software-decoded content carries no
+        // native surface (dav1d AV1/VP9 has no VideoToolbox path, i.e.
+        // much of YouTube), 10-bit chains renegotiate through
+        // videoconvert which drops the corevideo meta — the CPU mapping
+        // path must take the frame instead of erroring the whole
+        // pipeline. Without this, activating the GL renderer regresses
+        // exactly the content users watch most.
         if let Some(render) = self.render.as_ref() {
-            render.build_frame(sample)
-        } else {
+            if let Some(frame) = render.build_frame(sample.clone()) {
+                return Some(frame);
+            }
+        }
+        {
             let buffer = sample.buffer_owned()?;
             let caps = sample.caps()?;
             let info = gstreamer_video::VideoInfo::from_caps(caps).ok()?;
@@ -187,6 +244,7 @@ impl GStreamerRender {
     pub fn setup_video_sink(
         &self,
         pipeline: &gstreamer::Element,
+        mse: bool,
     ) -> Result<gstreamer_app::AppSink, PlayerError> {
         let appsink = gstreamer::ElementFactory::make("appsink")
             .build()
@@ -194,9 +252,42 @@ impl GStreamerRender {
             .downcast::<gstreamer_app::AppSink>()
             .unwrap();
 
-        if std::env::var("SERVO_MEDIA_NO_SYNC").is_ok() {
+        // The video appsink must not clock-synchronize, for the same reason
+        // the audio appsink must not (player.rs): with sync=true basesink
+        // waits on the pipeline clock before releasing samples, and when the
+        // clock is marginal that wait starves — backpressuring the demuxer
+        // and wedging playback dead after the first seconds (measured on
+        // 1080p60 fragmented-mp4 MSE: consumption dies after ~150 frames at a
+        // fixed pts, rescued completely by sync=false — sec1zt551). The
+        // multiqueue backpressure paces delivery to consumption rate, and
+        // servo's compositor manages presentation timing — the gst-side sync
+        // wait is redundant as well as harmful. SERVO_MEDIA_SYNC restores
+        // clock-sync for A/B verification.
+        // Clock-sync scoping: MSE is app-fed — the application paces delivery,
+        // so clock-sync in the sink is redundant as well as harmful (the
+        // sec1zt551 wedge). Progressive playback is stream-fed — the clock
+        // MUST pace frame release: with sync=false the pipeline free-runs at
+        // decode speed (hundreds of fps for 720p), each frame queuing a
+        // media-element invalidation task, and the script event loop drowns
+        // so thoroughly that timers, repaints and position updates all jam
+        // (measured: 50ms interval fires 5x in 17s with video vs 161x in 10s
+        // without; playback frozen at frame zero despite a PLAYING pipeline).
+        if (mse || std::env::var("SERVO_MEDIA_NOSYNC_PROG").is_ok()) && std::env::var("SERVO_MEDIA_SYNC").is_err() {
             appsink.set_sync(false);
         }
+
+        // Leaky queue: never let frames back up behind a slow render
+        // callback. Without this the appsink queue is unbounded — when the
+        // frame consumer (CPU-path memcpy/upload, or a busy compositor) is
+        // slower than the frame rate, samples accumulate in the pipeline:
+        // memory grows unboundedly and video falls progressively behind
+        // audio. Dropping late frames at the sink keeps playback real-time;
+        // this is the standard configuration production players use.
+        appsink.set_property("max-buffers", 2u32);
+        appsink.set_property("drop", true);
+        // qos lets the decoder itself drop late frames upstream — cheaper
+        // than decoding frames that will be discarded at the sink.
+        appsink.set_qos(true);
 
         if let Some(render) = self.render.as_ref() {
             render.build_video_sink(appsink.upcast_ref::<gstreamer::Element>(), pipeline)?

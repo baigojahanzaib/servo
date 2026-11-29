@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::Cell;
+use std::rc::Rc;
 
 use atomic_refcell::AtomicRefCell;
 use base64::Engine as _;
@@ -79,9 +80,9 @@ impl SVGSVGElement {
         document: &Document,
         proto: Option<HandleObject>,
     ) -> DomRoot<SVGSVGElement> {
-        Node::reflect_node_with_proto(
+        Node::reflect_weak_referenceable_node_with_proto(
             cx,
-            Box::new(SVGSVGElement::new_inherited(local_name, prefix, document)),
+            Rc::new(SVGSVGElement::new_inherited(local_name, prefix, document)),
             document,
             proto,
         )
@@ -194,7 +195,7 @@ impl SVGSVGElement {
             let computed = window.GetComputedStyle(cx, original_element, None);
             let mut style = String::new();
             for property in INLINED_PROPERTIES {
-                let value = computed.GetPropertyValue(DOMString::from(*property));
+                let value = computed.GetPropertyValue(cx.no_gc(), DOMString::from(*property));
                 let value = value.str();
                 if !value.is_empty() {
                     style.push_str(property);
@@ -364,9 +365,14 @@ impl SVGSVGElement {
         no_gc: &NoGC,
     ) {
         let owner_window = self.owner_window();
-        owner_window
-            .image_cache()
-            .evict_rasterized_image(&self.uuid);
+        // Replace-when-ready: do NOT evict the rasterized image here. The old
+        // rasterization keeps rendering while the replacement is serialized,
+        // loaded and rasterized; the image cache evicts it only after the
+        // replacement's WebRender key is live. Deleting the key at invalidation
+        // time was the destructive-first step that made every mutation a
+        // visible blank-icon frame (the svg flicker mechanism). Elements
+        // removed from the tree are evicted explicitly in `unbind_from_tree`
+        // since no replacement will ever arrive for them.
         if let Some(Ok(url)) = &*self.cached_serialized_data_url.borrow() {
             owner_window.layout_mut().remove_cached_image(url);
             owner_window.image_cache().evict_completed_image(
@@ -454,32 +460,54 @@ impl VirtualMethods for SVGSVGElement {
         // targets, so re-resolve every use in the document. Resolution is
         // idempotent: already-resolved uses cheaply reclone, unresolved ones
         // get their first chance at content.
-        // Skip shadow-tree insertions: use-instance clones are svg elements
-        // inserted into the use's shadow root — re-resolving from there is
-        // infinite recursion (clone insertion triggers re-resolution triggers
-        // clone insertion).
-        if context.tree_connected && !self.upcast::<Node>().is_in_a_shadow_tree() {
+        // Skip user-agent shadow-tree insertions: use-instance clones are svg
+        // elements inserted into the use's (UA) shadow root — re-resolving from
+        // there is infinite recursion (clone insertion triggers re-resolution
+        // triggers clone insertion). Author shadow trees (YouTube player chrome
+        // and friends) must NOT be skipped: sprites injected inside an author
+        // shadow root need the same cross-invalidation as main-document ones,
+        // which is exactly where video-player control icons live.
+        if context.tree_connected && !self.upcast::<Node>().is_in_ua_widget() {
             let document = self.upcast::<Node>().owner_doc();
             let this_node = self.upcast::<Node>();
+            // Two-pass: collect first, act after. Re-resolution inserts
+            // use-instance clones synchronously, and with a shadow-including
+            // traversal those insertions land inside the traversal's own
+            // scope — mutating a live traversal is unsound. The collect pass
+            // is cheap relative to the rasterization work that follows.
+            let mut uses = Vec::new();
+            let mut svgs = Vec::new();
             for node in document
                 .upcast::<Node>()
-                .traverse_preorder(ShadowIncluding::No)
+                .traverse_preorder(ShadowIncluding::Yes)
             {
-                if let Some(use_element) = node.downcast::<crate::dom::svg::svguseelement::SVGUseElement>() {
-                    use_element.resolve_instance(cx);
+                // Never touch user-agent widget content: use-instance clones
+                // live there and re-resolving them is both wrong (they are
+                // generated content, not author uses) and recursive.
+                if node.is_in_ua_widget() {
+                    continue;
                 }
-                // Rasterization reads the live document at serialization
-                // time, so freshly-injected sprite content only needs every
-                // OTHER svg's cached serialization dropped — re-resolution at
-                // bind time can't work anyway since the injected subtree's ids
-                // register after this hook runs.
+                if let Some(use_element) = node.downcast::<crate::dom::svg::svguseelement::SVGUseElement>() {
+                    uses.push(DomRoot::from_ref(use_element));
+                }
                 if !std::ptr::eq(&*node as &crate::dom::node::Node, this_node) &&
                     let Some(svg) = node.downcast::<SVGSVGElement>()
                 {
-                    svg.invalidate_cached_serialized_subtree_and_rasterization_result(
-                        cx.no_gc(),
-                    );
+                    svgs.push(DomRoot::from_ref(svg));
                 }
+            }
+            for use_element in uses {
+                use_element.resolve_instance(cx);
+            }
+            // Rasterization reads the live document at serialization
+            // time, so freshly-injected sprite content only needs every
+            // OTHER svg's cached serialization dropped — re-resolution at
+            // bind time can't work anyway since the injected subtree's ids
+            // register after this hook runs.
+            for svg in svgs {
+                svg.invalidate_cached_serialized_subtree_and_rasterization_result(
+                    cx.no_gc(),
+                );
             }
         }
     }
@@ -561,6 +589,12 @@ impl VirtualMethods for SVGSVGElement {
         }
 
         self.invalidate_cached_serialized_subtree_and_rasterization_result(cx.no_gc());
+        // A removed element never re-serializes, so the deferred replace-when-ready
+        // eviction would never fire — its rasterizations would leak until budget
+        // eviction. Evict immediately; nothing renders this element anymore anyway.
+        self.owner_window()
+            .image_cache()
+            .evict_rasterized_image(&self.uuid);
         if context.tree_connected {
             self.owner_document().decrement_inline_svg_count();
         }

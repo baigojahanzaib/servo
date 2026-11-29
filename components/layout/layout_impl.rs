@@ -86,7 +86,7 @@ use style_traits::{CSSPixel, SpeculativePainter};
 use stylo_atoms::Atom;
 use url::Url;
 use webrender_api::ExternalScrollId;
-use webrender_api::units::{DevicePixel, LayoutVector2D};
+use webrender_api::units::{DevicePixel, LayoutRect, LayoutVector2D};
 
 use crate::accessibility::{AccessibilityContext, AccessibilityDamageMap, AccessibilityTree};
 use crate::context::{CachedImageOrError, ImageResolver, LayoutContext};
@@ -1202,7 +1202,35 @@ impl LayoutThread {
     fn handle_reflow(&mut self, mut reflow_request: ReflowRequest) -> Option<ReflowResult> {
         self.maybe_print_reflow_event(&reflow_request);
 
+        // Post-skip accounting for the layout-thrash feasibility dig:
+        // how many layout queries hit the clean fast path vs trigger real
+        // recomputation. Gated on SERVO_SCRIPTPROF like the script-side
+        // counters. The ratio decides whether a fast-path improvement has
+        // any value at all.
+        thread_local! {
+            static SKIP_PROF: std::cell::RefCell<(u32, u32, Option<std::time::Instant>)> =
+                std::cell::RefCell::new((0, 0, None));
+        }
+        let prof_enabled = std::env::var("SERVO_SCRIPTPROF").is_ok();
+        let goal_is_query = matches!(reflow_request.reflow_goal, ReflowGoal::LayoutQuery(_));
+
         if self.can_skip_reflow_request_entirely(&reflow_request) {
+            if prof_enabled {
+                SKIP_PROF.with(|c| {
+                    let mut t = c.borrow_mut();
+                    if goal_is_query {
+                        t.0 += 1;
+                    }
+                    let now = std::time::Instant::now();
+                    let start = t.2.unwrap_or(now);
+                    if t.2.is_none() {
+                        t.2 = Some(now);
+                    } else if (now - start).as_secs() >= 10 {
+                        eprintln!("[layoutskip] 10s: queries-skipped-clean={} real-layout-work={}", t.0, t.1);
+                        *t = (0, 0, Some(now));
+                    }
+                });
+            }
             // We can skip layout, but we might need to update a scroll node.
             return self
                 .handle_update_scroll_node_request(&reflow_request)
@@ -1210,6 +1238,12 @@ impl LayoutThread {
                     reflow_phases_run: ReflowPhasesRun::UpdatedScrollNodeOffset,
                     ..Default::default()
                 });
+        }
+        if prof_enabled {
+            SKIP_PROF.with(|c| {
+                let mut t = c.borrow_mut();
+                t.1 += 1;
+            });
         }
 
         let document = unsafe { ServoLayoutNode::new(&reflow_request.document) };
@@ -1944,7 +1978,7 @@ impl LayoutThread {
         // Send empty display list.
         let paint_info = PaintDisplayListInfo::new(
             reflow_request.viewport_details,
-            Size2D::zero(),
+            LayoutRect::zero(),
             self.id.into(),
             reflow_request.epoch,
             AxesScrollSensitivity {

@@ -2666,8 +2666,14 @@ impl Window {
         // and aligning the y-coordinate y of the viewport scrolling area with the top of
         // the viewport.
         let scrolling_area = self.scrolling_area_query(cx, None).to_f32();
-        let x = xfinite.clamp(0.0, 0.0f32.max(scrolling_area.width() - viewport.width));
-        let y = yfinite.clamp(0.0, 0.0f32.max(scrolling_area.height() - viewport.height));
+        let x = xfinite.clamp(
+            0.0f32.min(scrolling_area.min_x()),
+            0.0f32.max(scrolling_area.max_x() - viewport.width),
+        );
+        let y = yfinite.clamp(
+            0.0f32.min(scrolling_area.min_y()),
+            0.0f32.max(scrolling_area.max_y() - viewport.height),
+        );
 
         // Step 10: If position is the same as the viewport’s current scroll position, and
         // the viewport does not have an ongoing smooth scroll, abort these steps.
@@ -2814,6 +2820,29 @@ impl Window {
         }
 
         debug!("script: performing reflow for goal {reflow_goal:?}");
+        // Lag-frontier reflow-driver instrumentation: aggregated per-10s
+        // counts by reflow goal (the driver signature: UpdateTheRendering =
+        // render pipeline; LayoutQuery = JS measurement loop forcing sync
+        // layout; UpdateScrollNode = scroll-driven) and by scope (partial
+        // dirty-root vs full-tree fallback). Gated on SERVO_SCRIPTPROF with
+        // the event-loop counters. Answers: what fires continuous relayouts
+        // and whether invalidation scoping is the fixable kind.
+        thread_local! {
+            static REFLOW_PROF: RefCell<(u32, u32, u32, u32, u32, Option<Instant>)> =
+                RefCell::new((0, 0, 0, 0, 0, None));
+        }
+        thread_local! {
+            static PROF_ENABLED_CACHE: Cell<Option<bool>> = Cell::new(None);
+        }
+        let prof_enabled = PROF_ENABLED_CACHE.with(|c| {
+            if let Some(v) = c.get() {
+                v
+            } else {
+                let v = std::env::var("SERVO_SCRIPTPROF").is_ok();
+                c.set(Some(v));
+                v
+            }
+        });
         #[cfg(feature = "devtools")]
         let marker = if self.need_emit_timeline_marker(devtools_traits::TimelineMarkerType::Reflow)
         {
@@ -2826,6 +2855,11 @@ impl Window {
             selection.update_overlaps_document_selection_flags(cx.no_gc());
         }
 
+        let goal_class = match &reflow_goal {
+            ReflowGoal::UpdateTheRendering => 0u8,
+            ReflowGoal::LayoutQuery(_) => 1u8,
+            _ => 2u8,
+        };
         let restyle_reason = document.restyle_reason(cx.no_gc());
         document.clear_restyle_reasons();
         let restyle = if restyle_reason.needs_restyle() {
@@ -2862,6 +2896,35 @@ impl Window {
             None
         };
 
+        if prof_enabled {
+            let has_restyle = restyle_reason.needs_restyle();
+            REFLOW_PROF.with(|c| {
+                let mut t = c.borrow_mut();
+                match goal_class {
+                    0 => t.0 += 1,
+                    1 => t.1 += 1,
+                    _ => t.2 += 1,
+                }
+                if has_restyle {
+                    t.3 += 1;
+                } else {
+                    t.4 += 1;
+                }
+                let now = Instant::now();
+                let start = t.5.unwrap_or(now);
+                if t.5.is_none() {
+                    t.5 = Some(now);
+                    return;
+                }
+                if (now - start).as_secs() >= 10 {
+                    eprintln!(
+                        "[reflowprof] 10s: rendering-driven={} layout-query(js-measure)={} scroll/other={} | with-restyle={} no-restyle(layout-only)={}",
+                        t.0, t.1, t.2, t.3, t.4
+                    );
+                    *t = (0, 0, 0, 0, 0, Some(now));
+                }
+            });
+        }
         // If there are any duplicate ids, their targets may need to be updated in the id map before
         // layout runs, so that the map can gather their elements in DOM order.
         document.id_map().resolve_all(cx.no_gc(), document.upcast());
@@ -4003,7 +4066,7 @@ impl Window {
             let last_painted_element = record.last_painted_element.and_then(resolve);
             document.store_container_timing_record(
                 record,
-                identifier.into(),
+                identifier,
                 &root_element,
                 last_painted_element.as_deref(),
             );

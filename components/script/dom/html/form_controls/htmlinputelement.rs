@@ -4,10 +4,13 @@
 
 use std::cell::{Cell, RefCell};
 use std::ptr;
+use std::rc::Rc;
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use dom_struct::dom_struct;
-use embedder_traits::{EmbedderControlRequest, InputMethodRequest, RgbColor, SelectedFile};
+use embedder_traits::{
+    EmbedderControlRequest, InputMethodRequest, InputMethodType, RgbColor, SelectedFile,
+};
 use encoding_rs::Encoding;
 use html5ever::{LocalName, Prefix, local_name};
 use js::context::{JSContext, NoGC};
@@ -39,6 +42,7 @@ use crate::dom::activation::Activatable;
 use crate::dom::bindings::cell::AtomicSafeBorrowMut;
 use crate::dom::bindings::codegen::Bindings::ElementBinding::ElementMethods;
 use crate::dom::bindings::codegen::Bindings::FileListBinding::FileListMethods;
+use crate::dom::bindings::codegen::Bindings::HTMLElementBinding::HTMLElementMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLFormElementBinding::SelectionMode;
 use crate::dom::bindings::codegen::Bindings::HTMLInputElementBinding::HTMLInputElementMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::{GetRootNodeOptions, NodeMethods};
@@ -215,9 +219,9 @@ impl HTMLInputElement {
         document: &Document,
         proto: Option<HandleObject>,
     ) -> DomRoot<HTMLInputElement> {
-        Node::reflect_node_with_proto(
+        Node::reflect_weak_referenceable_node_with_proto(
             cx,
-            Box::new(HTMLInputElement::new_inherited(
+            Rc::new(HTMLInputElement::new_inherited(
                 local_name, prefix, document,
             )),
             document,
@@ -1671,6 +1675,21 @@ impl HTMLInputElementMethods<crate::DomTypeHolder> for HTMLInputElement {
     // https://html.spec.whatwg.org/multipage/#dom-popovertargetaction
     make_setter!(SetPopoverTargetAction, "popovertargetaction");
 
+    /// <https://html.spec.whatwg.org/multipage/#dom-popovertargetelement>
+    fn GetPopoverTargetElement(&self, cx: &mut JSContext) -> Option<DomRoot<Element>> {
+        self.upcast::<Element>()
+            .get_attr_associated_element(cx, &local_name!("popovertarget"))
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-popovertargetelement>
+    fn SetPopoverTargetElement(&self, cx: &mut JSContext, value: Option<&Element>) {
+        self.upcast::<Element>().set_attr_associated_element(
+            cx,
+            &local_name!("popovertarget"),
+            value,
+        )
+    }
+
     /// <https://wicg.github.io/entries-api/#dom-htmlinputelement-webkitdirectory>
     fn Webkitdirectory(&self) -> bool {
         self.upcast::<Element>()
@@ -2058,7 +2077,13 @@ impl HTMLInputElement {
             .as_specific()
             .update_checkedness(cx, self, checked, previously_checked);
 
-        self.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other);
+        // This explicitly restyles instead of calling `dirty()`. `dirty()` bumps the tree version
+        // which invalidates live collections. Live collections never depend on checkedness,
+        // so this is safe and is very important for performance.
+        if self.upcast::<Node>().is_connected() {
+            self.upcast::<Element>()
+                .restyle(cx.no_gc(), NodeDamage::Other);
+        }
     }
 
     /// <https://html.spec.whatwg.org/multipage/#selector-checked>
@@ -2456,9 +2481,20 @@ impl HTMLInputElement {
                 .hide_embedder_control_for_element(self.upcast());
         } else if *event_type == *"focus" {
             let input_type = &*self.input_type();
-            let Ok(input_method_type) = input_type.try_into() else {
+            let Ok(mut input_method_type) = input_type.try_into() else {
                 return;
             };
+
+            if input_method_type == InputMethodType::Text {
+                input_method_type = match &*self.upcast::<HTMLElement>().InputMode().str() {
+                    "email" => InputMethodType::Email,
+                    "tel" => InputMethodType::Tel,
+                    "url" => InputMethodType::Url,
+                    "numeric" | "decimal" => InputMethodType::Number,
+                    "search" => InputMethodType::Search,
+                    _ => input_method_type,
+                };
+            }
 
             // If there is a Document selection collapse it. This isn't really specified
             // and there are quite a few open specification issues about the interaction

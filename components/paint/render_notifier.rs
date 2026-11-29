@@ -37,6 +37,13 @@ impl webrender_api::RenderNotifier for RenderNotifier {
         _: FramePublishId,
         frame_ready_params: &FrameReadyParams,
     ) {
+        if std::env::var("FEATHER_VPROF").is_ok() {
+            static FR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = FR.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if n % 30 == 1 {
+                println!("[vprof] frame-ready n={} render={}", n, frame_ready_params.render);
+            }
+        }
         self.paint_proxy.send(PaintMessage::NewWebRenderFrameReady(
             self.painter_id,
             document_id,

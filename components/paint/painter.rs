@@ -527,6 +527,13 @@ impl Painter {
 
     #[servo_tracing::instrument(skip_all)]
     pub(crate) fn render(&mut self, time_profiler_channel: &ProfilerChan) {
+        if std::env::var("FEATHER_VPROF").is_ok() {
+            static RN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = RN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if n % 100 == 1 {
+                println!("[vprof] render-call n={} pt={} async={}", n, self.paint_thread.borrow().is_some(), servo_config::pref!(gfx_async_paint_composite));
+            }
+        }
         let refresh_driver = self.refresh_driver.clone();
         let notified_refresh_driver_observers = refresh_driver.notify_will_paint(self);
 
@@ -703,6 +710,13 @@ impl Painter {
         };
         self.rendering_context
             .blit_texture_to_frame(texture_id, texture_size);
+        if std::env::var("FEATHER_VPROF").is_ok() {
+            static CB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = CB.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if n % 30 == 1 {
+                println!("[vprof] consume-blit n={}", n);
+            }
+        }
 
         // Park the newly imported frame and return the previously parked one
         // to the swap chain. The frame stays available for re-bliting (see
@@ -714,6 +728,14 @@ impl Painter {
         if let Some((previous_texture, _, _)) = previous &&
             let Some(surface) = self.rendering_context.destroy_texture(previous_texture)
         {
+            // The recycled surface backs memory the consumer's in-flight
+            // blits may still sample: GL texture deletion defers object
+            // destruction, but the surface memory belongs to the swap chain,
+            // so re-rendering it on the paint thread races in-flight
+            // consumer reads — measured as horizontal-stripe corruption on
+            // video content with async compositing. Correctness first:
+            // drain this context's pipeline before the surface cycles.
+            self.webrender_gl.finish();
             swap_chain.recycle_surface(surface);
         }
     }
@@ -1458,6 +1480,12 @@ impl Painter {
 
     pub(crate) fn update_images(&mut self, updates: SmallVec<[ImageUpdate; 1]>) {
         let mut txn = Transaction::new();
+        // Image content updates (video frames in particular) must produce a new
+        // frame: the display list is unchanged, so nothing else will ever
+        // composite the new texture contents. Without this, video frames decode
+        // into WebRender but only become visible when some unrelated event
+        // (input, layout damage) happens to generate a frame.
+        let mut content_updated = false;
         for update in updates {
             match update {
                 ImageUpdate::AddImage(key, description, data, is_animated_image) => {
@@ -1480,6 +1508,11 @@ impl Painter {
                 ImageUpdate::UpdateImage(key, desc, data, epoch) => {
                     if let Some(epoch) = epoch {
                         self.frame_delayer.update_image(key, epoch);
+                    } else {
+                        // Epoch-less updates (video frames) are not part of the
+                        // canvas delayer's atomic multi-pipeline frame batching,
+                        // so they must trigger frame generation themselves.
+                        content_updated = true;
                     }
                     txn.update_image(key, desc, data.into(), &DirtyRect::All)
                 },
@@ -1494,6 +1527,7 @@ impl Painter {
                         ImageData::new_shared(image.clone()),
                         &DirtyRect::All,
                     );
+                    content_updated = true;
                 },
             }
         }
@@ -1511,6 +1545,23 @@ impl Painter {
 
             self.screenshot_taker
                 .prepare_screenshot_requests_for_render(&*self);
+        } else if content_updated {
+            // Video frame content updates change what the scene must show but
+            // do not themselves create any repaint reason — and
+            // PaintThreadFrameReady alone deliberately never kicks a new
+            // render. Without this the rasterize/composite chain deadlocks in
+            // steady state: frames generate but never rasterize, no
+            // frame-ready notification fires, and the screen freezes at the
+            // first frame until some unrelated input creates a repaint.
+            self.set_needs_repaint(RepaintReason::NewWebRenderFrame);
+            if std::env::var("FEATHER_VPROF").is_ok() {
+                static G: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let g = G.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if g % 30 == 1 {
+                    eprintln!("[vprof] genframe g={}", g);
+                }
+            }
+            self.generate_frame(&mut txn, RenderReasons::SCENE);
         }
 
         self.send_transaction(txn);

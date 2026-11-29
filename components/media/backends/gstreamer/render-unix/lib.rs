@@ -113,7 +113,7 @@ impl RenderUnix {
                     gl_api,
                 )
             },
-            GlContext::Unknown => (None, None),
+            GlContext::Cgl(_) | GlContext::Unknown => (None, None),
         };
 
         match wrapped_context {
