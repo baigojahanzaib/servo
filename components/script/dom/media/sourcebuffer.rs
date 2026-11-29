@@ -633,7 +633,21 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
         // removing buffered ranges. Rejected bytes are never indexed, keeping
         // the buffered index consistent with what the engine actually holds.
         if let Some(ref ms) = *self.media_source.borrow() {
-            if !ms.push_appended_data(self.track_id.get(), bytes.clone()) {
+            if !self.refeed_queue.borrow().is_empty() {
+                // Post-seek refeed in flight: divert player appends onto the
+                // tail of the refeed queue instead of pushing directly. The
+                // reset demuxer needs ONE coherent byte stream — refeeded
+                // fragments re-cover media from the seek target up to the
+                // retention end, and the player's continuing appends extend
+                // exactly where the retention stops, so FIFO-through-the-queue
+                // is contiguous fmp4 (moofs are position-independent). Direct
+                // pushes interleave the two byte streams into garbage —
+                // qtdemux dies with bogus-atom errors (sec1zt555).
+                eprintln!("[mse] divert append into refeed queue track={} size={}", self.track_id.get(), bytes.len());
+                self.refeed_queue.borrow_mut().push_back(bytes.clone());
+                // keep the delivery chain alive
+                self.refeed_retained(0.0, 1, 0);
+            } else if !ms.push_appended_data(self.track_id.get(), bytes.clone()) {
                 return Err(Error::QuotaExceeded {
                     quota: None,
                     requested: None,

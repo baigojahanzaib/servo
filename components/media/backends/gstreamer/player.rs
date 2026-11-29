@@ -325,6 +325,36 @@ impl PlayerInner {
             return Err(PlayerError::NonSeekableStream);
         }
         if self.stream_type == StreamType::MediaSource {
+            // Microseek passthrough (sec1zt556): low-latency live players
+            // (twitch) fire tiny forward catch-up corrections (+0.1s) every
+            // few seconds. Each one currently triggers the full flush+refeed
+            // machinery — pipeline reset, stream re-delivery, qtdemux restart
+            // — and the storm wedges playback dead (measured locally: 23
+            // seeks/85s, video dead at pts 5.5s). A forward microseek needs
+            // none of it: the decode stream is continuous and already carries
+            // the target moments after the request. Skip the reset entirely
+            // — playback rides through without a single dropped frame, and
+            // position reporting is undisturbed because the clock never
+            // restarts. The cost — at most `delta` seconds of drift versus
+            // the requested target — is invisible at this magnitude, and the
+            // player's next correction simply re-measures. Large jumps and
+            // backward seeks keep the flush path: they genuinely need data
+            // the pipeline does not have queued.
+            let cur_stream = self
+                .player
+                .pipeline()
+                .query_position::<gstreamer::ClockTime>()
+                .map(|p| p.seconds_f64())
+                .unwrap_or(0.0);
+            let target_stream = time - self.mse_position_offset.get();
+            let fwd_delta = target_stream - cur_stream;
+            if fwd_delta > 0.0 && fwd_delta < 1.0 {
+                eprintln!(
+                    "[mse] microseek passthrough target={} delta={:.3} — no reset",
+                    time, fwd_delta
+                );
+                return Ok(());
+            }
             // Push-mode MSE pipelines cannot execute gst seeks (no byte-serving
             // upstream). Instead: flush downstream and recreate the track appsrcs
             // so the page's post-seek appends re-sequence the stream in-band —
