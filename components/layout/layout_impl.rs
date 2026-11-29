@@ -1898,8 +1898,11 @@ impl LayoutThread {
             paint_timing_handler,
             reflow_statistics,
             reflow_request.frame_focused,
+            &reflow_request.non_passive_wheel_nodes,
         );
 
+        stacking_context_tree.paint_info.wheel_listener_generation =
+            reflow_request.wheel_listener_generation;
         stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
         stacking_context_tree.paint_info.paint_timing_report = paint_timing_handler
             .mark_paint_timing(

@@ -3018,6 +3018,8 @@ impl Window {
             paint_timing_info: document.paint_timing_info(),
             document_context,
             accessibility,
+            non_passive_wheel_nodes: document.non_passive_wheel_nodes(),
+            wheel_listener_generation: document.wheel_listener_generation(),
         };
 
         let Some(reflow_result) = self.layout.borrow_mut().reflow(reflow) else {

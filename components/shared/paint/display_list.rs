@@ -1068,6 +1068,10 @@ pub struct PaintDisplayListInfo {
     /// If this display list contains a blinking caret, this value will be filled with its animation
     /// key and original color value so that the painter can animate the caret.
     pub caret_property_binding: Option<(PropertyBindingKey<ColorF>, ColorF)>,
+
+    /// Monotonic generation of element-level non-passive `wheel` listener state
+    /// baked into this display list's WebRender hit-test tags.
+    pub wheel_listener_generation: u64,
 }
 
 impl PaintDisplayListInfo {
@@ -1123,6 +1127,7 @@ impl PaintDisplayListInfo {
             paint_timing_report: PaintTimingReport::default(),
             paint_timing_info: PaintTimingInfo::now(),
             caret_property_binding: Default::default(),
+            wheel_listener_generation: 0,
         }
     }
 

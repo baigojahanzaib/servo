@@ -939,10 +939,13 @@ impl Painter {
             .map(|item| {
                 let pipeline_id = item.pipeline.into();
                 let external_scroll_id = ExternalScrollId(item.tag.0, item.pipeline);
+                let has_non_passive_wheel_listener =
+                    (item.tag.1 & paint_api::HIT_TEST_FLAG_NON_PASSIVE_WHEEL) != 0;
                 PaintHitTestResult {
                     pipeline_id,
                     point_in_viewport: Point2D::from_untyped(item.point_in_viewport.to_untyped()),
                     external_scroll_id,
+                    has_non_passive_wheel_listener,
                 }
             })
             .collect()
@@ -1344,6 +1347,21 @@ impl Painter {
             .display_list_epoch = Some(Epoch(epoch.0));
     }
 
+    pub(crate) fn set_wheel_listener_state(
+        &mut self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        has_document_non_passive_wheel: bool,
+        generation: u64,
+    ) {
+        let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
+            return;
+        };
+        let details = webview_renderer.ensure_pipeline_details(pipeline_id);
+        details.has_document_non_passive_wheel = has_document_non_passive_wheel;
+        details.expected_wheel_generation = details.expected_wheel_generation.max(generation);
+    }
+
     #[servo_tracing::instrument(skip_all)]
     pub(crate) fn handle_new_display_list(
         &mut self,
@@ -1383,6 +1401,9 @@ impl Painter {
             display_list_info.iframes,
         );
         details.viewport_scale = Some(display_list_info.viewport_details.hidpi_scale_factor);
+        details.applied_wheel_generation = details
+            .applied_wheel_generation
+            .max(display_list_info.wheel_listener_generation);
 
         let epoch = display_list_info.epoch.into();
         let first_reflow = display_list_info.first_reflow;

@@ -708,6 +708,15 @@ pub(crate) struct Document {
     lazy_load_intersection_observer: MutNullableDom<IntersectionObserver>,
     /// The node that is currently highlighted by the devtools
     highlighted_dom_node: MutNullableDom<Node>,
+    /// Number of non-passive `wheel` event listeners on document-wide targets
+    /// (`Window`, `Document`, `documentElement`, `body`).
+    non_passive_wheel_document_count: Cell<u32>,
+    /// Connected non-document-wide DOM nodes with non-passive `wheel` listeners,
+    /// mapped to their active non-passive `wheel` listener count.
+    #[no_trace]
+    non_passive_wheel_nodes: DomRefCell<FxHashMap<OpaqueNode, u32>>,
+    /// Monotonic generation bumped whenever `non_passive_wheel_nodes` keys change.
+    wheel_listener_generation: Cell<u64>,
     /// Resolved LCP candidate elements, keyed by their [LCPCandidateID].
     lcp_candidates: DomRefCell<HashMapTracedValues<LCPCandidateID, LCPCandidateAndElement>>,
     /// The [`PaintTimingInfo`] for this document with [`rendering_update_end_time`] set.
@@ -4831,6 +4840,9 @@ impl Document {
             intersection_observers: Default::default(),
             lazy_load_intersection_observer: Default::default(),
             highlighted_dom_node: Default::default(),
+            non_passive_wheel_document_count: Cell::new(0),
+            non_passive_wheel_nodes: DomRefCell::new(Default::default()),
+            wheel_listener_generation: Cell::new(0),
             lcp_candidates: DomRefCell::new(Default::default()),
             paint_timing_info: Cell::new(PaintTimingInfo::now()),
             container_timing_records: DomRefCell::new(Default::default()),
@@ -5988,6 +6000,135 @@ impl Document {
 
     pub(crate) fn highlighted_dom_node(&self) -> Option<DomRoot<Node>> {
         self.highlighted_dom_node.get()
+    }
+
+    pub(crate) fn non_passive_wheel_nodes(&self) -> FxHashSet<OpaqueNode> {
+        self.non_passive_wheel_nodes
+            .borrow()
+            .keys()
+            .copied()
+            .collect()
+    }
+
+    pub(crate) fn wheel_listener_generation(&self) -> u64 {
+        self.wheel_listener_generation.get()
+    }
+
+    fn is_document_level_wheel_target(&self, target: &EventTarget) -> bool {
+        if target.is::<Window>() || target == self.upcast::<EventTarget>() {
+            return true;
+        }
+        self.GetDocumentElement()
+            .is_some_and(|n| n.upcast::<EventTarget>() == target) ||
+            self.GetBody()
+                .is_some_and(|n| n.upcast::<EventTarget>() == target)
+    }
+
+    fn sync_wheel_listener_state_to_paint(&self, needs_new_display_list: bool) {
+        let has_doc = self.non_passive_wheel_document_count.get() > 0;
+        let generation = self.wheel_listener_generation.get();
+        let window = self.window();
+        window.paint_api().set_wheel_listener_state(
+            window.webview_id(),
+            window.pipeline_id(),
+            has_doc,
+            generation,
+        );
+        if needs_new_display_list {
+            window.layout_mut().set_needs_new_display_list();
+        }
+    }
+
+    pub(crate) fn record_non_passive_wheel_listener(
+        &self,
+        target: &EventTarget,
+        delta: i32,
+    ) {
+        if delta == 0 {
+            return;
+        }
+        if self.is_document_level_wheel_target(target) {
+            let old = self.non_passive_wheel_document_count.get();
+            let new = if delta > 0 {
+                old.saturating_add(delta as u32)
+            } else {
+                old.saturating_sub((-delta) as u32)
+            };
+            self.non_passive_wheel_document_count.set(new);
+            if (old == 0) != (new == 0) {
+                self.sync_wheel_listener_state_to_paint(false);
+            }
+            return;
+        }
+
+        let Some(node) = target.downcast::<Node>() else {
+            return;
+        };
+        if !node.is_connected() {
+            return;
+        }
+        self.update_element_non_passive_wheel_node(node.to_opaque(), delta);
+    }
+
+    pub(crate) fn on_element_non_passive_wheel_connection_changed(
+        &self,
+        node: &Node,
+        count: u32,
+        connected: bool,
+    ) {
+        if count == 0 {
+            return;
+        }
+        let target = node.upcast::<EventTarget>();
+        let delta = if connected {
+            count as i32
+        } else {
+            -(count as i32)
+        };
+        if self.is_document_level_wheel_target(target) {
+            let old = self.non_passive_wheel_document_count.get();
+            let new = if delta > 0 {
+                old.saturating_add(delta as u32)
+            } else {
+                old.saturating_sub((-delta) as u32)
+            };
+            self.non_passive_wheel_document_count.set(new);
+            if (old == 0) != (new == 0) {
+                self.sync_wheel_listener_state_to_paint(false);
+            }
+            return;
+        }
+        self.update_element_non_passive_wheel_node(node.to_opaque(), delta);
+    }
+
+    fn update_element_non_passive_wheel_node(&self, opaque: OpaqueNode, delta: i32) {
+        let mut nodes = self.non_passive_wheel_nodes.borrow_mut();
+        let keys_changed = if delta > 0 {
+            let entry = nodes.entry(opaque).or_insert(0);
+            let was_zero = *entry == 0;
+            *entry = entry.saturating_add(delta as u32);
+            was_zero
+        } else {
+            let remove_amt = (-delta) as u32;
+            if let Some(entry) = nodes.get_mut(&opaque) {
+                *entry = entry.saturating_sub(remove_amt);
+                if *entry == 0 {
+                    nodes.remove(&opaque);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        drop(nodes);
+
+        if keys_changed {
+            self.wheel_listener_generation
+                .set(self.wheel_listener_generation.get().wrapping_add(1));
+            self.sync_wheel_listener_state_to_paint(true);
+        }
     }
 
     pub(crate) fn custom_element_reaction_stack(&self) -> Rc<CustomElementReactionStack> {
