@@ -10939,3 +10939,20 @@ the empty queue's missing running-time blocks the full queue from draining
 pad names in the log), why the starved queue starves when input is continuous.
 This is the consumption-cap mechanism surface — the 0.15x uniform drain.
 Analysis harness: python parse of 'queue N: visible X/Y, bytes' lines in tv8.log.
+
+## sec1zt578 — MSE position namespace corruption: the vestigial offset/anchor machinery (root-caused, fixed)
+
+**Symptom chain (the burst-stall / frozen-position cascade)**: twitch VOD playback dies within minutes; position frozen at low values while decode pts advances correctly; twitch player gap-jump seek storms (+0.1s repeatedly); pipeline eventually drops to PAUSED never to recover.
+
+**Root cause — ONE bug in two places**: the `mse_position_offset`/`mse_position_anchor` machinery is vestigial from the flush+reset design era, where real gst seeks restarted pipeline stream time at zero. In the no-flush no-real-seek design (MSE seeks are byte-oriented in-band refeeds; `player.seek()` is never invoked for MSE), the raw pipeline position IS presentation time — it tracks the pts of content reaching the sink, including correct backward movement when refed content presents. Every consumer of the offset machinery was pure corruption:
+
+1. **Position reporting** (player.rs position-updated callback): anchor captured at the first post-seek reading (e.g. 11.03s) pinned reported position permanently ~11s behind true presentation — measured live: raw=28.61 reported=17.58. Twitch reads the wrong-low position, concludes playback is stalled, gap-jumps +0.1s forever.
+2. **Forward/backward seek decision** (player.rs seek path): `target_stream = time - mse_position_offset` compared against raw pipeline position mixed namespaces — a +0.1s forward gap-jump computed as -3.9s "backward" whenever any prior seek had set the offset. Every twitch gap-jump triggered the full seek_reset machinery; during the startup preroll window even 3-4 resets wedge the pipeline terminally (drops PLAYING→PAUSED, preroll never completes, watchdog re-play ineffective).
+
+**The cascade, fully traced**: position misreports low → twitch gap-jump storm → each storm seek mis-computed as backward → seek_reset per seek → pipeline disruption during fragile windows → drop to PAUSED → position truly frozen → more storming. Death spiral from a single namespace error.
+
+**Fix**: (1) for `StreamType::MediaSource`, report raw pipeline position directly — no offset/anchor; (2) forward/backward decision compares `time - raw_position` with no offset subtraction. Non-MSE streams keep the original math (they perform real gst seeks where stream time does restart).
+
+**Verification** (twitch VOD, fixed build): position truthful advancing 0→116s in lockstep with decode pts; ZERO gap jumps; ZERO player seeks; ZERO seek_resets; pipeline PLAYING continuously; video samples flowing; x11grab motion 149/149 frames changed; screenshot shows real content rendering. Compare pre-fix: dozens of gap jumps/minute, 4+ destructive startup resets, terminal PAUSED wedge.
+
+**Negative/correction notes**: the multiqueue asymmetry evidence (sec1zt577 — one queue starved, one full) is REINTERPRETED: a full queue means downstream consumption blocked, not input starvation — and with this fix the consumption blockage is explained by the pipeline dropping to PAUSED, not by multiqueue interleave logic. The "uniform 0.15x slow drain" (sec1zt576) was the pause/storm cascade in slow motion, not a throughput cap: when actually PLAYING, raw position advances at exactly 1.0x realtime and CPU is unsaturated. gdb attach fails on this box (ptrace) — use /proc/pid/task jiffies + eprintln probes instead.
