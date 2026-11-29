@@ -21,6 +21,14 @@ pub enum GlContext {
     Egl(usize),
     /// The GLX platform used primarily with the X11 window system.
     Glx(usize),
+    /// A CGL context handle on macOS. Servo-mac renders through native
+    /// CGL, not ANGLE (surfman-0.14 `pub use cgl as default`), so the
+    /// zero-copy video path there — CGLTexImageIOSurface2D import in
+    /// the render-import crate — needs the context handle in this
+    /// form. Expected to be a media-dedicated context in the same
+    /// sharegroup as the main rendering context, per
+    /// feather/docs/video-import-enabling-design.md.
+    Cgl(usize),
     Unknown,
 }
 
