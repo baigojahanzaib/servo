@@ -157,10 +157,11 @@ struct AudioOutputPipeline {
     out_base: u64,
     last_in_pts: Option<u64>,
     last_out_pts: u64,
+    clock: Option<Arc<Mutex<MediaClock>>>,
 }
 
 impl AudioOutputPipeline {
-    fn create(caps: &gstreamer::CapsRef) -> Option<Self> {
+    fn create(caps: &gstreamer::CapsRef, clock: Option<Arc<Mutex<MediaClock>>>) -> Option<Self> {
         let pipeline = gstreamer::Pipeline::new();
         let caps_owned = caps.to_owned();
         let appsrc = gstreamer_app::AppSrc::builder()
@@ -199,6 +200,7 @@ impl AudioOutputPipeline {
             out_base: 0,
             last_in_pts: None,
             last_out_pts: 0,
+            clock,
         })
     }
 
@@ -211,14 +213,16 @@ impl AudioOutputPipeline {
             return;
         };
         {
-            // MSE input frames are NOT clock-paced (the decode sink is
-            // sync=false — frames burst-arrive as fast as decode runs), so
-            // do-timestamp/NOW stamping compresses bursts in time and the
-            // sink drops nearly everything as late. Instead preserve the
-            // input inter-frame spacing: rebase pts by a fixed offset
-            // anchored at the first frame, resetting the anchor on stream
-            // discontinuities (seeks). Backpressure through the blocked
-            // appsrc then paces the input to the output device.
+            // Clock-truthful placement: each frame is stamped so it renders
+            // when the wall-clock media clock reaches the frame's media pts —
+            // out_pts = output_running_now + (in_pts - media_clock.now()).
+            // Frames ahead of playback land in the future, late frames render
+            // on arrival, and the output device clock paces everything —
+            // input burst rate becomes irrelevant, which is what the
+            // rebase-anchor heuristic (sec1zt580) could only approximate.
+            // Without a clock (very first frames before creation wiring, or
+            // progressive streams where input is already clock-paced) fall
+            // back to the rebase-anchor behavior.
             let copy_mut = copy.make_mut();
             let in_pts = buffer.pts().map(|t| t.nseconds());
             let running = self
@@ -226,7 +230,19 @@ impl AudioOutputPipeline {
                 .current_running_time()
                 .map(|t| t.nseconds())
                 .unwrap_or(0);
-            if let Some(pts) = in_pts {
+            if let (Some(pts), Some(ref clock_arc)) = (in_pts, self.clock.as_ref()) {
+                let media_now = clock_arc.lock().unwrap().now();
+                let pts_sec = pts as f64 / 1_000_000_000.0;
+                let delay_ns = ((pts_sec - media_now) * 1_000_000_000.0) as i64;
+                let target = running as i64 + delay_ns;
+                let mut out = if target < 0 { 0u64 } else { target as u64 };
+                if out <= self.last_out_pts {
+                    out = self.last_out_pts + 1_000_000;
+                }
+                self.last_out_pts = out;
+                copy_mut.set_pts(gstreamer::ClockTime::from_nseconds(out));
+                copy_mut.set_dts(Option::<gstreamer::ClockTime>::None);
+            } else if let Some(pts) = in_pts {
                 let discontinuity = match self.last_in_pts {
                     Some(last) => pts < last || pts > last + 1_000_000_000,
                     None => true,
@@ -383,7 +399,7 @@ struct PlayerInner {
     #[ignore_malloc_size_of = "External Type"]
     wd_last_replay: Cell<Option<std::time::Instant>>,
     #[ignore_malloc_size_of = "fixed-size plain data"]
-    media_clock: MediaClock,
+    media_clock: Arc<Mutex<MediaClock>>,
 }
 
 impl PlayerInner {
@@ -433,7 +449,7 @@ impl PlayerInner {
         }
 
         self.playback_rate.set(playback_rate);
-        self.media_clock.set_rate(playback_rate);
+        self.media_clock.lock().unwrap().set_rate(playback_rate);
 
         // The new playback rate will not be passed to the pipeline if the
         // current GstPlay state is less than GST_STATE_PAUSED, which will be
@@ -455,14 +471,14 @@ impl PlayerInner {
         // never set, so the early-return here used to make replay impossible.
         self.paused.set(false);
         self.can_resume.set(false);
-        self.media_clock.set_playing(true);
+        self.media_clock.lock().unwrap().set_playing(true);
         self.player.play();
         Ok(())
     }
 
     pub fn stop(&mut self) -> Result<(), PlayerError> {
         self.player.stop();
-        self.media_clock.set_playing(false);
+        self.media_clock.lock().unwrap().set_playing(false);
         self.paused.set(true);
         self.can_resume.set(false);
         self.last_metadata = None;
@@ -488,7 +504,7 @@ impl PlayerInner {
 
         self.paused.set(true);
         self.can_resume.set(true);
-        self.media_clock.set_playing(false);
+        self.media_clock.lock().unwrap().set_playing(false);
         self.player.pause();
         Ok(())
     }
@@ -526,7 +542,7 @@ impl PlayerInner {
         // machinery (passthrough, refeed, or real gst seek) carries the byte
         // stream there — position semantics are defined by the element, not
         // by the pipeline's transport state.
-        self.media_clock.reanchor(time);
+        self.media_clock.lock().unwrap().reanchor(time);
         if self.stream_type == StreamType::MediaSource {
             // Microseek passthrough (sec1zt556): low-latency live players
             // (twitch) fire tiny forward catch-up corrections (+0.1s) every
@@ -1041,6 +1057,7 @@ impl GStreamerPlayer {
             }
         }
 
+        let media_clock: Arc<Mutex<MediaClock>> = Arc::new(Mutex::new(MediaClock::new()));
         let player = gstreamer_play::Play::default();
         let signal_adapter = gstreamer_play::PlaySignalAdapter::new_sync_emit(&player);
         let pipeline = player.pipeline();
@@ -1140,6 +1157,7 @@ impl GStreamerPlayer {
 
             let audio_output: Arc<Mutex<Option<AudioOutputPipeline>>> =
                 Arc::new(Mutex::new(None));
+            let audio_clock = media_clock.clone();
 
             audio_sink.set_callbacks(
                 gstreamer_app::AppSinkCallbacks::builder()
@@ -1163,7 +1181,7 @@ impl GStreamerPlayer {
                             if let Some(caps) = sample.caps() {
                                 let mut output = audio_output.lock().unwrap();
                                 if output.as_ref().is_none_or(|o| o.caps.as_ref() != caps || o.broken) {
-                                    *output = AudioOutputPipeline::create(caps);
+                                    *output = AudioOutputPipeline::create(caps, Some(audio_clock.clone()));
                                 }
                                 if let Some(ref mut output) = *output &&
                                     let Some(buffer) = sample.buffer()
@@ -1271,7 +1289,7 @@ impl GStreamerPlayer {
             mse_seek_serial: Arc::new(Mutex::new(())),
             mse_seek_gen: Arc::new(AtomicU64::new(0)),
             wd_last_replay: Cell::new(None),
-            media_clock: MediaClock::new(),
+            media_clock: media_clock.clone(),
         })));
 
         // Periodic pause watchdog + state probe. The position-updated signal
@@ -1594,9 +1612,41 @@ impl GStreamerPlayer {
                 let render = self.render.clone();
                 let observer = self.observer.clone();
                 let weak_video_renderer = Arc::downgrade(&video_renderer);
+                let video_clock = media_clock.clone();
 
                 move |sample: gstreamer::Sample| {
                     run_callback_guarded(|| {
+                        // Media-clock consumption coupling: hold each frame
+                        // until the wall-clock media clock reaches its pts.
+                        // Unlike the gst pipeline clock (sync=true — sec1zt551
+                        // wedge), this clock never freezes while playback is
+                        // intended, so pause-flapping cannot deadlock it:
+                        // frames release at the correct media time regardless
+                        // of pipeline state churn. Holding this thread is the
+                        // textbook sink-sync mechanism — backpressure through
+                        // the blocked branch paces decode to playback rate,
+                        // killing the 11x decode race at its consumption root.
+                        // Frames already late present immediately; a frozen
+                        // clock (pause) correctly stalls consumption, with a
+                        // generous cap so teardown cannot leak a wedged thread.
+                        let frame_pts = sample
+                            .buffer()
+                            .and_then(|b| b.pts())
+                            .map(|t| t.nseconds() as f64 / 1_000_000_000.0);
+                        if let Some(pts) = frame_pts {
+                            let mut waited_ms = 0u64;
+                            loop {
+                                let now = video_clock.lock().unwrap().now();
+                                if pts - now <= 0.02 {
+                                    break;
+                                }
+                                if waited_ms >= 30_000 {
+                                    break;
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(15));
+                                waited_ms += 15;
+                            }
+                        }
                         let Some(frame) = render.lock().unwrap().get_frame_from_sample(sample)
                         else {
                             return Err(gstreamer::FlowError::Error);
