@@ -17,11 +17,27 @@ use servo_media_player::video::{Buffer, VideoFrame, VideoFrameData};
     target_os = "dragonfly",
     target_os = "freebsd",
     target_os = "netbsd",
-    target_os = "openbsd"
+    target_os = "openbsd",
 ))]
 mod platform {
     extern crate servo_media_gstreamer_render_unix;
     pub use self::servo_media_gstreamer_render_unix::RenderUnix as Render;
+    use super::*;
+
+    pub fn create_render(gl_context: Box<dyn PlayerGLContext>) -> Option<Render> {
+        Render::new(gl_context)
+    }
+}
+
+// Windows and macOS use the manual-import renderer: gst-gl cannot help
+// on either platform (WGL-only on Windows, CGL on macOS — neither can
+// share textures with the ANGLE context servo renders through), so
+// frames are imported from their native surface representations
+// directly. See render-import/lib.rs and the compositing study.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+mod platform {
+    extern crate servo_media_gstreamer_render_import;
+    pub use self::servo_media_gstreamer_render_import::RenderImport as Render;
     use super::*;
 
     pub fn create_render(gl_context: Box<dyn PlayerGLContext>) -> Option<Render> {
@@ -47,6 +63,8 @@ mod platform {
     target_os = "netbsd",
     target_os = "openbsd",
     target_os = "android",
+    target_os = "windows",
+    target_os = "macos",
 )))]
 mod platform {
     use servo_media_gstreamer_render::Render as RenderTrait;
@@ -140,9 +158,28 @@ pub struct GStreamerRender {
 
 impl GStreamerRender {
     pub fn new(gl_context: Box<dyn PlayerGLContext>) -> Self {
-        GStreamerRender {
-            render: platform::create_render(gl_context),
-        }
+        let render = platform::create_render(gl_context);
+
+        // One-line startup diagnostic, same style as the shell's gpu-info
+        // probe: which video frame path engaged, and — when it is the CPU
+        // fallback — which probe failed, so first-light verification produces
+        // verdicts instead of guesses. Printed once per process.
+        static PROBE_ONCE: std::sync::Once = std::sync::Once::new();
+        PROBE_ONCE.call_once(|| {
+            let path = match render.as_ref() {
+                Some(r) if r.is_gl() => "gl-zero-copy",
+                _ => "cpu-fallback",
+            };
+            let glsinkbin = gstreamer::ElementFactory::find("glsinkbin").is_some();
+            let d3d11dec = gstreamer::ElementFactory::find("d3d11h264dec").is_some();
+            let vtdec = gstreamer::ElementFactory::find("vtdec").is_some() ||
+                gstreamer::ElementFactory::find("vtdech264").is_some();
+            eprintln!(
+                "[video] render path: {path} | glsinkbin: {glsinkbin} | d3d11decode: {d3d11dec} | videotoolbox: {vtdec}"
+            );
+        });
+
+        GStreamerRender { render }
     }
 
     pub fn is_gl(&self) -> bool {
