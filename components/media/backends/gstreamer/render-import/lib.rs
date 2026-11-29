@@ -165,10 +165,17 @@ impl RenderImport {
         // handles absence cleanly instead (extract_frame resolves the
         // type per call and returns None when unregistered — and by
         // the time any sample exists, vtdec has already registered it).
-        let enabled = std::env::var("SERVO_MEDIA_IMPORT").is_ok();
+        // Activation is default-ON (zero-copy production hardening
+        // verdict, feather#594): every failure mode degrades per-frame
+        // to the CPU mapping path, so enabling by default carries no
+        // regression surface. SERVO_MEDIA_IMPORT=0 is the kill-switch
+        // for A/B verification and field diagnosis.
+        let enabled = std::env::var("SERVO_MEDIA_IMPORT")
+            .map(|v| v != "0")
+            .unwrap_or(true);
         eprintln!(
             "[video-import] probe: cgl-context: true | vtdec: {plugin_ok} | \
-             enabled-via-env: {enabled}"
+             enabled: {enabled}"
         );
 
         if !enabled {
