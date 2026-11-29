@@ -10564,3 +10564,9 @@ x11grab verification of the no-cycle fix (commit in 8955fd10cc9): shroud session
 
 ## sec1zt539 — product-verification assignment state (2026-11-29, pre-compaction insurance)
 ASSIGNMENT: full-product verification before 10:00 SAST build — feather shell-new from main (origin/main tip 825fd06 incl. #567 media EGL wiring) against feather-engine tip (no-cycle seek fix 609104616d8+) on X desktop, live twitch + progressive mp4, x11grab 60-90s frame-analyzed. Validate: (1) shell GL-media init engages (media_glvideo_enabled pref — defaults FALSE in servo prefs.rs:671 — check shell wiring under SERVO_MEDIA_IMPORT per #567), (2) video presents in real product, (3) in-product seek/pause/resume. BUILD: cd ~/feather/shell-new && cargo build — dev profile, fresh target dir, 40-80min estimated (servo deps recompile). FINDING parked: twitch script thread pegged 99.5% CPU during playback — JS-throughput-bound not decode-bound — separate perf class. Harnesses in /tmp/vidtest/ — runfinaltwitch.sh pattern adaptable to product binary.
+
+### sec1zt539 continued — product verification wiring facts
+- feather shell binary: ~/feather/shell-new/target/debug/feather-ui (name=feather-ui); takes URL as argv (instance::argv_url)
+- GL-media gate: SERVO_MEDIA_IMPORT=1 env → media_glvideo_enabled pref true (shell-new/src/engine.rs:593); init fires at engine.rs:505 crate::gl_media::setup_gl_accelerated_media; markers in shell stderr: `[gl-media]` eprintln lines (gl_media.rs:115/127/211); linux path resolves EGL ctx from surfman (gl_media.rs ~92)
+- x11grab product harness READY: /tmp/vidtest/prodverify.sh <url> <dur> — launches shell on :0, records, samples frames every 5s, md5-compares, greps gl-media+mse markers; OUTDIR printed at end
+- BUILD WAS RESTARTED against correct tree 825fd06 — first attempt ran against stale c2430df (pull aborted on dirty Cargo.lock — checkout the lock THEN merge; lesson banked)
