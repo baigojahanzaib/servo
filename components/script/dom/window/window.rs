@@ -543,6 +543,14 @@ pub(crate) struct Window {
     close_watcher_manager: CloseWatcherManager,
 }
 
+thread_local! {
+    /// Resolved-style memo cache outcome counters: (hit, stale-epoch,
+    /// stale-timeline, rejected-invalidation-pending, no-entry). Printed
+    /// per-10s alongside reflowprof when SERVO_SCRIPTPROF is set.
+    static STYLE_CACHE_PROF: RefCell<(u32, u32, u32, u32, u32)> =
+        RefCell::new((0, 0, 0, 0, 0));
+}
+
 impl Window {
     pub(crate) fn script_thread(&self) -> Rc<ScriptThread> {
         Weak::upgrade(&self.weak_script_thread)
@@ -2866,6 +2874,7 @@ impl Window {
                 v
             }
         });
+
         #[cfg(feature = "devtools")]
         let marker = if self.need_emit_timeline_marker(devtools_traits::TimelineMarkerType::Reflow)
         {
@@ -2945,6 +2954,16 @@ impl Window {
                         t.0, t.1, t.2, t.3, t.4
                     );
                     *t = (0, 0, 0, 0, 0, Some(now));
+                }
+            });
+            STYLE_CACHE_PROF.with(|c| {
+                let mut t = c.borrow_mut();
+                if t.0 + t.1 + t.2 + t.3 + t.4 > 0 {
+                    eprintln!(
+                        "[stylecache] 10s: hit={} stale-epoch={} stale-timeline={} invalidation-pending={} no-entry={}",
+                        t.0, t.1, t.2, t.3, t.4
+                    );
+                    *t = (0, 0, 0, 0, 0);
                 }
             });
         }
@@ -3434,16 +3453,28 @@ impl Window {
             None
         };
         if let Some(key) = cache_key {
-            if let Some((e, t, cached)) = self.resolved_style_cache.borrow().get(&key) {
+            if let Some((ce, ct, cached)) = self.resolved_style_cache.borrow().get(&key) {
                 // The epoch alone cannot see mutations that have happened
                 // since the last flush — the bump only fires when a reflow
                 // RUNS. A hit is only valid if nothing is pending that the
                 // next flush would restyle away.
-                if *e == epoch && *t == timeline &&
-                    !document.has_pending_style_invalidation()
-                {
+                let invalidation_pending = document.has_pending_style_invalidation();
+                if *ce == epoch && *ct == timeline && !invalidation_pending {
+                    STYLE_CACHE_PROF.with(|c| c.borrow_mut().0 += 1);
                     return cached.clone();
                 }
+                STYLE_CACHE_PROF.with(|c| {
+                    let mut cnt = c.borrow_mut();
+                    if *ce != epoch {
+                        cnt.1 += 1; // epoch moved
+                    } else if *ct != timeline {
+                        cnt.2 += 1; // timeline moved
+                    } else {
+                        cnt.3 += 1; // invalidation pending
+                    }
+                });
+            } else {
+                STYLE_CACHE_PROF.with(|c| c.borrow_mut().4 += 1); // no entry at all
             }
         }
 
