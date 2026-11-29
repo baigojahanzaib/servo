@@ -3189,9 +3189,7 @@ impl HTMLMediaElement {
             // restart the download later from where we left, we cancel
             // the current request. Otherwise, we continue the request
             // assuming that we may drop some frames.
-            if e == PlayerError::EnoughData &&
-                self.ready_state.get() >= ReadyState::HaveCurrentData
-            {
+            if e == PlayerError::EnoughData {
                 current_fetch_context.cancel(CancelReason::Backoff);
             }
         }
@@ -3209,9 +3207,6 @@ impl HTMLMediaElement {
         // network latency the initial fill overflows the player queue before
         // the demuxer finishes probing, and cancel-then-reseek-to-zero
         // livelocks playback permanently in a cancel-refetch storm.
-        if self.ready_state.get() < ReadyState::HaveCurrentData {
-            return;
-        }
         if let Some(ref mut current_fetch_context) = *self.current_fetch_context.borrow_mut() &&
             current_fetch_context.is_seekable()
         {
@@ -4301,21 +4296,30 @@ impl BufferedDataSource {
             return Ok(());
         }
 
-        while let Some(buffer) = self.buffers.pop_front() {
-            match buffer {
-                DataBuffer::Payload(payload) => {
-                    if let Err(error) = player.lock().unwrap().push_data(payload) {
-                        warn!("Could not push input data to player: {error:?}");
-                        return Err(error);
-                    }
-                },
-                DataBuffer::EndOfStream => {
-                    if let Err(error) = player.lock().unwrap().end_of_stream() {
-                        warn!("Could not signal EOS to player: {error:?}");
-                        return Err(error);
-                    }
-                },
+        // A buffer is only removed from the deque after a successful push:
+        // when the player rejects one (queue full — EnoughData), it stays at
+        // the front so no bytes are lost. Dropping it would leave a
+        // permanent hole in the byte stream fed to the demuxer, which then
+        // re-seeks to recover the missing range — over network latency this
+        // never converges and livelocks playback in a cancel-refetch storm.
+        loop {
+            {
+                let player = player.lock().unwrap();
+                match self.buffers.front() {
+                    Some(DataBuffer::Payload(payload)) => {
+                        if let Err(error) = player.push_data(payload.clone()) {
+                            return Err(error);
+                        }
+                    },
+                    Some(DataBuffer::EndOfStream) => {
+                        if let Err(error) = player.end_of_stream() {
+                            return Err(error);
+                        }
+                    },
+                    None => break,
+                }
             }
+            self.buffers.pop_front();
         }
 
         Ok(())
