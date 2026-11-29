@@ -163,6 +163,7 @@ pub(crate) enum ReplacedContentKind {
         vector_image: Option<VectorImage>,
         svg_id: Uuid,
         has_viewbox: bool,
+        use_fallback: bool,
     },
     Audio,
 }
@@ -302,19 +303,21 @@ impl ReplacedContents {
                 .queue_svg_element_for_serialization(node);
         }
 
-        let svg_source = svg_data.source.and_then(|svg_source_result| svg_source_result.ok());
-
-        let cached_image = svg_source.and_then(|svg_source| {
-            context
-                .image_resolver
-                .get_cached_image_for_url(
-                    node.opaque(),
-                    svg_source,
-                    LayoutImageDestination::BoxTreeConstruction,
-                    InternalRequest::Yes,
-                )
-                .ok()
-        });
+        let (cached_image, use_fallback) = match svg_data.source {
+            Some(Err(())) => (None, false),
+            None => (None, true),
+            Some(Ok(svg_source)) => match context.image_resolver.get_cached_image_for_url(
+                node.opaque(),
+                svg_source,
+                LayoutImageDestination::BoxTreeConstruction,
+                InternalRequest::Yes,
+            ) {
+                Ok(image) => (Some(image), true),
+                Err(crate::context::ResolveImageError::LoadError) |
+                Err(crate::context::ResolveImageError::InvalidUrl) => (None, false),
+                Err(_) => (None, true),
+            },
+        };
 
         let vector_image = cached_image.map(|image| match image {
             Image::Vector(mut vector_image) => {
@@ -329,6 +332,7 @@ impl ReplacedContents {
                 vector_image,
                 svg_id: svg_data.svg_id,
                 has_viewbox: svg_data.view_box_ratio.is_some(),
+                use_fallback,
             },
             natural_size,
         )
@@ -648,6 +652,7 @@ impl ReplacedContents {
                 vector_image,
                 svg_id,
                 has_viewbox,
+                use_fallback,
             } => {
                 let raster_image = if let Some(vector_image) = vector_image {
                     if !has_viewbox {
@@ -682,11 +687,15 @@ impl ReplacedContents {
                             vector_image.svg_id,
                         )
                         .or_else(|| {
-                            layout_context
-                                .image_resolver
-                                .last_rasterized_svg_image(svg_id)
+                            use_fallback
+                                .then(|| {
+                                    layout_context
+                                        .image_resolver
+                                        .last_rasterized_svg_image(svg_id)
+                                })
+                                .flatten()
                         })
-                } else {
+                } else if *use_fallback {
                     let fallback = layout_context
                         .image_resolver
                         .last_rasterized_svg_image(svg_id);
@@ -699,6 +708,8 @@ impl ReplacedContents {
                         .into();
                     }
                     fallback
+                } else {
+                    None
                 };
 
                 raster_image
