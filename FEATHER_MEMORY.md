@@ -11325,3 +11325,11 @@ During page load restyles run near-continuously somewhere in the tree, so the gl
 **Measurement caveat discovered**: SERVO_MEMDUMP reports flatten multiprocess results without pid labels — alternating report sets belong to parent vs content processes. js-keyed rows zero out in parent reports. Cross-run comparisons of js/malloc-heap are confounded (fixed run showed +3777MB js growth vs baseline +1640 — partly process-mixing artifact, partly genuine run variance in permaroot leak rate which scales with page activity). Cache comparison unaffected — cache rows live in the parent-process report consistently. Future memdump work should label reports by pid.
 
 **js/gc-heap/used grew steadily 63→298MB in fixed run** — smooth monotonic — consistent with permaroot accumulation visible in the GC heap; malloc-heap is the bulk.
+
+## sec1zt608 — COMBINED memory validation: both fixes in tree, 28min live xqc vs reference
+
+**Validation curve**: RSS 3.06GB at 28min vs reference 5.56GB at 27min — 45% reduction, but NOT flat. Steady-state growth ~35-41MB/min continues (baseline late-phase was 40-80MB/min — roughly halved).
+
+**Category attribution of what remains** (single-process mode; content+parent same process): system-heap-allocated +976MB, js/malloc-heap +800MB (129→929), js-gc-heap-anon +252MB, gc-heap/used +156MB, js/dom/out-of-tree +61MB. memory-cache/public FLAT 25-26MB — cache fix holding perfectly.
+
+**Interpretation**: the GC-pressure fix reclaims the collectible garbage (transient objects no longer accumulate awaiting collection — hence the halving), but the permarooted core still leaks linearly — rooted reflectors pin their backing stores (strings/arrays in malloc-heap) permanently regardless of GC pressure. The residual ~40MB/min IS the true permaroot mass. Extrapolation: +2.4GB/hour on live twitch — better than the +5-10GB/hour pre-fixes but still not daily-driver viable for all-day streams. The permaroot construction (Linux 2) remains the required endgame; both landed fixes are verified load-bearing.
