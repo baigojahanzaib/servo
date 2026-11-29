@@ -3435,7 +3435,13 @@ impl Window {
         };
         if let Some(key) = cache_key {
             if let Some((e, t, cached)) = self.resolved_style_cache.borrow().get(&key) {
-                if *e == epoch && *t == timeline {
+                // The epoch alone cannot see mutations that have happened
+                // since the last flush — the bump only fires when a reflow
+                // RUNS. A hit is only valid if nothing is pending that the
+                // next flush would restyle away.
+                if *e == epoch && *t == timeline &&
+                    !document.has_pending_style_invalidation()
+                {
                     return cached.clone();
                 }
             }
