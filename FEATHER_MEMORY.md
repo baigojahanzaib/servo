@@ -10926,3 +10926,16 @@ oscillation and per-stream interleave waits. Compare progressive (1.0x drain
 post-#63, same decode+render path) — the difference is appsrc-push +
 interleaved multiqueue vs servosrc.
 >>>>>>> cdba378bfebfef79f043fbadff3d4012923fbd4d
+
+sec1zt577 — multiqueue interleave evidence captured (tv8.log, 34MB, on this VM
+at /tmp/ytwall/ — GST_DEBUG=multiqueue:6, level 6 required, level 4 captures
+nothing): queue asymmetry is EXTREME and perpetual — queue0 visible 0/5 buffers,
+bytes-fill 0.00 (starving) while queue1 visible 1299/1317 buffers, bytes-fill
+0.94, 21.65s of stream time held (backed up). Since twitch fmp4 is interleaved
+audio+video in the same input fragments, selective starvation cannot come from
+the input — the multiqueue itself is holding one stream hostage to the other:
+the empty queue's missing running-time blocks the full queue from draining
+(interleave synchronization). OPEN: which queue is audio vs video (probe the
+pad names in the log), why the starved queue starves when input is continuous.
+This is the consumption-cap mechanism surface — the 0.15x uniform drain.
+Analysis harness: python parse of 'queue N: visible X/Y, bytes' lines in tv8.log.
