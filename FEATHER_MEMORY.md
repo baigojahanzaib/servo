@@ -1976,7 +1976,6 @@ OPEN MISSION-CLASS questions: (1) how many concurrent gst pipelines does a feed 
 
 
 ## sec1zt4 Ã¢â‚¬â€� RSS forensic numbers: the 5GB gap decomposition starting point (2026-11-26 continuation of sec1zt3)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt4 — RSS forensic numbers: the 5GB gap decomposition starting point (2026-11-26 continuation of sec1zt3)
 ## sec1zt4 — RSS forensic numbers: the 5GB gap decomposition starting point (2026-11-26 continuation of sec1zt3)
@@ -2020,7 +2019,6 @@ Final end-to-end number, r/pics deep scroll 15Ãƒâ€”1500px = scrollY ~2250
 
 
 ## Devtools server wired into shell-new Ã¢â‚¬â€� diagnostic capability unlock (2026-11-26, macOS lane)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## Devtools server wired into shell-new — diagnostic capability unlock (2026-11-26, macOS lane)
 ## Devtools server wired into shell-new — diagnostic capability unlock (2026-11-26, macOS lane)
@@ -2109,7 +2107,6 @@ Mechanism hunt for the invisible-results defect (results in DOM but nothing pain
 
 
 ## sec1zt12 Ã¢â‚¬â€� YouTube invisible-results DEFINITIVE isolation: single-attribute defect (2026-11-26)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 
 ## sec1zt12 — YouTube invisible-results DEFINITIVE isolation: single-attribute defect (2026-11-26)
@@ -2158,7 +2155,6 @@ Aging experiment: youtube search boot sampled at T+5/20/50/80s Ã¢â‚¬â€�
 
 
 ## sec1zt14 Ã¢â‚¬â€� vp9 abort hunt FINAL state + real-YouTube dependency documented (2026-11-26)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt14 — vp9 abort hunt FINAL state + real-YouTube dependency documented (2026-11-26)
 ## sec1zt14 — vp9 abort hunt FINAL state + real-YouTube dependency documented (2026-11-26)
@@ -2190,7 +2186,6 @@ Live probe on stuck search page: `ytd-search` element `.data` is FULLY POPULATED
 
 
 ## sec1zt18 Ã¢â‚¬â€� investigation halt state + tooling unlock needed (2026-11-26)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt18 — investigation halt state + tooling unlock needed (2026-11-26)
 ## sec1zt18 — investigation halt state + tooling unlock needed (2026-11-26)
@@ -2223,7 +2218,6 @@ FULL CONTRACT: ytd-search actionMap registers "yt-show-search-contents-command"�
 
 
 ## sec1zt20 Ã¢â‚¬â€� IO spec-compliance verified; investigation consolidated for continuation (2026-11-26)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 
 ## sec1zt20 — IO spec-compliance verified; investigation consolidated for continuation (2026-11-26)
@@ -2258,7 +2252,6 @@ Direct call ys.onYtShowSearchContentsCommand() Ã¢â€ â€™ hidden=false,
 
 
 ## Console visibility live Ã¢â‚¬â€� boot nearly clean, one real error (2026-11-26 final)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## Console visibility live — boot nearly clean, one real error (2026-11-26 final)
 ## Console visibility live — boot nearly clean, one real error (2026-11-26 final)
@@ -2312,7 +2305,6 @@ STATIC + LIVE decode of the complete unhide mechanism: ytd-search template binds
 
 
 ## Chrome comparison Ã¢â‚¬â€� DECISIVE END STATE (endgame-7 FINAL)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## Chrome comparison — DECISIVE END STATE (endgame-7 FINAL)
 ## Chrome comparison — DECISIVE END STATE (endgame-7 FINAL)
@@ -2334,7 +2326,6 @@ CHROME COMPARISON CAPTURE (headless chrome + CDP Page.addScriptToEvaluateOnNewDo
 
 
 ## Shim iteration results Ã¢â‚¬â€� ONE iteration from working mitigation (endgame-10 FINAL)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## Shim iteration results — ONE iteration from working mitigation (endgame-10 FINAL)
 ## Shim iteration results — ONE iteration from working mitigation (endgame-10 FINAL)
@@ -2359,7 +2350,6 @@ Comprehensive identity-tracked capture (setter patch + MO + polls, one boot): ex
 
 
 ## YouTube hidden-stall ROOT CAUSE Ã¢â‚¬â€� SOLVED to the single wrong bit (endgame-13, FINAL)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## YouTube hidden-stall ROOT CAUSE — SOLVED to the single wrong bit (endgame-13, FINAL)
 ## YouTube hidden-stall ROOT CAUSE — SOLVED to the single wrong bit (endgame-13, FINAL)
@@ -2382,7 +2372,6 @@ Definitive write-capture with state snapshots (userscript injection): servo sequ
 
 
 ## sec1zt29 Ã¢â‚¬â€� BREAKTHROUGH: the truthy write value is a Trusted-Types policy object (typeof object, stringifies "zClosurez")
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt29 — BREAKTHROUGH: the truthy write value is a Trusted-Types policy object (typeof object, stringifies "zClosurez")
 ## sec1zt29 — BREAKTHROUGH: the truthy write value is a Trusted-Types policy object (typeof object, stringifies "zClosurez")
@@ -2559,14 +2548,12 @@ then document.all primitive probes + YouTube end-to-end render check.
 
 
 ## HTMLAllCollection VERIFIED Ã¢â‚¬â€� YouTube alpha gate DOWN (endgame-17, THE fix)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## HTMLAllCollection VERIFIED — YouTube alpha gate DOWN (endgame-17, THE fix)
 ## HTMLAllCollection VERIFIED — YouTube alpha gate DOWN (endgame-17, THE fix)
 
 
 ## HTMLAllCollection FINAL Ã¢â‚¬â€� stable + fully verified (endgame-18)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## HTMLAllCollection FINAL — stable + fully verified (endgame-18)
 ## HTMLAllCollection FINAL — stable + fully verified (endgame-18)
@@ -2575,7 +2562,6 @@ then document.all primitive probes + YouTube end-to-end render check.
 
 
 ## Playback regression check (endgame-20): Rick Astley watch page Ã¢â‚¬â€� full chrome + ad pre-roll playing, sidebar recommendations, no regression from document.all fix. YouTube is now end-to-end functional in feather except attestation-botwall videos.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## Playback regression check (endgame-20): Rick Astley watch page — full chrome + ad pre-roll playing, sidebar recommendations, no regression from document.all fix. YouTube is now end-to-end functional in feather except attestation-botwall videos.
 ## Playback regression check (endgame-20): Rick Astley watch page — full chrome + ad pre-roll playing, sidebar recommendations, no regression from document.all fix. YouTube is now end-to-end functional in feather except attestation-botwall videos.
@@ -2596,14 +2582,12 @@ the engine Ã¢â‚¬â€� verify engine changes through shell-new dev build
 
 
 ## HTMLAllCollection VERIFIED Ã¢â‚¬â€� YouTube alpha gate DOWN (endgame-17, THE fix)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## HTMLAllCollection VERIFIED — YouTube alpha gate DOWN (endgame-17, THE fix)
 ## HTMLAllCollection VERIFIED — YouTube alpha gate DOWN (endgame-17, THE fix)
 
 
 ## HTMLAllCollection FINAL Ã¢â‚¬â€� stable + fully verified (endgame-18)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## HTMLAllCollection FINAL — stable + fully verified (endgame-18)
 ## HTMLAllCollection FINAL — stable + fully verified (endgame-18)
@@ -2612,7 +2596,6 @@ the engine Ã¢â‚¬â€� verify engine changes through shell-new dev build
 
 
 ## Playback regression check (endgame-20): Rick Astley watch page Ã¢â‚¬â€� full chrome + ad pre-roll playing, sidebar recommendations, no regression from document.all fix. YouTube is now end-to-end functional in feather except attestation-botwall videos.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## Playback regression check (endgame-20): Rick Astley watch page — full chrome + ad pre-roll playing, sidebar recommendations, no regression from document.all fix. YouTube is now end-to-end functional in feather except attestation-botwall videos.
 ## Playback regression check (endgame-20): Rick Astley watch page — full chrome + ad pre-roll playing, sidebar recommendations, no regression from document.all fix. YouTube is now end-to-end functional in feather except attestation-botwall videos.
@@ -2624,7 +2607,6 @@ the engine Ã¢â‚¬â€� verify engine changes through shell-new dev build
 
 ## window.open panic root cause + fix (post-alpha): `windowproxy.open` did `maybe_entry_global().map(|g| g.as_window().Document())` Ã¢â‚¬â€� as_window() PANICS when the entry global isn't a Window (devtools evaluateJS frames, possibly WASM instantiation). Reproduced 2/2 via devtools eval of window.open on trivial page (example.com) Ã¢â‚¬â€� Script thread panic "expected a Window scope" then webrender cascade kills the app. Fixed on feather-engine: only use entry global when it downcasts to Window, else fall back to the browsing context's active document. NOTE: real-link target=_blank clicks don't hit this (entry global IS the window during event dispatch) Ã¢â‚¬â€� devtools-eval-driven testing did. Upstreamable bugfix, small.
 youtube.com/watch?v=dQw4w9WgXcQ in feather shell-new: full page render Ã¢â‚¬â€� sidebar recommendations
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## window.open panic root cause + fix (post-alpha): `windowproxy.open` did `maybe_entry_global().map(|g| g.as_window().Document())` — as_window() PANICS when the entry global isn't a Window (devtools evaluateJS frames, possibly WASM instantiation). Reproduced 2/2 via devtools eval of window.open on trivial page (example.com) — Script thread panic "expected a Window scope" then webrender cascade kills the app. Fixed on feather-engine: only use entry global when it downcasts to Window, else fall back to the browsing context's active document. NOTE: real-link target=_blank clicks don't hit this (entry global IS the window during event dispatch) — devtools-eval-driven testing did. Upstreamable bugfix, small.
 youtube.com/watch?v=dQw4w9WgXcQ in feather shell-new: full page render — sidebar recommendations
@@ -2684,7 +2666,6 @@ sec1zt35 Ã¢â‚¬â€� document.all extended verification: YouTube WATCH p
 
 
 sec1zt37 Ã¢â‚¬â€� document.all named-getter verified: document.all['id'] returns exact element (identity
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 sec1zt37 — document.all named-getter verified: document.all['id'] returns exact element (identity
 sec1zt37 — document.all named-getter verified: document.all['id'] returns exact element (identity
@@ -2995,7 +2976,6 @@ ANALYSIS for closure honesty: the writeback-convergence design makes oscillation
 
 
 ## sec1zt67 Ã¢â‚¬â€� ctrl+shift+T reopen-closed-tab: IN-PROGRESS state (session context exhausted mid-debug)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt67 — ctrl+shift+T reopen-closed-tab: IN-PROGRESS state (session context exhausted mid-debug)
 ## sec1zt67 — ctrl+shift+T reopen-closed-tab: IN-PROGRESS state (session context exhausted mid-debug)
@@ -3009,7 +2989,6 @@ ANALYSIS for closure honesty: the writeback-convergence design makes oscillation
 
 
 ## sec1zt68 Ã¢â‚¬â€� ctrl+shift+T: root cause found+fixed, PR open (verification partial)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt68 — ctrl+shift+T: root cause found+fixed, PR open (verification partial)
 ## sec1zt68 — ctrl+shift+T: root cause found+fixed, PR open (verification partial)
@@ -3028,7 +3007,6 @@ F6/F7/F15 negatives this session: scrolling verified working end-to-end (wikiped
 
 
 ## sec1zt69 Ã¢â‚¬â€� MSE seek-stall: controlled repro + flow evidence + pipeline-level deltas exonerated (2026-11-26, linux)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt69 — MSE seek-stall: controlled repro + flow evidence + pipeline-level deltas exonerated (2026-11-26, linux)
 ## sec1zt69 — MSE seek-stall: controlled repro + flow evidence + pipeline-level deltas exonerated (2026-11-26, linux)
@@ -3047,7 +3025,6 @@ F6/F7/F15 negatives this session: scrolling verified working end-to-end (wikiped
 
 
 ## sec1zt70 Ã¢â‚¬â€� MSE seek-stall: mechanism fully narrowed, correct fix design specified (2026-11-26, linux)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt70 — MSE seek-stall: mechanism fully narrowed, correct fix design specified (2026-11-26, linux)
 ## sec1zt70 — MSE seek-stall: mechanism fully narrowed, correct fix design specified (2026-11-26, linux)
@@ -3072,7 +3049,6 @@ F6/F7/F15 negatives this session: scrolling verified working end-to-end (wikiped
 
 
 ## sec1zt71 Ã¢â‚¬â€� seek-stall REFRAME: flow works, downstream consumption is the sole bug; test contamination warning (2026-11-26, linux)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt71 — seek-stall REFRAME: flow works, downstream consumption is the sole bug; test contamination warning (2026-11-26, linux)
 ## sec1zt71 — seek-stall REFRAME: flow works, downstream consumption is the sole bug; test contamination warning (2026-11-26, linux)
@@ -3090,7 +3066,6 @@ NEXT INSTRUMENT (planned, not done): probe the video appsink input + matroskadem
 
 
 ## sec1zt72 Ã¢â‚¬â€� MSE seek final closeout: validation methodology flaw + mechanism verdict + the one real partial win (2026-11-26, linux)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt72 — MSE seek final closeout: validation methodology flaw + mechanism verdict + the one real partial win (2026-11-26, linux)
 ## sec1zt72 — MSE seek final closeout: validation methodology flaw + mechanism verdict + the one real partial win (2026-11-26, linux)
@@ -3109,7 +3084,6 @@ NEXT INSTRUMENT (planned, not done): probe the video appsink input + matroskadem
 
 
 ## sec1zt73 Ã¢â‚¬â€� seek closeout addendum: pause/play negative, race-flakiness everywhere, dot-graph is the next tool (2026-11-26, linux)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt73 — seek closeout addendum: pause/play negative, race-flakiness everywhere, dot-graph is the next tool (2026-11-26, linux)
 ## sec1zt73 — seek closeout addendum: pause/play negative, race-flakiness everywhere, dot-graph is the next tool (2026-11-26, linux)
@@ -3122,7 +3096,6 @@ NEXT INSTRUMENT (planned, not done): probe the video appsink input + matroskadem
 
 
 ## sec1zt74 Ã¢â‚¬â€� seek hunt: dot-graph forensics, the exact failure point, fixes tried, the one remaining theory (2026-11-26, linux)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt74 — seek hunt: dot-graph forensics, the exact failure point, fixes tried, the one remaining theory (2026-11-26, linux)
 ## sec1zt74 — seek hunt: dot-graph forensics, the exact failure point, fixes tried, the one remaining theory (2026-11-26, linux)
@@ -3145,7 +3118,6 @@ NEXT INSTRUMENT (planned, not done): probe the video appsink input + matroskadem
 
 
 ## sec1zt75 Ã¢â‚¬â€� seek hunt final synthesis: two independent confirmed halves, exact failure sequencing (2026-11-26, linux)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt75 — seek hunt final synthesis: two independent confirmed halves, exact failure sequencing (2026-11-26, linux)
 ## sec1zt75 — seek hunt final synthesis: two independent confirmed halves, exact failure sequencing (2026-11-26, linux)
@@ -3158,7 +3130,6 @@ NEXT INSTRUMENT (planned, not done): probe the video appsink input + matroskadem
 
 
 ## sec1zt76 Ã¢â‚¬â€� discord logo rendering: NEGATIVE RESULT on Linux + SVG feature analysis (2026-11-26, linux)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt76 — discord logo rendering: NEGATIVE RESULT on Linux + SVG feature analysis (2026-11-26, linux)
 ## sec1zt76 — discord logo rendering: NEGATIVE RESULT on Linux + SVG feature analysis (2026-11-26, linux)
@@ -3174,7 +3145,6 @@ Harness: /tmp/elltest/discordlogo.html + inlinesvg.html + mainlogo.svg (served :
 
 
 ## sec1zt77 Ã¢â‚¬â€� discord login SPA boot failure: first hard evidence + instrumentation gotcha (2026-11-26, linux)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt77 — discord login SPA boot failure: first hard evidence + instrumentation gotcha (2026-11-26, linux)
 ## sec1zt77 — discord login SPA boot failure: first hard evidence + instrumentation gotcha (2026-11-26, linux)
@@ -3188,7 +3158,6 @@ Harness: /tmp/elltest/discordlogo.html + inlinesvg.html + mainlogo.svg (served :
 
 
 ## sec1zt78 Ã¢â‚¬â€� discord login boot ROOT CAUSE chain (2026-11-26, linux) Ã¢â‚¬â€� mechanism confirmed, layered
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt78 — discord login boot ROOT CAUSE chain (2026-11-26, linux) — mechanism confirmed, layered
 ## sec1zt78 — discord login boot ROOT CAUSE chain (2026-11-26, linux) — mechanism confirmed, layered
@@ -5391,7 +5360,6 @@ ROOT CAUSE: components/net/http_loader.rs fn set_the_sec_fetch_site_header Ã¢�
 
 ## aspect-ratio transfer COMPLETE for non-replaced boxes Ã¢â‚¬â€� 2026-11-27 (windows child, servo def19d8de79)
 SYMBOL-LEVEL FINDING for engine lane: simple in-flow non-replaced blocks (plain divs Ã¢â‚¬â€� the common case!) bypass IndependentFormattingContext::layout_in_flow_block_level entirely. They layout in components/layout/flow/same_formatting_context_block.rs::layout_in_flow_non_replaced_block_level, which destructured ContainingBlockPaddingAndBorder discarding preferred_aspect_ratio and resolved the block size purely from content. FIX: capture the ratio and transfer through automatic block sizes with the definite inline content size as determining size (css-sizing-4). VERIFIED full matrix on exact binary: plain in-flow block fixed-width + height-auto + aspect-ratio 2/1 Ã¢â€ â€™ correct 100x50 (was 100x0); flex-item and independent-context transfers unchanged; flex/gap/writing-mode regression battery all PASS. The aspect-ratio leaf is now CLOSED for all non-replaced cases with definite inline sizes. Remaining theoretical edge: cyclic cases where inline size itself depends on content (fit-content floats etc) Ã¢â‚¬â€� genuinely hard, upstream-unsolved, negligible real-world frequency.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## aspect-ratio transfer COMPLETE for non-replaced boxes — 2026-11-27 (windows child, servo def19d8de79)
 SYMBOL-LEVEL FINDING for engine lane: simple in-flow non-replaced blocks (plain divs — the common case!) bypass IndependentFormattingContext::layout_in_flow_block_level entirely. They layout in components/layout/flow/same_formatting_context_block.rs::layout_in_flow_non_replaced_block_level, which destructured ContainingBlockPaddingAndBorder discarding preferred_aspect_ratio and resolved the block size purely from content. FIX: capture the ratio and transfer through automatic block sizes with the definite inline content size as determining size (css-sizing-4). VERIFIED full matrix on exact binary: plain in-flow block fixed-width + height-auto + aspect-ratio 2/1 → correct 100x50 (was 100x0); flex-item and independent-context transfers unchanged; flex/gap/writing-mode regression battery all PASS. The aspect-ratio leaf is now CLOSED for all non-replaced cases with definite inline sizes. Remaining theoretical edge: cyclic cases where inline size itself depends on content (fit-content floats etc) — genuinely hard, upstream-unsolved, negligible real-world frequency.
@@ -5400,7 +5368,6 @@ SYMBOL-LEVEL FINDING for engine lane: simple in-flow non-replaced blocks (plain 
 
 
 ## probe round: img / object / media-behavioral leaves Ã¢â‚¬â€� 2026-11-27 (windows child, binary def19d8)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## probe round: img / object / media-behavioral leaves — 2026-11-27 (windows child, binary def19d8)
 ## probe round: img / object / media-behavioral leaves — 2026-11-27 (windows child, binary def19d8)
@@ -5413,7 +5380,6 @@ PROBE-FIRST results, all measured on exact binary with getBoundingClientRect/eve
 ## window.open/close lifecycle Ã¢â‚¬â€� partial probe, harness-limited Ã¢â‚¬â€� 2026-11-27 (windows child)
 EVIDENCE: window.open DOES create a new webview in feather (constellation log shows second WebViewId(0,2) appearing at open). DETAILED lifecycle probe INCONCLUSIVE: the popup immediately becomes the ACTIVE webview, and the FEATHER_EVAL harness evaluates in the active webview Ã¢â‚¬â€� so the opener page results become unreadable the moment a popup opens. Harness limitation, not engine defect. Needs either eval-target pinning or popup-aware test design. Meanwhile confirmed at minimum: open() returns without throwing, new browsing context spawns. close()/opener/features-parsing unverified. ALSO NOTE: fieldset/legend probe CONFIRMED REAL visual gap Ã¢â‚¬â€� legend renders full-width in-flow (measured 1236px wide for short text) instead of shrink-wrapped border-straddle; forms visibly wrong; rated L-difficulty, remains deferred. img loading/decoding reflection gap confirmed trivial-but-real (IDL absent).
 REBASE NOTE: fixbatch-1 rebased onto feather-engine 1ebf6793490 cleanly (svg-use work + mem entries); all 5 fix commits + memory entries intact, force-pushed; binary verification predates rebase but merge was non-overlapping (svg/mem only) Ã¢â‚¬â€� risk accepted.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## window.open/close lifecycle — partial probe, harness-limited — 2026-11-27 (windows child)
 EVIDENCE: window.open DOES create a new webview in feather (constellation log shows second WebViewId(0,2) appearing at open). DETAILED lifecycle probe INCONCLUSIVE: the popup immediately becomes the ACTIVE webview, and the FEATHER_EVAL harness evaluates in the active webview — so the opener page results become unreadable the moment a popup opens. Harness limitation, not engine defect. Needs either eval-target pinning or popup-aware test design. Meanwhile confirmed at minimum: open() returns without throwing, new browsing context spawns. close()/opener/features-parsing unverified. ALSO NOTE: fieldset/legend probe CONFIRMED REAL visual gap — legend renders full-width in-flow (measured 1236px wide for short text) instead of shrink-wrapped border-straddle; forms visibly wrong; rated L-difficulty, remains deferred. img loading/decoding reflection gap confirmed trivial-but-real (IDL absent).
@@ -5424,7 +5390,6 @@ REBASE NOTE: fixbatch-1 rebased onto feather-engine 1ebf6793490 cleanly (svg-use
 
 
 ## probe round 2: document.open/write + flex align-content Ã¢â‚¬â€� 2026-11-27 (windows child)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## probe round 2: document.open/write + flex align-content — 2026-11-27 (windows child)
 ## probe round 2: document.open/write + flex align-content — 2026-11-27 (windows child)
@@ -5435,7 +5400,6 @@ META-PATTERN CONFIRMED AGAIN: every geometrically-probeable leaf so far is eithe
 
 ## beforeunload/unload lifecycle: probe-NEGATIVE Ã¢â‚¬â€� 2026-11-27 (windows child)
 Measured with a localStorage-capture chain (cross-navigation persistence): full sequence fires in exact spec order Ã¢â‚¬â€� beforeunload Ã¢â€ â€™ pagehide(persisted=false, correct: no bfcache) Ã¢â€ â€™ unload. The 4-file leaf was cascade-artifact dominated as the doc suspected. NOTE the harness pattern for cross-navigation probes: write evidence to localStorage during the event, navigate to a reader page that surfaces it Ã¢â‚¬â€� reusable for all lifecycle-event probing.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## beforeunload/unload lifecycle: probe-NEGATIVE — 2026-11-27 (windows child)
 Measured with a localStorage-capture chain (cross-navigation persistence): full sequence fires in exact spec order — beforeunload → pagehide(persisted=false, correct: no bfcache) → unload. The 4-file leaf was cascade-artifact dominated as the doc suspected. NOTE the harness pattern for cross-navigation probes: write evidence to localStorage during the event, navigate to a reader page that surfaces it — reusable for all lifecycle-event probing.
@@ -5445,7 +5409,6 @@ Measured with a localStorage-capture chain (cross-navigation persistence): full 
 
 ## object-image rendering: deep root cause mapped, fix PARTIALLY landed Ã¢â‚¬â€� 2026-11-27 (windows child)
 VERIFIED: img loading/decoding enumerated reflection FIXED and live (lazy.loading reflects correctly). object-image partial: the type-gate fix (image/* mime types pass) is correct-but-insufficient. DEEP ROOT CAUSE mapped for the next implementer: (1) layout replaced.rs::try_to_parse_image_data_url ONLY accepts data: URLs Ã¢â‚¬â€� normal URLs never parse; (2) even if parsed, RELATIVE urls (the dominant real-world case) cannot resolve in layout Ã¢â‚¬â€� the layout crate has zero URL-resolution machinery (no base_url access); (3) the INTENDED architecture per TODOs is script-side: htmlobjectelement.rs::process_data_url has "TODO(gw): Prefetch the image here" and an unused `image: DomRefCell<Option<Arc<RasterImage>>>` field. CORRECT FIX SHAPE: script resolves data-attr against document base_url, requests image from image cache into the object element's image field (mirroring htmlimageelement's pipeline), layout consumes it via a new as_object_image node accessor in ReplacedContents::for_element. Estimated half-day with compile cycles. Everything needed is documented in the two TODO sites.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## object-image rendering: deep root cause mapped, fix PARTIALLY landed — 2026-11-27 (windows child)
 VERIFIED: img loading/decoding enumerated reflection FIXED and live (lazy.loading reflects correctly). object-image partial: the type-gate fix (image/* mime types pass) is correct-but-insufficient. DEEP ROOT CAUSE mapped for the next implementer: (1) layout replaced.rs::try_to_parse_image_data_url ONLY accepts data: URLs — normal URLs never parse; (2) even if parsed, RELATIVE urls (the dominant real-world case) cannot resolve in layout — the layout crate has zero URL-resolution machinery (no base_url access); (3) the INTENDED architecture per TODOs is script-side: htmlobjectelement.rs::process_data_url has "TODO(gw): Prefetch the image here" and an unused `image: DomRefCell<Option<Arc<RasterImage>>>` field. CORRECT FIX SHAPE: script resolves data-attr against document base_url, requests image from image cache into the object element's image field (mirroring htmlimageelement's pipeline), layout consumes it via a new as_object_image node accessor in ReplacedContents::for_element. Estimated half-day with compile cycles. Everything needed is documented in the two TODO sites.
@@ -5454,7 +5417,6 @@ VERIFIED: img loading/decoding enumerated reflection FIXED and live (lazy.loadin
 
 
 ## object-image pipeline IMPLEMENTED + VERIFIED Ã¢â‚¬â€� 2026-11-27 (windows child, leaf CLOSED)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## object-image pipeline IMPLEMENTED + VERIFIED — 2026-11-27 (windows child, leaf CLOSED)
 ## object-image pipeline IMPLEMENTED + VERIFIED — 2026-11-27 (windows child, leaf CLOSED)
@@ -5463,7 +5425,6 @@ The full pipeline works end to end. Design as documented: script resolves the ob
 
 ## Sec-Fetch-Site FIXED + VERIFIED Ã¢â‚¬â€� 2026-11-27 (windows child, leaf closed, fingerprint contradiction removed)
 Implementation exactly as documented: browser_initiated flag plumbed RequestBuilder->Request (components/shared/net/request.rs), set in script/navigation.rs from !matches!(load_origin, LoadOrigin::Script(_)) Ã¢â‚¬â€� the discriminator already existed as LoadOrigin. http_loader spec step 4 implemented. VERIFIED on exact binary with hdrsrv capture: browser-chrome navigation (FEATHER_START_URL/omnibox class) sends Sec-Fetch-Site: none (was cross-site Ã¢â‚¬â€� anomalous vs Firefox/Chrome); script-initiated location.href navigation correctly still sends same-origin Ã¢â‚¬â€� the discriminator works both directions, zero regression on subresources. One more google-wall fingerprint contradiction eliminated. Remaining wall inventory: sec-ch-ua family (chrome-flavor doomed at TLS anyway Ã¢â‚¬â€� non-issue while firefox flavor active), TLS JA3 rustls (hard floor), botguard JS attestation for signin specifically (XL hostile).
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## Sec-Fetch-Site FIXED + VERIFIED — 2026-11-27 (windows child, leaf closed, fingerprint contradiction removed)
 Implementation exactly as documented: browser_initiated flag plumbed RequestBuilder->Request (components/shared/net/request.rs), set in script/navigation.rs from !matches!(load_origin, LoadOrigin::Script(_)) — the discriminator already existed as LoadOrigin. http_loader spec step 4 implemented. VERIFIED on exact binary with hdrsrv capture: browser-chrome navigation (FEATHER_START_URL/omnibox class) sends Sec-Fetch-Site: none (was cross-site — anomalous vs Firefox/Chrome); script-initiated location.href navigation correctly still sends same-origin — the discriminator works both directions, zero regression on subresources. One more google-wall fingerprint contradiction eliminated. Remaining wall inventory: sec-ch-ua family (chrome-flavor doomed at TLS anyway — non-issue while firefox flavor active), TLS JA3 rustls (hard floor), botguard JS attestation for signin specifically (XL hostile).
@@ -5473,7 +5434,6 @@ Implementation exactly as documented: browser_initiated flag plumbed RequestBuil
 
 ## window.open lifecycle: partial-positive + SHELL BUG FOUND Ã¢â‚¬â€� 2026-11-27 (windows child)
 Measured with self-closing-popup harness design (popup writes evidence then self-closes): window.open() creates the webview (constellation log), the popup loads and executes, and window.close() self-close WORKS (close_pipeline/close_browsing_context fire in log). **REAL SHELL BUG: after the popup closes, the shell does not restore the opener as the active webview Ã¢â‚¬â€� the eval bridge (which targets the active webview) keeps targeting the dead popup webview forever (InternalError), and constellation logs "Resizing browsing context for unknown WebView".** User-facing: closing a popup leaves the browser focused on nothing. Suspect location: feather shell-new webview-close handling Ã¢â‚¬â€� needs active-webview fallback to the opener/last tab when the active webview closes. This is a SHELL bug not engine Ã¢â‚¬â€� belongs in the feather repo lane. Harness note: the eval-target-stealing behavior of popups makes window lifecycle probing dependent on active-webview correctness Ã¢â‚¬â€� fix the shell bug and the probes unblock.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## window.open lifecycle: partial-positive + SHELL BUG FOUND — 2026-11-27 (windows child)
 Measured with self-closing-popup harness design (popup writes evidence then self-closes): window.open() creates the webview (constellation log), the popup loads and executes, and window.close() self-close WORKS (close_pipeline/close_browsing_context fire in log). **REAL SHELL BUG: after the popup closes, the shell does not restore the opener as the active webview — the eval bridge (which targets the active webview) keeps targeting the dead popup webview forever (InternalError), and constellation logs "Resizing browsing context for unknown WebView".** User-facing: closing a popup leaves the browser focused on nothing. Suspect location: feather shell-new webview-close handling — needs active-webview fallback to the opener/last tab when the active webview closes. This is a SHELL bug not engine — belongs in the feather repo lane. Harness note: the eval-target-stealing behavior of popups makes window lifecycle probing dependent on active-webview correctness — fix the shell bug and the probes unblock.
@@ -5483,7 +5443,6 @@ Measured with self-closing-popup harness design (popup writes evidence then self
 
 ## window.open/close lifecycle leaf CLOSED Ã¢â‚¬â€� 2026-11-27 (windows child)
 Full lifecycle probe-verified correct after the shell focus fix (feather PR#342): window.open returns object, popup loads+executes, opener linkage correct (window.opener set), window.close() self-close works, w.closed accurately reflects state post-close, focus returns to opener. Measured end-to-end: open.ret=object|sync.closed=false|pop.loaded=yes|pop.opener=opener-set|after.closed=true. The 11-file WPT leaf's core lifecycle is sound; residuals are feature-string parsing edges (width/height positioning Ã¢â‚¬â€� popup geometry is shell-controlled in feather anyway). Harness design note: self-closing popup + cross-page localStorage evidence + eval-on-opener-after-focus-restored is the working pattern.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## window.open/close lifecycle leaf CLOSED — 2026-11-27 (windows child)
 Full lifecycle probe-verified correct after the shell focus fix (feather PR#342): window.open returns object, popup loads+executes, opener linkage correct (window.opener set), window.close() self-close works, w.closed accurately reflects state post-close, focus returns to opener. Measured end-to-end: open.ret=object|sync.closed=false|pop.loaded=yes|pop.opener=opener-set|after.closed=true. The 11-file WPT leaf's core lifecycle is sound; residuals are feature-string parsing edges (width/height positioning — popup geometry is shell-controlled in feather anyway). Harness design note: self-closing popup + cross-page localStorage evidence + eval-on-opener-after-focus-restored is the working pattern.
@@ -5493,7 +5452,6 @@ Full lifecycle probe-verified correct after the shell focus fix (feather PR#342)
 
 ## pageswap/pagereveal basic firing IMPLEMENTED + VERIFIED Ã¢â‚¬â€� 2026-11-27 (windows child, leaf closed at basic level)
 Both events now fire in spec positions: pageswap on the outgoing document between beforeunload and pagehide (verified exact order: beforeunload|pageswap|pagehide); pagereveal on the incoming document before pageshow (verified: pagereveal|pageshow). TYPED as plain PageTransitionEvent Ã¢â‚¬â€� the PageSwapEvent/PageRevealEvent interfaces with activation/viewTransition attributes are NOT implemented (documented in code comments). Implementation notes: (1) atoms must be registered in vendor/stylo/stylo_atoms/static_atoms.txt or atom!() fails to compile Ã¢â‚¬â€� non-obvious compile-time registry; (2) pageshow has TWO firing paths Ã¢â‚¬â€� initial load (document.rs step 9.11 path) and history reactivation (fire_pageshow_event task) Ã¢â‚¬â€� pagereveal must be patched in BOTH; patching only one is the easy mistake and I made it. WPT impact: the 14-file pageswap/pagereveal leaf gains basic ordering subtests; interface-attribute subtests remain failing until the typed events land.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## pageswap/pagereveal basic firing IMPLEMENTED + VERIFIED — 2026-11-27 (windows child, leaf closed at basic level)
 Both events now fire in spec positions: pageswap on the outgoing document between beforeunload and pagehide (verified exact order: beforeunload|pageswap|pagehide); pagereveal on the incoming document before pageshow (verified: pagereveal|pageshow). TYPED as plain PageTransitionEvent — the PageSwapEvent/PageRevealEvent interfaces with activation/viewTransition attributes are NOT implemented (documented in code comments). Implementation notes: (1) atoms must be registered in vendor/stylo/stylo_atoms/static_atoms.txt or atom!() fails to compile — non-obvious compile-time registry; (2) pageshow has TWO firing paths — initial load (document.rs step 9.11 path) and history reactivation (fire_pageshow_event task) — pagereveal must be patched in BOTH; patching only one is the easy mistake and I made it. WPT impact: the 14-file pageswap/pagereveal leaf gains basic ordering subtests; interface-attribute subtests remain failing until the typed events land.
@@ -5503,7 +5461,6 @@ Both events now fire in spec positions: pageswap on the outgoing document betwee
 
 ## gmail boot wedge Ã¢â‚¬â€� FIRST EVER clean rapid-boot matrix 2026-11-27 (windows child, heisenbug caveat)
 bootmatrix harness on verify7 binary (feather-engine rebase + fixbatch-1 tip): gmail 3/3 rapid back-to-back boots with ZERO stall entries in 50s windows; maps/docs clean too. Same harness wedged 3/3 with 42-47 stalls pre-merge-train, and rapid back-to-back boots were previously the WORST case (4/4 wedged Ã¢â‚¬â€� warm font cache compresses completion arrival into simultaneous bursts). Caveats: (1) signed-out mail.google.com redirects to the workspace marketing page, not the full inbox JS Ã¢â‚¬â€� the user's signed-in path is heavier; (2) heisenbug class needs many trials. Candidate cause: something in the feather-engine merge train since batch7 beyond the FontFaceSet-tracking commit. Implication for testing: keep the bootmatrix harness as the wedge regression detector; the dogfood gate 3x gmail attempts remain the production gate.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## gmail boot wedge — FIRST EVER clean rapid-boot matrix 2026-11-27 (windows child, heisenbug caveat)
 bootmatrix harness on verify7 binary (feather-engine rebase + fixbatch-1 tip): gmail 3/3 rapid back-to-back boots with ZERO stall entries in 50s windows; maps/docs clean too. Same harness wedged 3/3 with 42-47 stalls pre-merge-train, and rapid back-to-back boots were previously the WORST case (4/4 wedged — warm font cache compresses completion arrival into simultaneous bursts). Caveats: (1) signed-out mail.google.com redirects to the workspace marketing page, not the full inbox JS — the user's signed-in path is heavier; (2) heisenbug class needs many trials. Candidate cause: something in the feather-engine merge train since batch7 beyond the FontFaceSet-tracking commit. Implication for testing: keep the bootmatrix harness as the wedge regression detector; the dogfood gate 3x gmail attempts remain the production gate.
@@ -5513,7 +5470,6 @@ bootmatrix harness on verify7 binary (feather-engine rebase + fixbatch-1 tip): g
 
 ## fieldset/legend probe characterization + implementation options Ã¢â‚¬â€� 2026-11-27 (windows child)
 Probe numbers: fieldset top=8 border-top=2px; legend top=15.6 fully INSIDE content flow, zero border overlap (real browsers: legend vertical center straddles the fieldset top border, border unpainted behind legend). Three implementation paths: (A) correct layout surgery Ã¢â‚¬â€� detect legend children of fieldset in flow layout, position at border edge, suppress border behind it Ã¢â‚¬â€� multi-week class, touches the hot block layout path, high regression risk; (B) UA-stylesheet transform approximation (translateY(-50%)+border offset) Ã¢â‚¬â€� hours, but wrong for author-overridden borders and transparent legend backgrounds leak border through; (C) hybrid: layout-level negative-margin positioning of legend box + paint-order border suppression only Ã¢â‚¬â€� the medium path, still deep. Recommendation: defer until after COOP/COEP Ã¢â‚¬â€� forms cosmetically wrong is lower user-impact than security surface. If the swarm wants forms-pretty sooner, path B is the 80/20.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## fieldset/legend probe characterization + implementation options — 2026-11-27 (windows child)
 Probe numbers: fieldset top=8 border-top=2px; legend top=15.6 fully INSIDE content flow, zero border overlap (real browsers: legend vertical center straddles the fieldset top border, border unpainted behind legend). Three implementation paths: (A) correct layout surgery — detect legend children of fieldset in flow layout, position at border edge, suppress border behind it — multi-week class, touches the hot block layout path, high regression risk; (B) UA-stylesheet transform approximation (translateY(-50%)+border offset) — hours, but wrong for author-overridden borders and transparent legend backgrounds leak border through; (C) hybrid: layout-level negative-margin positioning of legend box + paint-order border suppression only — the medium path, still deep. Recommendation: defer until after COOP/COEP — forms cosmetically wrong is lower user-impact than security surface. If the swarm wants forms-pretty sooner, path B is the 80/20.
@@ -5523,7 +5479,6 @@ Probe numbers: fieldset top=8 border-top=2px; legend top=15.6 fully INSIDE conte
 
 ## dialog leaf PROBE-NEGATIVE Ã¢â‚¬â€� 2026-11-27 (windows child)
 Core dialog machinery fully verified working: showModal/show/close, open-attribute reflection, display none<->block switching, viewport centering, ::backdrop pseudo with correct spec UA background rgba(0,0,0,0.1), focus delegation into dialog, close/returnValue round-trip, async close event firing, CloseWatcher constructor present, requestClose present, closedBy attribute present. The 40 failing files are edges: Esc-key close-watcher integration (shell input routing, needs real-input testing not eval probes) and top-layer corner cases. NOTE for probe authors: the close event is spec-queued as a task Ã¢â‚¬â€� synchronous checks false-negative; use setTimeout before reading. NOT an implementable leaf at probe level.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## dialog leaf PROBE-NEGATIVE — 2026-11-27 (windows child)
 Core dialog machinery fully verified working: showModal/show/close, open-attribute reflection, display none<->block switching, viewport centering, ::backdrop pseudo with correct spec UA background rgba(0,0,0,0.1), focus delegation into dialog, close/returnValue round-trip, async close event firing, CloseWatcher constructor present, requestClose present, closedBy attribute present. The 40 failing files are edges: Esc-key close-watcher integration (shell input routing, needs real-input testing not eval probes) and top-layer corner cases. NOTE for probe authors: the close event is spec-queued as a task — synchronous checks false-negative; use setTimeout before reading. NOT an implementable leaf at probe level.
@@ -5533,7 +5488,6 @@ Core dialog machinery fully verified working: showModal/show/close, open-attribu
 
 ## flexbox-intrinsic + link-load-event leaves PROBE-NEGATIVE Ã¢â‚¬â€� 2026-11-27 (windows child)
 flexbox intrinsic sizing spec-exact on canonical probes: flex-shrink distribution ratio-correct (basis150+150 in 200px container, shrink factors 2:1 -> widths 83/117 matching scaled-shrink-factor math), flex-grow fills container, min-width:auto vs 0 both correct. link stylesheet load/error events: canonical dynamic-insertion pattern FULLY correct (load fires on success, error on 404, no spurious load). Caveat for probe authors: parser-inserted <link> in <head> completes before body scripts attach listeners Ã¢â‚¬â€� timing confound, not a bug. The ~30-file flexbox intrinsic estimate and 21-file link leaf are noise/edges at probe level. META UPDATE: the probe-negative ledger now covers every geometrically/event-probeable leaf in the wpt-2026-11-27-leaves doc. What remains is exactly: fieldset-legend visual (real, M), close-watcher Esc input routing (shell integration), COOP/COEP (architectural L), pageswap typed interfaces (M follow-up), dir-bidi formatting chars (M), canvas (deferred), bfcache (XL).
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## flexbox-intrinsic + link-load-event leaves PROBE-NEGATIVE — 2026-11-27 (windows child)
 flexbox intrinsic sizing spec-exact on canonical probes: flex-shrink distribution ratio-correct (basis150+150 in 200px container, shrink factors 2:1 -> widths 83/117 matching scaled-shrink-factor math), flex-grow fills container, min-width:auto vs 0 both correct. link stylesheet load/error events: canonical dynamic-insertion pattern FULLY correct (load fires on success, error on 404, no spurious load). Caveat for probe authors: parser-inserted <link> in <head> completes before body scripts attach listeners — timing confound, not a bug. The ~30-file flexbox intrinsic estimate and 21-file link leaf are noise/edges at probe level. META UPDATE: the probe-negative ledger now covers every geometrically/event-probeable leaf in the wpt-2026-11-27-leaves doc. What remains is exactly: fieldset-legend visual (real, M), close-watcher Esc input routing (shell integration), COOP/COEP (architectural L), pageswap typed interfaces (M follow-up), dir-bidi formatting chars (M), canvas (deferred), bfcache (XL).
@@ -5543,7 +5497,6 @@ flexbox intrinsic sizing spec-exact on canonical probes: flex-shrink distributio
 
 ## dir=auto content-resolution Ã¢â‚¬â€� root cause + correct fix shape Ã¢â‚¬â€� 2026-11-27 (windows child)
 PROBE: dir=auto with hebrew first-strong resolves ltr Ã¢â‚¬â€� first-strong scan never existed. MECHANISM MAPPED: (1) UA stylesheet uses STATIC attribute selectors [dir=rtl i]{direction:rtl} Ã¢â‚¬â€� explicit values work, auto gets only unicode-bidi:isolate and inherits; (2) the commented-out intended rule at user-agent.css:178-181 shows the planned shape Ã¢â‚¬â€� :dir()-based rules Ã¢â‚¬â€� blocked at the time on :dir() parsing; (3) Linux's :dir() matching (c652b3e1aa3) uses a SIMPLIFIED model: dir=auto falls through to parent, no content scan; (4) THE ARCHITECTURAL WALL: pseudo matching runs in the LAYOUT thread via ServoDangerousStyleElement which cannot safely walk script-thread text content Ã¢â‚¬â€� content-scan directionality must be precomputed script-side and stored on the element for layout to read (Gecko model). CORRECT FIX SHAPE: script computes resolved directionality (first-strong scan) on dir-attribute/content mutation, stores in element data readable by layout; :dir() matching consumes it; UA stylesheet gains the full spec rules. Cost: M-deep stylo-adjacent surgery. PARTIAL FIX COMMITTED in htmlelement.rs directionality(): first-strong descendant scan implemented per spec (skips dir-attr/bdi/script/style subtrees) Ã¢â‚¬â€� this corrects the directionality() API consumers (form dirname submission etc.) but does NOT fix computed style, which needs the architectural piece above. unicode-bidi dep already present; bidi_class pattern copied from htmlinputelement.rs:245.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## dir=auto content-resolution — root cause + correct fix shape — 2026-11-27 (windows child)
 PROBE: dir=auto with hebrew first-strong resolves ltr — first-strong scan never existed. MECHANISM MAPPED: (1) UA stylesheet uses STATIC attribute selectors [dir=rtl i]{direction:rtl} — explicit values work, auto gets only unicode-bidi:isolate and inherits; (2) the commented-out intended rule at user-agent.css:178-181 shows the planned shape — :dir()-based rules — blocked at the time on :dir() parsing; (3) Linux's :dir() matching (c652b3e1aa3) uses a SIMPLIFIED model: dir=auto falls through to parent, no content scan; (4) THE ARCHITECTURAL WALL: pseudo matching runs in the LAYOUT thread via ServoDangerousStyleElement which cannot safely walk script-thread text content — content-scan directionality must be precomputed script-side and stored on the element for layout to read (Gecko model). CORRECT FIX SHAPE: script computes resolved directionality (first-strong scan) on dir-attribute/content mutation, stores in element data readable by layout; :dir() matching consumes it; UA stylesheet gains the full spec rules. Cost: M-deep stylo-adjacent surgery. PARTIAL FIX COMMITTED in htmlelement.rs directionality(): first-strong descendant scan implemented per spec (skips dir-attr/bdi/script/style subtrees) — this corrects the directionality() API consumers (form dirname submission etc.) but does NOT fix computed style, which needs the architectural piece above. unicode-bidi dep already present; bidi_class pattern copied from htmlinputelement.rs:245.
@@ -5553,7 +5506,6 @@ PROBE: dir=auto with hebrew first-strong resolves ltr — first-strong scan neve
 
 ## input-wedge timer fix verification Ã¢â‚¬â€� gmail matrix clean again 2026-11-27 (windows child)
 Rebased fixbatch-1 onto feather-engine tip incl. Linux 825fe34188f (zero-delay rendering timer round-trip fix). bootmatrix on the rebuilt binary: gmail 3/3 rapid boots ZERO stalls, maps/docs clean Ã¢â‚¬â€� second consecutive fully-clean matrix generation (6/6 clean gmail boots across the two most recent binary generations vs 42-47 stalls per boot pre-merge-train). Attribution caveat: the previous generation was already clean so the input fix's specific contribution is unmeasurable by this harness Ã¢â‚¬â€� but no regression and the wedge remains dormant. YouTube large-seek not re-verified this cycle (MSE untouched by this rebase; was verified FIXED in batch7 production).
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## input-wedge timer fix verification — gmail matrix clean again 2026-11-27 (windows child)
 Rebased fixbatch-1 onto feather-engine tip incl. Linux 825fe34188f (zero-delay rendering timer round-trip fix). bootmatrix on the rebuilt binary: gmail 3/3 rapid boots ZERO stalls, maps/docs clean — second consecutive fully-clean matrix generation (6/6 clean gmail boots across the two most recent binary generations vs 42-47 stalls per boot pre-merge-train). Attribution caveat: the previous generation was already clean so the input fix's specific contribution is unmeasurable by this harness — but no regression and the wedge remains dormant. YouTube large-seek not re-verified this cycle (MSE untouched by this rebase; was verified FIXED in batch7 production).
@@ -5563,7 +5515,6 @@ Rebased fixbatch-1 onto feather-engine tip incl. Linux 825fe34188f (zero-delay r
 
 ## fieldset/legend CSS-transform approximation MEASURED + rejected Ã¢â‚¬â€� 2026-11-27 (windows child)
 Numerical experiment: legend{transform:translateY(-50%) translateY(-1px)} lands the legend center 5.6px below the ideal border-center on default UA styling (legend height ~18px, so visibly off by ~30% of legend height). Cause: translate percentages reference the legend box, but the correct straddle position depends on the fieldset's border+padding metrics which CSS cannot reference Ã¢â‚¬â€� and any author override of border/padding breaks it further. Verdict: the approximation is not shippable even as 80/20; fieldset/legend stays deferred pending real layout integration (spec-correct cost: detect legend-in-fieldset during flow layout, position at border edge, suppress border behind Ã¢â‚¬â€� medium-deep layout surgery).
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## fieldset/legend CSS-transform approximation MEASURED + rejected — 2026-11-27 (windows child)
 Numerical experiment: legend{transform:translateY(-50%) translateY(-1px)} lands the legend center 5.6px below the ideal border-center on default UA styling (legend height ~18px, so visibly off by ~30% of legend height). Cause: translate percentages reference the legend box, but the correct straddle position depends on the fieldset's border+padding metrics which CSS cannot reference — and any author override of border/padding breaks it further. Verdict: the approximation is not shippable even as 80/20; fieldset/legend stays deferred pending real layout integration (spec-correct cost: detect legend-in-fieldset during flow layout, position at border edge, suppress border behind — medium-deep layout surgery).
@@ -5573,14 +5524,11 @@ Numerical experiment: legend{transform:translateY(-50%) translateY(-1px)} lands 
 
 ## fieldset/legend implementation entry points Ã¢â‚¬â€� 2026-11-27 (windows child, pre-seeded for implementation)
 Zero special-casing exists in components/layout (grep-confirmed). Integration points: components/layout/flow/mod.rs (BlockContainer enum line ~113, layout fns at ~395/525/909/1172) and flow/construct.rs for box construction. Implementation sketch: (1) construct.rs Ã¢â‚¬â€� when building children of a fieldset element, mark legend boxes (first-in-flow legend child per spec) with a flag on the box or a rare-data; (2) flow layout Ã¢â‚¬â€� after normal child placement, if parent box is a fieldset with a flagged legend: shift legend block-position up so its border-box center aligns with fieldset's top border edge center, add equivalent extra space reservation at content start (spec: the legend is laid out as if it were the first in-flow child but positioned straddling the border; its height contributes to fieldset content padding-top); (3) paint Ã¢â‚¬â€� suppress the fieldset's top border segment behind the legend's border-box width (spec: border rendered with a gap; alternatively paint legend background opaque Ã¢â‚¬â€� spec-correct is the gap). Identification plumbing: use the LayoutDom accessor pattern (htmlimageelement.rs:1647 canonical Ã¢â‚¬â€� implement on LayoutDom<'dom, HTMLFieldSetElement>/HTMLLegendElement with unsafe_get). Spec ref: html/rendering section 'the fieldset and legend elements' Ã¢â‚¬â€� has exact positioning algorithm including min-inline sizing interactions (legend shrink-wrap contributes to fieldset intrinsic width). Realistic cost: M (multi-session) Ã¢â‚¬â€� layout surgery plus paint gap plus intrinsic sizing.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## fieldset/legend implementation entry points — 2026-11-27 (windows child, pre-seeded for implementation)
 Zero special-casing exists in components/layout (grep-confirmed). Integration points: components/layout/flow/mod.rs (BlockContainer enum line ~113, layout fns at ~395/525/909/1172) and flow/construct.rs for box construction. Implementation sketch: (1) construct.rs — when building children of a fieldset element, mark legend boxes (first-in-flow legend child per spec) with a flag on the box or a rare-data; (2) flow layout — after normal child placement, if parent box is a fieldset with a flagged legend: shift legend block-position up so its border-box center aligns with fieldset's top border edge center, add equivalent extra space reservation at content start (spec: the legend is laid out as if it were the first in-flow child but positioned straddling the border; its height contributes to fieldset content padding-top); (3) paint — suppress the fieldset's top border segment behind the legend's border-box width (spec: border rendered with a gap; alternatively paint legend background opaque — spec-correct is the gap). Identification plumbing: use the LayoutDom accessor pattern (htmlimageelement.rs:1647 canonical — implement on LayoutDom<'dom, HTMLFieldSetElement>/HTMLLegendElement with unsafe_get). Spec ref: html/rendering section 'the fieldset and legend elements' — has exact positioning algorithm including min-inline sizing interactions (legend shrink-wrap contributes to fieldset intrinsic width). Realistic cost: M (multi-session) — layout surgery plus paint gap plus intrinsic sizing.
-||||||| parent of b950e25dcd3 (mem: media cross-doc wedge dissected — misclassified not-responding)
 ## fieldset/legend implementation entry points — 2026-11-27 (windows child, pre-seeded for implementation)
 Zero special-casing exists in components/layout (grep-confirmed). Integration points: components/layout/flow/mod.rs (BlockContainer enum line ~113, layout fns at ~395/525/909/1172) and flow/construct.rs for box construction. Implementation sketch: (1) construct.rs — when building children of a fieldset element, mark legend boxes (first-in-flow legend child per spec) with a flag on the box or a rare-data; (2) flow layout — after normal child placement, if parent box is a fieldset with a flagged legend: shift legend block-position up so its border-box center aligns with fieldset's top border edge center, add equivalent extra space reservation at content start (spec: the legend is laid out as if it were the first in-flow child but positioned straddling the border; its height contributes to fieldset content padding-top); (3) paint — suppress the fieldset's top border segment behind the legend's border-box width (spec: border rendered with a gap; alternatively paint legend background opaque — spec-correct is the gap). Identification plumbing: use the LayoutDom accessor pattern (htmlimageelement.rs:1647 canonical — implement on LayoutDom<'dom, HTMLFieldSetElement>/HTMLLegendElement with unsafe_get). Spec ref: html/rendering section 'the fieldset and legend elements' — has exact positioning algorithm including min-inline sizing interactions (legend shrink-wrap contributes to fieldset intrinsic width). Realistic cost: M (multi-session) — layout surgery plus paint gap plus intrinsic sizing.
-||||||| parent of b950e25dcd3 (mem: media cross-doc wedge dissected — misclassified not-responding)
 
 ## sec1zt274 Ã¢â‚¬â€� media cross-document-move wedge dissected (2026-11-27)
 pause-move-to-other-document.html reproduces solo (25s). gdb of wedged state: aqueue:src +
@@ -5714,7 +5662,6 @@ Eval-driven (FEATHER_EVAL) youtube probes CANNOT drive playback: video element n
 
 ## typed PageSwapEvent/PageRevealEvent + Origin-Agent-Cluster IMPLEMENTED + VERIFIED Ã¢â‚¬â€� 2026-11-27 (windows child, fixbatch-2)
 TYPED EVENTS: PageSwapEvent/PageRevealEvent interfaces implemented (inherit PageTransitionEvent, second-level dom_struct pattern mirrors mouseevent: parent field + new_inherited chain; activation/viewTransition attributes deferred Ã¢â‚¬â€� NavigationActivation/ViewTransition don't exist). Firing sites converted: pageswap in unload(), pagereveal in BOTH pageshow paths. Verified live: typeof PageSwapEvent/PageRevealEvent == 'function' AND events instanceof their interfaces, ordering unchanged correct. OAC: window.originAgentCluster implemented end-to-end Ã¢â‚¬â€� header parse in servoparser metadata destructure (?1 structured-header boolean) -> NavigationParams -> Document field -> Window getter. Verified both directions: ?1 header => true, absent => false. GOTCHAS for future implementers: (1) webidl files MUST be utf-8 Ã¢â‚¬â€� python on windows defaults to cp1252, a single em-dash breaks the entire bindings codegen with UnicodeDecodeError in run.py; (2) servoparser metadata tuple destructure order must exactly match the closure construction order Ã¢â‚¬â€� inserting mid-tuple silently misaligns types; (3) Window.document is MutNullableDom Ã¢â‚¬â€� access via self.document.get().map_or pattern; (4) trait method impls must sit INSIDE the impl block Ã¢â‚¬â€� sed-style insertion after the closing brace produces confusing E0046+E0133 pairs. Merged-head wedge matrix: clean third consecutive generation (gmail 3/3 zero stalls) Ã¢â‚¬â€� wedge confirmed dormant across merged state.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## typed PageSwapEvent/PageRevealEvent + Origin-Agent-Cluster IMPLEMENTED + VERIFIED — 2026-11-27 (windows child, fixbatch-2)
 TYPED EVENTS: PageSwapEvent/PageRevealEvent interfaces implemented (inherit PageTransitionEvent, second-level dom_struct pattern mirrors mouseevent: parent field + new_inherited chain; activation/viewTransition attributes deferred — NavigationActivation/ViewTransition don't exist). Firing sites converted: pageswap in unload(), pagereveal in BOTH pageshow paths. Verified live: typeof PageSwapEvent/PageRevealEvent == 'function' AND events instanceof their interfaces, ordering unchanged correct. OAC: window.originAgentCluster implemented end-to-end — header parse in servoparser metadata destructure (?1 structured-header boolean) -> NavigationParams -> Document field -> Window getter. Verified both directions: ?1 header => true, absent => false. GOTCHAS for future implementers: (1) webidl files MUST be utf-8 — python on windows defaults to cp1252, a single em-dash breaks the entire bindings codegen with UnicodeDecodeError in run.py; (2) servoparser metadata tuple destructure order must exactly match the closure construction order — inserting mid-tuple silently misaligns types; (3) Window.document is MutNullableDom — access via self.document.get().map_or pattern; (4) trait method impls must sit INSIDE the impl block — sed-style insertion after the closing brace produces confusing E0046+E0133 pairs. Merged-head wedge matrix: clean third consecutive generation (gmail 3/3 zero stalls) — wedge confirmed dormant across merged state.
@@ -5724,7 +5671,6 @@ TYPED EVENTS: PageSwapEvent/PageRevealEvent interfaces implemented (inherit Page
 
 ## fetch + window.name PROBE-NEGATIVE Ã¢â‚¬â€� 2026-11-27 (windows child)
 fetch canonical behaviors all correct: AbortController abort (correct AbortError), redirect follow, manual redirect mode, no-store cache mode, text()/headers access. The 13 fetch timeout files are edge/harness noise Ã¢â‚¬â€� per-test triage unlikely to yield real bugs. window.name persists correctly across same-tab navigation. The probe-negative ledger now covers literally every cheaply-probeable primitive in the leaves doc; remaining real work is exclusively the deep inventory: fieldset/legend (M, pre-seeded entry points), dir-style architectural, close-watcher Esc input routing, typed-interfaces follow-ups (activation/viewTransition need NavigationActivation+ViewTransition implementations first), canvas (deferred), bfcache (XL).
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## fetch + window.name PROBE-NEGATIVE — 2026-11-27 (windows child)
 fetch canonical behaviors all correct: AbortController abort (correct AbortError), redirect follow, manual redirect mode, no-store cache mode, text()/headers access. The 13 fetch timeout files are edge/harness noise — per-test triage unlikely to yield real bugs. window.name persists correctly across same-tab navigation. The probe-negative ledger now covers literally every cheaply-probeable primitive in the leaves doc; remaining real work is exclusively the deep inventory: fieldset/legend (M, pre-seeded entry points), dir-style architectural, close-watcher Esc input routing, typed-interfaces follow-ups (activation/viewTransition need NavigationActivation+ViewTransition implementations first), canvas (deferred), bfcache (XL).
@@ -5734,7 +5680,6 @@ fetch canonical behaviors all correct: AbortController abort (correct AbortError
 
 ## memory leak UNFIXED on merged head Ã¢â‚¬â€� 56MB/nav real content, 0 trivial Ã¢â‚¬â€� 2026-11-27 (windows child, for Linux lane)
 leakcheck_real harness on merged-tip binary (post PR#2+#3 squash): 8 sequential heavy wikipedia navigations RSS 266->717MB monotonic, ~56MB/nav Ã¢â‚¬â€� NOT fixed. CRITICAL NUANCE: trivial test pages show FLAT rss (0MB/nav over 20 same-origin navs) Ã¢â‚¬â€� the leak scales with page complexity/real JS content. Consistent with per-navigation document/script-teardown structural theory: heavy documents leave most of their graph behind, trivial ones little enough to be invisible in noise. Harnesses leakcheck.py+leakcheck_real.py in work dir Ã¢â‚¬â€� 90s repeatable. Method: eval-file-driven window.location navigations + tasklist CSV RSS sampling (mem col = parts[-1]).
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## memory leak UNFIXED on merged head — 56MB/nav real content, 0 trivial — 2026-11-27 (windows child, for Linux lane)
 leakcheck_real harness on merged-tip binary (post PR#2+#3 squash): 8 sequential heavy wikipedia navigations RSS 266->717MB monotonic, ~56MB/nav — NOT fixed. CRITICAL NUANCE: trivial test pages show FLAT rss (0MB/nav over 20 same-origin navs) — the leak scales with page complexity/real JS content. Consistent with per-navigation document/script-teardown structural theory: heavy documents leave most of their graph behind, trivial ones little enough to be invisible in noise. Harnesses leakcheck.py+leakcheck_real.py in work dir — 90s repeatable. Method: eval-file-driven window.location navigations + tasklist CSV RSS sampling (mem col = parts[-1]).
@@ -6191,7 +6136,6 @@ on this box (feature-variant deps double-compile 8GB tree).
 ## sec1zt299 Ã¢â‚¬â€� unroot quadratic fix SHIPPED; residual aol cost is genuine JS eval (2026-11-28)
 O(1) unroot fix live on feather-engine (hash side-index ptrÃ¢â€ â€™(count,pos), validate-or-scan
 fallback, swap-remove fixup). Verified the aol spin no longer contains unroot frames Ã¢â‚¬â€� the
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt299 — unroot quadratic fix SHIPPED; residual aol cost is genuine JS eval (2026-11-28)
 O(1) unroot fix live on feather-engine (hash side-index ptr→(count,pos), validate-or-scan
@@ -6222,7 +6166,6 @@ eliminated, needs load-status instrumentation lane.
 
 
 ## sec1zt300 Ã¢â‚¬â€� aol residual: NOT xpath, NOT jit Ã¢â‚¬â€� genuinely stuck JS (2026-11-28)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt300 — aol residual: NOT xpath, NOT jit — genuinely stuck JS (2026-11-28)
 ## sec1zt300 — aol residual: NOT xpath, NOT jit — genuinely stuck JS (2026-11-28)
@@ -6242,7 +6185,6 @@ the wedge class matters but needs the profiler tooling first.
 
 
 ## sec1zt301 Ã¢â‚¬â€� youtube boot-error probe negative: no js errors reach stderr (2026-11-28)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt301 — youtube boot-error probe negative: no js errors reach stderr (2026-11-28)
 ## sec1zt301 — youtube boot-error probe negative: no js errors reach stderr (2026-11-28)
@@ -6253,15 +6195,11 @@ are already plumbed to the embedder as JavaScriptErrorInfo Ã¢â‚¬â€� p
 prints them. Patch servoshell to eprintln them; then boot-error probes become trivial.
 
 
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
-||||||| parent of 8f63aa6 (servoshell: console messages to stderr (eprintln) — survive kill; mem: youtube error-probe refuted)
-||||||| parent of 8f63aa6 (servoshell: console messages to stderr (eprintln) — survive kill; mem: youtube error-probe refuted)
 
 
 ## sec1zt302 Ã¢â‚¬â€� console errors now reach stderr; youtube boot-error hypothesis REFUTED (2026-11-28)
 TOOLING FIX (this commit): servoshell printed console messages via println! Ã¢â‚¬â€� block-
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt302 — console errors now reach stderr; youtube boot-error hypothesis REFUTED (2026-11-28)
 TOOLING FIX (this commit): servoshell printed console messages via println! — block-
@@ -6287,7 +6225,6 @@ NOT YET APPLIED Ã¢â‚¬â€� cherry-pick attempt hit harness shutdown; qu
 
 
 ## sec1zt304 Ã¢â‚¬â€� upstream picks already present; git fetch refspec lesson (2026-11-28)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt304 — upstream picks already present; git fetch refspec lesson (2026-11-28)
 ## sec1zt304 — upstream picks already present; git fetch refspec lesson (2026-11-28)
@@ -6432,7 +6369,6 @@ or oversight, worth a review pass next lane.
 
 
 ## sec1zt311 Ã¢â‚¬â€� fieldset containing-block FIXED: allocated-border-space rule (2026-11-28)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt311 — fieldset containing-block FIXED: allocated-border-space rule (2026-11-28)
 ## sec1zt311 — fieldset containing-block FIXED: allocated-border-space rule (2026-11-28)
@@ -6455,7 +6391,6 @@ argparse; file:// urls kill the webdriver session, serve over http instead).
 
 
 ## FINAL HANDOFF Ã¢â‚¬â€� complete shell-lane state (2026-11-28)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## FINAL HANDOFF — complete shell-lane state (2026-11-28)
 ## FINAL HANDOFF — complete shell-lane state (2026-11-28)
@@ -6488,7 +6423,6 @@ memory reclaim; 20/20 site sweep (COMPATIBILITY.md); youtube playback end-to-end
 
 
 ## sec1zt312 Ã¢â‚¬â€� fieldset leaf effectively closed: matches chrome visually (2026-11-28)
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt312 — fieldset leaf effectively closed: matches chrome visually (2026-11-28)
 ## sec1zt312 — fieldset leaf effectively closed: matches chrome visually (2026-11-28)
@@ -6509,7 +6443,6 @@ items are sub-pixel/niche; recommend moving to next leaf.
 
 ## sec1zt313 Ã¢â‚¬â€� legend border gap generalized to groove/all styles (2026-11-28)
 Default fieldset forms now render the border gap behind legends correctly Ã¢â‚¬â€�
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 
 ## sec1zt313 — legend border gap generalized to groove/all styles (2026-11-28)
 Default fieldset forms now render the border gap behind legends correctly —
@@ -7041,10 +6974,8 @@ Final state: scan + inheritance + invalidation all spec-correct per the three al
 ## sec1zt353 — directionality leaf FULLY CLOSED ab9f8ff6da3 (2026-11-28)
 
 Final piece: bind-order propagation trap — at a parent's bind-scan time, children's cached containing_shadow_root is NOT yet propagated (insertion loop copies+binds in preorder; parent first). Any scan/traversal reading child caches during bind must walk the live parent chain instead. With the root-walk fix all dir-slots-directionality subtests pass — including tree-order sensitivity verified: `<slot></slot>A` → host direction wins, `A<slot></slot>` → ltr (A first in tree order). dir-shadow 15/16/32/06/36/38 all green; only 39 remains (getComputedStyle-not-rendered infra) + textarea reftest pixel note. The full dir=auto/directionality leaf family is CLOSED — biggest spec-compliance win of the session: scan, inheritance, invalidation all match the spec algorithms exactly.
-||||||| parent of d5a5777eb8a (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 - 9ddfe28a9ec (getComputedStyle flat-tree) genuinely conflicts: 6 files auto-merge clean, configuration.py has a 3-way semantic conflict (HEAD diverged — contextForMember restructured). Resolution needs compile-verify cycles. Deferred post-baseline. To redo: git cherry-pick -n 9ddfe28a9ec, resolve configuration.py keeping HEAD's restructure + adding the incoming lengthGetterNeedsCx/implicitNoGCGetters logic, compile, verify.
 - 9ddfe28a9ec (getComputedStyle flat-tree) genuinely conflicts: 6 files auto-merge clean, configuration.py has a 3-way semantic conflict (HEAD diverged — contextForMember restructured). Resolution needs compile-verify cycles. Deferred post-baseline. To redo: git cherry-pick -n 9ddfe28a9ec, resolve configuration.py keeping HEAD's restructure + adding the incoming lengthGetterNeedsCx/implicitNoGCGetters logic, compile, verify.
-||||||| parent of fc9656e23ad (script: define invariant valueOf/@@toPrimitive own properties on Location objects)
 - 9ddfe28a9ec (getComputedStyle flat-tree) genuinely conflicts: 6 files auto-merge clean, configuration.py has a 3-way semantic conflict (HEAD diverged Ã¢â‚¬â€� contextForMember restructured). Resolution needs compile-verify cycles. Deferred post-baseline. To redo: git cherry-pick -n 9ddfe28a9ec, resolve configuration.py keeping HEAD's restructure + adding the incoming lengthGetterNeedsCx/implicitNoGCGetters logic, compile, verify.
 
 ## sec1zt317: rotation state Ã¢â‚¬â€� srcdoc leaf closed, one residual error unidentified (2026-11-28)
@@ -7514,7 +7445,6 @@ Final piece: bind-order propagation trap — at a parent's bind-scan time, child
 - DIAGNOSTIC LESSON (mechanism): SpiderMonkey's error names the RHS source text — "operand b" means the variable literally named b was undefined/primitive AT RUNTIME, so scan the throwing frame's exact source (error.stack line:col), not just the file's instanceof keywords. Repro technique: fetch the page's own bundle and `new Function(txt)()` in-page — exact throw reproduction on demand.
 - Symptom index: any `instanceof` TypeError in enterprise/minified bundles → FIRST probe `["Blob","String","Element","Request","WebSocket","HTMLStyleElement","CSSStyleDeclaration","CSSStyleSheet","HTMLScriptElement","SVGScriptElement","HTMLFormElement","HTMLIFrameElement"].map(n=>typeof window[n])` for undefined constructors — interface-presence gaps are the likely class, not operator semantics.
 - GOTCHA: SVGElement subclasses use `SVGElement::new_inherited_with_state(ElementState::empty(), ...)` — plain `new_inherited` is private.
-||||||| parent of 4365bbd38ee (script: gate cross-origin top-level navigation on transient activation)
 
 ## sec1zt356 — cross-origin top-navigation activation gate (leaf closed)
 - Spec archaeology verdict: the gate is NOT in the spec — "allowed by sandboxing to navigate" (browsing-the-web.html) only gates via sandboxing flags; non-sandboxed cross-origin iframe→top navigation is spec-ALLOWED. The WPT cross-origin-top-navigation-* tests are 2021 Chromium fixit conversions encoding Chrome's tabnabbing intervention. Implemented anyway: security value + WPT delta + Chrome-compat.
@@ -7895,7 +7825,6 @@ URL 'foo' parse behavior, or wptserve port/host specifics. Lowest-priority
 open item now — engine behavior is verified correct outside the harness.
 Probe infrastructure note: *.localhost subdomains resolve to 127.0.0.1 —
 same-site x-origin pairs available locally without /etc/hosts edits.
-||||||| Stash base
 
 ## sec1zt378 — cherry-pick arc status (10 items)
 
@@ -9300,7 +9229,6 @@ feather#513 OPEN = superset batch (clipboard + tab-cy + google-default + downloa
 LOFI STREAM jfKfPfyJRdk IS NOT LIVE — it's the original ended lofi stream ("Video unavailable — live stream recording is not available", "Streamed 4y ago"). The "livestreams never attach MediaSource" repro conclusion is CONFOUNDED — player-unstarted may be correct behavior for an ended stream. vp09 codec-string fix (servo#30) still stands on independent evidence (isTypeSupported false→true verified). END-TO-END livestream verification needs a GENUINELY LIVE stream — candidates: youtube.com/live directory, news channels (e.g. watch?v=ydpy6GcvlC8 or current sky/news live ids — verify isLive in ytInitialPlayerResponse).
 CLIPBOARD VERIFIED REAL-INPUT: powershell Set-Clipboard 'clipboard-test-12345' → ctrl+v in feather omnibox → text arrived with working autocomplete dropdown. Inbound cross-app clipboard FIXED by egui-winit clipboard feature (feather#513). Outbound (copy from feather) untested.
 pyautogui+ctypes window automation works on this box: EnumWindows+SetForegroundWindow+pyautogui.click/hotkey, screenshot to png — cheap alternative to computer tool. cp1252 gotcha: printing window titles with emoji crashes python stdout — don't print titles.
-||||||| parent of ffda7333d63 (docs: memory sec1zt398 sync breakthrough)
 
 ## sec1zt398 — BREAKTHROUGH: sync=false unblocks everything — wedge is clock-sync consumption
 
@@ -10214,7 +10142,6 @@ FUNCTION/MECHANISM: media/livestream-bootstrap — deep characterization, still 
 - The 7 fails: flex-direction-row-vertical.html (NEW — vertical sizing degraded to upstream parity, positions now correct but sizing imperfect; acceptable trade, documented), flexbox-align-self-horiz-002.xhtml, flexbox-align-self-horiz-001-table.xhtml, flexbox-column-row-gap-004.html, flexbox_align-items-center-3.html, percentage-size-subitems-001.html, stretch-obeys-min-max-002.html.
 - OPTIONAL future project: implement orthogonal-flow sizing properly in upstream frame conventions (upstream-worthy contribution) — would fix flex-direction-row-vertical class. Not urgent: positions correct matter more.
 - overall merged-tip state: upstream merge complete, crashes fixed, vertical transpose fixed, everything pushed. feather-engine tip == memory commit after a4d1ca04477.
-||||||| 6a7cfdbad32
 ## sec-win1 — WINDOWS LANE closeout: the youtube freeze family is ONE bug, fixed end-to-end (2026-11-28, windows)
 **Unified mechanism**: every youtube playback freeze (initial seconds-in stall, mid-playback stall, seek wedge both directions) is ONE bug chain: (a) youtube fires automatic position seeks seconds into playback; (b) any seek triggers the Ready->restore pipeline cycle; (c) pushes racing the cycle fail Err(Flushing) and were silently dropped — including the refeed bytes themselves — holing the stream; (d) matroskademux hits the holes and dies fatally ('Could not demultiplex stream'). Symptom-index entries:
 - Symptom: video ct freezes mid-playback with full buffer, no user seek -> check for AUTOMATIC position seeks in log ('[mse] seek target=' fired by the page itself); check Err(Flushing) push drops; check demultiplex errors. NOT a network/bandwidth issue even though it looks like buffering.
@@ -10400,7 +10327,6 @@ SERVO/FEATHER CURRENT (per user evidence + composite arc memory): composite/pres
 - twitch stream architecture: av-interleaved fmp4 into what looks like one sourcebuffer; the two series may be audio/video with different PTS bases or timescales — exact per-track attribution needs tfhd parsing (not yet done).
 - FIX DIRECTION (mine, append-side indexing — not windows seek/refeed): structural moof/traf box walk, group tfdt by tfhd track_ID, per-track timescale from init (parse ALL mdhd+tkhd, map track_ID->timescale), index per-track ranges separately (or at minimum never span cross-track in one range). partial-box safety: only scan tfdt fully contained within a validated moof box extent.
 - capture harness: /tmp/twitchcap.py + /tmp/runtc.sh — hooks appendBuffer/timestampOffset post-load, captures buffered growth + append sizes. instrumentation eprintln in ebml.rs scan (TEMPORARY — must remove before any ship).
-||||||| 39375fce109
 
 
 ## sec-win3 — INPUT-DRIVEN-REPAINT P0: the TWO-HALF defect, cross-lane synthesis (2026-11-29, windows)
@@ -10551,7 +10477,6 @@ LEADING MECHANISM THEORIES: (a) restore(Async) never completes — preroll needs
 
 ## sec1zt537 — SEEK WEDGE MECHANISM CONFIRMED + FIX: the Ready→restore cycle is the wedge; no-cycle now default (2026-11-29)
 TWITCH A/B DECISIVE: default (cycle) — wedged: 497 Err(Flushing), zero injection, video dead at n=240-270, playbin stuck final=READY, uridecodebin2/decodebin2 incomplete transitions, 16+ qtdemux/multiqueue element churn, 6 servomse instances. With SERVO_MSE_NOCYCLE — HEALTHY through end of capture: zero flushing errors, injection fires (3+), video samples continuous THROUGH a live-edge seek event, playback flowing at capture end. MECHANISM: the cycle re-instantiates ServoMse mid-flight — pushes in flight during transition fail Flushing, resequence flags die with the detached instance, re-fed data never reaches the virgin instance's demuxer — circular wedge: restore(Async) can't preroll without data, data can't flow mid-transition. FIX SHIPPED-LOCALLY: default flipped to no-cycle (in-band resequence in the live pipeline) — SERVO_MSE_CYCLE is the A/B escape hatch. Local regression check: no-cycle storm test healthy (600+ samples, 12 injections, zero errors). NOTE the supersede logic also never fired on twitch (0/8 seeks skipped) — separate suspicious behavior worth a later look. Visual x11grab verification in flight — the user-standard proof.
-||||||| a95593ad2d1
 
 ## sec-win5 — windows zero-copy probe validation + pref blocker (2026-11-29)
 - SYMPTOM: import probe dead-ends at "app GL context is not EGL" despite correct EGL wiring. SUSPECT: media_glvideo_enabled pref (defaults FALSE) — GLPlayer thread never starts, WindowGLContext PlayerGLContext trait reads Unknown/Unknown by design unless glplayer_thread_sender active. Fix: shell sets pref true under SERVO_MEDIA_IMPORT (feather PR #567).
@@ -10679,6 +10604,37 @@ THREAD-LEVEL UTILIZATION during twitch playback (per-tid /proc sampling, 20s): S
 - Watchdog probes: position-updated can't host a watchdog (signal stops when wedged).
 - The freeze point nondeterminism (frames 0/60/210/300 across runs) = task-queue event ordering race signature.
 - qtdemux/multiqueue/gstplay were ALL innocent — every layer of gst pipeline verified healthy; the entire wedge was servo-side fetch pacing.
+
+## sec1zt563 — YouTube 50s wall: microseek-refeed chaos (function: MSE seek handling)
+
+SYMPTOM: YouTube VOD initializes, plays, then terminally stalls — YouTube's own
+"something went wrong" dialog (frame-level confirmed). Position freeze positions
+nondeterministic (20/38/50/70 across runs).
+MECHANISM: playback stalls briefly at the append frontier (normal buffering);
+YouTube's recovery logic seeks to its own stuck position — a tiny forward
+microseek (delta ~0.02s). The player layer correctly passes these through with
+NO pipeline reset (sec1zt556), but the script-side refeed machinery
+(SourceBuffer.handle_seek) fired UNCONDITIONALLY on every seek notification,
+injecting overlapping already-consumed bytes — init segment + old clusters —
+mid-stream into a live pipeline. qtdemux timestamps scrambled (measured: video
+pts crashing 59→2 mid-stream, audio oscillating backwards 47.99→29.99), frames
+never reach sinks, position frozen forever, terminal error after escalation.
+FIX: script-side microseek passthrough (htmlmediaelement.rs seek) — same (0,1s)
+forward-delta test as the player; presentation-time delta equals stream-time
+delta because the position offset cancels. Branch devin/mse-microseek-refeed.
+POST-FIX: no terminal error for 280s+ (was: fatal in 2-4min), YouTube appends
+continuously to end of observation.
+REMAINING DEFECTS (open): (1) burst-and-stall presentation — long frozen
+windows then lurches — supply-side exonerated (appends continuous), wedge sits
+between byte stream and sink; (2) deterministic exactly-20.0 initial seek on
+every YouTube load — earliest_possible_position suspect (initial buffered index
+inflated); (3) post-big-seek position freeze: after resume-at-position seeks
+the position never advances and YouTube never re-appends (append-scheduler
+death), separate from the microseek path.
+DEBUGGING LESSON: YouTube's own watchtime telemetry (api/stats/watchtime cmt/st/
+state params) is JS-side ground truth for position/stall state — correlated
+seeks as RECOVERY symptoms rather than causes. The seeks in the log were the
+player trying to unstick itself, not the disease.
 
 ## sec-win6 RESOLUTION — EOS-loop wedge FIXED by #63, statistically decisive (2026-11-29)
 Post-merge replication on the merged tip (10 consecutive runs of the exact harness that froze 50-75% pre-#63): 10/10 pass with sustained end-to-end motion through the EOS loop (96-99% nonzero consecutive-diff pairs, first-third ≈ last-third). Zero reproductions. If the wedge rate were still 50%, P(10/10 passes) ≈ 0.001 — resolved beyond doubt. #63's actual mechanism (byte-resume refetch replacing the seek-hack, need-data edge-trigger pairing, data-source unlock on resume) matches the sec-win6 characterization: backoff-cancels stranded because need-data is edge-triggered and the edge was consumed while the fetch was in-flight. Harness note: cvmf probe dir + wr-*.mp4 replication runs.
