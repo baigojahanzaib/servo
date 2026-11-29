@@ -11317,3 +11317,11 @@ During page load restyles run near-continuously somewhere in the tree, so the gl
 **Independence**: this mechanism is separate from permaroots (js heaps) — explains why growth continued past Linux 2's GC-direction fix. Both must land for daily-driver memory.
 
 **Fix** (devin/cache-media-skip): skip memory-caching video/*+audio/* content types entirely, plus any response with content-length > 1MB. Verified A/B — see sec1zt607.
+
+## sec1zt607 — cache fix A/B verified + multiprocess report caveat
+
+**Verification** (live xqc, 10min each): memory-cache/public flat at 24-26MB fixed vs 72→2180MB baseline — media-segment memory accumulation dead. Playback continuous throughout (6089 pushes, audio, wall-rate pacing). PR devin/cache-media-skip.
+
+**Measurement caveat discovered**: SERVO_MEMDUMP reports flatten multiprocess results without pid labels — alternating report sets belong to parent vs content processes. js-keyed rows zero out in parent reports. Cross-run comparisons of js/malloc-heap are confounded (fixed run showed +3777MB js growth vs baseline +1640 — partly process-mixing artifact, partly genuine run variance in permaroot leak rate which scales with page activity). Cache comparison unaffected — cache rows live in the parent-process report consistently. Future memdump work should label reports by pid.
+
+**js/gc-heap/used grew steadily 63→298MB in fixed run** — smooth monotonic — consistent with permaroot accumulation visible in the GC heap; malloc-heap is the bulk.
