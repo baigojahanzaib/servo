@@ -229,9 +229,9 @@ impl RenderImport {
         };
         eprintln!(
             "[video-import] verdict: egl-import: true | d3d-texture-client-buffer-ext: {} | iosurface-ext: {}",
-            egl_import.has_d3d11, egl_import.has_iosurface
+            egl_import.supports_d3d11(), egl_import.supports_iosurface()
         );
-        if !egl_import.has_d3d11 {
+        if !egl_import.supports_d3d11() {
             eprintln!("[video-import] verdict: EGL_ANGLE_d3d_texture_client_buffer absent — zero-copy impossible on this ANGLE build, CPU path");
             return None;
         }

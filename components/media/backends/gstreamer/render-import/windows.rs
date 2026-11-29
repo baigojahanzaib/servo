@@ -67,11 +67,19 @@ type GstD3d11MemoryGetNtHandle = unsafe extern "C" fn(
     handle: *mut *mut std::ffi::c_void,
 ) -> i32;
 
+// Accessor shape for `gst_d3d11_memory_get_resource_handle` — returns
+// the ID3D11Resource (ID3D11Texture2D for video frames) directly.
+// Exported since gstreamer 1.22 — unlike get_nt_handle, which is a
+// 1.24+ addition absent from the shipped 1.22.x runtime.
+type GstD3d11MemoryGetResourceHandle =
+    unsafe extern "C" fn(mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+
 /// Runtime-resolved d3d11 memory accessors. Resolution failure (old
 //  gst build without the export) means zero-copy is unavailable and
 /// the renderer stays inert — correct graceful degradation.
 pub struct D3d11Api {
-    get_nt_handle: GstD3d11MemoryGetNtHandle,
+    get_nt_handle: Option<GstD3d11MemoryGetNtHandle>,
+    get_resource_handle: Option<GstD3d11MemoryGetResourceHandle>,
 }
 
 impl D3d11Api {
@@ -101,17 +109,45 @@ impl D3d11Api {
         if module.is_null() {
             return None;
         }
-        let sym = unsafe {
+        // gst_d3d11_memory_get_nt_handle is 1.24+ API — absent from the
+        // shipped 1.22.x runtime. gst_d3d11_memory_get_resource_handle
+        // exists since 1.22 and yields the same import token: ANGLE's
+        // EGL_ANGLE_d3d_texture_client_buffer consumes the
+        // ID3D11Texture2D pointer directly as the client buffer (the
+        // implementation performs the shared-open internally), so the
+        // resource handle IS the correct input on every runtime that
+        // can run this code at all.
+        let nt_sym = unsafe {
             GetProcAddress(
                 module,
                 CString::new("gst_d3d11_memory_get_nt_handle").unwrap().as_ptr(),
             )
         };
-        if sym.is_null() {
+        let resource_sym = unsafe {
+            GetProcAddress(
+                module,
+                CString::new("gst_d3d11_memory_get_resource_handle").unwrap().as_ptr(),
+            )
+        };
+        if nt_sym.is_null() && resource_sym.is_null() {
             return None;
         }
+        if nt_sym.is_null() {
+            eprintln!(
+                "[video-import] probe: get_nt_handle absent (pre-1.24 runtime) —                  using resource-handle accessor"
+            );
+        }
         Some(D3d11Api {
-            get_nt_handle: unsafe { std::mem::transmute(sym) },
+            get_nt_handle: if nt_sym.is_null() {
+                None
+            } else {
+                Some(unsafe { std::mem::transmute(nt_sym) })
+            },
+            get_resource_handle: if resource_sym.is_null() {
+                None
+            } else {
+                Some(unsafe { std::mem::transmute(resource_sym) })
+            },
         })
     }
 }
@@ -138,9 +174,20 @@ pub unsafe fn extract_frame_with_api(
         return None;
     }
 
-    let mut handle: *mut std::ffi::c_void = std::ptr::null_mut();
-    let ok = unsafe { (api.get_nt_handle)(memory as *mut _, &mut handle) };
-    if ok == 0 || handle.is_null() {
+    let handle = if let Some(get_resource_handle) = api.get_resource_handle {
+        // Preferred path: the texture pointer IS the import token.
+        unsafe { get_resource_handle(memory as *mut _) }
+    } else if let Some(get_nt_handle) = api.get_nt_handle {
+        let mut handle: *mut std::ffi::c_void = std::ptr::null_mut();
+        let ok = unsafe { get_nt_handle(memory as *mut _, &mut handle) };
+        if ok == 0 {
+            return None;
+        }
+        handle
+    } else {
+        return None;
+    };
+    if handle.is_null() {
         return None;
     }
 
