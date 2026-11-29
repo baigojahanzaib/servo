@@ -11235,3 +11235,19 @@ During page load restyles run near-continuously somewhere in the tree, so the gl
   - symptom: video frozen exactly at a seek target, rs=0, paused → suspect: mixed pairing refeed-without-reset (player passthrough + script refeed) — check for both "BACKWARD seek" (script) and "forward-seek passthrough" (player) lines for the same target in the same instant
   - NEGATIVE: per-subtree cache granularity does not help boot (boot misses are no-entry — unique first-time queries); geometry-query flush-skip is unsound (scroll-node state flows through flushes)
 - [source: windows session; added: 2026-11-30; confidence: high]
+
+## sec-win14/15/16 — the boot-dance anatomy (twitch live wedge, deep arc)
+- Byte-level boot sequence: twitch appends priming fragments at [0..0.43], then the append frontier jumps to the live edge (thousands of seconds ahead). Buffered ranges are DISJOINT. Player.js oscillates seeks between the priming region and the edge — latency-management bookkeeping, not user intent.
+- ARCHITECTURAL MISMATCH: chrome's MSE is chunk-indexed — seeks within buffered ranges are free and non-destructive. Servo's is a push pipeline — every backward seek is a pipeline reset+refeed. Player.js assumes the chrome cost model; honoring its boot dance destroys the pipeline repeatedly at the most fragile moment.
+- Terminal endgame: after starvation player.js executes update_media_state PAUSE (element-level pause, not pipeline) and never resumes — clock frozen, frames present up to the frozen clock frontier then stop, decode continues in background, screen dead. paused=true rs=4 in probes.
+- TWITCH SETS FINITE DURATION (measured 35442s = broadcast length, growing in real time) — duration infinity does NOT detect liveness. Growth-revision detection implemented but the MSE duration path doesn't flow through playback_duration_changed — element Cell reads stale (dur=0.266 mid-dance). Detection remains unreliable — residual item.
+- Position truth inversion (sec-win14): implemented, correct-direction, INSUFFICIENT alone — the dance trigger is not position hallucination, it's the cost-model assumption.
+- Reset cooldown (15s) implemented to break the cascade: first reset survivable (measured: playback continues after single resets), overlapping resets ("seek gen=2 state settle timeout") are the killers.
+- d3d11 zero-copy audit: NOT Mac's lifetime-bug shape (conversion blits copy within the call — no long-lived import references); residual async-blit window documented, glFlush added, keyed mutex deferred to RTX first-light.
+- Symptom index entries:
+  - symptom: presenter tick now frozen + stash=0 + front=None while video sample pts advance → suspect: element-level PAUSE endgame (check update_media_state PAUSE) — decode alive but presentation starved by frozen clock
+  - symptom: vt frozen with paused=1 rs=4 → suspect: player.js pause-give-up after recovery exhaustion, not a decode wedge
+  - symptom: seek targets oscillating tiny/huge (0.266 vs 3461) in boot logs → the priming-vs-edge dance; check whether backward resets overlap (state settle timeout)
+  - NEGATIVE: duration-infinity does not detect live streams (twitch duration finite 35442)
+  - NEGATIVE: position inversion alone does not stop the boot dance
+- [source: windows session; added: 2026-11-30; confidence: high]
