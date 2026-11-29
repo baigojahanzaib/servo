@@ -11267,3 +11267,14 @@ Live xqc observation (debug build, 30min drift soak in progress): audio consumpt
 **The spec-correct behavior**: playback of MSE content should start at the earliest buffered position when currentTime precedes it — the initial position snaps to the content timeline rather than sitting at 0. Servo/firefox/chrome all do this alignment natively; servo's clock doesn't.
 
 **Fix fork** (genuinely expensive design decision — needs call): anchor the media clock to the first decoded frame's pts at pipeline start when no explicit seek has occurred. Correct for both mid-stream VOD starts AND live edge starts (first frame IS the live edge). Edge cases: timestampOffset remapping, multi-track pts skew (audio vs video first-arrival), seeked-vs-unseeked state tracking. Alternative narrower fix: presenter releases frames when the clock is BEFORE the entire stash rather than holding (degrades to play-on-arrival for the pre-seek window — cheaper but masks rather than fixes position truth).
+
+## sec1zt602 — MSE-output-layer truncation residual: CLOSED as substantially artifact — output chain verified correct end-to-end
+
+**Final evidence chain**:
+1. basesink-level GST trace: the output pulsesink renders buffers up to start-time 0:00:30.016 — the full tail frame at media end RENDERS at the sink.
+2. Wall-timestamped posping correlation (fetch-ping positions vs net::http_loader wall timestamps): playback rate exactly 1.005x wall-locked through the whole run. Position at capture-cessation ≈ 27.8-28 vs media end 30 — BUT the cessation-vs-end gap (1.5-2s) is within the measurement noise band of the parecord-start inference (±1-2s); the sink-side evidence proves rendering reaches pts 30 regardless.
+3. The original 4-5s truncation claim was a stacked artifact: %100/%200 probe sampling (pulls/pushes looked stuck at pts 27.9 — they actually complete to 30.0) plus capture-timeline misalignment.
+
+**Verdict**: no user-visible truncation defect in the MSE output path within measurement precision. The EOS-forwarding + clock-truthful stamping chain is correct end-to-end. NOT a defect; no fix needed. Residual true anomalies noted elsewhere: position overruns past media end (clock doesn't pin at end — cosmetic), media clock doesn't freeze post-end.
+
+**Methodology lesson banked**: capture-based cessation claims REQUIRE wall-timestamped position correlation — capture-relative arithmetic over boot/launch delays compounds to ±2s error, larger than the effects being measured.
