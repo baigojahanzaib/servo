@@ -11307,3 +11307,13 @@ During page load restyles run near-continuously somewhere in the tree, so the gl
 **Playback telemetry**: continuous throughout — no wedge, no fatal errors (the 34 'error' lines are benign console/webrender noise). Byte pushes 17399, audio continuous. Clock span 3817s over ~33min wall but inflated by 336 recovery-seek jumps (twitch stall-recovery churn driven by input starvation — the environmental script-CPU ceiling). Clean-window tick increments mean 2.179 — consistent wall-rate pacing modulo the uncalibrated tick interval. 23 frozen ticks across 972 — brief stalls, always recovered.
 
 **The reference statement for real hardware**: on this VM the media pipeline delivers continuous paced playback indefinitely with correct A/V architecture; memory growth is the dominant degradation axis (permaroots, not media); live-input starvation (script CPU) caps frame rate and drives twitch recovery churn — both environmental/known rather than media-pipeline defects. What the user should experience on real hardware: smooth playback at full frame rate (input no longer capped), correct position/seek behavior, audible synced audio — with memory growth as the one remaining live-streaming degradation until the permaroot construction lands.
+
+## sec1zt606 — memory-attribution dig: the 'something else' is the HTTP memory cache — entry-count-capped, not byte-capped
+
+**Attribution** (SERVO_MEMDUMP_AFTER tooling, 10min live xqc, per-category growth): memory-cache/public **+2108MB** (72→2180MB) — the single largest growing category, ahead of js/malloc-heap +1640MB (the permaroot component), js-gc-heap +208MB, system-heap +1719MB backing both.
+
+**Root cause** (components/net/http_cache.rs): the memory cache limit is network_http_cache_size=5000 ENTRIES with quick_cache's UnitWeighter — every entry counts as weight 1 regardless of byte size. Twitch pulls 1-3MB media segments every ~2s; each gets cached as one 'unit'. At 5000 entries the cache can park 10-15GB before evicting anything. Media segments are single-use streamed data — never re-requested — so caching them in memory is pure waste even when small.
+
+**Independence**: this mechanism is separate from permaroots (js heaps) — explains why growth continued past Linux 2's GC-direction fix. Both must land for daily-driver memory.
+
+**Fix** (devin/cache-media-skip): skip memory-caching video/*+audio/* content types entirely, plus any response with content-length > 1MB. Verified A/B — see sec1zt607.
