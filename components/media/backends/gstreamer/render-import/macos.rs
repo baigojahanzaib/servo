@@ -15,10 +15,16 @@
 //!    memory without copying;
 //! 3. the appsink callback recovers the IOSurface with
 //!    `CVPixelBufferGetIOSurface` (public API since macOS 10.6);
-//! 4. import into ANGLE per-plane via EGL_ANGLE_iosurface_client_buffer
-//!    — plane 0 luma, plane 1 chroma for NV12 — or convert once in
-//!    servo's own GLES context into a single RGBA texture matching
-//!    the existing single-texture VideoFrameData::Texture path.
+//! 4. import into the rendering context per-plane. ARCHITECTURE
+//!    CORRECTION (surfman-0.14 source, lib.rs:49): servo on macOS does
+//!    NOT render through ANGLE — surfman's default macOS platform is
+//!    native CGL (`pub use cgl as default`). The EGL client-buffer
+//!    import path documented in the compositing study addendum 7 does
+//!    not apply to servo-mac as shipped. The correct import is actually
+//!    simpler and older: `CGLTexImageIOSurface2D` binds an IOSurface
+//!    plane DIRECTLY to a GL texture in any CGL context — the native
+//!    zero-copy video primitive macOS has had since 10.6, used by
+//!    every pre-Metal player. No EGL involved anywhere.
 //!
 //! UPSTREAM EVIDENCE (vtdec.c, gstreamer main, verified line-level):
 //! the decode-output callback ALWAYS wraps the VideoToolbox

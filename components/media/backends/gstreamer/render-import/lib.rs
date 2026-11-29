@@ -34,6 +34,8 @@ use servo_media_player::PlayerError;
 use servo_media_player::context::{GlContext, NativeDisplay, PlayerGLContext};
 use servo_media_player::video::VideoFrame;
 
+#[cfg(target_os = "macos")]
+mod cgl;
 mod egl;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -382,6 +384,13 @@ impl Render for RenderImport {
 
         #[cfg(target_os = "macos")]
         {
+            // ARCHITECTURE NOTE: this conversion invocation is
+            // EGL-flavored, but servo-mac renders through native CGL
+            // (see cgl.rs) — the macOS conversion path must be
+            // rewritten against cgl::import_plane + desktop GL before
+            // enabling. Harmless while inert: construction returns
+            // None, so this code never runs. The extraction half
+            // (macos.rs) is path-independent and correct as written.
             let frame = unsafe { macos::extract_frame(&sample, &self.egl) }?;
             return unsafe { self.convert_nv12_frame(&frame, false) };
         }
