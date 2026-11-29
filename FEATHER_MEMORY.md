@@ -10778,6 +10778,8 @@ synchronized measurement during confirmed-healthy twitch xqc playback (mse sampl
 **Methodology lesson banked**: utilization/wall-based busy measurement without wait-state subtraction overstates saturation for event-driven threads; even execution-counter instrumentation needs OS-level CPU cross-check. unaccounted 13-14% in scriptprof windows shows intra-loop wait not covered by buckets.
 
 
+
+
 sec1zt571 — backward-seek wedge REPRODUCED deterministically on twitch VOD
 (shroud offline vod): 3x Left-arrow from pts ~16s targets ~1s correctly
 (seek_reset target=0.7166 logged, in-band resequence marked nmarked=1), then
@@ -10849,6 +10851,13 @@ if ffprobe parses clean the byte stream is fine and the defect is qtdemux
 live-state (fix direction: selective flush discipline or demux reset), if
 ffprobe chokes the byte assembly itself is wrong (fix script-side). 20-second
 repro: twitch VOD + 3 arrow-left.
+
+
+
+
+
+
+
 >>>>>>> 610159f60e0d95c0b4c0cdc952daec2c7c2fcdae
 
 sec1zt575 — flush-injection experiment DEFINITIVE NEGATIVE: targeted flush-start/
@@ -10875,3 +10884,45 @@ init — strip the init in the refeed for this path and rewrite tfdt forward —
 the stream becomes pure continuation media fragments; (3) decodebin-level
 stream restart. Direction (2) is the smallest wedge-avoiding construction and
 directly implements the coordinator's original option-(a) intent.
+
+sec1zt575 — flush-injection experiment DEFINITIVE NEGATIVE: targeted flush-start/
+stop injected on the appsrc src pad before the resequence events (correct
+canonical order flush→streamstart→segment→bytes) kills the byte flow entirely —
+15 refed chunks pushed Ok but queue level ACCUMULATES 24→30MB undrained, zero
+FLOW lines on the ghost pad probe, zero samples, zero unknown-stream warnings
+(because nothing reaches qtdemux at all). The application-injected flush wedges
+the appsrc streaming task / downstream path even at the idle injection moment —
+the in-band no-flush design constraint is reaffirmed harder: there is NO flush
+variant available. CONSOLIDATED ARC STATE for the rebase lane: refed bytes are
+clean (ffprobe-verified), injection machinery works end-to-end, qtdemux live
+state cannot adopt the resequenced stream (352 unknown-stream discards without
+flush, total wedge with flush). Remaining viable directions ranked: (1) appsrc
+recreation — the OLD path — but with the byte-stream now verified clean, revisit
+why recreation died not-linked (the ghost-pad reactivation hack exists in
+reset_track_locked — maybe fixable now); (2) KEY INSIGHT CANDIDATE: don't
+resequence at all for backward seeks — push refed bytes as a PLAIN CONTINUATION
+of the live stream with timestamps rewritten to continue monotonically forward
+(the original option-(a) continuation-rebase, no streamstart/segment injection
+at all) — qtdemux never sees a discontinuity it must reset for, track table
+stays valid because the stream never re-inits... except refed bytes CONTAIN
+init — strip the init in the refeed for this path and rewrite tfdt forward —
+the stream becomes pure continuation media fragments; (3) decodebin-level
+stream restart. Direction (2) is the smallest wedge-avoiding construction and
+directly implements the coordinator's original option-(a) intent.
+>>>>>>> 610159f60e0d95c0b4c0cdc952daec2c7c2fcdae
+
+sec1zt576 — burst-stall recharacterized as UNIFORM SLOW DRAIN (tv6 analysis):
+the cadence is not freeze-bursts — pushes continuous (mean gap 0.31s, zero
+>5s push-less stretches), samples flow steadily, but pts advances at ~0.15x
+wall (54s pts per 344s wall). ELIMINATIONS: not input pacing (supply constant),
+not decode throughput (test vod is 640x360@30 — trivially cheap), not CPU
+saturation (282% of 800% — headroom exists). The cap is mechanical in the MSE
+consumption path. Prime suspect: multiqueue interleave synchronization —
+video output parks until audio for the same running-time window exists, and
+audio decode/emission latency throttles the pair; also NV12 3-plane upload
+cost per frame on the streaming thread (vprof note) even at low res. NEXT
+DIG: GST_DEBUG=multiqueue:5 on the tv repro, watch high/low watermark
+oscillation and per-stream interleave waits. Compare progressive (1.0x drain
+post-#63, same decode+render path) — the difference is appsrc-push +
+interleaved multiqueue vs servosrc.
+>>>>>>> cdba378bfebfef79f043fbadff3d4012923fbd4d
