@@ -11065,6 +11065,11 @@ Frame-level visual verification (prog_frame.png, avtest.html progressive): the t
 **Standing measurement lesson — union with the existing rule**: hash-diff motion detection is unreliable on mostly-static content (testsrc bars); low motion numbers on such content are NOT evidence of freezing without a visual frame check. The inverse remains true: motion on genuinely-dynamic content IS strong evidence. Always capture and LOOK at one frame when a motion reading contradicts other evidence.
 
 sec1zt586's EOS-drain design tension analysis stands unchanged; only the progressive-regression reading is corrected here.
+||||||| be235290cb7
+
+
+
+
 
 ## sec1zt588 — end-of-media tail mechanism CONFIRMED MSE-EOS-specific + debug-build performance caveat
 
