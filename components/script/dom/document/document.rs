@@ -1358,6 +1358,31 @@ impl Document {
         self.stylesheets.borrow().has_changed()
     }
 
+    /// True if anything is pending that a reflow would restyle away — the
+    /// cx-free subset of the inputs `restyle_reason` plus the dirty root
+    /// consult. Used by the resolved-style memo cache to reject hits that
+    /// were cached before a not-yet-flushed mutation.
+    pub(crate) fn has_pending_style_invalidation(&self) -> bool {
+        if !self.needs_restyle.get().is_empty() {
+            return true;
+        }
+        if self.stylesheets_changed_since_last_reflow() {
+            return true;
+        }
+        if self.dirty_root.get().is_some() {
+            return true;
+        }
+        if let Some(root) = self.GetDocumentElement() {
+            if root.has_dirty_descendants() {
+                return true;
+            }
+        }
+        if !self.pending_restyles.borrow().is_empty() {
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn restyle_reason(&self, no_gc: &NoGC) -> RestyleReason {
         let mut condition = self.needs_restyle.get();
         if self.stylesheets_changed_since_last_reflow() {

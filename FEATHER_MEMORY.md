@@ -11204,3 +11204,16 @@ Instrumentation (in-tree, env-gated SERVO_SCRIPTPROF): script-side `[reflowprof]
 **Verdict**: the 'updates but not glass' gap is input starvation — the script-thread CPU ceiling throttles twitch's append rate to ~15fps of media for a 30/60fps stream. The media pipeline (decode → stash → clock-driven presenter → raster → screen) is faithful at every stage measurable in this environment. NOT a pipeline defect — same environmental root as the contention mission. On user hardware with faster cores the input rate should reach realtime; only then would any downstream limit become visible. Item closed as environmental.
 
 **Side fix landed**: n_presented instrumentation counter corrected (was incrementing per loop iteration).
+||||||| 9bf9f0ea4b3
+
+## sec-win11 — resolved-style fast lane (shipped #111) + boot-phase follow-up analysis
+
+**Shipped**: script-side memo cache for getComputedStyle queries, keyed (node-ptr, property-bit), validated by layout epoch + frame-quantized timeline + has_pending_style_invalidation(). Steady-state storm ~17k round-trips/10s -> worst 94/10s. Mutation harness is the verification pattern (work/fastlane_correctness.py).
+
+**Correctness invariants (do not regress)**:
+- Epoch bump only on restyle-ran or RanLayout phase — scroll/image/clean-skip must NOT bump (they can't change styles).
+- Hit validation MUST include has_pending_style_invalidation() — epoch alone misses unflushed mutations (the pre-merge stale-answer bug).
+- Timeline validation is load-bearing for animated properties — it is a stored frame-quantized Duration, not wall-clock.
+
+**Boot-phase limitation + finer-grained design (analysis for follow-up)**:
+During page load restyles run near-continuously somewhere in the tree, so the global has_pending_style_invalidation() is almost always true and hit rate collapses. BUT the invalidation that actually matters for element X is narrow: X's computed style can only change if X or an ANCESTOR of X is dirty (style inherits downward) or a tree-global signal fired (stylesheets/viewport/pending-restyles). Finer oracle: keep the cheap tree-global checks, replace the blanket dirty-descendants check with an ancestor walk from the queried element — needs the real Element threaded into resolved_style_query (callers have it; currently only TrustedNodeAddress is passed). Correctness risk concentrated in: shadow-dom boundary crossing, slotted/inheritance-propagating dirt, pending_restyles targeting specific elements (conservative: keep pending_restyles global). Verify with the same mutation harness + boot-window hit-rate measurement.
