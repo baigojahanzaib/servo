@@ -10819,3 +10819,21 @@ Experiment for next lane: GST_DEBUG=qtdemux:6,decodebin3:5 on the tv repro —
 injection buffer. Also position-tracking NOTE: pos values in the direction
 probe were CORRECT (17.89) — the earlier "corruption" reading was a stale
 sample of a slow-climbing position, not broken machinery.
+
+sec1zt574 — resequence wedge deepened to exact qtdemux failure (GST_DEBUG repro
+tv3): 0 "unknown stream" warnings pre-injection, 352 post-injection — every
+refed fragment discarded at qtdemux_parse_tfhd because the track table doesn't
+have the track. KEY elimination: the init IS present at the refed stream head
+(first48 hex shows ftyp/mp42 box correctly prepended by the existing init
+machinery) — so this is NOT the naive missing-init bug. qtdemux receives
+init+media but still doesn't know the tracks. Refined hypotheses: (a) qtdemux
+in push mode does not reset parse state on the injected streamstart/segment —
+its soft-reset path only triggers on flush, and mid-stream it cannot adopt a
+new moov (measured: adapter processes bytes but track table stays stale);
+(b) the moov IS re-parsed but the interleaved av-fragments reference a track
+indexing that mismatches after re-sequence. DECISIVE EXPERIMENT for next lane:
+SERVO_MSE_REFEED_DUMP=1 on the tv repro, ffprobe the dumped bytes offline —
+if ffprobe parses clean the byte stream is fine and the defect is qtdemux
+live-state (fix direction: selective flush discipline or demux reset), if
+ffprobe chokes the byte assembly itself is wrong (fix script-side). 20-second
+repro: twitch VOD + 3 arrow-left.
