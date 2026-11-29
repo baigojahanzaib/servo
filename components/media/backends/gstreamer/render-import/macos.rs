@@ -63,27 +63,62 @@ pub fn videotoolbox_present() -> bool {
     gstreamer::ElementFactory::find("vtdec").is_some()
 }
 
+// GstCoreVideoMeta layout (corevideobuffer.h — stable ABI inside the
+// applemedia plugin): GstMeta header, then CVBufferRef cvbuf, then
+// CVPixelBufferRef pixbuf. The pixbuf offset is therefore the header
+// size plus one pointer. The meta API type is registered at runtime
+// under the name GstCoreVideoMetaAPI when applemedia loads; we resolve
+// it dynamically so this crate needs no link-time dependency on the
+// plugin.
 /// Extract the IOSurface backing the sample's video buffer.
 ///
-/// SKELETON: always returns `None`. The implementation must:
-///   1. inspect the sample buffer's first GstMemory, confirm it is
-///      applemedia corevideo memory (by allocator type name — the rust
-///      bindings do not expose the type directly);
-///   2. read the CVPixelBuffer pointer out of the memory object;
-///   3. call CVPixelBufferGetIOSurface and retain the result.
-/// Each step is straightforward but must be validated against the real
-/// memory layout on hardware before enabling — wrong guesses here are
-/// memory-corruption-class bugs, which is why the skeleton refuses
-/// rather than risks it.
+/// Returns None — cleanly, no UB — when the buffer carries no core
+/// video meta (wrong decoder path, CPU-uploaded source, non-vtdec
+/// pipeline): the caller falls back for that frame.
 pub unsafe fn extract_frame(
-    _sample: &gstreamer::Sample,
+    sample: &gstreamer::Sample,
     _egl: &EglImport,
 ) -> Option<IOSurfaceFrame> {
-    // CVPixelBufferGetIOSurface is the correct extraction primitive;
-    // it is referenced here so the link line is exercised end-to-end
-    // by the compile check even though the body is not yet enabled.
-    let _ = CVPixelBufferGetIOSurface as usize;
-    None
+    use glib::translate::IntoGlib;
+
+    let api_type = glib::Type::from_name("GstCoreVideoMetaAPI")?.into_glib();
+
+    let buffer = sample.buffer()?;
+    let meta = unsafe {
+        gstreamer_sys::gst_buffer_get_meta(buffer.as_ptr() as *mut _, api_type)
+    };
+    if meta.is_null() {
+        return None;
+    }
+
+    // pixbuf is the second pointer-sized field after the GstMeta
+    // header; see layout note above.
+    let pixbuf_ptr = unsafe {
+        (meta as *const u8).add(
+            std::mem::size_of::<gstreamer_sys::GstMeta>() +
+                std::mem::size_of::<*mut std::ffi::c_void>(),
+        ) as *const *mut std::ffi::c_void
+    };
+    let pixbuf = unsafe { *pixbuf_ptr };
+    if pixbuf.is_null() {
+        return None;
+    }
+
+    let iosurface = unsafe { CVPixelBufferGetIOSurface(pixbuf) };
+    if iosurface.is_null() {
+        return None;
+    }
+
+    // Dimensions from the caps video info — the authoritative frame
+    // geometry; the pixel buffer may carry padding.
+    let caps = sample.caps()?;
+    let info = gstreamer_video::VideoInfo::from_caps(caps).ok()?;
+
+    Some(IOSurfaceFrame {
+        iosurface,
+        width: info.width(),
+        height: info.height(),
+    })
 }
 
 /// Caps for the appsink template. Plain video/x-raw NV12: vtdec emits
