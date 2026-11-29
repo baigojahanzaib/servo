@@ -39,6 +39,16 @@ mod cgl;
 mod egl;
 #[cfg(target_os = "macos")]
 mod macos;
+
+/// Serializes conversion across players. Every player gets its own
+/// RenderImport instance, but all share the single media-dedicated CGL
+/// context — and a GL context may be current on only one thread at a
+/// time. Concurrent videos (a feed with several playing clips) would
+/// otherwise race the currency switch and corrupt each other's GL
+/// state. Conversion is a sub-millisecond blit, so contention cost is
+/// negligible.
+#[cfg(target_os = "macos")]
+static CONVERSION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(target_os = "windows")]
 mod windows;
 
@@ -52,6 +62,8 @@ pub struct RenderImport {
     egl: EglImport,
     #[cfg(target_os = "windows")]
     gl: egl::Gles2,
+    #[cfg(target_os = "windows")]
+    d3d11_api: Option<windows::D3d11Api>,
     /// Compiled NV12→RGB conversion program (lazily built on first
     /// frame — GL object creation must happen on a thread where the
     /// GL context is current, which construction cannot guarantee).
@@ -64,6 +76,8 @@ pub struct RenderImport {
     uvsize_loc: std::cell::Cell<i32>,
     #[cfg(target_os = "macos")]
     coeffs_loc: std::cell::Cell<i32>,
+    #[cfg(target_os = "macos")]
+    vao: std::cell::Cell<u32>,
     /// The media-dedicated CGL context (macOS) — made current on the
     /// player thread at frame entry. Never current anywhere else, so
     /// the single-thread currency rule is trivially satisfied.
@@ -128,18 +142,25 @@ impl RenderImport {
             },
         };
 
-        let meta_type_present = glib::Type::from_name("GstCoreVideoMetaAPI").is_some();
+        // NOTE: GstCoreVideoMetaAPI type registration is LAZY — it does
+        // not exist until vtdec decodes its first frame (first-light
+        // harness evidence). Construction therefore cannot gate on it:
+        // the probe here would always read false, since the renderer
+        // is constructed before frames flow. Per-frame extraction
+        // handles absence cleanly instead (extract_frame resolves the
+        // type per call and returns None when unregistered — and by
+        // the time any sample exists, vtdec has already registered it).
         let enabled = std::env::var("SERVO_MEDIA_IMPORT").is_ok();
         eprintln!(
             "[video-import] probe: cgl-context: true | vtdec: {plugin_ok} | \
-             corevideo-meta-type: {meta_type_present} | enabled-via-env: {enabled}"
+             enabled-via-env: {enabled}"
         );
 
         if !enabled {
             return None;
         }
-        if !plugin_ok || !meta_type_present {
-            eprintln!("[video-import] activation requested but preconditions failed — CPU path");
+        if !plugin_ok {
+            eprintln!("[video-import] activation requested but vtdec missing — CPU path");
             return None;
         }
 
@@ -151,6 +172,7 @@ impl RenderImport {
             ysize_loc: std::cell::Cell::new(-1),
             uvsize_loc: std::cell::Cell::new(-1),
             coeffs_loc: std::cell::Cell::new(-1),
+            vao: std::cell::Cell::new(0),
             cgl_context,
             destruction_queue: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         })
@@ -175,17 +197,70 @@ impl RenderImport {
             },
         };
 
-        // TODO(first-light): resolve eglGetProcAddress via mozangle's
-        // egl module (in-tree, verified), construct EglImport + Gles2,
-        // resolve the d3d11 accessors, then construct Some(...) behind
-        // the env flag as macOS does. Until then: probe and refuse.
         let enabled = std::env::var("SERVO_MEDIA_IMPORT").is_ok();
+        if !enabled {
+            eprintln!("[video-import] probe: egl-display: true | d3d11-plugin: {plugin_ok} | enabled-via-env: false — CPU path");
+            return None;
+        }
+        if !plugin_ok {
+            eprintln!("[video-import] activation requested but d3d11 plugin missing — CPU path");
+            return None;
+        }
+
+        // Resolution chain — each step's verdict is logged because
+        // these lines ARE the windows first-light evidence. Everything
+        // resolves through mozangle's egl::get_proc_address: the same
+        // ANGLE library surfman loaded, which is the only correct
+        // source of EGL entry points on this platform.
+        unsafe extern "C" fn angle_get_proc_address(
+            name: *const std::ffi::c_char,
+        ) -> *mut std::ffi::c_void {
+            let name = unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy();
+            mozangle::egl::get_proc_address(&name) as *mut std::ffi::c_void
+        }
+
+        let egl_import = unsafe { EglImport::new(egl_display, angle_get_proc_address) };
+        let egl_import = match egl_import {
+            Some(e) => e,
+            None => {
+                eprintln!("[video-import] verdict: EGL import entry points unresolvable — CPU path");
+                return None;
+            },
+        };
         eprintln!(
-            "[video-import] probe: egl-display: true | d3d11-plugin: {plugin_ok} | \
-             enabled-via-env: {enabled} — windows construction not yet wired, CPU path"
+            "[video-import] verdict: egl-import: true | d3d-texture-client-buffer-ext: {} | iosurface-ext: {}",
+            egl_import.has_d3d11, egl_import.has_iosurface
         );
-        let _ = egl_display;
-        None
+        if !egl_import.has_d3d11 {
+            eprintln!("[video-import] verdict: EGL_ANGLE_d3d_texture_client_buffer absent — zero-copy impossible on this ANGLE build, CPU path");
+            return None;
+        }
+
+        let gl = unsafe { egl::Gles2::new(angle_get_proc_address) };
+        let gl = match gl {
+            Some(g) => g,
+            None => {
+                eprintln!("[video-import] verdict: GLES2 entry points unresolvable — CPU path");
+                return None;
+            },
+        };
+
+        let d3d11_api = unsafe { windows::D3d11Api::resolve() };
+        match &d3d11_api {
+            Some(_) => eprintln!("[video-import] verdict: d3d11 nt-handle accessor resolved"),
+            None => eprintln!("[video-import] verdict: d3d11 nt-handle accessor UNRESOLVED — extraction will fail per-frame (cpu fallback)"),
+        }
+
+        eprintln!("[video-import] ACTIVATED: windows zero-copy import path live (conversion wiring status: extraction-only — frames cpu-fallback until convert lands)");
+        Some(RenderImport {
+            egl: egl_import,
+            gl,
+            d3d11_api,
+            program: std::cell::Cell::new(0),
+            y_loc: std::cell::Cell::new(-1),
+            uv_loc: std::cell::Cell::new(-1),
+            destruction_queue: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        })
     }
 }
 
@@ -448,6 +523,9 @@ impl RenderImport {
         {
             let mut queue = self.destruction_queue.lock().unwrap();
             if !queue.is_empty() {
+                if std::env::var("SERVO_MEDIA_IMPORT_DEBUG").is_ok() {
+                    eprintln!("[video-import] draining {} textures: {:?}", queue.len(), queue);
+                }
                 unsafe { cgl::glDeleteTextures(queue.len() as i32, queue.as_ptr()) };
                 queue.clear();
             }
@@ -535,23 +613,38 @@ impl RenderImport {
                 (height / 2) as f32,
             );
 
-            // Color-matrix selection. The resolution heuristic is the
-            // standard player fallback (HD content is 709 essentially
-            // always; sub-720 is 601-ish legacy); proper parsing of the
-            // GstVideoColorimetry caps field is the correctness-complete
-            // refinement, sequenced with the other first-light polish.
-            let (cr_r, cr_g, cb_g, cb_b) = if width >= 720 {
-                (1.793f32, 0.534f32, 0.213f32, 2.115f32) // BT.709
-            } else {
-                (1.596f32, 0.813f32, 0.391f32, 2.018f32) // BT.601
-            };
+            // Color matrix parsed from the caps colorimetry at
+            // extraction time (see macos.rs); the width heuristic
+            // remains only as the unknown-caps fallback.
+            let (cr_r, cr_g, cb_g, cb_b) = frame.coeffs;
             cgl::glUniform4f(self.coeffs_loc.get(), cr_r, cr_g, cb_g, cb_b);
 
+            // Core-profile GL requires a bound vertex array object for
+            // drawing — without one glDrawArrays is GL_INVALID_OPERATION
+            // and nothing renders (first-light harness evidence: the
+            // blit silently no-ops and the output texture is undefined).
+            // Created lazily beside the program.
+            if self.vao.get() == 0 {
+                let mut vao = 0u32;
+                cgl::glGenVertexArrays(1, &mut vao);
+                self.vao.set(vao);
+            }
+            cgl::glBindVertexArray(self.vao.get());
             cgl::glDrawArrays(cgl::GL_TRIANGLES, 0, 3);
+            cgl::glBindVertexArray(0);
 
             cgl::glBindFramebuffer(cgl::GL_FRAMEBUFFER, 0);
             cgl::glDeleteFramebuffers(1, &fbo);
             cgl::glDeleteTextures(2, plane_textures.as_ptr());
+
+            // Flush before handoff: the conversion commands sit in this
+            // context's command queue until then, and sharegroup object
+            // consistency across contexts is only defined at flush
+            // boundaries — WebRender sampling the output texture in the
+            // main context without this flush is a cross-context race
+            // (tearing/stale frames in production; invisible in the
+            // harness because in-process readback serializes execution).
+            cgl::glFlush();
         }
 
         VideoFrame::new(
@@ -596,6 +689,9 @@ struct ImportedBuffer {
 impl Drop for ImportedBuffer {
     fn drop(&mut self) {
         if self.texture != 0 {
+            if std::env::var("SERVO_MEDIA_IMPORT_DEBUG").is_ok() {
+                eprintln!("[video-import] frame drop: queuing texture {}", self.texture);
+            }
             self.destruction_queue.lock().unwrap().push(self.texture);
         }
     }
@@ -641,6 +737,11 @@ impl Render for RenderImport {
 
         #[cfg(target_os = "macos")]
         {
+            // Serialization must be acquired BEFORE the currency
+            // switch: a GL context may be current on only one thread
+            // at a time, so the lock has to cover the currency change
+            // itself, not just the GL work after it.
+            let _conversion_guard = CONVERSION_LOCK.lock().unwrap();
             // Currency: the media-dedicated context must be current on
             // THIS thread before any GL work. It is never current
             // anywhere else, so setting it cannot contend with the
@@ -654,7 +755,11 @@ impl Render for RenderImport {
 
         #[cfg(target_os = "windows")]
         {
-            let frame = unsafe { windows::extract_frame(&sample, &self.egl) }?;
+            // Accessor-based extraction: without the resolved d3d11
+            // api there is no path to the nt handle, so the frame
+            // falls back (returns None here → cpu path per frame).
+            let api = self.d3d11_api.as_ref()?;
+            let frame = unsafe { windows::extract_frame_with_api(&sample, api) }?;
             return unsafe { self.convert_nv12_frame(&frame, true) };
         }
 

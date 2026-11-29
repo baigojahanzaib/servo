@@ -303,7 +303,7 @@ impl Gles2 {
     /// unavailable).
     pub unsafe fn new(egl_get_proc_address: EglGetProcAddress) -> Option<Gles2> {
         unsafe fn r<T>(f: EglGetProcAddress, name: &str) -> Option<T> {
-            let cname = format!("{name} ");
+            let cname = format!("{name}\0");
             let ptr = f(cname.as_ptr() as *const c_char);
             if ptr.is_null() {
                 return None;

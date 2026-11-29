@@ -59,6 +59,12 @@ pub struct IOSurfaceFrame {
     pub iosurface: *mut std::ffi::c_void,
     pub width: u32,
     pub height: u32,
+    /// Conversion matrix coefficients (cr_r, cr_g, cb_g, cb_b) parsed
+    /// from the caps colorimetry — bt709/bt2020 share one matrix, the
+    /// legacy bt601/smpte240 family another; anything unknown falls
+    /// back to the width heuristic rather than guessing wrong on
+    /// purpose.
+    pub coeffs: (f32, f32, f32, f32),
 }
 
 /// Probe whether VideoToolbox decode is available — present on every
@@ -115,10 +121,50 @@ pub unsafe fn extract_frame(sample: &gstreamer::Sample) -> Option<IOSurfaceFrame
     let caps = sample.caps()?;
     let info = gstreamer_video::VideoInfo::from_caps(caps).ok()?;
 
+    // Color matrix coefficients derived from the caps colorimetry
+    // through gstreamer's own kr_kb accessor — no hand-rolled
+    // coefficient tables (which a first version of this code got
+    // wrong twice: the four-int enum positions, and the bt2020≈709
+    // approximation — bt2020 Kr/Kb genuinely differ and produce
+    // visibly different coefficients). The limited-range scale factor
+    // 255/224 converts full-range matrix coefficients to the
+    // studio-swing values the shader expects:
+    //   cr_r = 2(1-Kr)s   cb_b = 2(1-Kb)s
+    //   cr_g = 2Kr(1-Kr)/Kg·s   cb_g = 2Kb(1-Kb)/Kg·s
+    //   where Kg = 1-Kr-Kb, s = 255/224
+    // verified numerically against the published bt601/bt709 rows.
+    let width = info.width();
+    let height = info.height();
+    let matrix = info.colorimetry().matrix();
+    let coeffs = match matrix.kr_kb() {
+        Ok((kr, kb)) => {
+            let kg = 1.0 - kr - kb;
+            let s = 255.0 / 224.0;
+            let f = |v: f64| v as f32;
+            (
+                f(2.0 * (1.0 - kr) * s),
+                f(2.0 * kr * (1.0 - kr) / kg * s),
+                f(2.0 * kb * (1.0 - kb) / kg * s),
+                f(2.0 * (1.0 - kb) * s),
+            )
+        },
+        Err(_) => {
+            // RGB-matrix or unknown colorimetry: the width heuristic
+            // fallback (HD content is bt709 essentially always,
+            // sub-720 legacy is bt601-ish).
+            if width >= 720 {
+                (1.793f32, 0.534f32, 0.213f32, 2.115f32)
+            } else {
+                (1.596f32, 0.813f32, 0.391f32, 2.018f32)
+            }
+        },
+    };
+
     Some(IOSurfaceFrame {
         iosurface,
-        width: info.width(),
-        height: info.height(),
+        width,
+        height,
+        coeffs,
     })
 }
 
