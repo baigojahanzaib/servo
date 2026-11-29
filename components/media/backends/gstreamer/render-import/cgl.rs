@@ -95,6 +95,7 @@ unsafe extern "C" {
     pub fn glGetUniformLocation(program: u32, name: *const i8) -> i32;
     pub fn glUniform1i(location: i32, v0: i32);
     pub fn glUniform2f(location: i32, v0: f32, v1: f32);
+    pub fn glUniform4f(location: i32, v0: f32, v1: f32, v2: f32, v3: f32);
     pub fn glGenFramebuffers(n: i32, ids: *mut u32);
     pub fn glDeleteFramebuffers(n: i32, ids: *const u32);
     pub fn glBindFramebuffer(target: u32, framebuffer: u32);
@@ -172,6 +173,15 @@ void main() {
 }
 ";
 
+// The conversion matrix is coefficient-uniform driven: BT.601 and
+// BT.709 differ only in four coefficients, and picking wrong is a
+// visible color shift on essentially all HD content (709) — the
+// hardcoded-601 first version would have been incorrect at first
+// light for exactly the content users watch.
+//
+//   coefficients        cr_r    cr_g    cb_g    cb_b
+//   BT.601 limited      1.596   0.813   0.391   2.018
+//   BT.709 limited      1.793   0.534   0.213   2.115
 pub const NV12_FRAG: &str = "#version 150
 in vec2 uv;
 out vec4 frag;
@@ -179,6 +189,7 @@ uniform sampler2DRect ytex;
 uniform sampler2DRect uvtex;
 uniform vec2 ysize;
 uniform vec2 uvsize;
+uniform vec4 coeffs; // cr_r, cr_g, cb_g, cb_b
 void main() {
     // sampler2DRect uses unnormalized texel coordinates: scale uv by
     // the plane dimensions. Chroma is half-resolution; uv scaling
@@ -190,9 +201,9 @@ void main() {
     float cb = cbcr.r - 0.5;
     float cr = cbcr.g - 0.5;
     frag = vec4(
-        y + 1.596 * cr,
-        y - 0.813 * cr - 0.391 * cb,
-        y + 2.018 * cb,
+        y + coeffs.x * cr,
+        y - coeffs.y * cr - coeffs.z * cb,
+        y + coeffs.w * cb,
         1.0
     );
 }

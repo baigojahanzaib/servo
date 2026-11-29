@@ -62,6 +62,8 @@ pub struct RenderImport {
     ysize_loc: std::cell::Cell<i32>,
     #[cfg(target_os = "macos")]
     uvsize_loc: std::cell::Cell<i32>,
+    #[cfg(target_os = "macos")]
+    coeffs_loc: std::cell::Cell<i32>,
     /// The media-dedicated CGL context (macOS) — made current on the
     /// player thread at frame entry. Never current anywhere else, so
     /// the single-thread currency rule is trivially satisfied.
@@ -148,6 +150,7 @@ impl RenderImport {
             uv_loc: std::cell::Cell::new(-1),
             ysize_loc: std::cell::Cell::new(-1),
             uvsize_loc: std::cell::Cell::new(-1),
+            coeffs_loc: std::cell::Cell::new(-1),
             cgl_context,
             destruction_queue: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         })
@@ -401,7 +404,7 @@ impl NativeFrame for windows::D3d11Frame {
 }
 
 #[cfg(target_os = "macos")]
-unsafe fn build_program_cgl() -> Option<(u32, i32, i32, i32, i32)> {
+unsafe fn build_program_cgl() -> Option<(u32, i32, i32, i32, i32, i32)> {
     unsafe fn compile(kind: u32, source: &str) -> Option<u32> {
         let shader = unsafe { cgl::glCreateShader(kind) };
         let ptr = source.as_ptr() as *const i8;
@@ -425,10 +428,11 @@ unsafe fn build_program_cgl() -> Option<(u32, i32, i32, i32, i32)> {
     let uv_loc = unsafe { cgl::glGetUniformLocation(program, b"uvtex\0".as_ptr() as *const i8) };
     let ysize_loc = unsafe { cgl::glGetUniformLocation(program, b"ysize\0".as_ptr() as *const i8) };
     let uvsize_loc = unsafe { cgl::glGetUniformLocation(program, b"uvsize\0".as_ptr() as *const i8) };
-    if y_loc < 0 || uv_loc < 0 || ysize_loc < 0 || uvsize_loc < 0 {
+    let coeffs_loc = unsafe { cgl::glGetUniformLocation(program, b"coeffs\0".as_ptr() as *const i8) };
+    if y_loc < 0 || uv_loc < 0 || ysize_loc < 0 || uvsize_loc < 0 || coeffs_loc < 0 {
         return None;
     }
-    Some((program, y_loc, uv_loc, ysize_loc, uvsize_loc))
+    Some((program, y_loc, uv_loc, ysize_loc, uvsize_loc, coeffs_loc))
 }
 
 #[cfg(target_os = "macos")]
@@ -450,12 +454,14 @@ impl RenderImport {
         }
 
         if self.program.get() == 0 {
-            let (program, y_loc, uv_loc, ysize_loc, uvsize_loc) = unsafe { build_program_cgl() }?;
+            let (program, y_loc, uv_loc, ysize_loc, uvsize_loc, coeffs_loc) =
+                unsafe { build_program_cgl() }?;
             self.program.set(program);
             self.y_loc.set(y_loc);
             self.uv_loc.set(uv_loc);
             self.ysize_loc.set(ysize_loc);
             self.uvsize_loc.set(uvsize_loc);
+            self.coeffs_loc.set(coeffs_loc);
         }
 
         let width = frame.width as i32;
@@ -528,6 +534,18 @@ impl RenderImport {
                 (width / 2) as f32,
                 (height / 2) as f32,
             );
+
+            // Color-matrix selection. The resolution heuristic is the
+            // standard player fallback (HD content is 709 essentially
+            // always; sub-720 is 601-ish legacy); proper parsing of the
+            // GstVideoColorimetry caps field is the correctness-complete
+            // refinement, sequenced with the other first-light polish.
+            let (cr_r, cr_g, cb_g, cb_b) = if width >= 720 {
+                (1.793f32, 0.534f32, 0.213f32, 2.115f32) // BT.709
+            } else {
+                (1.596f32, 0.813f32, 0.391f32, 2.018f32) // BT.601
+            };
+            cgl::glUniform4f(self.coeffs_loc.get(), cr_r, cr_g, cb_g, cb_b);
 
             cgl::glDrawArrays(cgl::GL_TRIANGLES, 0, 3);
 
