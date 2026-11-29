@@ -4425,6 +4425,16 @@ impl FetchResponseListener for HTMLMediaElementFetchListener {
             Err(_) => (None, CorsStatus::Safe),
         };
 
+        // Same stale-fetch guard as in process_response_chunk: a late response
+        // from the cancelled fetch must not mutate the new fetch context's
+        // state (is_seekable in particular) nor drive error paths for a
+        // resource that is being refetched.
+        if let Some(ref current_fetch_context) = *element.current_fetch_context.borrow() &&
+            current_fetch_context.request_id != self.request_id
+        {
+            return;
+        }
+
         let (status_is_success, is_seekable) =
             metadata
                 .as_ref()
@@ -4507,6 +4517,19 @@ impl FetchResponseListener for HTMLMediaElementFetchListener {
     ) {
         let element = self.element.root();
 
+        // Drop chunks from a stale fetch: cancellation is best-effort and
+        // in-flight chunks of the cancelled fetch still arrive here after a
+        // new fetch context has been installed (seek refetch). Without this
+        // guard they would be pushed into the player labeled at the new
+        // seek offset — byte-position mislabeling that corrupts the demuxer
+        // and, over real network latency, livelocks playback in a
+        // cancel-refetch storm.
+        if let Some(ref current_fetch_context) = *element.current_fetch_context.borrow() &&
+            current_fetch_context.request_id != self.request_id
+        {
+            return;
+        }
+
         self.fetched_content_length += chunk.len() as u64;
 
         // If an error was received previously, we skip processing the payload.
@@ -4567,6 +4590,15 @@ impl FetchResponseListener for HTMLMediaElementFetchListener {
         timing: ResourceFetchTiming,
     ) {
         let element = self.element.root();
+
+        // Same stale-fetch guard as in process_response_chunk: a late EOF
+        // from the cancelled fetch must not end-of-stream the new fetch's
+        // data source.
+        if let Some(ref current_fetch_context) = *element.current_fetch_context.borrow() &&
+            current_fetch_context.request_id != self.request_id
+        {
+            return;
+        }
 
         // <https://html.spec.whatwg.org/multipage/#media-data-processing-steps-list>
         if status.is_ok() && self.fetched_content_length != 0 {
