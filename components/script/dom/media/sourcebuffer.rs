@@ -370,8 +370,15 @@ impl SourceBuffer {
         // prepending a second copy produces init+init+media — the exact
         // garbage the demuxer chokes on (sec1zt128: "large block of size
         // 1794238142" — a duplicated-ebml-header length misread).
+        // Plain-continuation design (sec1zt575): do NOT prepend init for fmp4
+        // — the pipeline demuxer never resets, so the stream must continue as
+        // pure media fragments; a mid-stream moov is exactly what breaks
+        // qtdemux's live track table. Webm init recovery above is container-
+        // specific and unaffected.
+        let is_fmp4 = fmp4_init_len(&stream).is_some() ||
+            stream.windows(4).any(|w| w == b"moof");
         let init = self.init_cache.borrow().clone();
-        if !init.is_empty() {
+        if !init.is_empty() && !is_fmp4 {
             let already = chunks
                 .front()
                 .map(|first| first.len() >= init.len() && first[..init.len()] == init[..])
