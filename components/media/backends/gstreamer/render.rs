@@ -263,7 +263,7 @@ impl GStreamerRender {
         // so thoroughly that timers, repaints and position updates all jam
         // (measured: 50ms interval fires 5x in 17s with video vs 161x in 10s
         // without; playback frozen at frame zero despite a PLAYING pipeline).
-        if mse && std::env::var("SERVO_MEDIA_SYNC").is_err() {
+        if (mse || std::env::var("SERVO_MEDIA_NOSYNC_PROG").is_ok()) && std::env::var("SERVO_MEDIA_SYNC").is_err() {
             appsink.set_sync(false);
         }
 
