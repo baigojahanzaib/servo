@@ -10972,3 +10972,15 @@ Audio output never existed in feather (inherited servoshell gap): `AudioRenderer
 **Amplitude probe gotcha**: decode output format varies (S16LE vs F32LE); s16-misreading float bytes produces garbage small values — check negotiated caps before trusting peak readings. Twitch live/vod audio was near-silent content-wise in tests (copyright muting on VODs; quiet material on live) — use the controlled harness for chain verification, not platform content.
 
 **Open**: long-playback drift unmeasured; audio underruns when decode starves (0.19x consumption defect intersects); multi-element pages create one output pipeline each (harmless but wasteful).
+
+## sec1zt581 — h264 decode throughput: openh264 vs libav, the 0.19x consumption root cause
+
+**Mechanism index: video decode throughput / consumption rate / openh264 / avdec_h264 / packaging**
+
+The "0.19x consumption rate" defect on 1080p twitch was NOT a pipeline scheduling bug. Eliminated in order: render callback cost (extract ~250us + render ~6ms per frame — NOT the cap), multiqueue starvation (downstream symptom). The cap was the DECODER ITSELF: on a system without gstreamer1.0-libav, the only h264 decoder is **openh264dec — single-threaded, baseline-profile-oriented**. One core saturates at ~100% and frames arrive at ~14fps for 1080p30 (~0.4x, worse for 60fps content). Installing `gstreamer1.0-libav` (avdec_h264, multi-threaded) → **33.6fps arrival, realtime+**. Thread CPU evidence: vqueue:src saturated (~100%) because gst decode runs on the pushing thread.
+
+**CPU attribution method**: /proc/pid/task/*/stat jiffies delta over ~5s window + comm names — decisive and gdb-free. Also found: Script#1 (script thread) saturated and llvmpipe threads burning 4+ cores on GPU-less VMs — rasterization is software. This VM has no /dev/dri — hardware decode impossible; all measurements are software-decode bound.
+
+**PRODUCT IMPACT**: feather deb did NOT depend on gstreamer1.0-libav — user machines without it hit exactly this wall (frozen/buffering video). Fixed in feather PR #590. AppImage still relies on system plugins entirely — bundling future work.
+
+**Audio measurement note**: twitch live speech content verified audible post-libav (119/365 chunks loud — realistic for speech duty cycle). The controlled sine harness remains the chain-verification standard.
