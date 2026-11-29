@@ -10764,3 +10764,17 @@ monotonic-forward (184 appends, contiguous ranges, sub-0.05s boundary overlaps
 only) — backward pts does NOT originate from twitch append order. The YouTube
 backward-pts question remains open — evidence blocked by bot-wall. Instrumentation
 infrastructure landed for the rebase arc.
+
+sec1zt571 — backward-seek wedge REPRODUCED deterministically on twitch VOD
+(shroud offline vod): 3x Left-arrow from pts ~16s targets ~1s correctly
+(seek_reset target=0.7166 logged, in-band resequence marked nmarked=1), then
+decode DIES — zero video samples after the seek (last pts 29.4 pre-seek) —
+position freezes near 0.5-0.6 and the player enters a recovery loop re-seeking
+to the stuck position every ~5s (targets 0.51/0.61 alternating passthrough
+and seek_reset — the position corruption means even tiny recovery seeks
+sometimes compute as backward and fire full resequence). The repro is trivial:
+any twitch VOD + 3 arrow-left. NOTE the missing script-side refeed log for the
+initial backward seek — position was already misreported low enough that the
+delta computed forward — the position corruption PRECEDES the wedge. This is
+the case-(3) evidence for the rebase arc: in-band resequence for backward
+seeks does not revive decode at all currently.
