@@ -1306,3 +1306,43 @@ impl VariationAxes {
         result
     }
 }
+
+#[cfg(test)]
+mod shaped_text_cache_tests {
+    use super::*;
+
+    fn key(text: &str) -> ShapeCacheEntry {
+        ShapeCacheEntry {
+            text: text.to_owned(),
+            letter_spacing: Au::zero(),
+            word_spacing: Au::zero(),
+            script: Script::Latin,
+            language: Atom::from("en"),
+            language_override: None,
+            font_features: Box::new([]),
+            flags: ShapingFlags::empty(),
+        }
+    }
+
+    #[test]
+    fn shaped_text_cache_is_bounded() {
+        let mut cache = CachedShapeData::default();
+        let shaped_text = Arc::new(ShapedText::new(0, false));
+        for i in 0..SHAPED_TEXT_CACHE_GENERATION_SIZE * 5 {
+            cache.insert_shaped_text(key(&i.to_string()), shaped_text.clone());
+        }
+        assert!(cache.shaped_text.len() <= SHAPED_TEXT_CACHE_GENERATION_SIZE);
+        assert!(cache.previous_shaped_text.len() <= SHAPED_TEXT_CACHE_GENERATION_SIZE);
+    }
+
+    #[test]
+    fn shaped_text_cache_keeps_recent_generation() {
+        let mut cache = CachedShapeData::default();
+        let shaped_text = Arc::new(ShapedText::new(0, false));
+        for i in 0..SHAPED_TEXT_CACHE_GENERATION_SIZE + 1 {
+            cache.insert_shaped_text(key(&i.to_string()), shaped_text.clone());
+        }
+        assert!(cache.previous_shaped_text.contains_key(&key("0")));
+        assert!(cache.shaped_text.contains_key(&key(&SHAPED_TEXT_CACHE_GENERATION_SIZE.to_string())));
+    }
+}

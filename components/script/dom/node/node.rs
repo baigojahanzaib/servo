@@ -137,79 +137,86 @@ use crate::layout_dom::{ServoDangerousStyleElement, ServoDangerousStyleNode};
 /// real cost (layout data, style data, text, attributes) is mostly invisible to it. Pages
 /// that keep replacing DOM content (chat, feeds) create detached nodes while barely
 /// allocating JS memory, so those nodes would wait minutes for a collection.
-pub(crate) mod node_gc_pressure {
+/// Reports nodes to SpiderMonkey as external memory, so DOM churn schedules GCs.
+///
+/// Each reflector reports only `size_of` its Rust struct, but a node also owns layout
+/// boxes, style data, text and attributes. Pages that keep replacing DOM content
+/// (chats, feeds) allocate little JS memory, so without this the collector rarely runs
+/// and detached nodes pile up.
+pub(crate) mod node_memory {
     use std::cell::Cell;
+    use std::ptr;
     use std::sync::LazyLock;
 
-    /// The minimum number of nodes created since the last GC before forcing one.
-    const MIN_NODES_BETWEEN_GCS: u64 = 5000;
+    use js::jsapi::{AddAssociatedMemory, JSObject, MemoryUse, RemoveAssociatedMemory};
+
+    /// Rough per-node cost of the data the node owns outside its own struct.
+    const ESTIMATED_NODE_EXTERNAL_BYTES: usize = 1024;
 
     thread_local! {
         static CREATED: Cell<u64> = const { Cell::new(0) };
         static DROPPED: Cell<u64> = const { Cell::new(0) };
-        static CREATED_AT_LAST_GC: Cell<u64> = const { Cell::new(0) };
-        static DROPPED_AT_LAST_GC: Cell<u64> = const { Cell::new(0) };
     }
 
     static CENSUS_LOGGING: LazyLock<bool> =
         LazyLock::new(|| std::env::var_os("FEATHER_NODECENSUS").is_some());
 
-    fn log_census(created: u64, dropped: u64) {
-        eprintln!(
-            "[nodecensus] created={created} dropped={dropped} live={}",
-            created.saturating_sub(dropped)
-        );
-    }
-
-    pub(crate) fn created() {
-        let created = CREATED.get() + 1;
-        CREATED.set(created);
-        if *CENSUS_LOGGING && created % 2000 == 0 {
-            log_census(created, DROPPED.get());
+    fn count(counter: &'static std::thread::LocalKey<Cell<u64>>) {
+        if !*CENSUS_LOGGING {
+            return;
+        }
+        let value = counter.get() + 1;
+        counter.set(value);
+        if value % 2000 == 0 {
+            let (created, dropped) = (CREATED.get(), DROPPED.get());
+            eprintln!(
+                "[nodecensus] created={created} dropped={dropped} live={}",
+                created.saturating_sub(dropped)
+            );
         }
     }
 
-    fn dropped() {
-        let dropped = DROPPED.get() + 1;
-        DROPPED.set(dropped);
-        if *CENSUS_LOGGING && dropped % 2000 == 0 {
-            log_census(CREATED.get(), dropped);
+    pub(crate) struct MemoryAssociation(Cell<*mut JSObject>);
+
+    impl Default for MemoryAssociation {
+        fn default() -> Self {
+            count(&CREATED);
+            Self(Cell::new(ptr::null_mut()))
         }
     }
 
-    /// Returns true when enough nodes were created since the last GC that the script
-    /// thread should run one. The threshold grows with the number of nodes that survived
-    /// the last GC, so pages that build a large DOM pay amortized, not quadratic, cost.
-    pub(crate) fn should_collect_garbage() -> bool {
-        let created = CREATED.get();
-        let dropped = DROPPED.get();
-        // Nodes only drop when a GC finalizes their reflectors, so this means a GC ran.
-        if dropped != DROPPED_AT_LAST_GC.get() {
-            note_garbage_collection();
-            return false;
+    impl MemoryAssociation {
+        #[expect(unsafe_code)]
+        pub(crate) fn associate(&self, reflector: *mut JSObject) {
+            assert!(self.0.get().is_null() && !reflector.is_null());
+            unsafe {
+                AddAssociatedMemory(
+                    reflector,
+                    ESTIMATED_NODE_EXTERNAL_BYTES,
+                    MemoryUse::DOMBinding,
+                );
+            }
+            self.0.set(reflector);
         }
-        let created_at_last_gc = CREATED_AT_LAST_GC.get();
-        let live_at_last_gc = created_at_last_gc.saturating_sub(dropped);
-        let threshold = MIN_NODES_BETWEEN_GCS.max(live_at_last_gc);
-        if created - created_at_last_gc < threshold {
-            return false;
-        }
-        note_garbage_collection();
-        true
     }
 
-    fn note_garbage_collection() {
-        CREATED_AT_LAST_GC.set(CREATED.get());
-        DROPPED_AT_LAST_GC.set(DROPPED.get());
-    }
-
-    /// Counts the drop of the [`super::Node`] that owns it.
-    #[derive(Default)]
-    pub(crate) struct DropCounter;
-
-    impl Drop for DropCounter {
+    impl Drop for MemoryAssociation {
+        /// Nodes associated with a reflector are dropped from its finalizer, while the
+        /// reflector is still valid.
+        #[expect(unsafe_code)]
         fn drop(&mut self) {
-            dropped();
+            count(&DROPPED);
+            let reflector = self.0.get();
+            if reflector.is_null() {
+                return;
+            }
+            unsafe {
+                RemoveAssociatedMemory(
+                    reflector,
+                    ESTIMATED_NODE_EXTERNAL_BYTES,
+                    MemoryUse::DOMBinding,
+                );
+            }
         }
     }
 }
@@ -221,8 +228,8 @@ pub struct Node {
     eventtarget: EventTarget,
 
     #[no_trace]
-    #[ignore_malloc_size_of = "zero-sized"]
-    drop_counter: node_gc_pressure::DropCounter,
+    #[ignore_malloc_size_of = "not owned memory"]
+    memory_association: node_memory::MemoryAssociation,
 
     /// The parent of this node.
     parent_node: MutNullableDom<Node>,
@@ -2654,7 +2661,11 @@ impl Node {
         N: DerivedFrom<Node> + DomObject + DomObjectWrap<crate::DomTypeHolder>,
     {
         let window = document.window();
-        reflect_dom_object_with_proto(cx, node, window, proto)
+        let node = reflect_dom_object_with_proto(cx, node, window, proto);
+        node.upcast::<Node>()
+            .memory_association
+            .associate(node.reflector().get_jsobject().get());
+        node
     }
 
     pub(crate) fn reflect_weak_referenceable_node_with_proto<N>(
@@ -2682,10 +2693,9 @@ impl Node {
     }
 
     fn new_(flags: NodeFlags, doc: Option<&Document>) -> Node {
-        node_gc_pressure::created();
         Node {
             eventtarget: EventTarget::new_inherited(),
-            drop_counter: Default::default(),
+            memory_association: Default::default(),
             parent_node: Default::default(),
             first_child: Default::default(),
             last_child: Default::default(),

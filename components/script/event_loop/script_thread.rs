@@ -147,7 +147,7 @@ use crate::dom::element::Element;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::html::htmliframeelement::{HTMLIFrameElement, IframeContext, ProcessingMode};
 use crate::dom::node::focus::FocusTrigger;
-use crate::dom::node::{Node, NodeTraits, node_gc_pressure};
+use crate::dom::node::{Node, NodeTraits};
 use crate::dom::servoparser::{ParserContext, ServoParser};
 #[cfg(feature = "devtools")]
 use crate::dom::types::DebuggerGlobalScope;
@@ -1387,7 +1387,6 @@ impl ScriptThread {
     }
 
     /// Handle incoming messages from other tasks and the task queue.
-    #[expect(unsafe_code)]
     fn handle_messages(&self, cx: &mut JSContext) -> ControlFlow<()> {
         // Wall-clock cost accounting for the lag-frontier profile: where
         // the script thread's time actually goes during heavy loads.
@@ -1482,10 +1481,6 @@ impl ScriptThread {
             window
                 .upcast::<GlobalScope>()
                 .perform_a_dom_garbage_collection_checkpoint();
-        }
-
-        if node_gc_pressure::should_collect_garbage() {
-            unsafe { JS_GC(cx, GCReason::API) };
         }
 
         let prof_render_start = Instant::now();
