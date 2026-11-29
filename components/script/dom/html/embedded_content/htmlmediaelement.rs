@@ -254,6 +254,15 @@ pub(crate) struct HTMLMediaElement {
     /// Absolute file offset of the next byte the demuxer expects: the fetch
     /// offset plus every byte successfully pushed into the player since.
     bytes_fed: Cell<u64>,
+    /// Set when a need-data edge was consumed while a fetch was still
+    /// in-flight (nothing to resume at that point). gst's need-data is
+    /// edge-triggered on the queue full->empty transition: if the fetch is
+    /// later Backoff-cancelled, no second edge will fire, so the cancel
+    /// path itself must perform the resume refetch (measured: without this
+    /// pairing, progressive playback starves permanently — multiqueue src
+    /// tasks idle in gst_data_queue_pop, appsrc src idle, zero open
+    /// connections, consumption frozen mid-stream).
+    need_data_edge_consumed: Cell<bool>,
     /// <https://html.spec.whatwg.org/multipage/#official-playback-position>
     official_playback_position: Cell<f64>,
     /// <https://html.spec.whatwg.org/multipage/#default-playback-start-position>
@@ -473,6 +482,7 @@ impl HTMLMediaElement {
             duration: Cell::new(f64::NAN),
             current_playback_position: Cell::new(0.),
             bytes_fed: Cell::new(0),
+            need_data_edge_consumed: Cell::new(false),
             official_playback_position: Cell::new(0.),
             default_playback_start_position: Cell::new(0.),
             volume: Cell::new(1.0),
@@ -3187,7 +3197,20 @@ impl HTMLMediaElement {
             // re-fired after it, wedging playback once the buffered burst
             // drained (measured: buffering 0% -> buffering-pause at the
             // exact moment the initial burst ran out).
+            self.need_data_edge_consumed.set(false);
+            eprintln!("[mse] need-data: byte-resume refetch at {}", self.bytes_fed.get());
             self.fetch_request(cx, Some(self.bytes_fed.get()), None);
+            // The fresh data source starts locked (the lock exists to hold
+            // pushes until first need-data primes the pipeline). A resume
+            // refetch happens precisely BECAUSE the pipeline is already
+            // primed and starving — and need-data is edge-triggered, so no
+            // second edge will ever arrive to perform the fallthrough
+            // unlock. Leaving it locked starves playback permanently with
+            // bytes queued in memory (measured: server serves the 206, zero
+            // pushes, consumption frozen mid-stream).
+            if let Some(ctx) = self.current_fetch_context.borrow().as_ref() {
+                ctx.data_source().borrow_mut().set_locked(false);
+            }
             return;
         }
         if self
@@ -3199,6 +3222,11 @@ impl HTMLMediaElement {
             return;
         }
 
+        // Fallthrough: a need-data edge is being consumed without a
+        // refetch (fetch still in-flight or queue drain only). If this
+        // fetch is Backoff-cancelled later, gst will not re-fire the edge —
+        // the cancel path must pair the resume itself.
+        self.need_data_edge_consumed.set(true);
         if let Some(ref mut current_fetch_context) = *self.current_fetch_context.borrow_mut() &&
             let Err(e) = {
                 let mut data_source = current_fetch_context.data_source().borrow_mut();
@@ -3211,12 +3239,13 @@ impl HTMLMediaElement {
             // the current request. Otherwise, we continue the request
             // assuming that we may drop some frames.
             if e == PlayerError::EnoughData {
+                eprintln!("[mse] need-data drain: push hit EnoughData — backoff-cancel");
                 current_fetch_context.cancel(CancelReason::Backoff);
             }
         }
     }
 
-    fn playback_enough_data(&self) {
+    fn playback_enough_data(&self, cx: &JSContext) {
         // The media engine signals that the source has enough data and asks us to stop pushing bytes
         // to avoid excessive buffer queueing, so we cancel the ongoing fetch request if we are able
         // to restart it from where we left. Otherwise, we continue the current fetch request,
@@ -3228,10 +3257,28 @@ impl HTMLMediaElement {
         // network latency the initial fill overflows the player queue before
         // the demuxer finishes probing, and cancel-then-reseek-to-zero
         // livelocks playback permanently in a cancel-refetch storm.
+        let mut cancelled_for_backoff = false;
         if let Some(ref mut current_fetch_context) = *self.current_fetch_context.borrow_mut() &&
             current_fetch_context.is_seekable()
         {
+            eprintln!("[mse] enough-data: backoff-cancel (edge_consumed={})", self.need_data_edge_consumed.get());
             current_fetch_context.cancel(CancelReason::Backoff);
+            cancelled_for_backoff = true;
+        }
+        // Pairing requirement: every Backoff cancel must eventually be
+        // matched by a resume refetch. Normally the next need-data edge
+        // does that, but if the edge already fired while the fetch was
+        // still in-flight (events cross in the task queue), it is consumed
+        // and gst will not emit another — refetch now or starve forever.
+        if cancelled_for_backoff && self.need_data_edge_consumed.replace(false) {
+            eprintln!("[mse] enough-data: PAIRED resume refetch at {}", self.bytes_fed.get());
+            self.fetch_request(cx, Some(self.bytes_fed.get()), None);
+            // Same unlock requirement as the need-data resume path: the
+            // pipeline is already primed, no future need-data edge is
+            // guaranteed, so the fresh data source must not stay locked.
+            if let Some(ctx) = self.current_fetch_context.borrow().as_ref() {
+                ctx.data_source().borrow_mut().set_locked(false);
+            }
         }
     }
 
@@ -4858,7 +4905,7 @@ impl HTMLMediaElementEventHandler {
         match event {
             PlayerEvent::DurationChanged(duration) => element.playback_duration_changed(duration),
             PlayerEvent::EndOfStream => element.playback_end(cx),
-            PlayerEvent::EnoughData => element.playback_enough_data(),
+            PlayerEvent::EnoughData => element.playback_enough_data(cx),
             PlayerEvent::Error(ref error) => element.playback_error(cx, error),
             PlayerEvent::MetadataUpdated(ref metadata) => {
                 element.playback_metadata_updated(cx, metadata)

@@ -10660,3 +10660,17 @@ THREAD-LEVEL UTILIZATION during twitch playback (per-tid /proc sampling, 20s): S
 **FOOTGUNS:**
 - gdb: need `set breakpoint pending on` for shared-lib symbols + `--args` before binary+args or URL parsed as inferior file.
 - pgrep/pgrep -f "cargo build" self-matches watcher loops — bracket-split or check differently.
+
+## sec1zt562 — progressive wedge SOLVED: edge-race + locked-resume (2026-11-29)
+
+**THE PROGRESSIVE CONSUMPTION STALL IS DEAD** — branch devin/needdata-race-fix, servo PR #63, frame-level verified: 68MB 1080p30 progressive plays realtime deep into stream (pts tracks wall 39→64→79s, x11grab hashes unique). Root was TWO interlocking supply-side defects, never downstream:
+
+1. **need-data edge-consumption race**: gst need-data is edge-triggered (full→empty transition only, NO re-emission). Edge fires while fetch in-flight → nothing to resume → edge consumed → fetch later Backoff-cancelled → no second edge EVER → permanent starvation. Fix: need_data_edge_consumed flag; enough-data cancel path pairs the resume refetch itself.
+2. **locked-resume deadlock**: BufferedDataSource starts LOCKED; unlock only in need-data fallthrough which byte-resume bypasses. Resumed bytes served on wire but never pushed; queue never refills → no new edge → dead. Fix: resume refetches unlock immediately.
+
+**KEY DEBUGGING LESSONS:**
+- gdb thread taxonomy: multiqueue:src in gst_data_queue_pop = STARVING (supply-side); in push/downstream-wait = blocked. This wedge was always starvation — the circular-backpressure theory was wrong.
+- Verify supply state cheaply: `ss -tn | grep <port>` — zero connections + empty queues = fetch layer dead.
+- Watchdog probes: position-updated can't host a watchdog (signal stops when wedged).
+- The freeze point nondeterminism (frames 0/60/210/300 across runs) = task-queue event ordering race signature.
+- qtdemux/multiqueue/gstplay were ALL innocent — every layer of gst pipeline verified healthy; the entire wedge was servo-side fetch pacing.
