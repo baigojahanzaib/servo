@@ -200,6 +200,13 @@ impl MediaFrameRenderer {
         if !updates.is_empty() {
             self.paint_api
                 .update_images(self.webview_id.into(), updates);
+            if std::env::var("FEATHER_VPROF").is_ok() {
+                static M: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let m = M.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if m % 30 == 1 {
+                    eprintln!("[vprof] updates-sent m={}", m);
+                }
+            }
         }
     }
 
@@ -242,6 +249,15 @@ impl Drop for MediaFrameRenderer {
 
 impl VideoFrameRenderer for MediaFrameRenderer {
     fn render(&mut self, frame: VideoFrame) {
+        // FEATHER_VPROF: sparse delivery-chain instrumentation — counts decoder
+        // frames reaching the renderer and image updates sent to webrender.
+        if std::env::var("FEATHER_VPROF").is_ok() {
+            static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if n % 30 == 1 {
+                eprintln!("[vprof] decode-frame n={} gltex={} nv12-size={}x{}", n, frame.is_gl_texture(), frame.get_width(), frame.get_height());
+            }
+        }
         if self.player_id.is_none() ||
             (frame.is_gl_texture() && self.glplayer_id.read().unwrap().is_none())
         {
