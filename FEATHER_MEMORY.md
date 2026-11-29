@@ -11131,3 +11131,8 @@ sec1zt586's EOS-drain design tension analysis stands unchanged; only the progres
 5. mozjs/spidermonkey — not trammable without upstream-grade surgery
 
 **Bottom line**: 54→40MB needs -26%. Achievable in principle (opt-level=z alone plausibly does it) but every lever is a product/perf tradeoff decision, not an engineering freebie. The AppImage gst-plugin bundling question is noise by comparison (~12-15MB compressed for the full playback stack).
+||||||| 81f597566e8
+
+
+
+
