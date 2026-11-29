@@ -134,6 +134,135 @@ impl AsRef<[f32]> for GStreamerAudioChunk {
     }
 }
 
+/// Default audio output for media elements: decoded PCM frames are pushed
+/// into a small side pipeline (appsrc → audioconvert → audioresample →
+/// autoaudiosink) that renders to the system audio device. Without this
+/// path media playback is silent: the only AudioRenderer implementation in
+/// the tree belongs to the WebAudio MediaElementSourceNode, so ordinary
+/// playback drain-and-drops every audio frame (sec1zt579).
+///
+/// Pacing: the appsrc blocks when its internal queue is full, so once the
+/// device-side pipeline is saturated the push itself throttles the media
+/// pipeline's audio consumption to realtime — the audio device clock
+/// becomes the pacing authority, replacing the sync=false free-run that
+/// otherwise drains buffered audio at decode speed (measured 4.4x
+/// realtime on twitch). Input timestamps are rebased to zero at the first
+/// frame because the output pipeline's clock starts at creation.
+struct AudioOutputPipeline {
+    pipeline: gstreamer::Pipeline,
+    appsrc: gstreamer_app::AppSrc,
+    caps: gstreamer::Caps,
+    broken: bool,
+    in_base: Option<u64>,
+    out_base: u64,
+    last_in_pts: Option<u64>,
+    last_out_pts: u64,
+}
+
+impl AudioOutputPipeline {
+    fn create(caps: &gstreamer::CapsRef) -> Option<Self> {
+        let pipeline = gstreamer::Pipeline::new();
+        let caps_owned = caps.to_owned();
+        let appsrc = gstreamer_app::AppSrc::builder()
+            .caps(&caps_owned)
+            .format(gstreamer::Format::Time)
+            .block(true)
+            .do_timestamp(true)
+            .is_live(true)
+            .max_bytes(1024 * 192)
+            .build();
+        let convert = gstreamer::ElementFactory::make("audioconvert").build().ok()?;
+        let resample = gstreamer::ElementFactory::make("audioresample").build().ok()?;
+        let sink = gstreamer::ElementFactory::make("autoaudiosink").build().ok()?;
+        appsrc.set_property("name", "avout-src");
+        sink.set_property("name", "avout-sink");
+        let appsrc_elem = appsrc.clone().upcast();
+        pipeline
+            .add_many([&appsrc_elem, &convert, &resample, &sink])
+            .ok()?;
+        let linked = if std::env::var("AVOUT_DIRECT").is_ok() {
+            gstreamer::Element::link_many([&appsrc_elem, &sink])
+        } else {
+            gstreamer::Element::link_many([&appsrc_elem, &convert, &resample, &sink])
+        };
+        linked.ok()?;
+        let state_result = pipeline.set_state(gstreamer::State::Playing);
+        if state_result.is_err() {
+            return None;
+        }
+        Some(Self {
+            pipeline,
+            appsrc,
+            caps: caps.to_owned(),
+            broken: false,
+            in_base: None,
+            out_base: 0,
+            last_in_pts: None,
+            last_out_pts: 0,
+        })
+    }
+
+    fn push(&mut self, buffer: &gstreamer::BufferRef) {
+        if self.broken {
+            return;
+        }
+        let Ok(mut copy) = buffer.copy_deep() else {
+            self.broken = true;
+            return;
+        };
+        {
+            // MSE input frames are NOT clock-paced (the decode sink is
+            // sync=false — frames burst-arrive as fast as decode runs), so
+            // do-timestamp/NOW stamping compresses bursts in time and the
+            // sink drops nearly everything as late. Instead preserve the
+            // input inter-frame spacing: rebase pts by a fixed offset
+            // anchored at the first frame, resetting the anchor on stream
+            // discontinuities (seeks). Backpressure through the blocked
+            // appsrc then paces the input to the output device.
+            let copy_mut = copy.make_mut();
+            let in_pts = buffer.pts().map(|t| t.nseconds());
+            let running = self
+                .pipeline
+                .current_running_time()
+                .map(|t| t.nseconds())
+                .unwrap_or(0);
+            if let Some(pts) = in_pts {
+                let discontinuity = match self.last_in_pts {
+                    Some(last) => pts < last || pts > last + 1_000_000_000,
+                    None => true,
+                };
+                if discontinuity || self.in_base.is_none() {
+                    self.in_base = Some(pts);
+                    self.out_base = running;
+                    self.last_out_pts = running;
+                }
+                let in_base = self.in_base.unwrap();
+                let mut out = self.out_base + pts.saturating_sub(in_base);
+                if out <= self.last_out_pts {
+                    out = self.last_out_pts + 1_000_000;
+                }
+                self.last_out_pts = out;
+                self.last_in_pts = Some(pts);
+                copy_mut.set_pts(gstreamer::ClockTime::from_nseconds(out));
+                copy_mut.set_dts(Option::<gstreamer::ClockTime>::None);
+            } else {
+                copy_mut.set_pts(Option::<gstreamer::ClockTime>::None);
+                copy_mut.set_dts(Option::<gstreamer::ClockTime>::None);
+            }
+        }
+        if self.appsrc.push_buffer(copy).is_err() {
+            eprintln!("[audio] output push failed — disabling audio output");
+            self.broken = true;
+        }
+    }
+}
+
+impl Drop for AudioOutputPipeline {
+    fn drop(&mut self) {
+        let _ = self.pipeline.set_state(gstreamer::State::Null);
+    }
+}
+
 #[derive(PartialEq)]
 enum PlayerSource {
     Seekable(ServoSrc),
@@ -938,6 +1067,9 @@ impl GStreamerPlayer {
                 .as_ref()
                 .map(|renderer| Arc::downgrade(renderer));
 
+            let audio_output: Arc<Mutex<Option<AudioOutputPipeline>>> =
+                Arc::new(Mutex::new(None));
+
             audio_sink.set_callbacks(
                 gstreamer_app::AppSinkCallbacks::builder()
                     .new_preroll(|_| Ok(gstreamer::FlowSuccess::Ok))
@@ -952,8 +1084,22 @@ impl GStreamerPlayer {
                         }
 
                         let Some(ref weak_audio_renderer) = weak_audio_renderer else {
-                            // No audio renderer — drain and drop so the
-                            // stream never backpressures the pipeline.
+                            // No page-provided audio renderer (the ordinary
+                            // case — the trait is only populated through the
+                            // WebAudio node path): render to the system audio
+                            // device through the default output pipeline
+                            // instead of drain-and-dropping every frame.
+                            if let Some(caps) = sample.caps() {
+                                let mut output = audio_output.lock().unwrap();
+                                if output.as_ref().is_none_or(|o| o.caps.as_ref() != caps || o.broken) {
+                                    *output = AudioOutputPipeline::create(caps);
+                                }
+                                if let Some(ref mut output) = *output &&
+                                    let Some(buffer) = sample.buffer()
+                                {
+                                    output.push(buffer);
+                                }
+                            }
                             return Ok(gstreamer::FlowSuccess::Ok);
                         };
 
