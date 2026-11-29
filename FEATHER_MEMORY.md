@@ -11063,3 +11063,11 @@ sec1zt586's EOS-drain design tension analysis stands unchanged; only the progres
 **Backward-seek integration evidence — CLOSED**: post-revert harness verification: programmatic backward seek (15.58→5) fires through the element, refeed machinery engages, position reanchors, playback continues full-length at wall rate, no wedge. The #72 machinery verified working in the post-coupling architecture.
 
 **Lesson — clamp amplification**: clamping a derived value (position) at an unreliable reference (metadata duration) converts a cosmetic inaccuracy into a hard freeze. Clamp only against references proven truthful, or not at all.
+
+## sec1zt589b — wrong-duration dig: architectural gap, not gst estimation quality
+
+**Finding**: NO path exists where the script-side MediaSource duration reaches the media backend. The gst pipeline's duration for push-mode fMP4 is a qtdemux-side estimate stuck at first-preroll bytes (8.356s for a 30s asset), and per spec the honest value is actually indeterminate until endOfStream — MediaSource duration is owned by SCRIPT (JS-set or implicit) and lives only in the DOM layer.
+
+**The correct fix is cross-layer plumbing**: MediaSource.duration → servo-media player trait API → gst backend metadata override. Multi-layer construction (new trait surface), a genuine design fork — surfaced to coordinator rather than built unprompted.
+
+**Impact ranking**: cosmetic for playback itself post-#97-revert (position advances correctly; progress bar totals wrong on MSE VODs); the pre-revert clamp interaction proved any duration-keyed logic is dangerous until this is fixed. Ended-detection at line ~699 keys off duration — wrong durations can trigger premature end-of-playback on long VODs.
