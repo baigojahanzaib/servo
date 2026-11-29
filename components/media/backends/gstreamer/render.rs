@@ -283,11 +283,16 @@ impl GStreamerRender {
         // memory grows unboundedly and video falls progressively behind
         // audio. Dropping late frames at the sink keeps playback real-time;
         // this is the standard configuration production players use.
-        appsink.set_property("max-buffers", 2u32);
-        appsink.set_property("drop", true);
-        // qos lets the decoder itself drop late frames upstream — cheaper
-        // than decoding frames that will be discarded at the sink.
-        appsink.set_qos(true);
+        appsink.set_property("max-buffers", 3u32);
+        // Non-leaky on purpose: presentation is clock-driven by the media
+        // clock presenter (sec1zt583), so frames must queue here rather
+        // than drop — dropping was correct only in the pts-blind era when
+        // the sink rendered on arrival. A full queue backpressures decode
+        // to playback rate, which is the desired steady state: input bytes
+        // then drain at realtime, and interleaved audio coasts in its own
+        // multiqueue branch indefinitely.
+        appsink.set_property("drop", false);
+        appsink.set_qos(false);
 
         if let Some(render) = self.render.as_ref() {
             render.build_video_sink(appsink.upcast_ref::<gstreamer::Element>(), pipeline)?
