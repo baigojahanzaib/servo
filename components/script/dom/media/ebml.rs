@@ -383,6 +383,40 @@ fn mdhd_timescale(init: &[u8]) -> Option<u32> {
 /// media timeline and converted per track — av tracks use different
 /// timescales (twitch: audio 48000, video 1000000), so a single-units delta
 /// would shift the tracks by different amounts and desync them.
+
+/// Top-level-box moof detection: walks only box headers (jumping by box
+/// size), never the payload — O(boxes) not O(bytes). Replaces the
+/// byte-wise `windows(4)` scan on the append hot path.
+pub(crate) fn fmp4_has_moof(data: &[u8]) -> bool {
+    let mut pos = 0usize;
+    let end = data.len();
+    while pos + 8 <= end {
+        let size32 = u32::from_be_bytes(data[pos..pos + 4].try_into().unwrap());
+        let tag = &data[pos + 4..pos + 8];
+        let (box_size, hdr) = if size32 == 1 {
+            if pos + 16 > end {
+                return false;
+            }
+            (
+                u64::from_be_bytes(data[pos + 8..pos + 16].try_into().unwrap()) as usize,
+                16usize,
+            )
+        } else if size32 == 0 {
+            (end - pos, 8usize)
+        } else {
+            (size32 as usize, 8usize)
+        };
+        if box_size < hdr || pos + box_size > end {
+            return false;
+        }
+        if tag == b"moof" {
+            return true;
+        }
+        pos += box_size;
+    }
+    false
+}
+
 pub(crate) fn rewrite_tfdt_offsets(data: &mut [u8], delta_sec: f64, init: &[u8]) {
     if delta_sec == 0.0 {
         return;
