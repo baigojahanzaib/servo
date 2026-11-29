@@ -233,13 +233,25 @@ impl AudioOutputPipeline {
             if let (Some(pts), Some(ref clock_arc)) = (in_pts, self.clock.as_ref()) {
                 let media_now = clock_arc.lock().unwrap().now();
                 let pts_sec = pts as f64 / 1_000_000_000.0;
+                // Late frames play immediately, never in the output's past:
+                // stamping a frame behind the running time hands the sink a
+                // timestamp it drops as too-late — measured on live twitch
+                // (input-starved decode 28s behind the clock): every frame
+                // stamped in the past, total silence while decode flowed.
+                // Mirroring the video presenter, lateness degrades to
+                // play-on-arrival; earliness keeps its future placement.
                 let delay_ns = ((pts_sec - media_now) * 1_000_000_000.0) as i64;
-                let target = running as i64 + delay_ns;
+                let target = running as i64 + delay_ns.max(0);
                 let mut out = if target < 0 { 0u64 } else { target as u64 };
                 if out <= self.last_out_pts {
                     out = self.last_out_pts + 1_000_000;
                 }
                 self.last_out_pts = out;
+                static PS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let pc = PS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if pc % 200 == 0 || pc < 3 {
+                    eprintln!("[mse] aout push n={} in_pts={:.2} media_now={:.2} running={:.2} out={:.2}", pc, pts_sec, media_now, running as f64 / 1e9, out as f64 / 1e9);
+                }
                 copy_mut.set_pts(gstreamer::ClockTime::from_nseconds(out));
                 copy_mut.set_dts(Option::<gstreamer::ClockTime>::None);
             } else if let Some(pts) = in_pts {
@@ -1174,6 +1186,36 @@ impl GStreamerPlayer {
                             // WebAudio node path): render to the system audio
                             // device through the default output pipeline
                             // instead of drain-and-dropping every frame.
+                            // Audio consumption coupling: hold frames that
+                            // race ahead of the media clock. Without this the
+                            // audio branch decodes unthrottled (measured on
+                            // live twitch: audio pts 85s while the clock sat
+                            // at 60s), and since output stamping is
+                            // clock-truthful, every raced frame is scheduled
+                            // minutes into the future — audible result:
+                            // total silence while decode "flows". Holding
+                            // here backpressures audio decode exactly like
+                            // the video presenter's stash does; both branches
+                            // then pace off the one clock, which is what A/V
+                            // sync means. Generous teardown cap as with video.
+                            if let Some(pts) = sample
+                                .buffer()
+                                .and_then(|b| b.pts())
+                                .map(|t| t.nseconds() as f64 / 1_000_000_000.0)
+                            {
+                                let mut waited_ms = 0u64;
+                                loop {
+                                    let now = audio_clock.lock().unwrap().now();
+                                    if pts - now <= 0.5 {
+                                        break;
+                                    }
+                                    if waited_ms >= 30_000 {
+                                        break;
+                                    }
+                                    std::thread::sleep(std::time::Duration::from_millis(10));
+                                    waited_ms += 10;
+                                }
+                            }
                             if let Some(caps) = sample.caps() {
                                 let mut output = audio_output.lock().unwrap();
                                 if output.as_ref().is_none_or(|o| o.caps.as_ref() != caps || o.broken) {

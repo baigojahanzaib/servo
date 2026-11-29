@@ -10784,6 +10784,18 @@ synchronized measurement during confirmed-healthy twitch xqc playback (mse sampl
 
 **Measurement lesson**: commit-growth measured at a fixed time point during a transient storm reads as per-element cost; always measure the time curve before attributing.
 
+## sec-win8 — image-memory wall root cause: quadratic completion-fanout dispatch (FIXED, servo #80)
+
+**Symptom**: memory appears to cost ~1.5MB per `<img>` element on image-dense pages; scales nonlinearly with a cliff around 1000-1500 images; browser churns CPU while "idle" on image-heavy pages.
+
+**Actual mechanism**: NOT per-image texture cost, NOT a leak. `complete_load` responded once per listener; script-side dispatch re-broadcast each message to all callbacks under the shared load id — O(n²) dispatch storm. Transient memory balloons (10.9GB at n=3000) then drains after ~100s. The per-image cost was a time-correlated measurement artifact.
+
+**Suspect locations for similar symptoms**: any cache→script fanout where listeners share a pipeline channel; check dispatch amplification (messages × callbacks-per-message) before believing per-element cost measurements.
+
+**Negative results (do not re-walk)**: content dedupe ALREADY exists and works (Arc-shared raster, one WR key/upload per unique image — verified end-to-end). Animation machinery, intrinsic sizing, inline layout, paint/display-list, DOM element retention, GC — all exonerated by direct measurement. servo's memory profiler is a shell on Windows (empty heap_reports) — synthetic-ladder + env-gated counters are the working method.
+
+**Measurement lesson**: commit-growth measured at a fixed time point during a transient storm reads as per-element cost; always measure the time curve before attributing.
+
 
 
 
@@ -11005,3 +11017,15 @@ The "0.19x consumption rate" defect on 1080p twitch was NOT a pipeline schedulin
 **Testing gotcha banked**: twitch channels go OFFLINE mid-testing — summit1g served a static offline page that looked like frozen video (motion 2/27). Verify isLiveBroadcast via curl before every live test run; the sidebar live list in the offline page gives current live channels.
 
 *Presenter instrumentation*: `[mse] presenter tick stash=N now=X front=Some(Y) presented=Z` every ~2s — front≈now is the health signature; front stuck at end-of-media pts with full stash means drops happened upstream.
+
+## sec-win9 — image-load stall on dense pages: connect-flood, fixed by per-host fetch limiting (servo #89)
+
+**Symptom**: image-dense pages lose most of their images; unique-image harnesses freeze at ~600 fetches. NOT a freeze — mass silent failure: loads complete as network errors without reaching the network ("client error (Connect)").
+
+**Root cause**: no per-host concurrency limit — hyper opens one connection per simultaneous first-time request, hundreds at once, connect() fails en masse. Server backlog amplifies but doesn't cause it.
+
+**Suspect locations for similar symptoms**: any mass resource failure at scale — count eof-ok vs eof-err in image_cache notify_pending_response before believing a "stall"; check netstat ESTABLISHED vs TIME_WAIT pattern (connect churn = per-request connections).
+
+**Exonerated**: TooManyInFlightKeepAliveRequests throttle is spec-compliant beacon accounting, not a defect. Fanout coalescing/completed-cache all verified working.
+
+**Test-infra trap**: python ThreadingHTTPServer default request_queue_size=5 — tiny accept backlog; load-testing against it measures the server not the browser. Harden to 512+ for valid harnesses. Also: counting servers must run with the content root as cwd or everything 404s silently.
