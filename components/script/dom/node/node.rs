@@ -130,11 +130,99 @@ use crate::event_loop::document_loader::DocumentLoader;
 use crate::event_loop::script_thread::ScriptThread;
 use crate::layout_dom::{ServoDangerousStyleElement, ServoDangerousStyleNode};
 
+/// Tracks how many nodes the current script thread has created and freed, so the
+/// script thread can collect garbage when DOM churn alone would never trigger it.
+///
+/// SpiderMonkey schedules GCs from JS heap and associated-memory growth, but a node's
+/// real cost (layout data, style data, text, attributes) is mostly invisible to it. Pages
+/// that keep replacing DOM content (chat, feeds) create detached nodes while barely
+/// allocating JS memory, so those nodes would wait minutes for a collection.
+pub(crate) mod node_gc_pressure {
+    use std::cell::Cell;
+    use std::sync::LazyLock;
+
+    /// The minimum number of nodes created since the last GC before forcing one.
+    const MIN_NODES_BETWEEN_GCS: u64 = 5000;
+
+    thread_local! {
+        static CREATED: Cell<u64> = const { Cell::new(0) };
+        static DROPPED: Cell<u64> = const { Cell::new(0) };
+        static CREATED_AT_LAST_GC: Cell<u64> = const { Cell::new(0) };
+        static DROPPED_AT_LAST_GC: Cell<u64> = const { Cell::new(0) };
+    }
+
+    static CENSUS_LOGGING: LazyLock<bool> =
+        LazyLock::new(|| std::env::var_os("FEATHER_NODECENSUS").is_some());
+
+    fn log_census(created: u64, dropped: u64) {
+        eprintln!(
+            "[nodecensus] created={created} dropped={dropped} live={}",
+            created.saturating_sub(dropped)
+        );
+    }
+
+    pub(crate) fn created() {
+        let created = CREATED.get() + 1;
+        CREATED.set(created);
+        if *CENSUS_LOGGING && created % 2000 == 0 {
+            log_census(created, DROPPED.get());
+        }
+    }
+
+    fn dropped() {
+        let dropped = DROPPED.get() + 1;
+        DROPPED.set(dropped);
+        if *CENSUS_LOGGING && dropped % 2000 == 0 {
+            log_census(CREATED.get(), dropped);
+        }
+    }
+
+    /// Returns true when enough nodes were created since the last GC that the script
+    /// thread should run one. The threshold grows with the number of nodes that survived
+    /// the last GC, so pages that build a large DOM pay amortized, not quadratic, cost.
+    pub(crate) fn should_collect_garbage() -> bool {
+        let created = CREATED.get();
+        let dropped = DROPPED.get();
+        // Nodes only drop when a GC finalizes their reflectors, so this means a GC ran.
+        if dropped != DROPPED_AT_LAST_GC.get() {
+            note_garbage_collection();
+            return false;
+        }
+        let created_at_last_gc = CREATED_AT_LAST_GC.get();
+        let live_at_last_gc = created_at_last_gc.saturating_sub(dropped);
+        let threshold = MIN_NODES_BETWEEN_GCS.max(live_at_last_gc);
+        if created - created_at_last_gc < threshold {
+            return false;
+        }
+        note_garbage_collection();
+        true
+    }
+
+    fn note_garbage_collection() {
+        CREATED_AT_LAST_GC.set(CREATED.get());
+        DROPPED_AT_LAST_GC.set(DROPPED.get());
+    }
+
+    /// Counts the drop of the [`super::Node`] that owns it.
+    #[derive(Default)]
+    pub(crate) struct DropCounter;
+
+    impl Drop for DropCounter {
+        fn drop(&mut self) {
+            dropped();
+        }
+    }
+}
+
 /// An HTML node.
 #[dom_struct]
 pub struct Node {
     /// The JavaScript reflector for this node.
     eventtarget: EventTarget,
+
+    #[no_trace]
+    #[ignore_malloc_size_of = "zero-sized"]
+    drop_counter: node_gc_pressure::DropCounter,
 
     /// The parent of this node.
     parent_node: MutNullableDom<Node>,
@@ -2594,8 +2682,10 @@ impl Node {
     }
 
     fn new_(flags: NodeFlags, doc: Option<&Document>) -> Node {
+        node_gc_pressure::created();
         Node {
             eventtarget: EventTarget::new_inherited(),
+            drop_counter: Default::default(),
             parent_node: Default::default(),
             first_child: Default::default(),
             last_child: Default::default(),

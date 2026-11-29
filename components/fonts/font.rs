@@ -188,6 +188,23 @@ struct CachedShapeData {
     glyph_bounds: FxHashMap<GlyphId, Rect<f32>>,
     glyph_indices: FxHashMap<char, Option<GlyphId>>,
     shaped_text: HashMap<ShapeCacheEntry, Arc<ShapedText>>,
+    /// The previous generation of `shaped_text`. Keying on the full text means pages
+    /// that keep producing new text (chat, feeds, counters) would grow the cache
+    /// forever, so it is bounded as a two-generation cache: when `shaped_text` fills
+    /// up it becomes this generation, and entries still in use get promoted back.
+    previous_shaped_text: HashMap<ShapeCacheEntry, Arc<ShapedText>>,
+}
+
+/// The maximum number of entries in one generation of the shaped text cache.
+const SHAPED_TEXT_CACHE_GENERATION_SIZE: usize = 8192;
+
+impl CachedShapeData {
+    fn insert_shaped_text(&mut self, key: ShapeCacheEntry, shaped_text: Arc<ShapedText>) {
+        if self.shaped_text.len() >= SHAPED_TEXT_CACHE_GENERATION_SIZE {
+            self.previous_shaped_text = std::mem::take(&mut self.shaped_text);
+        }
+        self.shaped_text.insert(key, shaped_text);
+    }
 }
 
 impl malloc_size_of::MallocSizeOf for CachedShapeData {
@@ -197,6 +214,7 @@ impl malloc_size_of::MallocSizeOf for CachedShapeData {
         let shaped_text_size = self
             .shaped_text
             .iter()
+            .chain(self.previous_shaped_text.iter())
             .map(|(key, value)| key.size_of(ops) + (*value).size_of(ops))
             .sum::<usize>();
         self.glyph_advances.size_of(ops) +
@@ -495,8 +513,18 @@ impl Font {
             font_features,
         };
 
-        if let Some(shaped_text) = self.cached_shape_data.read().shaped_text.get(&lookup_key) {
-            return shaped_text.clone();
+        let previous_generation_hit = {
+            let cache = self.cached_shape_data.read();
+            if let Some(shaped_text) = cache.shaped_text.get(&lookup_key) {
+                return shaped_text.clone();
+            }
+            cache.previous_shaped_text.get(&lookup_key).cloned()
+        };
+        if let Some(shaped_text) = previous_generation_hit {
+            self.cached_shape_data
+                .write()
+                .insert_shaped_text(lookup_key, shaped_text.clone());
+            return shaped_text;
         }
 
         let shaped_text = Arc::new(self.shaper.get_or_init(|| Shaper::new(self)).shape_text(
@@ -506,8 +534,9 @@ impl Font {
             &lookup_key.font_features,
         ));
 
-        let mut cache = self.cached_shape_data.write();
-        cache.shaped_text.insert(lookup_key, shaped_text.clone());
+        self.cached_shape_data
+            .write()
+            .insert_shaped_text(lookup_key, shaped_text.clone());
 
         shaped_text
     }
