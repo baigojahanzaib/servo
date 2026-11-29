@@ -493,8 +493,7 @@ mod imp {
             // so playback continuity survives endOfStream-declaring players
             // that keep appending on seeks/rebuffers (legal per MSE spec).
             for appsrc in &appsrcs {
-                let r = appsrc.end_of_stream();
-                eprintln!("[mse] end_of_stream push result: {:?}", r);
+                let _ = appsrc.end_of_stream();
             }
             eprintln!("[mse] end_of_stream — gst EOS forwarded for tail drain");
         }
