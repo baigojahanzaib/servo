@@ -17,7 +17,8 @@ use servo_media_player::video::{Buffer, VideoFrame, VideoFrameData};
     target_os = "dragonfly",
     target_os = "freebsd",
     target_os = "netbsd",
-    target_os = "openbsd"
+    target_os = "openbsd",
+    target_os = "windows"
 ))]
 mod platform {
     extern crate servo_media_gstreamer_render_unix;
@@ -47,6 +48,7 @@ mod platform {
     target_os = "netbsd",
     target_os = "openbsd",
     target_os = "android",
+    target_os = "windows",
 )))]
 mod platform {
     use servo_media_gstreamer_render::Render as RenderTrait;
@@ -197,6 +199,19 @@ impl GStreamerRender {
         if std::env::var("SERVO_MEDIA_NO_SYNC").is_ok() {
             appsink.set_sync(false);
         }
+
+        // Leaky queue: never let frames back up behind a slow render
+        // callback. Without this the appsink queue is unbounded — when the
+        // frame consumer (CPU-path memcpy/upload, or a busy compositor) is
+        // slower than the frame rate, samples accumulate in the pipeline:
+        // memory grows unboundedly and video falls progressively behind
+        // audio. Dropping late frames at the sink keeps playback real-time;
+        // this is the standard configuration production players use.
+        appsink.set_property("max-buffers", 2u32);
+        appsink.set_property("drop", true);
+        // qos lets the decoder itself drop late frames upstream — cheaper
+        // than decoding frames that will be discarded at the sink.
+        appsink.set_qos(true);
 
         if let Some(render) = self.render.as_ref() {
             render.build_video_sink(appsink.upcast_ref::<gstreamer::Element>(), pipeline)?

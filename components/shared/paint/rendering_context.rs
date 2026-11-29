@@ -540,7 +540,24 @@ impl WindowRenderingContext {
         }
 
         let connection = Connection::from_display_handle(display_handle)?;
-        let adapter = connection.create_adapter()?;
+        // FEATHER_SOFTWARE_GL=1 forces surfman's software-preferred adapter:
+        // llvmpipe on Linux, ANGLE's software (WARP/SwiftShader-class) device on
+        // Windows instead of the GPU-backed D3D11 path, Apple Software Renderer
+        // on macOS. A user-driven experiment switch: isolates the GPU/driver
+        // path as a cause of chrome flicker/lag by comparing modes. Everything
+        // downstream (web content compositing, WebGL, embedder chrome sharing
+        // this context) inherits the adapter. Falls back to the default adapter
+        // if the software-preferred query itself fails.
+        let software = std::env::var_os("FEATHER_SOFTWARE_GL")
+            .is_some_and(|v| !v.is_empty() && v != "0");
+        let adapter = if software {
+            log::warn!("FEATHER_SOFTWARE_GL set — using software-preferred GL adapter");
+            connection
+                .create_software_adapter()
+                .or_else(|_| connection.create_adapter())?
+        } else {
+            connection.create_adapter()?
+        };
         let surfman_context = SurfmanRenderingContext::new(&connection, &adapter, refresh_driver)?;
 
         let native_widget = connection

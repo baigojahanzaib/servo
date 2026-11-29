@@ -603,29 +603,33 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
         let timecodes = self.webm_indexer.borrow_mut().feed(&bytes);
         // fmp4 path: webm scan finds nothing in mp4 — fall back to tfdt scanning
         // so buffered indexing works for twitch/vimeo-class mp4 appends.
-        let mut fmp4_range = None;
+        let mut fmp4_ranges = Vec::new();
         if timecodes.is_empty() {
-            let ranges = crate::dom::media::ebml::scan_fmp4_timecodes(&bytes, &self.init_cache.borrow());
-            fmp4_range = ranges.first().copied();
+            fmp4_ranges = crate::dom::media::ebml::scan_fmp4_timecodes(&bytes, &self.init_cache.borrow());
         }
         let mut retained_range = None;
-        if let Some((fs, fe)) = fmp4_range {
+        if !fmp4_ranges.is_empty() {
             let mut ranges = self.buffered.borrow_mut();
-            // Contiguity bridging: the previous fragment actually extended to
-            // this fragment's start (MSE appends within a track are contiguous
-            // in time). Index that true extent now that real data is available,
-            // replacing the provisional fixed-span guess. Merging is automatic
-            // for contiguous ranges; the guard skipps real discontinuities.
-            if self.has_fmp4_start.get() {
-                let prev_start = self.last_fmp4_start.get();
-                if fs > prev_start && fs - prev_start < 30.0 {
-                    let _ = ranges.add(prev_start, fs);
+            // Per-track ranges (av-interleaved fmp4) are all on the shared
+            // media timeline after correct per-track timescale conversion —
+            // index each. Contiguity bridging uses the first (primary) track.
+            for (i, (fs, fe)) in fmp4_ranges.iter().enumerate() {
+                if i == 0 && self.has_fmp4_start.get() {
+                    let prev_start = self.last_fmp4_start.get();
+                    if *fs > prev_start && *fs - prev_start < 30.0 {
+                        let _ = ranges.add(prev_start, *fs);
+                    }
                 }
+                let _ = ranges.add(*fs, *fe);
             }
-            let _ = ranges.add(fs, fe);
+            let (fs, fe) = fmp4_ranges[0];
             self.last_fmp4_start.set(fs);
             self.has_fmp4_start.set(true);
-            retained_range = Some((fs, fe));
+            // Retention keys bytes by the full span of the append — with
+            // coherent per-track values the min/max span is tight.
+            let rs = fmp4_ranges.iter().map(|r| r.0).fold(f64::INFINITY, f64::min);
+            let re = fmp4_ranges.iter().map(|r| r.1).fold(f64::NEG_INFINITY, f64::max);
+            retained_range = Some((rs, re));
         }
         if let (Some(first), Some(last)) = (timecodes.first(), timecodes.last()) {
             // Segments are appended in presentation order by real players;
