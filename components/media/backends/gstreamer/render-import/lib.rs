@@ -710,6 +710,11 @@ impl RenderImport {
             cgl::glFlush();
         }
 
+        // Retain the backing surface for the composited frame's
+        // lifetime — see the ImportedBuffer field comment. Retention
+        // happens only after successful conversion so failure paths
+        // have nothing to release.
+        unsafe { CFRetain(frame.iosurface) };
         VideoFrame::new(
             width,
             height,
@@ -717,11 +722,19 @@ impl RenderImport {
                 texture: out_texture,
                 width,
                 height,
+                iosurface: frame.iosurface,
                 imports: Vec::new(),
                 destruction_queue: self.destruction_queue.clone(),
             }),
         )
     }
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRetain(cf: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+    fn CFRelease(cf: *mut std::ffi::c_void);
 }
 
 /// A converted frame: owns the output texture plus everything whose
@@ -732,6 +745,16 @@ struct ImportedBuffer {
     texture: u32,
     width: i32,
     height: i32,
+    /// macOS: the backing IOSurface, CFRetained at conversion time.
+    /// The GL driver's texture upload is asynchronous (crash evidence:
+    /// SIGSEGV inside libGLImage pixel processing on a dispatch worker
+    /// — the surface released with the gst sample while the driver was
+    /// still reading it), so the surface must outlive the texture, not
+    /// the sample. CFRelease is thread-agnostic, so releasing it in
+    /// Drop is sound; ordering vs texture deletion is irrelevant
+    /// because the texture cannot be sampled after the frame drops.
+    #[cfg(target_os = "macos")]
+    iosurface: *mut std::ffi::c_void,
     // Held for lifetime management — dropping them unbinds/destroys
     // the EGL pbuffers. EGL object destruction is thread-safe per the
     // EGL 1.5 spec (unlike GL calls), so destroying imports on
@@ -749,8 +772,18 @@ struct ImportedBuffer {
     destruction_queue: std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
 }
 
+// Soundness: the raw IOSurface pointer is only ever CFReleased (never
+// dereferenced) and CFRelease is thread-agnostic; the texture id is a
+// plain integer. The EGL imports field documents the same discipline.
+unsafe impl Send for ImportedBuffer {}
+unsafe impl Sync for ImportedBuffer {}
+
 impl Drop for ImportedBuffer {
     fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        if !self.iosurface.is_null() {
+            unsafe { CFRelease(self.iosurface) };
+        }
         if self.texture != 0 {
             if std::env::var("SERVO_MEDIA_IMPORT_DEBUG").is_ok() {
                 eprintln!("[video-import] frame drop: queuing texture {}", self.texture);
