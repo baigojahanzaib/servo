@@ -11018,6 +11018,26 @@ The "0.19x consumption rate" defect on 1080p twitch was NOT a pipeline schedulin
 
 *Presenter instrumentation*: `[mse] presenter tick stash=N now=X front=Some(Y) presented=Z` every ~2s — front≈now is the health signature; front stuck at end-of-media pts with full stash means drops happened upstream.
 
+## sec1zt584 — audio consumption coupling + the two silence mechanisms (servo#90)
+
+**Both total-silence-on-live mechanisms, probe-verified in the stamping math**:
+1. *Audio decode races ahead of the clock*: nothing backpressured the audio branch — pts hit 85s while the clock sat at 60. Clock-truthful stamping (`out = running + (in_pts - clock.now())`) then schedules every frame minutes into the output's future. Silence while decode "flows". Fix: audio callback holds frames >0.5s ahead of the clock — same backpressure as the video presenter. KEY INSIGHT: decode-sample pts flowing is NEVER evidence of audibility — frames can all be scheduled into the future or dropped into the past.
+2. *Late frames stamped in the output's past*: input-starved decode runs behind the clock; `delay` negative → target behind running time → sink drops past-stamped frames as too-late. Fix: `delay.max(0)` — late frames play on arrival, mirroring the video presenter. Degradation becomes coherent: both branches lag the clock together, staying mutually in sync.
+
+**Monotonic-clamp poisoning hazard** (design note, mitigated by the hold): the `out = last_out + 1ms` clamp means one frame stamped far in the future forces every later frame behind it — any transient race becomes permanent delay. The consumption hold prevents the race from developing; the clamp is safe only because of it.
+
+**Input starvation root on live twitch is NOT media**: Script#1 thread CPU-saturated ~100% executing twitch's player JS; feather main thread 73%; llvmpipe threads collective ~1 core. The append rate caps below realtime, decode starves to ~0.15x, motion choppy despite perfect pacing architecture. Controlled harness shows none of this (script thread idle, motion 20/24+). Environment/hardware-bound — on GPU hardware the picture changes fundamentally. SpiderMonkey JIT status in the build is the first question for any future script-throughput dig.
+
+**Verification harness recipe update**: always check `isLiveBroadcast` via curl before twitch tests (channels go offline mid-testing; the offline page shows a static splash that mimics frozen video).
+
+## sec1zt585 — end-of-media audio edge: byte-level evidence (open dig)
+
+**Symptom**: on the controlled MSE harness (30s avtest asset, audio 30.07s per ffprobe), audio output ceases several seconds before media end. Audio decode probe ends at pts 27.9 — ~2.1s of audio frames never emerge from the pipeline, and capture-correlated silence begins even earlier.
+
+**Evidence collected** (avS18): aout-push stamping is HEALTHY through the end (in_pts 27.91 stamped out 27.90 with correct +0.5 delay — frames ARE pushed properly for what decodes). The truncation is upstream of the output pipeline: frames for pts 27.9→30.07 never arrive. At end-of-playback `level=343915` — 344KB of the 475KB file still reported in the appsrc queue — either the level accounting misleads (contradicts decode reaching pts 27.9+ of 30) or tail bytes genuinely never drain. `end_of_stream marked — gst EOS withheld` fires (#69 design) — so the decode pipeline never receives a terminal flush. AAC decoder tail-loss is milliseconds not seconds — NOT the cause. Ranked suspects: (1) EOS-withholding means the multiqueue/decoder never gets the flush that would drain tail frames — a REAL tension with #69: endOfStream-is-terminal avoidance vs tail-drain — needs a design that drains without terminal state; (2) tail bytes stranded in appsrc because consumption backpressure outlives playback; (3) pts mis-stamping of tail frames hiding them in the future (least likely — the stamping probe shows correct math).
+
+**Probes available**: `[mse] aout push n= in_pts= media_now= running= out=` every 200 pushes (stamping health); appsrc `level=` in push lines. The dig needs wall-timestamped probes for exact capture correlation — eprintln lines carry no timestamps.
+
 ## sec-win9 — image-load stall on dense pages: connect-flood, fixed by per-host fetch limiting (servo #89)
 
 **Symptom**: image-dense pages lose most of their images; unique-image harnesses freeze at ~600 fetches. NOT a freeze — mass silent failure: loads complete as network errors without reaching the network ("client error (Connect)").
@@ -11045,3 +11065,36 @@ Frame-level visual verification (prog_frame.png, avtest.html progressive): the t
 **Standing measurement lesson — union with the existing rule**: hash-diff motion detection is unreliable on mostly-static content (testsrc bars); low motion numbers on such content are NOT evidence of freezing without a visual frame check. The inverse remains true: motion on genuinely-dynamic content IS strong evidence. Always capture and LOOK at one frame when a motion reading contradicts other evidence.
 
 sec1zt586's EOS-drain design tension analysis stands unchanged; only the progressive-regression reading is corrected here.
+||||||| be235290cb7
+
+
+
+
+
+## sec1zt588 — end-of-media tail mechanism CONFIRMED MSE-EOS-specific + debug-build performance caveat
+
+**Decisive progressive-vs-MSE comparison**: progressive playback of the same 30s asset plays audio to the very end — 626/626 chunks continuous through 31.2s of capture covering the full media. MSE truncates the tail (sec1zt585). Progressive always receives real gst EOS; MSE has EOS withheld (#69). The mechanism is therefore certain: EOS-withholding prevents the decode tail drain. The design fork (how to drain without terminal-wedging post-EOS appends) is unchanged — but now evidence-certain rather than suspected. Key additional insight for the fork design: post-EOS appends in practice cluster around SEEKS, and seeks already invoke the full refeed/reset machinery — the uncovered case is seekless rebuffer-appends (the YouTube 60s frontier freeze). A correct design may only need to handle the seekless case specially.
+
+**Debug-build performance caveat — applies to ALL cpu/choppiness measurements this session**: every verification ran the shell-new DEBUG build. SpiderMonkey and the media pipeline in debug are multiple-times slower than release. The twitch input starvation (script thread saturated) is therefore partly — possibly largely — a debug-build artifact; release-build behavior may be dramatically better even on this VM. Measurements of architecture correctness (pts locks, pacing, continuity) are build-independent and stand; throughput measurements are not representative of user experience.
+
+## sec1zt589 — position-freeze root cause: wrong duration metadata × position clamp interaction
+
+**Defect**: video.currentTime freezes at exactly 8.36 mid-playback on the controlled MSE harness while the media clock and decode continue correctly.
+
+**Mechanism (probe-verified)**: gst's duration estimate for a 30s fMP4 asset reports **8.356s and never updates**. The #92 position clamp then pins reported position at the wrong duration — the clamp amplified a metadata-quality defect into a user-visible freeze on every MSE VOD. Live streams unaffected (infinite duration skips the clamp via `is_finite` guard). Reverted in devin/pos-probe.
+
+**OPEN DEFECT — wrong MSE duration metadata**: the gst-side duration estimation for push-mode fMP4 is stuck at an early partial-stream estimate and never revises as more bytes arrive. Affects progress bar totals and any duration-keyed logic. Dig: whether DurationChanged events fire on MSE pipelines at all, and whether the mse_source should push duration updates as segments complete.
+
+**Backward-seek integration evidence — CLOSED**: post-revert harness verification: programmatic backward seek (15.58→5) fires through the element, refeed machinery engages, position reanchors, playback continues full-length at wall rate, no wedge. The #72 machinery verified working in the post-coupling architecture.
+
+**Lesson — clamp amplification**: clamping a derived value (position) at an unreliable reference (metadata duration) converts a cosmetic inaccuracy into a hard freeze. Clamp only against references proven truthful, or not at all.
+
+## sec1zt589b — wrong-duration dig: architectural gap, not gst estimation quality
+
+**Finding**: NO path exists where the script-side MediaSource duration reaches the media backend. The gst pipeline's duration for push-mode fMP4 is a qtdemux-side estimate stuck at first-preroll bytes (8.356s for a 30s asset), and per spec the honest value is actually indeterminate until endOfStream — MediaSource duration is owned by SCRIPT (JS-set or implicit) and lives only in the DOM layer.
+
+**The correct fix is cross-layer plumbing**: MediaSource.duration → servo-media player trait API → gst backend metadata override. Multi-layer construction (new trait surface), a genuine design fork — surfaced to coordinator rather than built unprompted.
+
+**Impact ranking**: cosmetic for playback itself post-#97-revert (position advances correctly; progress bar totals wrong on MSE VODs); the pre-revert clamp interaction proved any duration-keyed logic is dangerous until this is fixed. Ended-detection at line ~699 keys off duration — wrong durations can trigger premature end-of-playback on long VODs.
+
+**PRIORITY ELEVATION**: the wrong duration is NOT cosmetic — `seek()` at player.rs ~line 699 rejects any seek beyond metadata duration with SeekOutOfRange. With an 8.356s phantom duration on a 30s asset, all forward seeks past that point fail silently on MSE VODs (YouTube). The backward-seek harness passed only because target 5 < 8.356. This makes the duration-plumbing construction user-facing-critical for VOD seeking, not polish.
