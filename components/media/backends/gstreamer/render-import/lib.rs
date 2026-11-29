@@ -39,6 +39,16 @@ mod cgl;
 mod egl;
 #[cfg(target_os = "macos")]
 mod macos;
+
+/// Serializes conversion across players. Every player gets its own
+/// RenderImport instance, but all share the single media-dedicated CGL
+/// context — and a GL context may be current on only one thread at a
+/// time. Concurrent videos (a feed with several playing clips) would
+/// otherwise race the currency switch and corrupt each other's GL
+/// state. Conversion is a sub-millisecond blit, so contention cost is
+/// negligible.
+#[cfg(target_os = "macos")]
+static CONVERSION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(target_os = "windows")]
 mod windows;
 
@@ -452,6 +462,8 @@ impl RenderImport {
     /// path. SAFETY: the calling thread must have the surfman CGL
     /// context current (the player frame callback contract).
     unsafe fn convert_frame_cgl(&self, frame: &macos::IOSurfaceFrame) -> Option<VideoFrame> {
+        let _conversion_guard = CONVERSION_LOCK.lock().unwrap();
+
         // Drain the destruction queue first — the context was just
         // made current at frame entry, so this is the correct place
         // for GL object teardown.
@@ -571,6 +583,15 @@ impl RenderImport {
             cgl::glBindFramebuffer(cgl::GL_FRAMEBUFFER, 0);
             cgl::glDeleteFramebuffers(1, &fbo);
             cgl::glDeleteTextures(2, plane_textures.as_ptr());
+
+            // Flush before handoff: the conversion commands sit in this
+            // context's command queue until then, and sharegroup object
+            // consistency across contexts is only defined at flush
+            // boundaries — WebRender sampling the output texture in the
+            // main context without this flush is a cross-context race
+            // (tearing/stale frames in production; invisible in the
+            // harness because in-process readback serializes execution).
+            cgl::glFlush();
         }
 
         VideoFrame::new(
