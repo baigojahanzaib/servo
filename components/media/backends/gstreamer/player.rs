@@ -233,13 +233,25 @@ impl AudioOutputPipeline {
             if let (Some(pts), Some(ref clock_arc)) = (in_pts, self.clock.as_ref()) {
                 let media_now = clock_arc.lock().unwrap().now();
                 let pts_sec = pts as f64 / 1_000_000_000.0;
+                // Late frames play immediately, never in the output's past:
+                // stamping a frame behind the running time hands the sink a
+                // timestamp it drops as too-late — measured on live twitch
+                // (input-starved decode 28s behind the clock): every frame
+                // stamped in the past, total silence while decode flowed.
+                // Mirroring the video presenter, lateness degrades to
+                // play-on-arrival; earliness keeps its future placement.
                 let delay_ns = ((pts_sec - media_now) * 1_000_000_000.0) as i64;
-                let target = running as i64 + delay_ns;
+                let target = running as i64 + delay_ns.max(0);
                 let mut out = if target < 0 { 0u64 } else { target as u64 };
                 if out <= self.last_out_pts {
                     out = self.last_out_pts + 1_000_000;
                 }
                 self.last_out_pts = out;
+                static PS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let pc = PS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if pc % 200 == 0 || pc < 3 {
+                    eprintln!("[mse] aout push n={} in_pts={:.2} media_now={:.2} running={:.2} out={:.2}", pc, pts_sec, media_now, running as f64 / 1e9, out as f64 / 1e9);
+                }
                 copy_mut.set_pts(gstreamer::ClockTime::from_nseconds(out));
                 copy_mut.set_dts(Option::<gstreamer::ClockTime>::None);
             } else if let Some(pts) = in_pts {
@@ -1174,6 +1186,36 @@ impl GStreamerPlayer {
                             // WebAudio node path): render to the system audio
                             // device through the default output pipeline
                             // instead of drain-and-dropping every frame.
+                            // Audio consumption coupling: hold frames that
+                            // race ahead of the media clock. Without this the
+                            // audio branch decodes unthrottled (measured on
+                            // live twitch: audio pts 85s while the clock sat
+                            // at 60s), and since output stamping is
+                            // clock-truthful, every raced frame is scheduled
+                            // minutes into the future — audible result:
+                            // total silence while decode "flows". Holding
+                            // here backpressures audio decode exactly like
+                            // the video presenter's stash does; both branches
+                            // then pace off the one clock, which is what A/V
+                            // sync means. Generous teardown cap as with video.
+                            if let Some(pts) = sample
+                                .buffer()
+                                .and_then(|b| b.pts())
+                                .map(|t| t.nseconds() as f64 / 1_000_000_000.0)
+                            {
+                                let mut waited_ms = 0u64;
+                                loop {
+                                    let now = audio_clock.lock().unwrap().now();
+                                    if pts - now <= 0.5 {
+                                        break;
+                                    }
+                                    if waited_ms >= 30_000 {
+                                        break;
+                                    }
+                                    std::thread::sleep(std::time::Duration::from_millis(10));
+                                    waited_ms += 10;
+                                }
+                            }
                             if let Some(caps) = sample.caps() {
                                 let mut output = audio_output.lock().unwrap();
                                 if output.as_ref().is_none_or(|o| o.caps.as_ref() != caps || o.broken) {
@@ -1400,6 +1442,7 @@ impl GStreamerPlayer {
 
         let observer = self.observer.clone();
         let weak_inner_pos = Arc::downgrade(inner);
+        let pos_clock = media_clock.clone();
         // Handle `position-update` signal.
         signal_adapter.connect_position_updated(move |_, position| {
             run_callback_guarded(|| {
@@ -1454,7 +1497,46 @@ impl GStreamerPlayer {
                         .upgrade()
                         .and_then(|inner| inner.try_lock().ok().map(|i| i.mse_stream_shift.get()))
                         .unwrap_or(0.0);
-                    let reported = if is_mse { (seconds - shift).max(0.0) } else { offset + elapsed };
+                    // Position truth is the wall-clock media clock, not any
+                    // decode-side pts derivation: the decode pipeline's pts
+                    // namespace resets epochs across seeks/restreams (measured
+                    // on twitch: pts climbing 14.9 then restarting 0.9), so
+                    // every pts-derived position appears frozen-or-jumping to
+                    // the player's progress monitor — which is exactly what
+                    // drives stall-recovery pause/seek storms, re-anchoring
+                    // the clock backward and wedging playback in the first
+                    // seconds forever. The media clock advances at wall rate
+                    // while playing, re-anchors only on element seeks, and is
+                    // by construction the position the element believes in:
+                    // consumption and position share one truth. Decode
+                    // starvation shows as late-presenting frames under a
+                    // truthful clock — degraded but coherent, and
+                    // self-correcting.
+                    let mut reported = if is_mse {
+                        pos_clock.lock().unwrap().now()
+                    } else {
+                        offset + elapsed
+                    };
+                    // The media clock is wall-driven and knows nothing of
+                    // media end, so position overruns duration indefinitely
+                    // after the content finishes (measured: clock at 70s on a
+                    // 30s asset). Clamp the report at a finite duration —
+                    // the element's ended-detection keys off position and
+                    // cannot fire while the position runs past the end.
+                    let duration_secs = weak_inner_pos
+                        .upgrade()
+                        .and_then(|inner| {
+                            inner
+                                .try_lock()
+                                .ok()
+                                .and_then(|i| i.last_metadata.as_ref().and_then(|m| m.duration))
+                        })
+                        .map(|d| d.as_secs_f64());
+                    if let Some(dur) = duration_secs {
+                        if dur.is_finite() && reported > dur {
+                            reported = dur;
+                        }
+                    }
                     if let Some(inner) = weak_inner_pos.upgrade() {
                         if let Ok(i) = inner.try_lock() {
                             i.mse_last_reported.set(reported);
@@ -1610,92 +1692,113 @@ impl GStreamerPlayer {
         if let Some(video_renderer) = self.video_renderer.clone() {
             // Creates a closure that renders a frame using the video_renderer
             // Used in the preroll and sample callbacks
+            let frame_stash: Arc<
+                Mutex<std::collections::VecDeque<(f64, servo_media_player::video::VideoFrame)>>,
+            > = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+            let presenter_stash = frame_stash.clone();
+            let presenter_observer = self.observer.clone();
+            let presenter_renderer_outer;
             let render_sample = {
                 let render = self.render.clone();
                 let observer = self.observer.clone();
                 let weak_video_renderer = Arc::downgrade(&video_renderer);
-                let video_clock = media_clock.clone();
-                let weak_inner_shift = self
-                    .inner
-                    .borrow()
-                    .as_ref()
-                    .map(|i| Arc::downgrade(i));
+                presenter_renderer_outer = weak_video_renderer.clone();
+                let frame_stash = frame_stash.clone();
 
                 move |sample: gstreamer::Sample| {
                     run_callback_guarded(|| {
-                        // Media-clock consumption coupling: hold each frame
-                        // until the wall-clock media clock reaches its pts.
-                        // Unlike the gst pipeline clock (sync=true — sec1zt551
-                        // wedge), this clock never freezes while playback is
-                        // intended, so pause-flapping cannot deadlock it:
-                        // frames release at the correct media time regardless
-                        // of pipeline state churn. Holding this thread is the
-                        // textbook sink-sync mechanism — backpressure through
-                        // the blocked branch paces decode to playback rate,
-                        // killing the 11x decode race at its consumption root.
-                        // Frames already late present immediately; a frozen
-                        // clock (pause) correctly stalls consumption, with a
-                        // generous cap so teardown cannot leak a wedged thread.
+                        // Media-clock consumption coupling, non-blocking:
+                        // blocking this callback thread wedges the interleaved
+                        // MSE stream — the video multiqueue branch backs up
+                        // into the demuxer and starves the audio branch too
+                        // (measured: audio dead 0/1011 chunks, video frozen
+                        // 0/27 motion). Instead frames stash here and a
+                        // clock-driven presenter releases them when due.
+                        // Backpressure still forms — the stash caps at a few
+                        // frames and upstream queues fill — but the demux
+                        // thread itself never parks, so audio flows through
+                        // the interleave regardless of video timing.
                         let frame_pts = sample
                             .buffer()
                             .and_then(|b| b.pts())
                             .map(|t| t.nseconds() as f64 / 1_000_000_000.0);
-                        if let Some(pts) = frame_pts {
-                            // Namespace correction (continuation-rebase): after
-                            // a backward seek the buffer pts run in the rebased
-                            // forward-monotonic continuation namespace, while
-                            // the media clock re-anchors in the media namespace
-                            // at the seek target. Comparing uncorrected values
-                            // puts every post-seek frame `shift` seconds in the
-                            // future — each one waits out the 30s cap, decode
-                            // backpressure freezes consumption, and position
-                            // never advances (measured on the local MSE rig:
-                            // frozen at the pre-seek position while frames
-                            // decoded continuously). Subtracting the shift
-                            // converts frame pts into the clock's namespace —
-                            // pre-seek the shift is zero and the math is
-                            // unchanged.
-                            let shift = weak_inner_shift
-                                .as_ref()
-                                .and_then(|w| w.upgrade())
-                                .and_then(|i| {
-                                    i.try_lock().ok().map(|i| i.mse_stream_shift.get())
-                                })
-                                .unwrap_or(0.0);
-                            let pts_media = pts - shift;
-                            let mut waited_ms = 0u64;
-                            loop {
-                                let now = video_clock.lock().unwrap().now();
-                                if pts_media - now <= 0.02 {
-                                    break;
-                                }
-                                if waited_ms >= 30_000 {
-                                    break;
-                                }
-                                std::thread::sleep(std::time::Duration::from_millis(15));
-                                waited_ms += 15;
-                            }
-                        }
                         let Some(frame) = render.lock().unwrap().get_frame_from_sample(sample)
                         else {
                             return Err(gstreamer::FlowError::Error);
                         };
 
-                    match weak_video_renderer.upgrade() {
-                        Some(video_renderer) => {
-                            video_renderer.lock().unwrap().render(frame);
-                        },
-                        _ => {
-                            return Err(gstreamer::FlowError::Flushing);
-                        },
-                    };
-
-                        let _ = notify!(observer, PlayerEvent::VideoFrameUpdated);
+                        // Backpressure wait: the stash is shallow and the
+                        // presenter drains it at media-clock rate, so a full
+                        // stash means input is racing ahead of playback.
+                        // Blocking here throttles decode through the non-leaky
+                        // appsink (never drop content — a dropped frame is a
+                        // permanent visual hole). Steady state: input bytes
+                        // drain at realtime and interleaved audio coasts in
+                        // its own multiqueue branch, so this wait is brief
+                        // except during genuine burst transients.
+                        loop {
+                            {
+                                let mut stash = frame_stash.lock().unwrap();
+                                if stash.len() < 4 {
+                                    stash.push_back((frame_pts.unwrap_or(0.0), frame));
+                                    break;
+                                }
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
                         Ok(gstreamer::FlowSuccess::Ok)
                     })
                     .unwrap_or(Err(gstreamer::FlowError::Error))
                 }
             };
+
+            // Clock-driven video presenter: releases stashed frames when the
+            // media clock reaches their pts. Frames early in media time wait
+            // here instead of in the decode thread; frames late present
+            // immediately. Exits when the renderer (and thus the element)
+            // is gone.
+            {
+                let stash = presenter_stash;
+                let clock = media_clock.clone();
+                let weak_video_renderer = presenter_renderer_outer;
+                std::thread::spawn(move || {
+                    let mut n_presented = 0u64;
+                    let mut n_ticks = 0u64;
+                    loop {
+                    std::thread::sleep(std::time::Duration::from_millis(8));
+                    n_ticks += 1;
+                    if weak_video_renderer.upgrade().is_none() {
+                        break;
+                    }
+                    if n_ticks % 250 == 0 {
+                        let stash_len = stash.lock().unwrap().len();
+                        let now = clock.lock().unwrap().now();
+                        let front = stash.lock().unwrap().front().map(|(p, _)| *p);
+                        eprintln!("[mse] presenter tick stash={} now={:.2} front={:?} presented={}", stash_len, now, front, n_presented);
+                    }
+                    loop {
+                        let next_pts = stash.lock().unwrap().front().map(|(pts, _)| *pts);
+                        let Some(pts) = next_pts else {
+                            break;
+                        };
+                        let now = clock.lock().unwrap().now();
+                        if pts - now > 0.01 {
+                            break;
+                        }
+                        let frame = stash.lock().unwrap().pop_front().map(|(_, f)| f);
+                        if let (Some(frame), Some(renderer)) =
+                            (frame, weak_video_renderer.upgrade())
+                        {
+                            renderer.lock().unwrap().render(frame);
+                            let _ = notify!(presenter_observer, PlayerEvent::VideoFrameUpdated);
+                        } else {
+                            break;
+                        }
+                    }
+                    n_presented += 1;
+                    }
+                });
+            }
 
             // Set video_sink callbacks.
             inner.lock().unwrap().video_sink.set_callbacks(
