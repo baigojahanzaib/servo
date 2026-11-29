@@ -1761,6 +1761,11 @@ impl GStreamerPlayer {
                 let stash = presenter_stash;
                 let clock = media_clock.clone();
                 let weak_video_renderer = presenter_renderer_outer;
+                let weak_inner_shift = self
+                    .inner
+                    .borrow()
+                    .as_ref()
+                    .map(|i| Arc::downgrade(i));
                 std::thread::spawn(move || {
                     let mut n_presented = 0u64;
                     let mut n_ticks = 0u64;
@@ -1782,7 +1787,21 @@ impl GStreamerPlayer {
                             break;
                         };
                         let now = clock.lock().unwrap().now();
-                        if pts - now > 0.01 {
+                        // Namespace correction (continuation-rebase): after a
+                        // backward seek the stashed pts run in the rebased
+                        // forward-monotonic continuation namespace, while the
+                        // media clock re-anchors in the media namespace at the
+                        // seek target. Uncorrected, every post-seek frame sits
+                        // `shift` seconds in the future and never presents —
+                        // the backward-seek freeze. Pre-seek shift is zero.
+                        let shift = weak_inner_shift
+                            .as_ref()
+                            .and_then(|w| w.upgrade())
+                            .and_then(|i| {
+                                i.try_lock().ok().map(|i| i.mse_stream_shift.get())
+                            })
+                            .unwrap_or(0.0);
+                        if pts - shift - now > 0.01 {
                             break;
                         }
                         let frame = stash.lock().unwrap().pop_front().map(|(_, f)| f);
