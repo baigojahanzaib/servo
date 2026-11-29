@@ -136,7 +136,15 @@ mod imp {
             appsrc.set_caps(None::<&gstreamer::Caps>);
             appsrc.set_max_bytes(MAX_SRC_QUEUE_SIZE);
             appsrc.set_block(false);
-            appsrc.set_format(gstreamer::Format::Bytes);
+            appsrc.set_format(gstreamer::Format::Time);
+            // TIME, not Bytes (sec1zt555): qtdemux's flush-stop soft reset only
+            // clears its mid-mdat parse state (mdatleft/state=INITIAL) when
+            // upstream_format_is_time is already true — and that flag is set
+            // by the first TIME-format segment it sees. With byte segments the
+            // post-seek reset left the demuxer believing it was still inside a
+            // half-consumed mdat (measured: "mdat remaining 5669935" on the
+            // first re-fed byte), so the re-fed init+moov was swallowed as
+            // mdat payload and the demuxer died with "unknown stream found".
             appsrc.set_stream_type(gstreamer_app::AppStreamType::Stream);
 
             // Sync state only after the pad chain exists end-to-end, so the
@@ -216,13 +224,24 @@ mod imp {
                                 // hits the gap and dies fatally). The push worker
                                 // can afford to wait - the script thread never
                                 // blocks on this path.
-                                let deadline = std::time::Instant::now() +
-                                    std::time::Duration::from_secs(5);
+                                // Retry without a deadline: dropping bytes
+                                // after 5s holes the byte stream, and a single
+                                // hole is fatal — qtdemux misaligns on the
+                                // next box boundary and errors "unknown stream
+                                // found" (sec1zt555). A wedged pipeline is
+                                // equally dead either way, but a slow flush
+                                // (seconds-scale settle) must not cost the
+                                // stream. Memory is bounded upstream by the
+                                // append-path inflight quota. The generation
+                                // check inside the loop keeps this interrupt-
+                                // able: a newer seek supersedes stale bytes.
                                 loop {
+                                    let gen_now = imp.push_generation.load(std::sync::atomic::Ordering::SeqCst);
+                                    if job.generation != gen_now {
+                                        break;
+                                    }
                                     match imp.push_buffer_inner(job.track, job.total, &job.data) {
-                                        Err(gstreamer::FlowError::Flushing)
-                                            if std::time::Instant::now() < deadline =>
-                                        {
+                                        Err(gstreamer::FlowError::Flushing) => {
                                             std::thread::sleep(
                                                 std::time::Duration::from_millis(20),
                                             );
@@ -544,7 +563,15 @@ mod imp {
             appsrc.set_caps(None::<&gstreamer::Caps>);
             appsrc.set_max_bytes(MAX_SRC_QUEUE_SIZE);
             appsrc.set_block(false);
-            appsrc.set_format(gstreamer::Format::Bytes);
+            appsrc.set_format(gstreamer::Format::Time);
+            // TIME, not Bytes (sec1zt555): qtdemux's flush-stop soft reset only
+            // clears its mid-mdat parse state (mdatleft/state=INITIAL) when
+            // upstream_format_is_time is already true — and that flag is set
+            // by the first TIME-format segment it sees. With byte segments the
+            // post-seek reset left the demuxer believing it was still inside a
+            // half-consumed mdat (measured: "mdat remaining 5669935" on the
+            // first re-fed byte), so the re-fed init+moov was swallowed as
+            // mdat payload and the demuxer died with "unknown stream found".
             appsrc.set_stream_type(gstreamer_app::AppStreamType::Stream);
             let _ = appsrc.sync_state_with_parent();
             tracks.insert(id, MseTrack { appsrc, eos: false, needs_resequence: false, stream_id: std::sync::Arc::new(Mutex::new(None)) });

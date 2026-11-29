@@ -138,6 +138,63 @@ pub(crate) fn scan_cluster_full(data: &[u8]) -> Vec<(usize, f64, usize, usize)> 
 
 /// Scan an fmp4 bytestream for moof box byte offsets. Each moof+mdat pair is
 /// a self-contained media fragment — the natural re-feed boundary (sec1zt126).
+/// Scan an fmp4 bytestream for moof offsets paired with their first tfdt
+/// decode time in seconds: (byte_offset, seconds) per moof. Used by the MSE
+/// seek re-feed to cut the re-fed stream at the fragment containing the seek
+/// target instead of restarting from byte zero — restarting re-feeds the
+/// entire retention on every seek (measured: 43MB for a +2s seek) and lands
+/// every frame before the segment start, where the sink clips them all.
+/// Timescale conversion pairs each tfdt with its preceding tfhd track id,
+/// matching scan_fmp4_timecodes.
+pub(crate) fn scan_moof_tfdt(data: &[u8], init: &[u8]) -> Vec<(usize, f64)> {
+    let track_timescales = parse_init_track_timescales(init);
+    let fallback_ts = track_timescales
+        .first()
+        .map(|(_, ts)| *ts)
+        .unwrap_or(90000) as f64;
+    let ts_for = |track: u32| -> f64 {
+        track_timescales
+            .iter()
+            .find(|(id, _)| *id == track)
+            .map(|(_, ts)| *ts)
+            .unwrap_or(fallback_ts as u32) as f64
+    };
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos + 8 <= data.len() {
+        if &data[pos + 4..pos + 8] == b"moof" {
+            let size = u32::from_be_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
+            let end = if size >= 8 { (pos + size).min(data.len()) } else { data.len() };
+            // scan inside this moof for the first tfhd/tfdt pair
+            let mut scan = pos + 8;
+            let mut cur_track = 0u32;
+            let mut found: Option<f64> = None;
+            while scan + 16 <= end {
+                let tag = &data[scan + 4..scan + 8];
+                if tag == b"tfhd" && scan + 16 <= end {
+                    cur_track = u32::from_be_bytes(data[scan + 12..scan + 16].try_into().unwrap());
+                } else if tag == b"tfdt" {
+                    let ver = data[scan + 8];
+                    let val = if ver == 1 {
+                        if scan + 20 > end { break; }
+                        u64::from_be_bytes(data[scan + 12..scan + 20].try_into().unwrap())
+                    } else {
+                        u32::from_be_bytes(data[scan + 12..scan + 16].try_into().unwrap()) as u64
+                    };
+                    found = Some(val as f64 / ts_for(cur_track));
+                    break;
+                }
+                scan += 1;
+            }
+            out.push((pos, found.unwrap_or(0.0)));
+            pos = if size >= 8 { pos + size } else { pos + 8 };
+        } else {
+            pos += 1;
+        }
+    }
+    out
+}
+
 pub(crate) fn scan_moof_offsets(data: &[u8]) -> Vec<usize> {
     let mut out = Vec::new();
     let mut pos = 0usize;

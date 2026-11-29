@@ -234,10 +234,18 @@ impl SourceBuffer {
         let boundaries: Vec<(usize, f64)> = if !full.is_empty() {
             full.iter().map(|(off, tc, _, _)| (*off, *tc)).collect()
         } else {
-            crate::dom::media::ebml::scan_moof_offsets(&stream)
-                .into_iter()
-                .map(|off| (off, 0.0))
-                .collect()
+            // fmp4: pair each moof with its tfdt decode time so the re-feed
+            // starts at the fragment containing the seek target. The previous
+            // zero-timecode fallback forced start_idx=0 — every seek re-fed
+            // the ENTIRE retention from byte zero (measured: 43MB for a +2s
+            // seek), and since the injected post-seek segment starts at the
+            // target, every re-fed frame landed before it and was clipped —
+            // the post-seek consumption wedge (sec1zt555). Timestamps are NOT
+            // rewritten for fmp4: the no-cycle pipeline keeps its running
+            // time, so original tfdts are already correct on the continuous
+            // media timeline.
+            let init_for_scan = self.init_cache.borrow().clone();
+            crate::dom::media::ebml::scan_moof_tfdt(&stream, &init_for_scan)
         };
         if boundaries.is_empty() {
             return;
