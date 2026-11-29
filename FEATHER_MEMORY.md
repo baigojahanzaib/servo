@@ -10709,3 +10709,15 @@ push-fed pipeline kills it. Flush revival is OFF the table — the rebase slice-
 is the only path. Also observed: seek target was 10.2 not 20 this run — the
 exactly-20 value varies with content/session, mildly favoring page-driven
 resume-position over any servo constant.
+
+sec1zt566 — forward-seek passthrough (devin/mse-tsrebase 94690179): ALL forward
+seeks now pass through both layers (player + script) with no reset and no refeed.
+Mechanism: refeed is vestigial for forward seeks in the no-flush design — forward
+content is in-flight or forthcoming via appends. Verified live YouTube: zero
+refeeds, decode continuous to pts 10:33 (was dead at ~62s), JS position advancing
+(cmt 263-614s). REMAINING: presentation black-box — decode healthy + position
+healthy + screen black ⇒ defect isolated to the compositor/sync presentation path,
+NOT the byte stream or refeed machinery. Next frontier: why appsink-consumed
+frames (n=17550 pulled) never reach the video element — suspects: frame pts vs
+presentation clock mismatch (frames pts far ahead of clock never present when
+sync engaged at render time), or the video-frame upload path keyed on position.
