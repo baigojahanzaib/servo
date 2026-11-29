@@ -30,6 +30,7 @@ use style::values::computed::image::Image as ComputedImage;
 use style::values::generics::counters::{GenericContentItem, GenericContentItems};
 use style::values::specified::length::LengthPercentage;
 use url::Url;
+use uuid::Uuid;
 use web_atoms::local_name;
 use webrender_api::ImageKey;
 
@@ -160,6 +161,7 @@ pub(crate) enum ReplacedContentKind {
     Video(VideoInfo),
     SVGElement {
         vector_image: Option<VectorImage>,
+        svg_id: Uuid,
         has_viewbox: bool,
     },
     Audio,
@@ -294,19 +296,13 @@ impl ReplacedContents {
             ratio,
         };
 
-        let svg_source = match svg_data.source {
-            None => {
-                // The SVGSVGElement is not yet serialized, so we add it to a list
-                // and hand it over to script to peform the serialization.
-                context
-                    .image_resolver
-                    .queue_svg_element_for_serialization(node);
-                None
-            },
-            // If `svg_source_result` is `Err()`, it means that the previous attempt
-            // had errored, then don't attempt to serialize again.
-            Some(svg_source_result) => svg_source_result.ok(),
-        };
+        if svg_data.needs_serialization {
+            context
+                .image_resolver
+                .queue_svg_element_for_serialization(node);
+        }
+
+        let svg_source = svg_data.source.and_then(|svg_source_result| svg_source_result.ok());
 
         let cached_image = svg_source.and_then(|svg_source| {
             context
@@ -331,6 +327,7 @@ impl ReplacedContents {
         (
             ReplacedContentKind::SVGElement {
                 vector_image,
+                svg_id: svg_data.svg_id,
                 has_viewbox: svg_data.view_box_ratio.is_some(),
             },
             natural_size,
@@ -649,43 +646,62 @@ impl ReplacedContents {
             },
             ReplacedContentKind::SVGElement {
                 vector_image,
+                svg_id,
                 has_viewbox,
             } => {
-                let Some(vector_image) = vector_image else {
-                    return vec![];
+                let raster_image = if let Some(vector_image) = vector_image {
+                    if !has_viewbox {
+                        rect = PhysicalSize::new(
+                            vector_image
+                                .metadata
+                                .width
+                                .try_into()
+                                .map_or(MAX_AU, Au::from_px),
+                            vector_image
+                                .metadata
+                                .height
+                                .try_into()
+                                .map_or(MAX_AU, Au::from_px),
+                        )
+                        .into();
+                    }
+
+                    let scale = layout_context.style_context.device_pixel_ratio();
+                    let raster_size = Size2D::new(
+                        rect.width().scale_by(scale.0).to_px(),
+                        rect.height().scale_by(scale.0).to_px(),
+                    );
+
+                    let tag = self.base_fragment_info.tag.unwrap();
+                    layout_context
+                        .image_resolver
+                        .rasterize_vector_image(
+                            vector_image.id,
+                            raster_size,
+                            tag.node,
+                            vector_image.svg_id,
+                        )
+                        .or_else(|| {
+                            layout_context
+                                .image_resolver
+                                .last_rasterized_svg_image(svg_id)
+                        })
+                } else {
+                    let fallback = layout_context
+                        .image_resolver
+                        .last_rasterized_svg_image(svg_id);
+                    if !has_viewbox && let Some(ref image) = fallback {
+                        let scale = layout_context.style_context.device_pixel_ratio().0;
+                        rect = PhysicalSize::new(
+                            Au::from_f32_px(image.metadata.width as f32 / scale),
+                            Au::from_f32_px(image.metadata.height as f32 / scale),
+                        )
+                        .into();
+                    }
+                    fallback
                 };
 
-                if !has_viewbox {
-                    rect = PhysicalSize::new(
-                        vector_image
-                            .metadata
-                            .width
-                            .try_into()
-                            .map_or(MAX_AU, Au::from_px),
-                        vector_image
-                            .metadata
-                            .height
-                            .try_into()
-                            .map_or(MAX_AU, Au::from_px),
-                    )
-                    .into();
-                };
-
-                let scale = layout_context.style_context.device_pixel_ratio();
-                let raster_size = Size2D::new(
-                    rect.width().scale_by(scale.0).to_px(),
-                    rect.height().scale_by(scale.0).to_px(),
-                );
-
-                let tag = self.base_fragment_info.tag.unwrap();
-                layout_context
-                    .image_resolver
-                    .rasterize_vector_image(
-                        vector_image.id,
-                        raster_size,
-                        tag.node,
-                        vector_image.svg_id,
-                    )
+                raster_image
                     .and_then(|image| image.id)
                     .map(|image_key| {
                         FragmentAndLogicalRect::new(
@@ -696,7 +712,7 @@ impl ReplacedContents {
                                 clip,
                                 image_key: Some(image_key),
                                 yuv_uv_key: None,
-                            yuv_v_key: None,
+                                yuv_v_key: None,
                                 showing_broken_image_icon: false,
                                 url: None,
                                 load_time: None,
