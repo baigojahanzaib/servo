@@ -16,6 +16,8 @@ path = "lib.rs"
 [dependencies]
 glib = { workspace = true }
 gstreamer = { workspace = true }
+gstreamer-sys = { workspace = true }
+glib-sys = { workspace = true }
 gstreamer-video = { workspace = true }
 malloc_size_of = { workspace = true }
 malloc_size_of_derive = { workspace = true }
