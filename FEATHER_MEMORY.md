@@ -10383,3 +10383,10 @@ SERVO/FEATHER CURRENT (per user evidence + composite arc memory): composite/pres
 - refinement commit on top of 6ec367c9ac1: canvas epoch-carrying updates EXCLUDED from eager frame generation (would defeat frame delayer atomic batching); only epoch-less (video) updates self-generate.
 - METHODOLOGY CORRECTION: webdriver screenshot-diff probes can NOT prove frame generation — the screenshot readback path itself may composite latest textures. the valid probe: temporary eprintln instrumentation in the content_updated branch. RESULT: 442 firings in ~15s probe of JS-free 30fps testsrc page = exactly decode rate, zero input. mechanism proven end-to-end. instrumentation removed before ship.
 - build-system note: incremental mach builds on this VM genuinely complete in seconds-to-minute for leaf-crate edits (verified by binary string embedding + mtime); machs "Succeeded in 0:00:10" line is unreliable timing, trust Dirty/Compiling lines in -v output instead.
+
+## tfdt inflation dig interim (sec1zt505, 2026-11-29, linux)
+
+- servo scan/rewrite unit-verified CORRECT on well-formed synthetic fmp4 (ffmpeg frag_keyframe+empty_moov): mdhd timescale 15360 parsed correctly, per-segment tfdt scan yields exact keyframe times 0/8.33/16.67s. byte-scan false-positive hypothesis DEAD (2^-32 per position, negligible even for large payloads).
+- rewrite_tfdt_offsets version-0 u32 path: (cur+delta) as u32 TRUNCATES on overflow past u32::MAX — produces wrapped-small timestamps, not inflation. real but minor edge (u32 tfdt at 90kHz wraps at 13h naturally anyway).
+- inflation therefore requires twitch-specific data or the timestampOffset interaction: if player sets nonzero offset AND segments carry correct increasing PTS, post-rewrite pts+offset inflates; if offset itself grows per-segment the end races superlinearly. NEEDS real twitch append capture (offset values + segment PTS pattern) — capture harness not yet built.
+- harness parked at /tmp/vidtest/{mse.html,mseprobe.py,runm.sh,init.mp4,seg0-2.mp4}: MSE append flow confirmed working engine-side ([mse] push logs Ok) but updateend-based probe sequencing hung — probe needs event-flow debugging before reuse.
