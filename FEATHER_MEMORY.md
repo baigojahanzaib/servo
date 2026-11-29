@@ -10993,3 +10993,20 @@ The "0.19x consumption rate" defect on 1080p twitch was NOT a pipeline schedulin
 **Audio measurement note**: twitch live speech content verified audible post-libav (119/365 chunks loud — realistic for speech duty cycle). The controlled sine harness remains the chain-verification standard.
 >>>>>>> origin/feather-engine
 >>>>>>> 25efa0ec5dddb101e4ea405f7023523384aafdf0
+
+## sec1zt583 — clock-driven video presenter architecture + the three mechanism discoveries (slice 3, servo#87)
+
+**Architecture (the end state that works)**: decoded frames do NOT render on arrival. The appsink callback converts + stashes frames non-blocking into a shallow (4-deep) stash; a presenter thread (8ms tick) releases each frame when the wall-clock media clock reaches its pts. When the stash fills, the callback BLOCKS — backpressure through the non-leaky appsink throttles decode to playback rate. Position reporting reads the same clock — consumption and position share one truth.
+
+**Mechanism discoveries, each evidence-gated**:
+1. *Blocking the decode callback wedges interleaved MSE streams*: the video multiqueue branch backs up into the demuxer; since audio+video bytes interleave in one stream, audio starves behind held video bytes. Measured: audio dead 0/1011 chunks, motion 0/27 — BUT NOTE this measurement was later found confounded (twitch served single-track ad layout with no audio track at all). The mechanism is real for single-track content regardless — treat the original measurement as suggestive not proof.
+2. *The leaky appsink (drop=true max-buffers=2) silently destroys content under burst input*: vod-style input bursts the whole media through decode in seconds; frames flood the 2-deep leaky sink and drop before the clock ever reaches them. Rendered result: frozen first frame while decode pts shows full consumption. THE DECODE PTS PROBE LIES ABOUT PRESENTATION — always verify frame-level.
+3. *Stash-cap dropping is the same bug one level down*: capping the presenter stash with drop-oldest just moves the drop point. Correct: block the callback when the stash is full — no drops anywhere, backpressure IS the pacing mechanism.
+
+**Verified end state on the controlled MSE harness**: presenter front pts locks to clock (4.2v4.19, 17.27v17.26), full 30s media consumed at exactly clock rate, frame-level motion 24/30, audio continuous, A/V coherent ~1s. Twitch live (verified-live): A/V decode pts locked within 0.3s — first time ever.
+
+**Residual: single-track interleave starvation on live twitch** — when a stream serves combined av in ONE SourceBuffer track (twitch ads/layout-dependent), video backpressure stalls the shared demux; audio coasts on its multiqueue branch then starves. Symptom: audio output silent despite decode flowing. NOT present for two-track layouts (separate appsrcs are independent). The coast-depth-vs-backpressure interaction is the open dig.
+
+**Testing gotcha banked**: twitch channels go OFFLINE mid-testing — summit1g served a static offline page that looked like frozen video (motion 2/27). Verify isLiveBroadcast via curl before every live test run; the sidebar live list in the offline page gives current live channels.
+
+*Presenter instrumentation*: `[mse] presenter tick stash=N now=X front=Some(Y) presented=Z` every ~2s — front≈now is the health signature; front stuck at end-of-media pts with full stash means drops happened upstream.
