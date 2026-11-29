@@ -274,13 +274,17 @@ mod imp {
                 // retries appends in an endless Err(Eos) storm. Recreate the
                 // track's appsrc on the first post-EOS append; a fresh appsrc
                 // re-sequences the stream naturally.
+                // Post-EOS appends need no machinery (sec1zt568): the appsrc
+                // never receives gst EOS anymore — end_of_stream_ordered only
+                // marks the flag — so pushes flow unconditionally. The old
+                // recreation path destroyed byte continuity on a live
+                // pipeline (fresh appsrc, in-flight bytes dropped, next append
+                // a mid-stream fragment without init) — measured on YouTube
+                // as permanent decode freeze at the ~60s append frontier.
                 if tracks.get(&track).is_some_and(|t| t.eos) {
-                    eprintln!("[mse] post-eos append track={} - recreating appsrc", track);
-                    self.reset_track_locked(&mut tracks, track);
-                    if self.pending_resequence.lock().unwrap().is_some() {
-                        if let Some(t) = tracks.get_mut(&track) {
-                            t.needs_resequence = true;
-                        }
+                    eprintln!("[mse] post-eos append track={} — continuing in-band (no recreation)", track);
+                    if let Some(t) = tracks.get_mut(&track) {
+                        t.eos = false;
                     }
                 }
                 let Some(t) = tracks.get_mut(&track) else {
@@ -415,9 +419,16 @@ mod imp {
                 }
                 tracks.values().map(|t| t.appsrc.clone()).collect()
             };
-            for a in appsrcs {
-                let _ = a.end_of_stream();
-            }
+            // Do NOT propagate gst EOS to the appsrcs (sec1zt568): appsrc EOS
+            // is terminal — every subsequent push fails Err(Eos) forever —
+            // but players call endOfStream for duration declaration and then
+            // KEEP APPENDING on seeks/rebuffers/quality switches, which is
+            // legal per the MSE spec. Withholding gst EOS costs correct
+            // pipeline draining at true end-of-media (ended detection must
+            // be position-based); propagating it costs all post-EOS appends.
+            // Playback continuity wins.
+            let _ = appsrcs;
+            eprintln!("[mse] end_of_stream marked — gst EOS withheld");
         }
 
         /// MSE seek support: flush downstream demuxers/decoders, then recreate

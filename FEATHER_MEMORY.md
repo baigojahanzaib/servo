@@ -9987,3 +9987,17 @@ FUNCTION/MECHANISM: media/livestream-bootstrap — deep characterization, still 
 - v1 limitations documented: pseudo-class (:hover) and media-query driven
   svg restyles still don't repaint (no attribute mutation involved); use-shadow
   instance content doesn't get CSS inlining. Both bounded followups.
+
+sec1zt569 — eos-defer + freeze-theory correction (devin/mse-eos-defer): gst EOS
+is no longer propagated to MSE appsrcs on endOfStream — players call it for
+duration declaration then keep appending (spec-legal); appsrc EOS is terminal
+and forced destructive recreation. Now flag-only. CORRECTION to sec1zt568: the
+long-run "freeze" was a burst-stall WINDOW not terminal — extended observation
+showed motion resuming (99/99 frames at 11:29 in the same run previously read
+as frozen). Zero post-EOS events in the yt9 run — recreation is NOT the cascade
+driver. Residual live defects: pts namespace chaos (video pts jumped backward
+62→40 with no seeks — NOT refeed-caused since forward seeks don't refeed
+anymore; mechanism open) + burst-stall cadence. YouTube bot-walled the VM IP
+after ~6 test sessions ("confirm you're not a bot") — twitch is the regression
+reference per the user standard. EOS-defer verified: twitch live 99/99 frames
+changed, no regression; eos path itself unexercised (twitch never calls it).
