@@ -1443,6 +1443,51 @@ impl GStreamerPlayer {
         let observer = self.observer.clone();
         let weak_inner_pos = Arc::downgrade(inner);
         let pos_clock = media_clock.clone();
+        // Timer-driven MSE position reporting: the gst position-update signal
+        // below dies in the presenter architecture — frame pacing is external
+        // (media-clock presenter), so the pipeline position stops tracking and
+        // the signal goes silent, freezing reported position at the last
+        // emitted value while playback continues correctly (measured: position
+        // pinned at 8.33, zero timeupdate events in 5s, presenter healthy).
+        // Frozen position is not cosmetic: player-js stall recovery keys off
+        // it and fires pause/seek storms into the boot window. Emit the media
+        // clock on a plain timer instead — the clock already freezes itself
+        // when paused, so no state machine is needed here. Exits with the
+        // player.
+        {
+            let observer = self.observer.clone();
+            let weak_inner_timer = Arc::downgrade(inner);
+            let timer_clock = media_clock.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                let Some(inner_strong) = weak_inner_timer.upgrade() else {
+                    break;
+                };
+                let is_mse = inner_strong
+                    .try_lock()
+                    .ok()
+                    .map(|i| i.stream_type == StreamType::MediaSource)
+                    .unwrap_or(false);
+                if !is_mse {
+                    continue;
+                }
+                let mut reported = timer_clock.lock().unwrap().now();
+                let duration_secs = inner_strong
+                    .try_lock()
+                    .ok()
+                    .and_then(|i| i.last_metadata.as_ref().and_then(|m| m.duration))
+                    .map(|d| d.as_secs_f64());
+                if let Some(dur) = duration_secs {
+                    if dur.is_finite() && reported > dur {
+                        reported = dur;
+                    }
+                }
+                if let Ok(i) = inner_strong.try_lock() {
+                    i.mse_last_reported.set(reported);
+                }
+                let _ = notify!(observer, PlayerEvent::PositionChanged(reported));
+            });
+        }
         // Handle `position-update` signal.
         signal_adapter.connect_position_updated(move |_, position| {
             run_callback_guarded(|| {
