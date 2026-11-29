@@ -11177,7 +11177,6 @@ Instrumentation (in-tree, env-gated SERVO_SCRIPTPROF): script-side `[reflowprof]
 | twitch popout chat, 15 min | 606→679 | 605→~695 | 40 / 127 / 127 → 33 / 94 / 94 |
 
 **Twitch is NOT fixed by this**: even with forced full GCs keeping live nodes at ~5k, Twitch chat grew the same as stock (603→678 vs 606→679 MB in 15 min). Twitch's growth is a different mechanism (not detached nodes, not the shape cache). Next dig: heaptrack attribution on the Twitch chat popout.
-||||||| 5c2273dbb
 
 ## sec1zt593 — DOM leak deep diagnosis: create/discard lifecycle itself, GC-independent, system-heap
 
