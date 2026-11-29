@@ -239,6 +239,11 @@ pub(crate) struct HTMLMediaElement {
     #[conditional_malloc_size_of]
     #[no_trace]
     video_renderer: Arc<Mutex<MediaFrameRenderer>>,
+    /// Image key of the frame layout damage was last fired for. Steady-state
+    /// video frames update image contents under stable keys compositor-side,
+    /// so per-frame damage is only needed when the key itself changes.
+    #[no_trace]
+    frame_dirty_key: Cell<Option<webrender_api::ImageKey>>,
     #[ignore_malloc_size_of = "servo_media"]
     #[no_trace]
     audio_renderer: DomRefCell<Option<Arc<Mutex<dyn AudioRenderer>>>>,
@@ -476,6 +481,7 @@ impl HTMLMediaElement {
                 document.window().paint_api().clone(),
                 document.window().get_player_context(),
             ))),
+            frame_dirty_key: Cell::new(None),
             audio_renderer: Default::default(),
             event_handler: Default::default(),
             show_poster: Cell::new(true),
@@ -2613,13 +2619,38 @@ impl HTMLMediaElement {
             .to_sendable();
 
         let shared_player_id_clone = shared_player_id.clone();
+        // Latest-wins coalescing for frame-update tasks: the task payload is
+        // frame-data-free (execution reads the renderer's current frame), so
+        // a queued but unexecuted frame task already represents the newest
+        // frame and queueing another is pure waste. On a saturated script
+        // thread these tasks pile up unboundedly otherwise.
+        let frame_task_pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let action_callback = generic_channel::GenericCallback::new(move |message| {
             let event = message.unwrap();
             let weak_event_handler = weak_event_handler.clone();
 
+            // Frame-task flood measurement (SERVO_SCRIPTPROF): count queued
+            // vs executed VideoFrameUpdated tasks. The queued count is the
+            // inflow rate; the executed count tracks how many the loop
+            // actually processes; both feed the coalescing design verdict.
+            let is_frame_update = matches!(event, PlayerEvent::VideoFrameUpdated);
+            if is_frame_update {
+                FRAME_TASKS_QUEUED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if frame_task_pending.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                    FRAME_TASKS_COALESCED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    return;
+                }
+            }
+
             let shared_player_id_clone = shared_player_id_clone.clone();
+            let frame_task_pending_task = frame_task_pending.clone();
             task_source.queue(task!(handle_player_event: move |cx| {
                 trace!("HTMLMediaElement event: {event:?}");
+
+                if is_frame_update {
+                    frame_task_pending_task.store(false, std::sync::atomic::Ordering::Release);
+                    FRAME_TASKS_EXECUTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
 
                 let Some(event_handler) = weak_event_handler.upgrade() else {
                     return;
@@ -3168,6 +3199,7 @@ impl HTMLMediaElement {
     }
 
     fn playback_video_frame_updated(&self, no_gc: &NoGC) {
+        frame_prof_maybe_dump();
         let Some(video_element) = self.downcast::<HTMLVideoElement>() else {
             return;
         };
@@ -3192,9 +3224,17 @@ impl HTMLMediaElement {
             ) {
                 self.queue_media_element_task_to_fire_event(atom!("resize"));
             } else {
-                // If the natural dimensions have not been changed, the node should be marked as
-                // damaged to force a repaint with the new frame contents.
-                self.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
+                // Steady-state frame contents update under stable image keys
+                // through painter resource transactions, so the display list
+                // only needs rebuilding when the key itself changes (first
+                // frame, format/size re-key). Per-frame damage would force a
+                // restyle plus layout invalidation for every decoded frame
+                // without changing anything layout can observe.
+                if self.frame_dirty_key.get() != Some(frame.image_key) {
+                    FRAME_DIRTIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    self.frame_dirty_key.set(Some(frame.image_key));
+                    self.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
+                }
             }
         }
     }
@@ -4896,6 +4936,40 @@ impl MediaElementWeakRef {
             Self::Audio(audio) => audio.root().map(DomRoot::upcast),
             Self::Video(video) => video.root().map(DomRoot::upcast),
         }
+    }
+}
+
+// Frame-task flood measurement counters — process-global atomics because
+// the player callbacks run on media backend threads. Dumped every 10s of
+// playback from playback_video_frame_updated when SERVO_SCRIPTPROF is set.
+static FRAME_TASKS_QUEUED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static FRAME_TASKS_EXECUTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static FRAME_DIRTIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static FRAME_TASKS_COALESCED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn frame_prof_maybe_dump() {
+    if std::env::var("SERVO_SCRIPTPROF").is_err() {
+        return;
+    }
+    static LAST_DUMP: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let now = std::time::Instant::now();
+    let mut last = LAST_DUMP.lock().unwrap();
+    let start = last.unwrap_or(now);
+    if last.is_none() {
+        *last = Some(now);
+        return;
+    }
+    if (now - start).as_secs() >= 10 {
+        use std::sync::atomic::Ordering::Relaxed;
+        let q = FRAME_TASKS_QUEUED.swap(0, Relaxed);
+        let x = FRAME_TASKS_EXECUTED.swap(0, Relaxed);
+        let d = FRAME_DIRTIES.swap(0, Relaxed);
+        let c = FRAME_TASKS_COALESCED.swap(0, Relaxed);
+        eprintln!(
+            "[frameprof] 10s: frame-tasks queued={} executed={} coalesced-skips={} dirty-invalidations={}",
+            q, x, c, d
+        );
+        *last = Some(now);
     }
 }
 
