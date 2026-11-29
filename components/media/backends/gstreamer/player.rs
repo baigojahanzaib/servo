@@ -674,6 +674,31 @@ pub struct GStreamerPlayer {
     download_buffering_enabled: AtomicBool,
 }
 
+/// Recursively disarm queue2's use-buffering in a bin, now and for elements
+/// added later. uridecodebin creates queue2 lazily deep inside the pipeline,
+/// so a one-shot walk is not enough — hooks propagate into child bins as
+/// they appear.
+fn arm_queue2_buffering_suppression(bin: &gstreamer::Bin) {
+    fn suppress(element: &gstreamer::Element) {
+        let is_queue2 = element
+            .factory()
+            .map(|factory| factory.name() == "queue2")
+            .unwrap_or(false);
+        if is_queue2 {
+            element.set_property("use-buffering", false);
+        }
+    }
+    for element in bin.iterate_recurse().into_iter().flatten() {
+        suppress(&element);
+    }
+    bin.connect_element_added(move |_bin, element| {
+        suppress(element);
+        if let Some(child_bin) = element.downcast_ref::<gstreamer::Bin>() {
+            arm_queue2_buffering_suppression(child_bin);
+        }
+    });
+}
+
 /// downloadbuffer keeps the download in the user cache directory and it will
 /// make the whole pipeline fail if it can't be accessed.
 fn ensure_download_directory() -> bool {
@@ -800,6 +825,20 @@ impl GStreamerPlayer {
         let signal_adapter = gstreamer_play::PlaySignalAdapter::new_sync_emit(&player);
         let pipeline = player.pipeline();
 
+        // queue2's buffering messages drive gst-side pause-on-low-buffer
+        // machinery that is structurally incompatible with servo's
+        // demand-driven feed: once the pipeline pauses, queue2 cannot
+        // refill (consumption pulls the feed), the level never recovers,
+        // and playback wedges permanently even with bytes available.
+        // Servo's own need-data/enough-data backpressure already performs
+        // buffer management for progressive streams, so the gst-level
+        // machinery is redundant as well as harmful here.
+        if self.stream_type == StreamType::Seekable {
+            if let Some(bin) = pipeline.downcast_ref::<gstreamer::Bin>() {
+                arm_queue2_buffering_suppression(bin);
+            }
+        }
+
         // FIXME(#43421): The progressive downloading breaks playback on Android.
         if !cfg!(target_os = "android")
             && self.download_buffering_enabled.load(Ordering::Relaxed)
@@ -859,14 +898,20 @@ impl GStreamerPlayer {
 
             let audio_sink = audio_sink.dynamic_cast::<gstreamer_app::AppSink>().unwrap();
 
-            // The audio appsink must not clock-synchronize: with sync=true
-            // basesink waits on the pipeline clock before releasing samples,
-            // and when no audio sink clock provider exists (or the clock is
-            // marginal) that wait starves — backpressuring the demuxer through
-            // the interleaved streams and freezing video playback entirely.
-            // Servo's AudioRenderer manages output timing itself, so the
-            // gst-side sync wait is redundant as well as harmful here.
-            audio_sink.set_sync(false);
+            // Clock-sync scoping for audio mirrors the video sink: MSE is
+            // app-fed, so clock-sync in the sink is redundant and harmful.
+            // Progressive is stream-fed: with sync=false the audio branch
+            // free-runs at decode speed, the demuxer drains the download
+            // buffer far faster than realtime, the buffering level never
+            // recovers to full, and the buffering-driven pause machinery
+            // wedges the pipeline in PAUSED — clock frozen at zero, video
+            // stuck on its preroll frame (measured: playbin regresses
+            // PLAYING->PAUSED ~100ms after starting on audio+video mp4,
+            // correlating with a drop to 0% buffering that never recovers;
+            // video-only files play cleanly).
+            if self.stream_type == StreamType::MediaSource {
+                audio_sink.set_sync(false);
+            }
 
             let weak_audio_renderer = self
                 .audio_renderer
@@ -1472,7 +1517,19 @@ impl GStreamerPlayer {
                     });
                 });
 
-            inner.player.pause();
+            // The startup pause is a preroll default, not an override: the
+            // blocking source handshake above can complete after the media
+            // element has already requested playback (autoplay), in which
+            // case pausing here would wedge the pipeline in PAUSED forever —
+            // the paused bookkeeping still reads false, so no future play()
+            // is ever forwarded. Whether it lands before or after the play
+            // request depends on stream configuration timing, which is why
+            // the wedge is content-dependent (e.g. files with an audio track
+            // configure more elements and lose the race). Only apply the
+            // default when playback was not already requested.
+            if inner.paused.get() {
+                inner.player.pause();
+            }
 
             (receiver, error_handler_id)
         };
