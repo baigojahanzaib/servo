@@ -574,6 +574,13 @@ impl PlayerInner {
     }
 
     pub fn seek(&mut self, time: f64) -> Result<(), PlayerError> {
+        // Undirected entry (legacy/internal callers): fall back to the
+        // last-reported-position heuristic. The media element's directed
+        // entry is authoritative — see seek_with_direction.
+        self.seek_directed(time, None)
+    }
+
+    pub fn seek_directed(&mut self, time: f64, backward: Option<bool>) -> Result<(), PlayerError> {
         if self.stream_type == StreamType::Stream {
             return Err(PlayerError::NonSeekableStream);
         }
@@ -609,7 +616,17 @@ impl PlayerInner {
             // runs, refed bytes push into a non-reset pipeline that never
             // re-plumbs them, and presentation freezes at the seek target
             // while decode drains (local MSE rig, ms1.log).
-            let fwd_delta = time - self.mse_last_reported.get();
+            // Direction coherence (sec-win13): when the caller is the media
+            // element the decision arrives pre-made against the spec position
+            // truth — the same truth the script-side refeed decision used —
+            // so reset and refeed can never pair incoherently. The
+            // last-reported fallback below only serves non-element callers.
+            let fwd_delta = match backward {
+                Some(b) => {
+                    if b { -1.0 } else { 1.0 }
+                },
+                None => time - self.mse_last_reported.get(),
+            };
             // Forward-seek passthrough — ALL forward seeks, not just micro
             // (sec1zt565 analysis): the refeed architecture is vestigial in
             // the no-flush design. Forward content is either already in
@@ -2138,6 +2155,13 @@ impl Player for GStreamerPlayer {
         inner.push_data_track(track, total_tracks, data)
     }
     inner_player_proxy!(seek, time, f64);
+
+    fn seek_with_direction(&self, time: f64, backward: bool) -> Result<(), PlayerError> {
+        self.setup()?;
+        let inner = self.inner.borrow();
+        let mut inner = inner.as_ref().unwrap().lock().unwrap();
+        inner.seek_directed(time, Some(backward))
+    }
     inner_player_proxy!(set_volume, volume, f64);
     inner_player_proxy_getter!(volume, f64, DEFAULT_VOLUME);
     inner_player_proxy_getter!(buffered, Vec<Range<f64>>, DEFAULT_TIME_RANGES);

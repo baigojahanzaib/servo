@@ -2508,8 +2508,18 @@ impl HTMLMediaElement {
         // Step 11. Set the current playback position to the new playback position.
         self.current_playback_position.set(time);
 
+        // The forward/backward decision MUST be made exactly once, here,
+        // against the position truth the page observes — the player layer's
+        // own re-computation used mse_last_reported, which lags behind the
+        // element position across seeks, and the two layers disagreeing
+        // produced reset-without-refeed / refeed-without-reset pairings that
+        // wedge playback into the player's recovery-seek spiral
+        // (FEATHER_MEMORY sec-win13).
         if let Some(ref player) = *self.player.borrow() &&
-            let Err(error) = player.lock().unwrap().seek(time)
+            let Err(error) = player
+                .lock()
+                .unwrap()
+                .seek_with_direction(time, !microseek_passthrough)
         {
             error!("Could not seek player: {error:?}");
         }
