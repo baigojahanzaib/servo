@@ -11161,3 +11161,21 @@ Instrumentation (in-tree, env-gated SERVO_SCRIPTPROF): script-side `[reflowprof]
 **Next dig**: distinguish (1) vs (2) — count live DOM nodes over time (a page-visible probe or the devtools-less trick: measure via querySelectorAll length through an instrumented harness proxy). If node count is flat while RSS climbs → cycle leak; if node count climbs linearly → virtualization failure.
 
 **CONFIRMED — the cycle leak reproduces in a minimal controlled harness**: domchurn.html (append 10 nodes/100ms, remove to steady-state 100 nodes — the exact pattern correct chat virtualization uses) leaks 289→304MB in 100s (~0.15MB/s) with CONSTANT live node count. Removed DOM nodes are never reclaimed. Rate scales with churn richness — matches the twitch observations (0.78MB/s chat-only, 2-4MB/s full page). This is servo's classic DOM reference-cycle leak class: detached nodes in JS↔DOM cycles invisible to refcounting, and whatever GC integration should collect them does not. Mission-critical for the daily-driver goal — ANY long-lived dynamic page leaks; user-facing impact independent of media. Harness preserved at /tmp/ytwall/domchurn.html.
+
+## sec1zt593 — DOM leak deep diagnosis: create/discard lifecycle itself, GC-independent, system-heap
+
+**Instrumentation win**: `expose_servointernals_globally` pref exposes `navigator.servo.reportMemory()` (categorized JSON) and `garbageCollectAllContexts()` (forced full GC) to any page — wired behind FEATHER_MEMPROBE=1 in feather engine.rs (investigation hook, uncommitted local). POST-logging harness server at /tmp/ytwall/memserver.py port 8898.
+
+**Attribution chain (all release-build unless noted)**:
+1. True leak, not allocator retention: churn-restart grows fresh memory instead of reusing (295→307MB in churn2 at same rate as churn1)
+2. Growth stops dead when churn stops (297MB flat for 2min) — but never shrinks
+3. Categorized reporters (debug): growth concentrated in **system-heap-allocated** (51→102MB per 60s churn) — NOT jemalloc (rust objects) — with forced full GC reclaiming almost none of it (102→101MB)
+4. **Tuning-invariant**: identical numbers with GC 150/600/max1024 vs 32/64/192 — the leaked mass is OUTSIDE SpiderMonkey's GC-managed heap control
+5. **No insertion needed**: create+discard of detached nodes leaks at the same rate as insert+remove — eliminates layout/paint/document-tree registration entirely. The leak is in the JS↔DOM binding lifecycle itself
+6. Empty elements leak at half the rate of text-bearing — element lifecycle is the core leak; text strings add a second component
+
+**Mechanism shape**: small jemalloc growth (rust objects) + large system-heap growth (SM reflectors/strings), both GC-insensitive. Consistent with rust-side strong references pinning the cross-heap pair: the rust DOM object never drops, so the SM reflector it traces/roots can never be collected even though page JS dropped all references. The GC is not broken per se — it correctly sees these objects as reachable-through-roots; the bug is that whatever should unroot/untie them at end-of-life never fires.
+
+**Next dig**: the binding-layer read — how createElement-born nodes root their reflector pair and what should unroot them. Servo's DOM objects are GC-owned in modern design — so look for who ADDs persistent roots at creation and whether removal/discard has a matching release. Also worth: heaptrack on debug build (system-heap intercepts work; rust/jemalloc allocations escape it) for allocation-site attribution.
+
+**Harnesses preserved**: /tmp/ytwall/{domchurn,stopchurn,restartchurn,churnempty,churntext,churnnoinsert,gcprobe}.html + memserver.py + memreports.log
