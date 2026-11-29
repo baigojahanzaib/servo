@@ -142,9 +142,28 @@ pub struct GStreamerRender {
 
 impl GStreamerRender {
     pub fn new(gl_context: Box<dyn PlayerGLContext>) -> Self {
-        GStreamerRender {
-            render: platform::create_render(gl_context),
-        }
+        let render = platform::create_render(gl_context);
+
+        // One-line startup diagnostic, same style as the shell's gpu-info
+        // probe: which video frame path engaged, and — when it is the CPU
+        // fallback — which probe failed, so first-light verification produces
+        // verdicts instead of guesses. Printed once per process.
+        static PROBE_ONCE: std::sync::Once = std::sync::Once::new();
+        PROBE_ONCE.call_once(|| {
+            let path = match render.as_ref() {
+                Some(r) if r.is_gl() => "gl-zero-copy",
+                _ => "cpu-fallback",
+            };
+            let glsinkbin = gstreamer::ElementFactory::find("glsinkbin").is_some();
+            let d3d11dec = gstreamer::ElementFactory::find("d3d11h264dec").is_some();
+            let vtdec = gstreamer::ElementFactory::find("vtdec").is_some() ||
+                gstreamer::ElementFactory::find("vtdech264").is_some();
+            eprintln!(
+                "[video] render path: {path} | glsinkbin: {glsinkbin} | d3d11decode: {d3d11dec} | videotoolbox: {vtdec}"
+            );
+        });
+
+        GStreamerRender { render }
     }
 
     pub fn is_gl(&self) -> bool {
