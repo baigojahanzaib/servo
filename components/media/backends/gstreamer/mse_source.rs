@@ -326,8 +326,16 @@ mod imp {
                 // a mid-stream fragment without init) — measured on YouTube
                 // as permanent decode freeze at the ~60s append frontier.
                 if tracks.get(&track).is_some_and(|t| t.eos) {
-                    eprintln!("[mse] post-eos append track={} — continuing in-band (no recreation)", track);
+                    // Reset the appsrc's terminal EOS state before continuing
+                    // in-band: FLUSH_START/FLUSH_STOP sent to the element —
+                    // gst_app_src_send_event clears priv->is_eos on FLUSH_STOP
+                    // (gstappsrc.c) — and the pair travels downstream resetting
+                    // demux/decode chain EOS state the way seek recovery does.
+                    eprintln!("[mse] post-eos append track={} — flush-resetting EOS terminality", track);
                     if let Some(t) = tracks.get_mut(&track) {
+                        let el = t.appsrc.clone().upcast::<gstreamer::Element>();
+                        el.send_event(gstreamer::event::FlushStart::new());
+                        el.send_event(gstreamer::event::FlushStop::new(true));
                         t.eos = false;
                     }
                 }
@@ -476,16 +484,19 @@ mod imp {
                 }
                 tracks.values().map(|t| t.appsrc.clone()).collect()
             };
-            // Do NOT propagate gst EOS to the appsrcs (sec1zt568): appsrc EOS
-            // is terminal — every subsequent push fails Err(Eos) forever —
-            // but players call endOfStream for duration declaration and then
-            // KEEP APPENDING on seeks/rebuffers/quality switches, which is
-            // legal per the MSE spec. Withholding gst EOS costs correct
-            // pipeline draining at true end-of-media (ended detection must
-            // be position-based); propagating it costs all post-EOS appends.
-            // Playback continuity wins.
-            let _ = appsrcs;
-            eprintln!("[mse] end_of_stream marked — gst EOS withheld");
+            // Propagate gst EOS so the decode chain drains the buffered tail
+            // to the output (sec1zt585: withholding it truncated the last
+            // ~2-4s of audio at end-of-media). Appsrc EOS is terminal for
+            // pushes, but the terminality is resettable: FLUSH_STOP delivered
+            // to the appsrc element clears priv->is_eos (gstappsrc.c) — the
+            // post-EOS append path below flushes before continuing in-band,
+            // so playback continuity survives endOfStream-declaring players
+            // that keep appending on seeks/rebuffers (legal per MSE spec).
+            for appsrc in &appsrcs {
+                let r = appsrc.end_of_stream();
+                eprintln!("[mse] end_of_stream push result: {:?}", r);
+            }
+            eprintln!("[mse] end_of_stream — gst EOS forwarded for tail drain");
         }
 
         /// MSE seek support: flush downstream demuxers/decoders, then recreate
