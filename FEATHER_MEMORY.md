@@ -10674,3 +10674,34 @@ THREAD-LEVEL UTILIZATION during twitch playback (per-tid /proc sampling, 20s): S
 - Watchdog probes: position-updated can't host a watchdog (signal stops when wedged).
 - The freeze point nondeterminism (frames 0/60/210/300 across runs) = task-queue event ordering race signature.
 - qtdemux/multiqueue/gstplay were ALL innocent — every layer of gst pipeline verified healthy; the entire wedge was servo-side fetch pacing.
+
+## sec1zt563 — YouTube 50s wall: microseek-refeed chaos (function: MSE seek handling)
+
+SYMPTOM: YouTube VOD initializes, plays, then terminally stalls — YouTube's own
+"something went wrong" dialog (frame-level confirmed). Position freeze positions
+nondeterministic (20/38/50/70 across runs).
+MECHANISM: playback stalls briefly at the append frontier (normal buffering);
+YouTube's recovery logic seeks to its own stuck position — a tiny forward
+microseek (delta ~0.02s). The player layer correctly passes these through with
+NO pipeline reset (sec1zt556), but the script-side refeed machinery
+(SourceBuffer.handle_seek) fired UNCONDITIONALLY on every seek notification,
+injecting overlapping already-consumed bytes — init segment + old clusters —
+mid-stream into a live pipeline. qtdemux timestamps scrambled (measured: video
+pts crashing 59→2 mid-stream, audio oscillating backwards 47.99→29.99), frames
+never reach sinks, position frozen forever, terminal error after escalation.
+FIX: script-side microseek passthrough (htmlmediaelement.rs seek) — same (0,1s)
+forward-delta test as the player; presentation-time delta equals stream-time
+delta because the position offset cancels. Branch devin/mse-microseek-refeed.
+POST-FIX: no terminal error for 280s+ (was: fatal in 2-4min), YouTube appends
+continuously to end of observation.
+REMAINING DEFECTS (open): (1) burst-and-stall presentation — long frozen
+windows then lurches — supply-side exonerated (appends continuous), wedge sits
+between byte stream and sink; (2) deterministic exactly-20.0 initial seek on
+every YouTube load — earliest_possible_position suspect (initial buffered index
+inflated); (3) post-big-seek position freeze: after resume-at-position seeks
+the position never advances and YouTube never re-appends (append-scheduler
+death), separate from the microseek path.
+DEBUGGING LESSON: YouTube's own watchtime telemetry (api/stats/watchtime cmt/st/
+state params) is JS-side ground truth for position/stall state — correlated
+seeks as RECOVERY symptoms rather than causes. The seeks in the log were the
+player trying to unstick itself, not the disease.
