@@ -315,11 +315,34 @@ impl SurfmanRenderingContext {
         } else {
             None
         };
-        let mut context = device
-            .create_context(&context_descriptor, share_with)
-            .inspect_err(|_| {
-                print_diagnostics_information_on_context_creation_failure(&device, gl_api, version)
-            })?;
+        // Retry unshared when sharing fails: cross-device sharing is only
+        // valid where the platform namespace is process-global (CGL) or the
+        // display handles dedup (ANGLE). Where that assumption breaks —
+        // driver differences, EGL configs that don't dedup — creation fails
+        // with BadContext, and without this retry the failure is fatal at
+        // startup. Falling back to an unshared context preserves correct
+        // rendering at the cost of zero-copy media sharing for that context.
+        let mut context = match device.create_context(&context_descriptor, share_with) {
+            Ok(context) => context,
+            Err(error) => {
+                if share_with.is_none() {
+                    print_diagnostics_information_on_context_creation_failure(
+                        &device, gl_api, version,
+                    );
+                    return Err(error);
+                }
+                warn!(
+                    "shared GL context creation failed ({error:?}); retrying unshared"
+                );
+                device.create_context(&context_descriptor, None).inspect_err(
+                    |_| {
+                        print_diagnostics_information_on_context_creation_failure(
+                            &device, gl_api, version,
+                        )
+                    },
+                )?
+            },
+        };
 
         // `glow::Context::from_loader_function` immediately queries `GL_VERSION`, so the
         // context must be current.
