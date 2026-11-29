@@ -10721,3 +10721,11 @@ NOT the byte stream or refeed machinery. Next frontier: why appsink-consumed
 frames (n=17550 pulled) never reach the video element — suspects: frame pts vs
 presentation clock mismatch (frames pts far ahead of clock never present when
 sync engaged at render time), or the video-frame upload path keyed on position.
+
+sec1zt567 — frame-level proof post forward-passthrough: YouTube BBB presents
+continuous visible motion — x11grab 30s, video-region crop, 149/149 consecutive
+frames changed (5fps capture). The black-box observed earlier was transient
+startup state, NOT a persistent presentation defect — frames reach webrender
+unconditionally (render() has no pts gating; vprof decode-frame n=1861 non-GL
+NV12 854x480). Presentation path exonerated. YouTube MSE playback is now
+visually real on Linux: decode continuous, position advancing, motion sustained.
