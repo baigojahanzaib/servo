@@ -287,3 +287,36 @@ pub fn sink_caps() -> gstreamer::Caps {
         );
     caps
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn union_caps_negotiate_system_memory_nv12() {
+        gstreamer::init().unwrap();
+        let caps = super::sink_caps();
+        let serialized = caps.to_string();
+        // The union must carry both structures, d3d11 first.
+        assert!(
+            serialized.contains("memory:D3D11Memory"),
+            "d3d11 structure missing: {serialized}"
+        );
+        // System-memory NV12 caps (what a software decoder produces)
+        // must intersect — i.e. negotiation succeeds.
+        let sysmem: gstreamer::Caps = "video/x-raw, format=(string)NV12, width=(int)640, height=(int)480"
+            .parse()
+            .unwrap();
+        assert!(
+            caps.can_intersect(&sysmem),
+            "software-decode NV12 cannot negotiate through union caps: {serialized}"
+        );
+        // And d3d11-memory caps must intersect too (hardware path intact).
+        let d3d: gstreamer::Caps = "video/x-raw(memory:D3D11Memory), format=(string)NV12, width=(int)640, height=(int)480"
+            .parse()
+            .unwrap();
+        assert!(
+            caps.can_intersect(&d3d),
+            "d3d11 NV12 cannot negotiate through union caps: {serialized}"
+        );
+        eprintln!("union caps serialized: {serialized}");
+    }
+}
