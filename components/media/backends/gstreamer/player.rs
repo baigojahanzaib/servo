@@ -148,6 +148,61 @@ impl MallocSizeOf for PlayerSource {
     }
 }
 
+/// Wall-clock media clock: the playback position reference that real
+/// consumption pacing keys off. Unlike decode-derived position reporting,
+/// this advances at wall rate while playing, freezes while paused, and
+/// re-anchors on seeks — the independent timebase that the 11x decode race
+/// measurement (sec1zt582) proved missing. Consumption coupling (video
+/// render, audio output, byte-feed throttling) keys off this clock.
+struct MediaClock {
+    anchor_media: f64,
+    anchor_wall: std::time::Instant,
+    rate: f64,
+    playing: bool,
+}
+
+impl MediaClock {
+    fn new() -> Self {
+        Self {
+            anchor_media: 0.0,
+            anchor_wall: std::time::Instant::now(),
+            rate: 1.0,
+            playing: false,
+        }
+    }
+
+    fn now(&self) -> f64 {
+        if self.playing {
+            self.anchor_media + self.anchor_wall.elapsed().as_secs_f64() * self.rate
+        } else {
+            self.anchor_media
+        }
+    }
+
+    fn set_playing(&mut self, playing: bool) {
+        if playing == self.playing {
+            return;
+        }
+        self.anchor_media = self.now();
+        self.anchor_wall = std::time::Instant::now();
+        self.playing = playing;
+    }
+
+    fn reanchor(&mut self, media_pos: f64) {
+        self.anchor_media = media_pos;
+        self.anchor_wall = std::time::Instant::now();
+    }
+
+    fn set_rate(&mut self, rate: f64) {
+        if (self.rate - rate).abs() < f64::EPSILON {
+            return;
+        }
+        self.anchor_media = self.now();
+        self.anchor_wall = std::time::Instant::now();
+        self.rate = rate;
+    }
+}
+
 #[derive(MallocSizeOf)]
 struct PlayerInner {
     #[ignore_malloc_size_of = "External Type"]
@@ -193,6 +248,8 @@ struct PlayerInner {
     /// Rate-limit for the pause watchdog: the last time it re-issued play().
     #[ignore_malloc_size_of = "External Type"]
     wd_last_replay: Cell<Option<std::time::Instant>>,
+    #[ignore_malloc_size_of = "fixed-size plain data"]
+    media_clock: MediaClock,
 }
 
 impl PlayerInner {
@@ -242,6 +299,7 @@ impl PlayerInner {
         }
 
         self.playback_rate.set(playback_rate);
+        self.media_clock.set_rate(playback_rate);
 
         // The new playback rate will not be passed to the pipeline if the
         // current GstPlay state is less than GST_STATE_PAUSED, which will be
@@ -263,12 +321,14 @@ impl PlayerInner {
         // never set, so the early-return here used to make replay impossible.
         self.paused.set(false);
         self.can_resume.set(false);
+        self.media_clock.set_playing(true);
         self.player.play();
         Ok(())
     }
 
     pub fn stop(&mut self) -> Result<(), PlayerError> {
         self.player.stop();
+        self.media_clock.set_playing(false);
         self.paused.set(true);
         self.can_resume.set(false);
         self.last_metadata = None;
@@ -294,6 +354,7 @@ impl PlayerInner {
 
         self.paused.set(true);
         self.can_resume.set(true);
+        self.media_clock.set_playing(false);
         self.player.pause();
         Ok(())
     }
@@ -327,6 +388,11 @@ impl PlayerInner {
         if self.stream_type == StreamType::Stream {
             return Err(PlayerError::NonSeekableStream);
         }
+        // The media clock re-anchors at the seek target no matter which
+        // machinery (passthrough, refeed, or real gst seek) carries the byte
+        // stream there — position semantics are defined by the element, not
+        // by the pipeline's transport state.
+        self.media_clock.reanchor(time);
         if self.stream_type == StreamType::MediaSource {
             // Microseek passthrough (sec1zt556): low-latency live players
             // (twitch) fire tiny forward catch-up corrections (+0.1s) every
@@ -1033,6 +1099,7 @@ impl GStreamerPlayer {
             mse_seek_serial: Arc::new(Mutex::new(())),
             mse_seek_gen: Arc::new(AtomicU64::new(0)),
             wd_last_replay: Cell::new(None),
+            media_clock: MediaClock::new(),
         })));
 
         // Periodic pause watchdog + state probe. The position-updated signal
@@ -1729,5 +1796,89 @@ impl Drop for GStreamerPlayer {
             }
             drop(inner);
         }
+    }
+}
+
+#[cfg(test)]
+mod media_clock_tests {
+    use super::MediaClock;
+
+    #[test]
+    fn wall_rate_advance() {
+        let mut clock = MediaClock::new();
+        clock.set_playing(true);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let pos = clock.now();
+        assert!(
+            (pos - 0.1).abs() < 0.03,
+            "playing clock should advance at wall rate, got {pos}"
+        );
+    }
+
+    #[test]
+    fn pause_freezes() {
+        let mut clock = MediaClock::new();
+        clock.set_playing(true);
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        clock.set_playing(false);
+        let frozen = clock.now();
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        assert_eq!(
+            clock.now(),
+            frozen,
+            "paused clock must not advance"
+        );
+        // resume continues from the frozen position, not from zero
+        clock.set_playing(true);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let pos = clock.now();
+        assert!(
+            pos > frozen && pos < frozen + 0.09,
+            "resume should continue from frozen pos {frozen}, got {pos}"
+        );
+    }
+
+    #[test]
+    fn seek_reanchors() {
+        let mut clock = MediaClock::new();
+        clock.set_playing(true);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        clock.reanchor(42.0);
+        let pos = clock.now();
+        assert!(
+            (pos - 42.0).abs() < 0.03,
+            "clock should read the seek target immediately, got {pos}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(
+            clock.now() > 42.0,
+            "clock should advance forward from the anchor"
+        );
+    }
+
+    #[test]
+    fn rate_scales_advance() {
+        let mut clock = MediaClock::new();
+        clock.set_playing(true);
+        clock.set_rate(2.0);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let pos = clock.now();
+        assert!(
+            (pos - 0.2).abs() < 0.06,
+            "2x rate should double the advance, got {pos}"
+        );
+    }
+
+    #[test]
+    fn idempotent_transitions() {
+        let mut clock = MediaClock::new();
+        clock.set_playing(true);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let before = clock.now();
+        clock.set_playing(true); // no-op must not re-anchor
+        assert!(
+            (clock.now() - before).abs() < 0.01,
+            "redundant play must not disturb the clock"
+        );
     }
 }
