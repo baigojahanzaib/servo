@@ -10640,3 +10640,23 @@ Run 2 (90s xqc): ZERO push errors, ZERO player errors, 1 initial flush seek, no 
 
 ## sec1zt559 — consumption-rate quantification + progressive-linux verdict (2026-11-29)
 THREAD-LEVEL UTILIZATION during twitch playback (per-tid /proc sampling, 20s): Script#1 ~197% CPU (two cores SATURATED running twitch player JS), feather-ui main threads ~125% aggregate, llvmpipe raster threads only 3-5% each, WRSceneBuilder 11%, gst pipeline threads (vqueue/multiqueue/appsrc/decoder) essentially IDLE (vqueue 6%, rest ~0%). VERDICT: starvation is JS-driven — the pipeline idles waiting for player JS to feed it; decode and raster have abundant headroom even on llvmpipe. The choppiness fraction attributable to software decode: small. Fixable engine overhead direction: script-thread efficiency (JS execution+GC on a pegged thread), not media. PROGRESSIVE LINUX VERDICT (cross-lane, build-critical): progressive plays fine on the current tip — av90.mp4 n=0→2670 pts advancing, audio-less clock.mp4 (testsrc, Mac's exact shape) n=0→3570 pts 0.06→59.07 full file consumed. Mac's zero-diff progressive wedge is macOS-SPECIFIC (render-unix or mac sink wiring), NOT a fleet regression. Harness artifact warning: video documents/elements sometimes need engagement to start — a frozen first frame with zero diff can be autoplay-never-started, not a wedge — always confirm currentTime advancing before calling it a playback bug.
+
+## sec1zt561 — progressive wedge deep dig: byte-resume shipped, multiqueue deadlock localized (2026-11-29)
+
+**SHIPPED (branch devin/byte-resume-watchdog, servo PR #59):**
+- Byte-exact resume: backoff-cancelled range fetches now restart at exact pushed-byte offset, NO seek. Kills the cancel-refetch seek storm (verified: zero TIME seeks, monotonic 206 GETs). pushed_bytes tracked in BufferedDataSource across cancels; NOT reset in reset().
+- Pipeline-state watchdog: timer thread re-issues play() when pipeline PAUSED while servo-unpaused. MUST be a timer — position-updated signal stops firing exactly when wedged (position frozen), so a watchdog there never runs. seek_lock is the seek CHANNEL endpoint (permanent Some) not an in-flight indicator — never test it as one.
+- SERVO_MEDIA_NOSYNC_PROG hatch: forces sync=false on progressive video appsink.
+
+**MECHANISM — the deep progressive wedge (UNSOLVED, precisely localized):**
+- Pipeline reaches PLAYING cleanly; gdb: ZERO set_state(PAUSED) calls — the pause theories are dead. GST_STATES PAUSED lines were async-completion artifacts.
+- Supply side healthy: need-data 265x/enough-data 99x in 25s — 10Hz fill/drain churn, byte-resume refetches confirmed on wire.
+- THE WEDGE: multiqueue deadlocks at the EXACT INSTANT the pipeline completes the PLAYING transition (~0.547s). qtdemux input stops, openh264dec never decodes past init (start+set_format only), total gst freeze. Video appsink consumes exactly the preroll buffer (frame 0) then nothing. Audio consumes exactly the first burst (sync=false free-run) then starves.
+- sync=true/false identical — clock-wait eliminated (sync=false test: still dead at frame 0).
+- Video-only progressive: n=120 frames vs n=1 with audio — interleaving aggravates, not root.
+- Small files sometimes escape (fit in queue before backoff) — hence "nondeterministic".
+- Next dig direction: playbin2 streamsynchronizer/inputselector gating + multiqueue sizing for push-fed sources. gstplay.c fetched to /tmp (wiped — refetch from gitlab.freedesktop.org gstreamer raw, works).
+
+**FOOTGUNS:**
+- gdb: need `set breakpoint pending on` for shared-lib symbols + `--args` before binary+args or URL parsed as inferior file.
+- pgrep/pgrep -f "cargo build" self-matches watcher loops — bracket-split or check differently.
