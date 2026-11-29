@@ -10916,7 +10916,6 @@ init — strip the init in the refeed for this path and rewrite tfdt forward —
 the stream becomes pure continuation media fragments; (3) decodebin-level
 stream restart. Direction (2) is the smallest wedge-avoiding construction and
 directly implements the coordinator's original option-(a) intent.
->>>>>>> 610159f60e0d95c0b4c0cdc952daec2c7c2fcdae
 
 sec1zt576 — burst-stall recharacterized as UNIFORM SLOW DRAIN (tv6 analysis):
 the cadence is not freeze-bursts — pushes continuous (mean gap 0.31s, zero
@@ -10932,7 +10931,6 @@ DIG: GST_DEBUG=multiqueue:5 on the tv repro, watch high/low watermark
 oscillation and per-stream interleave waits. Compare progressive (1.0x drain
 post-#63, same decode+render path) — the difference is appsrc-push +
 interleaved multiqueue vs servosrc.
->>>>>>> cdba378bfebfef79f043fbadff3d4012923fbd4d
 
 sec1zt577 — multiqueue interleave evidence captured (tv8.log, 34MB, on this VM
 at /tmp/ytwall/ — GST_DEBUG=multiqueue:6, level 6 required, level 4 captures
@@ -10991,5 +10989,3 @@ The "0.19x consumption rate" defect on 1080p twitch was NOT a pipeline schedulin
 **PRODUCT IMPACT**: feather deb did NOT depend on gstreamer1.0-libav — user machines without it hit exactly this wall (frozen/buffering video). Fixed in feather PR #590. AppImage still relies on system plugins entirely — bundling future work.
 
 **Audio measurement note**: twitch live speech content verified audible post-libav (119/365 chunks loud — realistic for speech duty cycle). The controlled sine harness remains the chain-verification standard.
->>>>>>> origin/feather-engine
->>>>>>> 25efa0ec5dddb101e4ea405f7023523384aafdf0
