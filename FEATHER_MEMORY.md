@@ -10666,3 +10666,38 @@ The terminal wall (#65 fix) was layer one. Post-fix cascade anatomy, measured on
 COORDINATOR DECISION (a): rebase refed timestamps to continue the media timeline
 monotonically — completes base_ns design intent. Option (b) spec-orthodox deletion is
 the documented fallback.
+
+## sec1zt565 — tsrebase spike: implementation plan + scan-fidelity negative result
+
+SCAN-FIDELITY LEAD DEAD (negative result): the fmp4 scanner reads correct times —
+first-generation small tc values (0.2/4/8/13) were genuine positions near zero,
+second-generation scans read correct media positions (audio tc=24.5/31.4, video
+tc=20/30 for target 27.94). The scan is NOT the poison. rewrite_tfdt_offsets
+returns immediately for delta==0 and is box-aware (never descends into mdat) —
+not corrupting either.
+OPEN CENTRAL QUESTION: why does audio demuxed pts restart at exactly 0 post-seek
+while video pts continues 20-62 continuous — both tracks get identical segment
+injection (start=target, base=live). Anything qtdemux does per-segment should be
+track-independent. Hypotheses ranked: (1) pre-seek residual video frames drain
+in original namespace while refed video not yet flowing — the 'continuous' pts
+was RESIDUAL, not refed — verify by correlating sample counts vs push timing;
+(2) audio/video refed content coverage differs (audio scan starts 24.5 vs target
+27.94 — frames pre-target get segment-clipped entirely, so the first EMITTED
+audio pts is relative/0-based per gst TIME-segment rebasing while video residuals
+mask the same effect on the video pad).
+IMPLEMENTATION PLAN for slice 1 (continuation-rebase): rewrite refed chunk tfdt
+per track so the first refed fragment continues the pre-seek stream monotonically:
+continuation_base = highest emitted pts per track pre-seek (needs per-track pts
+tracking in mse_source push path or player sample path); delta = continuation -
+fragment_scan_start; rewrite via existing box-aware rewrite_tfdt_offsets (it takes
+delta_sec and is timescale-correct per track). Position reporting then needs the
+stream-pts→media-time mapping recorded at rewrite time, replacing the anchor
+heuristics. INTRICACY WARNINGS: b-frame reorder means decode-time vs presentation-
+time both matter (tfdt is decode time); backward overlaps of a few seconds corrupt
+the decoder reference chain — the rewrite must align on GOP boundaries which the
+cluster-aligned refeed already approximates.
+ALTERNATIVE cheaper slice-0 experiment not yet tried: SERVO_MSE_FLUSH=1 env A/B —
+the flush path exists behind an env flag; if flushing downstream on real seeks
+clears residual namespace mixing without wedging (the documented wedge was in an
+older architecture), most of the chaos may evaporate without any rebase design.
+RUN THIS FIRST — it's zero code.
