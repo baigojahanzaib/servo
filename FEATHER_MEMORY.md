@@ -10778,6 +10778,8 @@ synchronized measurement during confirmed-healthy twitch xqc playback (mse sampl
 **Methodology lesson banked**: utilization/wall-based busy measurement without wait-state subtraction overstates saturation for event-driven threads; even execution-counter instrumentation needs OS-level CPU cross-check. unaccounted 13-14% in scriptprof windows shows intra-loop wait not covered by buckets.
 
 
+
+
 sec1zt571 — backward-seek wedge REPRODUCED deterministically on twitch VOD
 (shroud offline vod): 3x Left-arrow from pts ~16s targets ~1s correctly
 (seek_reset target=0.7166 logged, in-band resequence marked nmarked=1), then
@@ -10875,3 +10877,4 @@ init — strip the init in the refeed for this path and rewrite tfdt forward —
 the stream becomes pure continuation media fragments; (3) decodebin-level
 stream restart. Direction (2) is the smallest wedge-avoiding construction and
 directly implements the coordinator's original option-(a) intent.
+>>>>>>> 610159f60e0d95c0b4c0cdc952daec2c7c2fcdae
