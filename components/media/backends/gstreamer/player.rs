@@ -309,6 +309,11 @@ struct PlayerInner {
     /// the offset that must be added back. Zero before the first seek.
     mse_position_offset: Cell<f64>,
     mse_position_anchor: Cell<f64>,
+    /// Continuation-rebase shift (sec: position-correctness slice): refed and
+    /// appended fmp4 bytes are tfdt-rewritten forward-monotonic, so the raw
+    /// pipeline position runs ahead of media time by this shift. Reporting
+    /// and seek decisions subtract it.
+    mse_stream_shift: Cell<f64>,
     /// Serializes MSE seek reset+state-cycle workers: overlapping seeks must
     /// not interleave pipeline state changes and appsrc recreation, or the
     /// pipeline wedges mid-transition (clock never restarts — sec1zt220).
@@ -488,7 +493,7 @@ impl PlayerInner {
             // machinery during the fragile preroll window and wedging the
             // pipeline terminally. Same vestigial-namespace root as the
             // position-reporting corruption.
-            let fwd_delta = time - cur_stream;
+            let fwd_delta = time - (cur_stream - self.mse_stream_shift.get());
             // Forward-seek passthrough — ALL forward seeks, not just micro
             // (sec1zt565 analysis): the refeed architecture is vestigial in
             // the no-flush design. Forward content is either already in
@@ -1195,6 +1200,7 @@ impl GStreamerPlayer {
             enough_data: Arc::new(AtomicBool::new(false)),
             seek_lock: None,
             mse_position_offset: Cell::new(0.0),
+            mse_stream_shift: Cell::new(0.0),
             mse_position_anchor: Cell::new(f64::NAN),
             mse_seek_serial: Arc::new(Mutex::new(())),
             mse_seek_gen: Arc::new(AtomicU64::new(0)),
@@ -1359,7 +1365,14 @@ impl GStreamerPlayer {
                             i.stream_type == StreamType::MediaSource
                         }))
                         .unwrap_or(false);
-                    let reported = if is_mse { seconds } else { offset + elapsed };
+                    // Continuation-rebase mapping: stream pts runs in the
+                    // forward-monotonic continuation namespace; media time is
+                    // raw minus the script-pushed shift (zero pre-seek).
+                    let shift = weak_inner_pos
+                        .upgrade()
+                        .and_then(|inner| inner.try_lock().ok().map(|i| i.mse_stream_shift.get()))
+                        .unwrap_or(0.0);
+                    let reported = if is_mse { (seconds - shift).max(0.0) } else { offset + elapsed };
                     let _ = notify!(observer, PlayerEvent::PositionChanged(reported));
                 }
 
@@ -1771,6 +1784,16 @@ macro_rules! inner_player_proxy {
 }
 
 impl Player for GStreamerPlayer {
+    fn set_mse_stream_shift(&self, shift: f64) {
+        if self.setup().is_err() {
+            return;
+        }
+        let inner = self.inner.borrow();
+        if let Some(ref inner) = *inner {
+            inner.lock().unwrap().mse_stream_shift.set(shift);
+        }
+    }
+
     inner_player_proxy!(play, ());
     inner_player_proxy!(pause, ());
     inner_player_proxy_getter!(paused, bool, DEFAULT_PAUSED);

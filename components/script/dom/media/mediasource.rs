@@ -154,8 +154,15 @@ impl MediaSource {
     /// Seek fan-out: every SourceBuffer clears its buffered index and arms
     /// init re-feed. See SourceBuffer::handle_seek.
     pub(crate) fn notify_seek(&self, target: f64) {
+        self.notify_seek_from(target, target);
+    }
+
+    /// `pre_seek_pos` is the media position playback was at when the seek
+    /// fired — the continuation point the refed stream must carry forward.
+    /// Callers that don't know it pass `target` (degenerate, shift-only).
+    pub(crate) fn notify_seek_from(&self, target: f64, pre_seek_pos: f64) {
         self.source_buffers.for_each_buffer(|sb| {
-            sb.handle_seek(target);
+            sb.handle_seek_from(target, pre_seek_pos);
         });
     }
 
