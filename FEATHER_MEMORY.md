@@ -10776,4 +10776,120 @@ synchronized measurement during confirmed-healthy twitch xqc playback (mse sampl
 **Reconciliation of original measurement**: original ~100% was likely boot/ad-phase or pre-#64 frame-flood era (30-60 media tasks/sec). Cross-platform agreement now: mac 7-21% busy, windows ~40% busy (windows hotter but same verdict direction).
 **Investment thesis impact**: SpiderMonkey upgrade/layout parallelism as THE bottleneck fix is NOT supported by steady-state evidence. The 2.5-core burn with zero saturated threads points at aggregate inefficiency (too many threads doing fractional work — GC helpers, raster, decode) as the cost center.
 **Methodology lesson banked**: utilization/wall-based busy measurement without wait-state subtraction overstates saturation for event-driven threads; even execution-counter instrumentation needs OS-level CPU cross-check. unaccounted 13-14% in scriptprof windows shows intra-loop wait not covered by buckets.
->>>>>>> 31ba67d8681 (memory: sec-win7 twitch saturation revised verdict — no single-thread saturation, distributed burn)
+
+
+
+
+sec1zt571 — backward-seek wedge REPRODUCED deterministically on twitch VOD
+(shroud offline vod): 3x Left-arrow from pts ~16s targets ~1s correctly
+(seek_reset target=0.7166 logged, in-band resequence marked nmarked=1), then
+decode DIES — zero video samples after the seek (last pts 29.4 pre-seek) —
+position freezes near 0.5-0.6 and the player enters a recovery loop re-seeking
+to the stuck position every ~5s (targets 0.51/0.61 alternating passthrough
+and seek_reset — the position corruption means even tiny recovery seeks
+sometimes compute as backward and fire full resequence). The repro is trivial:
+any twitch VOD + 3 arrow-left. NOTE the missing script-side refeed log for the
+initial backward seek — position was already misreported low enough that the
+delta computed forward — the position corruption PRECEDES the wedge. This is
+the case-(3) evidence for the rebase arc: in-band resequence for backward
+seeks does not revive decode at all currently.
+
+sec1zt572 — the backward-seek wedge CIRCLE fully traced (tvod.log timestamps):
+(1) backward seek → in-band resequence MARKED but never injected — ZERO
+inject-fire lines post-seek because injection rides the next push and NO PUSHES
+EVER COME; (2) pushes stop because twitch's append loop is buffer-ahead-capped
+on a frozen position AND the script-side refeed never fires (position already
+misreported → delta computes forward → passthrough); (3) position freezes at
+the seek target because gst position only advances with frames — no frames,
+frozen clock, elapsed ~0; (4) player recovery re-seeks the frozen position
+every ~5s forever. THE REFEED IS THE ONLY POSITION-INDEPENDENT BYTE SOURCE —
+it exists precisely to break this circle, and it currently doesn't fire/doesn't
+land. This validates the coordinator option-(a) focus completely: making refed
+bytes actually DECODE (continuation-aligned resequence) is the critical path,
+not a refinement. Implementation order implied: (i) fix refeed firing for
+genuine backward seeks regardless of position-report corruption (compute the
+delta against the SEEK TARGET history not the corrupted position), (ii) ensure
+injection rides refed pushes with coherent per-track segment epochs,
+(iii) position mapping continuity last.
+
+sec1zt573 — resequence failure precisely localized (tv2 repro, direction probes):
+the machinery now fires END-TO-END yet refed content never decodes. Chain:
+backward seek correctly identified (pos=17.89 tracking works — position
+corruption was STALE-read not machinery), refeed preps 10 chunks from 60
+frags, pushes LAND Ok (6+ pushes 12:05:00), injection fires completely
+(streamstart/caps/segment all true 12:05:03) — then post-seek samples drain
+the PRE-SEEK residual continuously pts 22→29 (the pre-seek decode frontier),
+and when residual exhausts, samples STOP FOREVER: not one frame ever emerges
+from the refed bytes. Wedge localization: qtdemux/decodebin does not emit
+frames for the resequenced stream — suspects ranked: (1) decodebin3 stream
+association — resequenced streamstart reuses original stream-id/group-id but
+the OLD stream never ended; decodebin may drop the new stream's buffers as
+belonging to an inactive/duplicate stream; (2) refed fmp4 missing/duplicate
+init — moov re-parse mid-stream may reset qtdemux into a state expecting a
+fresh codec setup it never gets; (3) segment clipping — injected segment
+start=seek-target but qtdemux pts rebasing may map refed frames outside.
+Experiment for next lane: GST_DEBUG=qtdemux:6,decodebin3:5 on the tv repro —
+20 seconds to reproduce, look for what qtdemux does with the first post-
+injection buffer. Also position-tracking NOTE: pos values in the direction
+probe were CORRECT (17.89) — the earlier "corruption" reading was a stale
+sample of a slow-climbing position, not broken machinery.
+
+sec1zt574 — resequence wedge deepened to exact qtdemux failure (GST_DEBUG repro
+tv3): 0 "unknown stream" warnings pre-injection, 352 post-injection — every
+refed fragment discarded at qtdemux_parse_tfhd because the track table doesn't
+have the track. KEY elimination: the init IS present at the refed stream head
+(first48 hex shows ftyp/mp42 box correctly prepended by the existing init
+machinery) — so this is NOT the naive missing-init bug. qtdemux receives
+init+media but still doesn't know the tracks. Refined hypotheses: (a) qtdemux
+in push mode does not reset parse state on the injected streamstart/segment —
+its soft-reset path only triggers on flush, and mid-stream it cannot adopt a
+new moov (measured: adapter processes bytes but track table stays stale);
+(b) the moov IS re-parsed but the interleaved av-fragments reference a track
+indexing that mismatches after re-sequence. DECISIVE EXPERIMENT for next lane:
+SERVO_MSE_REFEED_DUMP=1 on the tv repro, ffprobe the dumped bytes offline —
+if ffprobe parses clean the byte stream is fine and the defect is qtdemux
+live-state (fix direction: selective flush discipline or demux reset), if
+ffprobe chokes the byte assembly itself is wrong (fix script-side). 20-second
+repro: twitch VOD + 3 arrow-left.
+>>>>>>> 610159f60e0d95c0b4c0cdc952daec2c7c2fcdae
+
+sec1zt575 — flush-injection experiment DEFINITIVE NEGATIVE: targeted flush-start/
+stop injected on the appsrc src pad before the resequence events (correct
+canonical order flush→streamstart→segment→bytes) kills the byte flow entirely —
+15 refed chunks pushed Ok but queue level ACCUMULATES 24→30MB undrained, zero
+FLOW lines on the ghost pad probe, zero samples, zero unknown-stream warnings
+(because nothing reaches qtdemux at all). The application-injected flush wedges
+the appsrc streaming task / downstream path even at the idle injection moment —
+the in-band no-flush design constraint is reaffirmed harder: there is NO flush
+variant available. CONSOLIDATED ARC STATE for the rebase lane: refed bytes are
+clean (ffprobe-verified), injection machinery works end-to-end, qtdemux live
+state cannot adopt the resequenced stream (352 unknown-stream discards without
+flush, total wedge with flush). Remaining viable directions ranked: (1) appsrc
+recreation — the OLD path — but with the byte-stream now verified clean, revisit
+why recreation died not-linked (the ghost-pad reactivation hack exists in
+reset_track_locked — maybe fixable now); (2) KEY INSIGHT CANDIDATE: don't
+resequence at all for backward seeks — push refed bytes as a PLAIN CONTINUATION
+of the live stream with timestamps rewritten to continue monotonically forward
+(the original option-(a) continuation-rebase, no streamstart/segment injection
+at all) — qtdemux never sees a discontinuity it must reset for, track table
+stays valid because the stream never re-inits... except refed bytes CONTAIN
+init — strip the init in the refeed for this path and rewrite tfdt forward —
+the stream becomes pure continuation media fragments; (3) decodebin-level
+stream restart. Direction (2) is the smallest wedge-avoiding construction and
+directly implements the coordinator's original option-(a) intent.
+>>>>>>> 610159f60e0d95c0b4c0cdc952daec2c7c2fcdae
+
+sec1zt576 — burst-stall recharacterized as UNIFORM SLOW DRAIN (tv6 analysis):
+the cadence is not freeze-bursts — pushes continuous (mean gap 0.31s, zero
+>5s push-less stretches), samples flow steadily, but pts advances at ~0.15x
+wall (54s pts per 344s wall). ELIMINATIONS: not input pacing (supply constant),
+not decode throughput (test vod is 640x360@30 — trivially cheap), not CPU
+saturation (282% of 800% — headroom exists). The cap is mechanical in the MSE
+consumption path. Prime suspect: multiqueue interleave synchronization —
+video output parks until audio for the same running-time window exists, and
+audio decode/emission latency throttles the pair; also NV12 3-plane upload
+cost per frame on the streaming thread (vprof note) even at low res. NEXT
+DIG: GST_DEBUG=multiqueue:5 on the tv repro, watch high/low watermark
+oscillation and per-stream interleave waits. Compare progressive (1.0x drain
+post-#63, same decode+render path) — the difference is appsrc-push +
+interleaved multiqueue vs servosrc.
