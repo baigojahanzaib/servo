@@ -96,6 +96,8 @@ unsafe extern "C" {
     pub fn glUniform1i(location: i32, v0: i32);
     pub fn glUniform2f(location: i32, v0: f32, v1: f32);
     pub fn glUniform4f(location: i32, v0: f32, v1: f32, v2: f32, v3: f32);
+    pub fn glGenVertexArrays(n: i32, arrays: *mut u32);
+    pub fn glBindVertexArray(array: u32);
     pub fn glGenFramebuffers(n: i32, ids: *mut u32);
     pub fn glDeleteFramebuffers(n: i32, ids: *const u32);
     pub fn glBindFramebuffer(target: u32, framebuffer: u32);

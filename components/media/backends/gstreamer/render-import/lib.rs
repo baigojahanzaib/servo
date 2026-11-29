@@ -64,6 +64,8 @@ pub struct RenderImport {
     uvsize_loc: std::cell::Cell<i32>,
     #[cfg(target_os = "macos")]
     coeffs_loc: std::cell::Cell<i32>,
+    #[cfg(target_os = "macos")]
+    vao: std::cell::Cell<u32>,
     /// The media-dedicated CGL context (macOS) — made current on the
     /// player thread at frame entry. Never current anywhere else, so
     /// the single-thread currency rule is trivially satisfied.
@@ -128,18 +130,25 @@ impl RenderImport {
             },
         };
 
-        let meta_type_present = glib::Type::from_name("GstCoreVideoMetaAPI").is_some();
+        // NOTE: GstCoreVideoMetaAPI type registration is LAZY — it does
+        // not exist until vtdec decodes its first frame (first-light
+        // harness evidence). Construction therefore cannot gate on it:
+        // the probe here would always read false, since the renderer
+        // is constructed before frames flow. Per-frame extraction
+        // handles absence cleanly instead (extract_frame resolves the
+        // type per call and returns None when unregistered — and by
+        // the time any sample exists, vtdec has already registered it).
         let enabled = std::env::var("SERVO_MEDIA_IMPORT").is_ok();
         eprintln!(
             "[video-import] probe: cgl-context: true | vtdec: {plugin_ok} | \
-             corevideo-meta-type: {meta_type_present} | enabled-via-env: {enabled}"
+             enabled-via-env: {enabled}"
         );
 
         if !enabled {
             return None;
         }
-        if !plugin_ok || !meta_type_present {
-            eprintln!("[video-import] activation requested but preconditions failed — CPU path");
+        if !plugin_ok {
+            eprintln!("[video-import] activation requested but vtdec missing — CPU path");
             return None;
         }
 
@@ -151,6 +160,7 @@ impl RenderImport {
             ysize_loc: std::cell::Cell::new(-1),
             uvsize_loc: std::cell::Cell::new(-1),
             coeffs_loc: std::cell::Cell::new(-1),
+            vao: std::cell::Cell::new(0),
             cgl_context,
             destruction_queue: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         })
@@ -547,7 +557,19 @@ impl RenderImport {
             };
             cgl::glUniform4f(self.coeffs_loc.get(), cr_r, cr_g, cb_g, cb_b);
 
+            // Core-profile GL requires a bound vertex array object for
+            // drawing — without one glDrawArrays is GL_INVALID_OPERATION
+            // and nothing renders (first-light harness evidence: the
+            // blit silently no-ops and the output texture is undefined).
+            // Created lazily beside the program.
+            if self.vao.get() == 0 {
+                let mut vao = 0u32;
+                cgl::glGenVertexArrays(1, &mut vao);
+                self.vao.set(vao);
+            }
+            cgl::glBindVertexArray(self.vao.get());
             cgl::glDrawArrays(cgl::GL_TRIANGLES, 0, 3);
+            cgl::glBindVertexArray(0);
 
             cgl::glBindFramebuffer(cgl::GL_FRAMEBUFFER, 0);
             cgl::glDeleteFramebuffers(1, &fbo);
