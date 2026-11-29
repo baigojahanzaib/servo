@@ -45,6 +45,7 @@ pub(crate) trait WorkerEventLoopMethods {
 }
 
 /// <https://html.spec.whatwg.org/multipage/#worker-event-loop>
+#[expect(unsafe_code)]
 pub(crate) fn run_worker_event_loop<T, WorkerMsg, Event>(
     worker_scope: &T,
     worker: Option<&TrustedWorkerAddress>,
@@ -161,4 +162,10 @@ pub(crate) fn run_worker_event_loop<T, WorkerMsg, Event>(
     worker_scope
         .upcast::<GlobalScope>()
         .perform_a_dom_garbage_collection_checkpoint();
+    // Give SpiderMonkey an opportunity to run an eager/requested GC between
+    // worker event-loop turns while the JS stack is empty (e.g. reclaiming
+    // transient MessageEvents, PromiseNativeHandlers, and ArrayBuffers).
+    unsafe {
+        js::rust::wrappers2::JS_MaybeGC(cx);
+    }
 }
