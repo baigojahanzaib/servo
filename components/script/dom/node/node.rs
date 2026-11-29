@@ -145,13 +145,10 @@ use crate::layout_dom::{ServoDangerousStyleElement, ServoDangerousStyleNode};
 /// and detached nodes pile up.
 pub(crate) mod node_memory {
     use std::cell::Cell;
-    use std::ptr;
     use std::sync::LazyLock;
 
-    use js::jsapi::{AddAssociatedMemory, JSObject, MemoryUse, RemoveAssociatedMemory};
-
     /// Rough per-node cost of the data the node owns outside its own struct.
-    const ESTIMATED_NODE_EXTERNAL_BYTES: usize = 1024;
+    pub(crate) const ESTIMATED_NODE_EXTERNAL_BYTES: usize = 1024;
 
     thread_local! {
         static CREATED: Cell<u64> = const { Cell::new(0) };
@@ -176,47 +173,19 @@ pub(crate) mod node_memory {
         }
     }
 
-    pub(crate) struct MemoryAssociation(Cell<*mut JSObject>);
+    /// Counts node creation and destruction when `FEATHER_NODECENSUS` is set.
+    pub(crate) struct Census;
 
-    impl Default for MemoryAssociation {
+    impl Default for Census {
         fn default() -> Self {
             count(&CREATED);
-            Self(Cell::new(ptr::null_mut()))
+            Self
         }
     }
 
-    impl MemoryAssociation {
-        #[expect(unsafe_code)]
-        pub(crate) fn associate(&self, reflector: *mut JSObject) {
-            assert!(self.0.get().is_null() && !reflector.is_null());
-            unsafe {
-                AddAssociatedMemory(
-                    reflector,
-                    ESTIMATED_NODE_EXTERNAL_BYTES,
-                    MemoryUse::DOMBinding,
-                );
-            }
-            self.0.set(reflector);
-        }
-    }
-
-    impl Drop for MemoryAssociation {
-        /// Nodes associated with a reflector are dropped from its finalizer, while the
-        /// reflector is still valid.
-        #[expect(unsafe_code)]
+    impl Drop for Census {
         fn drop(&mut self) {
             count(&DROPPED);
-            let reflector = self.0.get();
-            if reflector.is_null() {
-                return;
-            }
-            unsafe {
-                RemoveAssociatedMemory(
-                    reflector,
-                    ESTIMATED_NODE_EXTERNAL_BYTES,
-                    MemoryUse::DOMBinding,
-                );
-            }
         }
     }
 }
@@ -228,8 +197,8 @@ pub struct Node {
     eventtarget: EventTarget,
 
     #[no_trace]
-    #[ignore_malloc_size_of = "not owned memory"]
-    memory_association: node_memory::MemoryAssociation,
+    #[ignore_malloc_size_of = "zero-sized"]
+    census: node_memory::Census,
 
     /// The parent of this node.
     parent_node: MutNullableDom<Node>,
@@ -2662,9 +2631,7 @@ impl Node {
     {
         let window = document.window();
         let node = reflect_dom_object_with_proto(cx, node, window, proto);
-        node.upcast::<Node>()
-            .memory_association
-            .associate(node.reflector().get_jsobject().get());
+        Self::report_external_memory(&*node);
         node
     }
 
@@ -2678,7 +2645,17 @@ impl Node {
         N: DerivedFrom<Node> + DomObject + WeakReferenceableDomObjectWrap<crate::DomTypeHolder>,
     {
         let window = document.window();
-        reflect_weak_referenceable_dom_object_with_proto(cx, node, window, proto)
+        let node = reflect_weak_referenceable_dom_object_with_proto(cx, node, window, proto);
+        Self::report_external_memory(&*node);
+        node
+    }
+
+    /// Must be passed the concrete node type, which the finalizer uses to compute the
+    /// associated memory size it releases.
+    fn report_external_memory<N: DerivedFrom<Node> + DomObject>(node: &N) {
+        node.upcast::<Node>()
+            .reflector()
+            .update_memory_size(node, node_memory::ESTIMATED_NODE_EXTERNAL_BYTES);
     }
 
     pub(crate) fn new_inherited(doc: &Document) -> Node {
@@ -2695,7 +2672,7 @@ impl Node {
     fn new_(flags: NodeFlags, doc: Option<&Document>) -> Node {
         Node {
             eventtarget: EventTarget::new_inherited(),
-            memory_association: Default::default(),
+            census: Default::default(),
             parent_node: Default::default(),
             first_child: Default::default(),
             last_child: Default::default(),
