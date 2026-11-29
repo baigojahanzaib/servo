@@ -11278,3 +11278,11 @@ Live xqc observation (debug build, 30min drift soak in progress): audio consumpt
 **Verdict**: no user-visible truncation defect in the MSE output path within measurement precision. The EOS-forwarding + clock-truthful stamping chain is correct end-to-end. NOT a defect; no fix needed. Residual true anomalies noted elsewhere: position overruns past media end (clock doesn't pin at end — cosmetic), media clock doesn't freeze post-end.
 
 **Methodology lesson banked**: capture-based cessation claims REQUIRE wall-timestamped position correlation — capture-relative arithmetic over boot/launch delays compounds to ±2s error, larger than the effects being measured.
+
+## sec1zt603 — clock anchor + EOS-drain landed: two user-visible defects fixed in one chain
+
+**Clock anchor** (devin/clock-anchor, stacked on eos-wip): the media clock now anchors to the first decoded frame pts unless explicitly seeked. Verified on youtube ?t=120s — anchor fires at pts=116.63, presenter releases frames from the first tick, zero freeze (pre-fix: frozen ~2.5s until the init seek). Start-at-0 regression clean. The explicitly_seeked flag ordering matters: reanchor() (element seek path) sets it, so content arrival never overrides element positioning — but note the FIRST seek still wins over the anchor if it arrives before the first frame decodes, which is correct spec ordering.
+
+**EOS-drain** (devin/eos-wip): endOfStream forwards real gst EOS through track appsrcs (decode chain drains, ended detection becomes event-driven — verified MEV_ended=30.11 at exact media end); post-EOS appends reset terminality via FLUSH_START/FLUSH_STOP (gst_app_src_send_event clears priv->is_eos on FLUSH_STOP — source-verified). Continuation verified: endOfStream mid-feed then continued appending plays through to media end, position continuous, frames presenting.
+
+**Residual anomalies still open** (cosmetic-grade): position overruns past media end (clock doesn't pin at end — positions advance to 38+ on a 30s asset), media clock doesn't freeze post-end.
