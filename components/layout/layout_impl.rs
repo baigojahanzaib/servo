@@ -739,6 +739,13 @@ impl Layout for LayoutThread {
     }
 
     fn reflow(&mut self, reflow_request: ReflowRequest) -> Option<ReflowResult> {
+        {
+            static REFLOW_N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = REFLOW_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if std::env::var("FEATHER_IMGPROF").is_ok() && n % 20 == 0 {
+                eprintln!("IMGPROF reflow#{}", n);
+            }
+        }
         time_profile!(
             profile_time::ProfilerCategory::Layout,
             self.profiler_metadata(),

@@ -136,6 +136,10 @@ impl ImageLoadListener {
         }
     }
 
+    pub fn pipeline_id(&self) -> PipelineId {
+        self.pipeline_id
+    }
+
     pub fn respond(&self, response: ImageResponse) {
         debug!("Notifying listener");
         (self.callback)(ImageCacheResponseMessage::NotifyPendingImageLoadStatus(
