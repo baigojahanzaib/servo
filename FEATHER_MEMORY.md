@@ -11185,6 +11185,7 @@ Instrumentation (in-tree, env-gated SERVO_SCRIPTPROF): script-side `[reflowprof]
 **Upstream leak issues confirm mission impact**: servo/servo#50173 (filed by user) — per-navigation 13-200MB never reclaimed, servoshell unusable after 40 navigations; #45262 — js-malloc leak on refresh. Feather inherits all of it; upstream AI ban means we consume their fixes but can't contribute.
 
 **Implications for feather**: (1) the daily-driver goal is blocked by this at engine level — any long-lived page inflates unboundedly; (2) upstream's incremental type-split will take months and targets Promise first — plain-element churn (twitch chat — the worst real-world case) is the general case, not the priority case; (3) jschwe's stopgap (ReflectorRoot registry, unroot on pipeline close) only helps navigation, not same-page churn — which is the twitch/chat scenario; (4) the correct-feasible feather-local direction: implement the weak-heap-pointer pattern for DOM node storage specifically — nodes don't need permarooted reflectors since they're reachable through the document tree while alive — the reflector should be traced not rooted. Deep engine surgery but bounded to the node/element storage types.
+<<<<<<< HEAD
 
 ## sec1zt594 — CORRECTION: MSE duration plumbing is a NO-OP — already correct at every user-facing layer
 
@@ -11199,3 +11200,23 @@ Instrumentation (in-tree, env-gated SERVO_SCRIPTPROF): script-side `[reflowprof]
 **Verification outcome — the drain does NOT complete**: decode output still truncates at audio pts 27.91 on the 30.06s asset — identical to the pre-fix measurement. Video drains fine (front pts 29.8+) — AUDIO-SPECIFIC tail loss. ~2.1s of audio never emerges from the decode chain even with successful EOS. Rate of progress too slow per byte of investigation: the tail is stuck somewhere in the multiqueue/audio-decode path — aac frame buffering is ~2 frames not 2 seconds, so suspicion falls on multiqueue tail retention vs EOS propagation semantics in the playbin/uridecodebin-managed chain — deep gst-internals territory.
 
 **Honest cost assessment stands**: hours of gst multiqueue internals for the last ~2s of audio at VOD end. Elements of value already secured by the attempt regardless: the flush-reset post-EOS mechanism design is verified implementable (source-level confirmation), and real EOS forwarding restores correct pipeline end-of-stream semantics (ended detection can be event-based rather than position-inference) IF the wedge risks are cleared — untested either way, nothing committed.
+||||||| f2f0c1a5289
+=======
+
+## sec1zt594 — CORRECTION: MSE duration plumbing is a NO-OP — already correct at every user-facing layer
+
+**Verified by probe harness** (durprobe.html, MSE 30s fmp4): `v.duration` reads 26.0 (spec-correct MediaSource greatest-buffered-end semantics) and `v.seekable.end()` matches — NOT the phantom 8.356 gst-backend estimate. The element's `Duration()` method already prefers `media_source.duration_value()` (htmlmediaelement.rs:4044) — the element-level plumbing pre-existed. sec1zt589's claim of user-facing progress-bar impact was wrong: the phantom duration only ever existed inside the gst backend, affecting nothing user-facing after the #97 clamp revert (the backend seek range-check is bypassed for MSE — early-return path). **The duration-plumbing design fork is closed as a no-op — no construction warranted.** Remaining consumer of phantom backend duration: internal backend metadata only, no user-facing effect.
+
+**Residual queue re-rank**: with duration-plumbing closed, EOS-drain is the only remaining media design fork. A fourth candidate beyond the three documented in sec1zt586: inject EOS downstream of the demuxer (pad-level, candidate 3 refined) to drain decoders WITHOUT terminalizing the appsrc — then on post-EOS appends send FLUSH_START/STOP to reset the decode chain (the standard gst seek-recovery mechanism). Never touches appsrc terminality — structurally immune to the proven-dead failure mode. Cost: hours of deep gst event-ordering work against multiqueue semantics. Benefit: the last ~2-4s of audio at end of MSE playback. Honest cost/benefit remains unfavorable absent a user complaint — recommended defer stands.
+>>>>>>> 73fd582e2e6a33fd0bb22146542ddf3459b846e6
+
+## sec1zt596 — EOS-drain dig: drop is inside servo's pipeline wiring, not gst/asset/qtdemux
+
+**Evidence chain** (all on the 30.06s avtest_frag.mp4 msetest harness, debug build):
+1. EOS events propagate fully end-to-end: GST_EVENT trace shows eos reaching `<appsink0:sink>` (audio) and `<appsink1:sink>` (video) — no propagation blockage.
+2. gst standalone decodes the FULL tail: `filesrc ! qtdemux ! aacparse ! avdec_aac ! wavenc` produces 30.02s of audio — asset complete, demux/decoder fine.
+3. In servo the audio appsink pulls stop at n=1200 pts 27.907 — ~96 aac frames (2.1s) never emerge — even with the media clock running free to 75s (no clock freeze — clock is NOT the blocker) and a 62s measurement window (not a window artifact).
+4. Video drains fully (front pts 29.8+) — AUDIO-SPECIFIC drop.
+5. Truncation identical pre/post EOS-forwarding — independent of the endOfStream mechanism; the tail never emerges in normal flow either.
+
+**Open hypotheses** (untested, in rough priority): (a) frames pushed but stranded in appsink internal queue because the new_sample callback emission/backpressure interaction stalls — appsink max-buffers semantics unknown in this wiring; (b) the blocking-hold in the audio callback (sec1zt584) wedges a shared upstream streaming thread in a way that silently drops at EOS drain; (c) some element in the playbin audio chain (scaletempo/aqueue/multiqueue) clips the tail. Next probe: GST_DEBUG=appsink:5 or count buffers at decoder-output vs appsink-input.

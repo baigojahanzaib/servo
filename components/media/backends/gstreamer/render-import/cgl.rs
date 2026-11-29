@@ -200,12 +200,15 @@ uniform vec2 ysize;
 uniform vec2 uvsize;
 uniform vec4 coeffs; // cr_r, cr_g, cb_g, cb_b
 void main() {
-    // sampler2DRect uses unnormalized texel coordinates: scale uv by
-    // the plane dimensions. Chroma is half-resolution; uv scaling
-    // handles the resample through the rectangle texture's own
-    // filtering.
-    float y = texture(ytex, uv * ysize).r;
-    vec2 cbcr = texture(uvtex, uv * uvsize).rg;
+    // sampler2DRect uses unnormalized texel coordinates, texel centers
+    // at x+0.5. Naive uv*size sampling reads exactly `size` at uv=1.0 —
+    // the boundary between the last valid texel and the first PADDING
+    // texel (vtdec row-aligns the backing surface), so LINEAR filtering
+    // blends valid edge columns 50/50 with padding bytes — the bright
+    // cyan vertical line artifact at the frame edge. Map uv onto texel
+    // centers [0.5, size-0.5] instead: edges sample real content only.
+    float y = texture(ytex, uv * (ysize - 1.0) + 0.5).r;
+    vec2 cbcr = texture(uvtex, uv * (uvsize - 1.0) + 0.5).rg;
     y = (y - 0.0625) * 1.164;
     float cb = cbcr.r - 0.5;
     float cr = cbcr.g - 0.5;
