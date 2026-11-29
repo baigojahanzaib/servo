@@ -3158,6 +3158,7 @@ impl HTMLMediaElement {
     }
 
     fn playback_need_data(&self) {
+        eprintln!("[feedprobe] need-data fired");
         // The media engine signals that the source needs more data. If we already have a valid
         // fetch request, we do nothing. Otherwise, if we have no request and the previous request
         // was cancelled because we got an EnoughData event, we restart fetching where we left.
@@ -3170,6 +3171,7 @@ impl HTMLMediaElement {
             // seeking to the current playback position for now which will create
             // a new fetch request for the last rendered frame.
             if *reason == CancelReason::Backoff {
+                eprintln!("[feedprobe] resume-seek firing pos={} seeking={}", self.current_playback_position.get(), self.seeking.get());
                 self.seek(
                     self.current_playback_position.get(),
                     /* approximate_for_speed */ false,
@@ -3190,6 +3192,7 @@ impl HTMLMediaElement {
             // the current request. Otherwise, we continue the request
             // assuming that we may drop some frames.
             if e == PlayerError::EnoughData {
+                eprintln!("[feedprobe] enough-data cancel");
                 current_fetch_context.cancel(CancelReason::Backoff);
             }
         }
