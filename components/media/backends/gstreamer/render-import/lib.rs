@@ -548,16 +548,10 @@ impl RenderImport {
                 (height / 2) as f32,
             );
 
-            // Color-matrix selection. The resolution heuristic is the
-            // standard player fallback (HD content is 709 essentially
-            // always; sub-720 is 601-ish legacy); proper parsing of the
-            // GstVideoColorimetry caps field is the correctness-complete
-            // refinement, sequenced with the other first-light polish.
-            let (cr_r, cr_g, cb_g, cb_b) = if width >= 720 {
-                (1.793f32, 0.534f32, 0.213f32, 2.115f32) // BT.709
-            } else {
-                (1.596f32, 0.813f32, 0.391f32, 2.018f32) // BT.601
-            };
+            // Color matrix parsed from the caps colorimetry at
+            // extraction time (see macos.rs); the width heuristic
+            // remains only as the unknown-caps fallback.
+            let (cr_r, cr_g, cb_g, cb_b) = frame.coeffs;
             cgl::glUniform4f(self.coeffs_loc.get(), cr_r, cr_g, cb_g, cb_b);
 
             // Core-profile GL requires a bound vertex array object for

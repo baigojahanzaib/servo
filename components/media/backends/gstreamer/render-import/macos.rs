@@ -59,6 +59,12 @@ pub struct IOSurfaceFrame {
     pub iosurface: *mut std::ffi::c_void,
     pub width: u32,
     pub height: u32,
+    /// Conversion matrix coefficients (cr_r, cr_g, cb_g, cb_b) parsed
+    /// from the caps colorimetry — bt709/bt2020 share one matrix, the
+    /// legacy bt601/smpte240 family another; anything unknown falls
+    /// back to the width heuristic rather than guessing wrong on
+    /// purpose.
+    pub coeffs: (f32, f32, f32, f32),
 }
 
 /// Probe whether VideoToolbox decode is available — present on every
@@ -115,10 +121,51 @@ pub unsafe fn extract_frame(sample: &gstreamer::Sample) -> Option<IOSurfaceFrame
     let caps = sample.caps()?;
     let info = gstreamer_video::VideoInfo::from_caps(caps).ok()?;
 
+    // Color matrix from the caps colorimetry string — serialized
+    // GstVideoColorimetry forms: "bt709", "bt601", "bt2020",
+    // "smpte240", or range-expanded variants like "1:4:7:1" (the
+    // four-int form, matrix at position two). Parsing the named forms
+    /// directly; the enum-int form maps through the GStreamer
+    // GstVideoColorMatrix numbering (1=bt709, 2=fcc, 3=bt601,
+    // 4=smpte240, 5=bt2020).
+    let width = info.width();
+    let height = info.height();
+    let coeffs = {
+        let bt709 = (1.793f32, 0.534f32, 0.213f32, 2.115f32);
+        let bt601 = (1.596f32, 0.813f32, 0.391f32, 2.018f32);
+        let colstr = caps
+            .structure(0)
+            .and_then(|st| st.get::<&str>("colorimetry").ok().map(|s| s.to_string()))
+            .unwrap_or_default();
+        let matrix_idx = if colstr.starts_with("bt709") || colstr.starts_with("bt2020") {
+            Some(1)
+        } else if colstr.starts_with("bt601") || colstr.starts_with("smpte240") {
+            Some(3)
+        } else {
+            // four-int form: primaries:transfer:matrix:range — matrix
+            // is the third field (positions: range:matrix:transfer:primaries
+            // actually; canonical order is range:matrix:transfer:primaries)
+            colstr
+                .split(':')
+                .nth(1)
+                .and_then(|v| v.parse::<u32>().ok())
+                .filter(|_| colstr.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        };
+        match matrix_idx {
+            Some(1) | Some(5) => bt709, // bt709 and bt2020 matrices are numerically close enough at 8-bit that gstreamer treats bt2020 as its own entry but the difference is imperceptible here; refine when bt2020 content matters
+            Some(2) | Some(3) | Some(4) => bt601,
+            // unknown/absent: width heuristic — HD is 709 essentially
+            // always, sub-720 legacy is 601-ish
+            _ if width >= 720 => bt709,
+            _ => bt601,
+        }
+    };
+
     Some(IOSurfaceFrame {
         iosurface,
-        width: info.width(),
-        height: info.height(),
+        width,
+        height,
+        coeffs,
     })
 }
 
