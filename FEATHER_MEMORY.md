@@ -11057,3 +11057,60 @@ The "0.19x consumption rate" defect on 1080p twitch was NOT a pipeline schedulin
 **EOS-drain design tension (the end-of-media tail truncation — sec1zt585)**: naive EOS-forwarding is PROVEN DEAD by two prior attempts — gst appsrc EOS is terminal, every post-EOS push fails Err(Eos) forever, and YouTube DOES append after endOfStream (seeks/rebuffering) — measured as permanent decode freeze at the ~60s append frontier (sec1zt568 era). Any correct design must drain the decode tail without terminal state: candidates (1) delayed EOS injection — forward only when byte queues drained AND no appends for a window — fragile heuristic; (2) EOS injection with append-triggered pipeline reset that preserves byte continuity — the recreation path that already failed once; (3) pad-level decoder flush bypassing appsrc EOS entirely — unexplored gst depth. This is a genuine design fork, not an implementation task.
 
 **avtest.html did not exist until this session** — prior "progressive verification" citations used inline harnesses; the file is now permanent in /tmp/ytwall.
+
+## sec1zt587 — CORRECTION to sec1zt586: progressive video is NOT regressed — visual proof
+
+Frame-level visual verification (prog_frame.png, avtest.html progressive): the testsrc content renders perfectly — color bars, animated overlay, timestamp box — AND the control bar reads **00:15 / 00:30 mid-playback** — position reporting correct on progressive, playback state machine healthy. The motion 1/27 reading was a MEASUREMENT ARTIFACT: testsrc is mostly-static color bars — motion concentrates in small overlay regions, and the crop-diff threshold misses it at correct playback rate. The pts/count "incoherence" was the media element replaying after end (harness artifact of the autoplay+play() page), not a decode defect.
+
+**Standing measurement lesson — union with the existing rule**: hash-diff motion detection is unreliable on mostly-static content (testsrc bars); low motion numbers on such content are NOT evidence of freezing without a visual frame check. The inverse remains true: motion on genuinely-dynamic content IS strong evidence. Always capture and LOOK at one frame when a motion reading contradicts other evidence.
+
+sec1zt586's EOS-drain design tension analysis stands unchanged; only the progressive-regression reading is corrected here.
+||||||| be235290cb7
+
+
+
+
+
+## sec1zt588 — end-of-media tail mechanism CONFIRMED MSE-EOS-specific + debug-build performance caveat
+
+**Decisive progressive-vs-MSE comparison**: progressive playback of the same 30s asset plays audio to the very end — 626/626 chunks continuous through 31.2s of capture covering the full media. MSE truncates the tail (sec1zt585). Progressive always receives real gst EOS; MSE has EOS withheld (#69). The mechanism is therefore certain: EOS-withholding prevents the decode tail drain. The design fork (how to drain without terminal-wedging post-EOS appends) is unchanged — but now evidence-certain rather than suspected. Key additional insight for the fork design: post-EOS appends in practice cluster around SEEKS, and seeks already invoke the full refeed/reset machinery — the uncovered case is seekless rebuffer-appends (the YouTube 60s frontier freeze). A correct design may only need to handle the seekless case specially.
+
+**Debug-build performance caveat — applies to ALL cpu/choppiness measurements this session**: every verification ran the shell-new DEBUG build. SpiderMonkey and the media pipeline in debug are multiple-times slower than release. The twitch input starvation (script thread saturated) is therefore partly — possibly largely — a debug-build artifact; release-build behavior may be dramatically better even on this VM. Measurements of architecture correctness (pts locks, pacing, continuity) are build-independent and stand; throughput measurements are not representative of user experience.
+||||||| be235290cb7
+
+
+
+
+
+
+
+
+## sec1zt589 — position-freeze root cause: wrong duration metadata × position clamp interaction
+
+**Defect**: video.currentTime freezes at exactly 8.36 mid-playback on the controlled MSE harness while the media clock and decode continue correctly.
+
+**Mechanism (probe-verified)**: gst's duration estimate for a 30s fMP4 asset reports **8.356s and never updates**. The #92 position clamp then pins reported position at the wrong duration — the clamp amplified a metadata-quality defect into a user-visible freeze on every MSE VOD. Live streams unaffected (infinite duration skips the clamp via `is_finite` guard). Reverted in devin/pos-probe.
+
+**OPEN DEFECT — wrong MSE duration metadata**: the gst-side duration estimation for push-mode fMP4 is stuck at an early partial-stream estimate and never revises as more bytes arrive. Affects progress bar totals and any duration-keyed logic. Dig: whether DurationChanged events fire on MSE pipelines at all, and whether the mse_source should push duration updates as segments complete.
+
+**Backward-seek integration evidence — CLOSED**: post-revert harness verification: programmatic backward seek (15.58→5) fires through the element, refeed machinery engages, position reanchors, playback continues full-length at wall rate, no wedge. The #72 machinery verified working in the post-coupling architecture.
+
+**Lesson — clamp amplification**: clamping a derived value (position) at an unreliable reference (metadata duration) converts a cosmetic inaccuracy into a hard freeze. Clamp only against references proven truthful, or not at all.
+
+## sec1zt589b — wrong-duration dig: architectural gap, not gst estimation quality
+
+**Finding**: NO path exists where the script-side MediaSource duration reaches the media backend. The gst pipeline's duration for push-mode fMP4 is a qtdemux-side estimate stuck at first-preroll bytes (8.356s for a 30s asset), and per spec the honest value is actually indeterminate until endOfStream — MediaSource duration is owned by SCRIPT (JS-set or implicit) and lives only in the DOM layer.
+
+**The correct fix is cross-layer plumbing**: MediaSource.duration → servo-media player trait API → gst backend metadata override. Multi-layer construction (new trait surface), a genuine design fork — surfaced to coordinator rather than built unprompted.
+
+**Impact ranking**: cosmetic for playback itself post-#97-revert (position advances correctly; progress bar totals wrong on MSE VODs); the pre-revert clamp interaction proved any duration-keyed logic is dangerous until this is fixed. Ended-detection at line ~699 keys off duration — wrong durations can trigger premature end-of-playback on long VODs.
+
+**PRIORITY ELEVATION**: the wrong duration is NOT cosmetic — `seek()` at player.rs ~line 699 rejects any seek beyond metadata duration with SeekOutOfRange. With an 8.356s phantom duration on a 30s asset, all forward seeks past that point fail silently on MSE VODs (YouTube). The backward-seek harness passed only because target 5 < 8.356. This makes the duration-plumbing construction user-facing-critical for VOD seeking, not polish.
+
+**CORRECTION to the priority elevation above**: read the seek() flow fully — the MediaSource branch returns early at `return Ok(())` BEFORE the range check. The SeekOutOfRange rejection only applies to progressive/seekable streams, where gst duration estimation is accurate (pull-mode real files). MSE seeking is NOT blocked by phantom duration. The duration wrongness is back to cosmetic-plus-metadata-correctness: progress bar totals, the seekable-range report (player.rs:793 keys off duration), and any future duration-keyed logic. The cross-layer duration plumbing construction is real but lower-stakes than initially assessed — a correctness investment, not a ship-blocker.
+
+## sec1zt590 — progressive end-of-media behavior: substantially correct, no replay defect
+
+**Verified on release build, endtest harness (30s progressive mp4, position pings + ended-event instrumentation)**: position advances at wall rate to 29.50 then PINS — no overrun (pipeline clock freezes when playback_end pauses the pipeline), no replay loop, `ended` event fires exactly once (ec stayed 1 across 46 post-end pings). User-visible end behavior correct.
+
+**Residual spec-compliance wrinkle**: after end, `v.ended` and `v.paused` read FALSE in page JS despite playback having ended — the element's state flags don't reflect the gst-side end-of-playback pause. Minor upstream-grade polish; invisible to users on normal players since the ended event itself fires correctly and position pins.
