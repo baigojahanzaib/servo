@@ -777,6 +777,16 @@ impl PlayerInner {
         self.push_data(data)
     }
 
+    pub fn resequence_track(&mut self, track: u64) -> Result<(), PlayerError> {
+        if let Some(PlayerSource::Mse(ref source)) = self.source {
+            eprintln!("[mse] player resequence track={} — source present", track);
+            source.resequence_track(track);
+        } else {
+            eprintln!("[mse] player resequence track={} — NO MSE SOURCE", track);
+        }
+        Ok(())
+    }
+
     pub fn set_src(&mut self, source: PlayerSource) {
         self.source = Some(source);
     }
@@ -2136,6 +2146,13 @@ impl Player for GStreamerPlayer {
         let inner = self.inner.borrow();
         let mut inner = inner.as_ref().unwrap().lock().unwrap();
         inner.push_data_track(track, total_tracks, data)
+    }
+
+    fn resequence_track(&self, track: u64) -> Result<(), PlayerError> {
+        self.setup()?;
+        let inner = self.inner.borrow();
+        let mut inner = inner.as_ref().unwrap().lock().unwrap();
+        inner.resequence_track(track)
     }
     inner_player_proxy!(seek, time, f64);
     inner_player_proxy!(set_volume, volume, f64);
