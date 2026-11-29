@@ -2009,8 +2009,14 @@ impl ImageCacheStore {
         self.rasterized_vector_images = Default::default();
         self.last_rasterized_svg_images.clear();
         self.image_id_to_svg_ids.clear();
-        self.pending_svg_replacements.clear();
-        self.retired_svg_image_ids.clear();
+        for (_, old_id) in std::mem::take(&mut self.pending_svg_replacements) {
+            self.vector_images.remove(&old_id);
+            self.svg_rasterization_task_store.remove_all_for_id(old_id);
+        }
+        for old_id in std::mem::take(&mut self.retired_svg_image_ids) {
+            self.vector_images.remove(&old_id);
+            self.svg_rasterization_task_store.remove_all_for_id(old_id);
+        }
     }
 }
 
