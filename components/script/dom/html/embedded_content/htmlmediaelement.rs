@@ -2041,6 +2041,16 @@ impl HTMLMediaElement {
         false
     }
 
+    /// Continuation-rebase position mapping: the element's own player is
+    /// the live one — the shared-core player handle is vacant in the
+    /// element-attached configuration, which is why the shift must route
+    /// exactly where push_media_source_data routes.
+    pub(crate) fn set_mse_stream_shift(&self, shift: f64) {
+        if let Some(ref player) = *self.player.borrow() {
+            player.lock().unwrap().set_mse_stream_shift(shift);
+        }
+    }
+
     pub(crate) fn push_media_source_eos(&self) {
         if let Some(ref player) = *self.player.borrow() {
             let _ = player.lock().unwrap().end_of_stream();
