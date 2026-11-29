@@ -84,7 +84,18 @@ impl SVGUseElement {
         }
         let node = self.upcast::<Node>();
         let document = node.owner_doc();
-        let Some(referenced) = document.get_element_by_id(cx.no_gc(), &Atom::from(id.as_str())) else {
+        // Fragment-only references resolve within the use element's own tree
+        // scope: a shadow-contained use must look up the shadow tree's id map,
+        // not the document's — sprite sheets inside player chrome shadow roots
+        // (YouTube video controls) register their ids there and are invisible
+        // to document.get_element_by_id, which is why the icons never resolved.
+        let atom = Atom::from(id.as_str());
+        let referenced = if let Some(shadow_root) = node.containing_shadow_root() {
+            shadow_root.get_element_by_id(cx.no_gc(), &atom)
+        } else {
+            node.owner_doc().get_element_by_id(cx.no_gc(), &atom)
+        };
+        let Some(referenced) = referenced else {
             return;
         };
         let referenced_node = referenced.upcast::<Node>();
