@@ -295,6 +295,10 @@ impl ImageResolver {
         }
     }
 
+    pub(crate) fn last_rasterized_svg_image(&self, svg_id: &Uuid) -> Option<RasterImage> {
+        self.image_cache.last_rasterized_svg_image(svg_id)
+    }
+
     pub(crate) fn queue_svg_element_for_serialization(&self, element: ServoLayoutNode<'_>) {
         self.pending_svg_elements_for_serialization
             .lock()
