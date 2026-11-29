@@ -195,17 +195,69 @@ impl RenderImport {
             },
         };
 
-        // TODO(first-light): resolve eglGetProcAddress via mozangle's
-        // egl module (in-tree, verified), construct EglImport + Gles2,
-        // resolve the d3d11 accessors, then construct Some(...) behind
-        // the env flag as macOS does. Until then: probe and refuse.
         let enabled = std::env::var("SERVO_MEDIA_IMPORT").is_ok();
+        if !enabled {
+            eprintln!("[video-import] probe: egl-display: true | d3d11-plugin: {plugin_ok} | enabled-via-env: false — CPU path");
+            return None;
+        }
+        if !plugin_ok {
+            eprintln!("[video-import] activation requested but d3d11 plugin missing — CPU path");
+            return None;
+        }
+
+        // Resolution chain — each step's verdict is logged because
+        // these lines ARE the windows first-light evidence. Everything
+        // resolves through mozangle's egl::get_proc_address: the same
+        // ANGLE library surfman loaded, which is the only correct
+        // source of EGL entry points on this platform.
+        unsafe extern "C" fn angle_get_proc_address(
+            name: *const std::ffi::c_char,
+        ) -> *mut std::ffi::c_void {
+            let name = unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy();
+            mozangle::egl::get_proc_address(&name) as *mut std::ffi::c_void
+        }
+
+        let egl_import = unsafe { EglImport::new(egl_display, angle_get_proc_address) };
+        let egl_import = match egl_import {
+            Some(e) => e,
+            None => {
+                eprintln!("[video-import] verdict: EGL import entry points unresolvable — CPU path");
+                return None;
+            },
+        };
         eprintln!(
-            "[video-import] probe: egl-display: true | d3d11-plugin: {plugin_ok} | \
-             enabled-via-env: {enabled} — windows construction not yet wired, CPU path"
+            "[video-import] verdict: egl-import: true | d3d-texture-client-buffer-ext: {} | iosurface-ext: {}",
+            egl_import.has_d3d11, egl_import.has_iosurface
         );
-        let _ = egl_display;
-        None
+        if !egl_import.has_d3d11 {
+            eprintln!("[video-import] verdict: EGL_ANGLE_d3d_texture_client_buffer absent — zero-copy impossible on this ANGLE build, CPU path");
+            return None;
+        }
+
+        let gl = unsafe { egl::Gles2::new(angle_get_proc_address) };
+        let gl = match gl {
+            Some(g) => g,
+            None => {
+                eprintln!("[video-import] verdict: GLES2 entry points unresolvable — CPU path");
+                return None;
+            },
+        };
+
+        let d3d11_api = unsafe { windows::D3d11Api::resolve() };
+        match &d3d11_api {
+            Some(_) => eprintln!("[video-import] verdict: d3d11 nt-handle accessor resolved"),
+            None => eprintln!("[video-import] verdict: d3d11 nt-handle accessor UNRESOLVED — extraction will fail per-frame (cpu fallback)"),
+        }
+
+        eprintln!("[video-import] ACTIVATED: windows zero-copy import path live (conversion wiring status: extraction-only — frames cpu-fallback until convert lands)");
+        Some(RenderImport {
+            egl: egl_import,
+            gl,
+            program: std::cell::Cell::new(0),
+            y_loc: std::cell::Cell::new(-1),
+            uv_loc: std::cell::Cell::new(-1),
+            destruction_queue: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        })
     }
 }
 
