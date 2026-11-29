@@ -111,10 +111,15 @@ fn blit_texture_into_framebuffer(
     let framebuffers = gl.gen_framebuffers(1);
     let source_framebuffer = framebuffers[0];
     gl.bind_framebuffer(gl::READ_FRAMEBUFFER, source_framebuffer);
+    let texture_target = if cfg!(target_os = "macos") {
+        gl::TEXTURE_RECTANGLE
+    } else {
+        gl::TEXTURE_2D
+    };
     gl.framebuffer_texture_2d(
         gl::READ_FRAMEBUFFER,
         gl::COLOR_ATTACHMENT0,
-        gl::TEXTURE_2D,
+        texture_target,
         texture_id,
         0,
     );
@@ -936,7 +941,7 @@ impl OffscreenRenderingContext {
                 gl::COLOR_BUFFER_BIT,
                 gl::NEAREST,
             );
-            gl.bind_framebuffer(gl::FRAMEBUFFER, target_framebuffer_id);
+                gl.bind_framebuffer(gl::FRAMEBUFFER, target_framebuffer_id);
         }
     }
 }
