@@ -24,16 +24,61 @@ pub(crate) struct PaintTraversal<'a, Handler: PaintTraversalHandler> {
     handler: &'a mut Handler,
     outlines: Vec<(TraversalState, Arc<BoxFragment>)>,
     floats: Vec<(TraversalState, Arc<BoxFragment>)>,
+    /// Optional `(root_scroll_node_id, cull_rect)` in root-scroll content coordinates.
+    /// Non-stacking-context `BoxFragment` subtrees in `root_scroll_node_id` whose
+    /// `border_rect U scrollable_overflow` is completely disjoint from `cull_rect`
+    /// are skipped during display-list construction.
+    cull_info: Option<(ScrollTreeNodeId, PhysicalRect<Au>)>,
+    culled_any: bool,
 }
 
 impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
     pub(crate) fn traverse(root_stacking_context: &StackingContext, handler: &'a mut Handler) {
-        Self {
+        let _ = Self::traverse_with_cull_rect(root_stacking_context, handler, None);
+    }
+
+    pub(crate) fn traverse_with_cull_rect(
+        root_stacking_context: &StackingContext,
+        handler: &'a mut Handler,
+        cull_info: Option<(ScrollTreeNodeId, PhysicalRect<Au>)>,
+    ) -> bool {
+        let mut traversal = Self {
             handler,
             outlines: Vec::new(),
             floats: Vec::new(),
+            cull_info,
+            culled_any: false,
+        };
+        traversal.traverse_stacking_context(&TraversalState::default(), root_stacking_context);
+        traversal.culled_any
+    }
+
+    #[inline]
+    fn is_box_culled(
+        &mut self,
+        state: &TraversalState,
+        box_fragment: &BoxFragmentWithStyle<'_>,
+    ) -> bool {
+        let Some((cull_spatial_id, cull_rect)) = self.cull_info else {
+            return false;
+        };
+        if state.spatial_id != cull_spatial_id {
+            return false;
         }
-        .traverse_stacking_context(&TraversalState::default(), root_stacking_context);
+        let bounds = box_fragment
+            .border_rect()
+            .union(&box_fragment.scrollable_overflow())
+            .translate(state.origin.to_vector());
+        let intersects = bounds.max_x() >= cull_rect.min_x() &&
+            bounds.min_x() <= cull_rect.max_x() &&
+            bounds.max_y() >= cull_rect.min_y() &&
+            bounds.min_y() <= cull_rect.max_y();
+        if !intersects {
+            self.culled_any = true;
+            true
+        } else {
+            false
+        }
     }
 
     /// <https://drafts.csswg.org/css-position-4/#paint-a-stacking-context>
@@ -246,6 +291,10 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                     return false;
                 }
 
+                if self.is_box_culled(state, box_fragment) {
+                    return false;
+                }
+
                 // We will process inline atomics during the inline level and replaced traversal.
                 if box_fragment.is_atomic_inline_level() || box_fragment.is_flex_or_grid_item() {
                     return true;
@@ -366,9 +415,13 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                 if box_fragment.stacking_context_type().is_some() {
                     return;
                 }
+                let box_fragment = &box_fragment.with_style();
+                if self.is_box_culled(state, box_fragment) {
+                    return;
+                }
                 self.traverse_line_boxes_and_replaced_for_box(
                     state,
-                    &box_fragment.with_style(),
+                    box_fragment,
                     at_root_of_stacking_context,
                 );
             },
