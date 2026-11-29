@@ -562,6 +562,19 @@ mod imp {
             }
         }
 
+        /// Mark one track for in-band re-sequencing on its next push —
+        /// the mid-stream init discontinuity path (ad transitions). Unlike
+        /// seek_reset this touches no other track and no pipeline state.
+        pub fn resequence_track(&self, track: u64) {
+            let mut tracks = self.tracks.lock().unwrap();
+            if let Some(t) = tracks.get_mut(&track) {
+                t.needs_resequence = true;
+                eprintln!("[mse] track {} marked for resequence (new-init discontinuity)", track);
+            } else {
+                eprintln!("[mse] resequence track={} — TRACK NOT IN MAP (have {:?})", track, tracks.keys().collect::<Vec<_>>());
+            }
+        }
+
         /// Recreate one track's appsrc, re-targeting the existing ghost pad so
         /// downstream pad identity (and decodebin3's stream collection) is stable.
         fn reset_track_locked(&self, tracks: &mut BTreeMap<u64, MseTrack>, id: u64) {
@@ -738,6 +751,11 @@ impl ServoMse {
     /// re-sequence the stream naturally. See imp::ServoMse::seek_reset.
     pub fn seek_reset(&self, target_secs: f64, base_ns: u64) {
         self.imp().seek_reset(target_secs, base_ns)
+    }
+
+    /// Mid-stream init discontinuity: mark one track for in-band resequence.
+    pub fn resequence_track(&self, track: u64) {
+        self.imp().resequence_track(track)
     }
 
     pub fn end_of_stream_all(&self) {
