@@ -128,7 +128,14 @@ impl WindowGLContext {
     }
 
     pub fn initialize(display: NativeDisplay, api: GlApi, context: GlContext) {
-        if matches!(display, NativeDisplay::Unknown) || matches!(context, GlContext::Unknown) {
+        // CGL contexts carry no meaningful native display — macOS video
+        // import works purely off the context handle, so the display
+        // gate must not reject the macOS handoff. EGL platforms still
+        // require a real display.
+        let display_required = !matches!(context, GlContext::Cgl(..));
+        if matches!(context, GlContext::Unknown) ||
+            (display_required && matches!(display, NativeDisplay::Unknown))
+        {
             return;
         }
 
@@ -154,8 +161,9 @@ impl WindowGLContext {
             return;
         }
 
-        if matches!(window_gl_context.display, NativeDisplay::Unknown) ||
-            matches!(window_gl_context.context, GlContext::Unknown)
+        let display_required = !matches!(window_gl_context.context, GlContext::Cgl(..));
+        if matches!(window_gl_context.context, GlContext::Unknown) ||
+            (display_required && matches!(window_gl_context.display, NativeDisplay::Unknown))
         {
             return;
         }
