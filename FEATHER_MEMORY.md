@@ -10776,6 +10776,19 @@ synchronized measurement during confirmed-healthy twitch xqc playback (mse sampl
 **Reconciliation of original measurement**: original ~100% was likely boot/ad-phase or pre-#64 frame-flood era (30-60 media tasks/sec). Cross-platform agreement now: mac 7-21% busy, windows ~40% busy (windows hotter but same verdict direction).
 **Investment thesis impact**: SpiderMonkey upgrade/layout parallelism as THE bottleneck fix is NOT supported by steady-state evidence. The 2.5-core burn with zero saturated threads points at aggregate inefficiency (too many threads doing fractional work — GC helpers, raster, decode) as the cost center.
 **Methodology lesson banked**: utilization/wall-based busy measurement without wait-state subtraction overstates saturation for event-driven threads; even execution-counter instrumentation needs OS-level CPU cross-check. unaccounted 13-14% in scriptprof windows shows intra-loop wait not covered by buckets.
+>>>>>>> 31ba67d8681 (memory: sec-win7 twitch saturation revised verdict — no single-thread saturation, distributed burn)
+
+## sec-win8 — image-memory wall root cause: quadratic completion-fanout dispatch (FIXED, servo #80)
+
+**Symptom**: memory appears to cost ~1.5MB per `<img>` element on image-dense pages; scales nonlinearly with a cliff around 1000-1500 images; browser churns CPU while "idle" on image-heavy pages.
+
+**Actual mechanism**: NOT per-image texture cost, NOT a leak. `complete_load` responded once per listener; script-side dispatch re-broadcast each message to all callbacks under the shared load id — O(n²) dispatch storm. Transient memory balloons (10.9GB at n=3000) then drains after ~100s. The per-image cost was a time-correlated measurement artifact.
+
+**Suspect locations for similar symptoms**: any cache→script fanout where listeners share a pipeline channel; check dispatch amplification (messages × callbacks-per-message) before believing per-element cost measurements.
+
+**Negative results (do not re-walk)**: content dedupe ALREADY exists and works (Arc-shared raster, one WR key/upload per unique image — verified end-to-end). Animation machinery, intrinsic sizing, inline layout, paint/display-list, DOM element retention, GC — all exonerated by direct measurement. servo's memory profiler is a shell on Windows (empty heap_reports) — synthetic-ladder + env-gated counters are the working method.
+
+**Measurement lesson**: commit-growth measured at a fixed time point during a transient storm reads as per-element cost; always measure the time curve before attributing.
 
 
 
@@ -10858,7 +10871,6 @@ repro: twitch VOD + 3 arrow-left.
 
 
 
->>>>>>> 610159f60e0d95c0b4c0cdc952daec2c7c2fcdae
 
 sec1zt575 — flush-injection experiment DEFINITIVE NEGATIVE: targeted flush-start/
 stop injected on the appsrc src pad before the resequence events (correct
@@ -10984,3 +10996,4 @@ The "0.19x consumption rate" defect on 1080p twitch was NOT a pipeline schedulin
 **PRODUCT IMPACT**: feather deb did NOT depend on gstreamer1.0-libav — user machines without it hit exactly this wall (frozen/buffering video). Fixed in feather PR #590. AppImage still relies on system plugins entirely — bundling future work.
 
 **Audio measurement note**: twitch live speech content verified audible post-libav (119/365 chunks loud — realistic for speech duty cycle). The controlled sine harness remains the chain-verification standard.
+>>>>>>> origin/feather-engine

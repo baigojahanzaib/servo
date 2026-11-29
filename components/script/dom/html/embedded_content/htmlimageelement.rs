@@ -522,6 +522,13 @@ impl HTMLImageElement {
 
     /// <https://html.spec.whatwg.org/multipage/#update-the-image-data>
     fn process_image_response(&self, cx: &mut JSContext, image: ImageResponse) {
+        {
+            static PIR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = PIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if std::env::var("FEATHER_IMGPROF").is_ok() && n % 500 == 0 {
+                eprintln!("IMGPROF process_response#{}", n);
+            }
+        }
         // Step 27. As soon as possible, jump to the first applicable entry from the following list:
 
         // TODO => "If the resource type is multipart/x-mixed-replace"
@@ -847,6 +854,13 @@ impl HTMLImageElement {
 
     /// <https://html.spec.whatwg.org/multipage/#update-the-image-data>
     fn update_the_image_data_sync_steps(&self, cx: &mut JSContext) {
+        {
+            static UTIDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = UTIDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if std::env::var("FEATHER_IMGPROF").is_ok() && n % 500 == 0 {
+                eprintln!("IMGPROF update_image_data#{}", n);
+            }
+        }
         // Step 10. Let selected source and selected pixel density be the URL and pixel density that
         // results from selecting an image source, respectively.
         let Some((selected_source, selected_pixel_density)) = self
