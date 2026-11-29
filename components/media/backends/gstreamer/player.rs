@@ -190,6 +190,9 @@ struct PlayerInner {
     /// worker performs the only reset+cycle that matters.
     #[ignore_malloc_size_of = "External Type"]
     mse_seek_gen: Arc<AtomicU64>,
+    /// Rate-limit for the pause watchdog: the last time it re-issued play().
+    #[ignore_malloc_size_of = "External Type"]
+    wd_last_replay: Cell<Option<std::time::Instant>>,
 }
 
 impl PlayerInner {
@@ -984,7 +987,57 @@ impl GStreamerPlayer {
             mse_position_anchor: Cell::new(f64::NAN),
             mse_seek_serial: Arc::new(Mutex::new(())),
             mse_seek_gen: Arc::new(AtomicU64::new(0)),
+            wd_last_replay: Cell::new(None),
         })));
+
+        // Periodic pause watchdog + state probe. The position-updated signal
+        // cannot host this: it stops firing exactly when playback wedges
+        // (position frozen), so a watchdog there never runs in the failure
+        // case it exists for. The wedge signature: progressive playback dies
+        // seconds in, sinks parked in wait_preroll, servo's bookkeeping still
+        // says playing so nothing ever re-issues play().
+        {
+            let weak_inner_wd = {
+                let borrow = self.inner.borrow();
+                Arc::downgrade(borrow.as_ref().unwrap())
+            };
+            std::thread::Builder::new()
+                .name("media-pause-watchdog".into())
+                .spawn(move || {
+                    let mut last_replay = std::time::Instant::now() - std::time::Duration::from_secs(10);
+                    let mut last_state = gstreamer::State::Null;
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_millis(1000));
+                        let Some(inner) = weak_inner_wd.upgrade() else {
+                            break;
+                        };
+                        let Ok(inner) = inner.try_lock() else {
+                            continue;
+                        };
+                        if inner.stream_type != StreamType::Seekable {
+                            continue;
+                        }
+                        let state = inner.player.pipeline().current_state();
+                        if state != last_state {
+                            eprintln!(
+                                "[player] watchdog probe: pipeline state={:?} paused={}",
+                                state,
+                                inner.paused.get()
+                            );
+                            last_state = state;
+                        }
+                        if state == gstreamer::State::Paused &&
+                            !inner.paused.get() &&
+                            last_replay.elapsed().as_millis() > 1500
+                        {
+                            last_replay = std::time::Instant::now();
+                            eprintln!("[player] pause watchdog: pipeline PAUSED while playing — re-issuing play()");
+                            inner.player.play();
+                        }
+                    }
+                })
+                .ok();
+        }
 
         let inner = self.inner.borrow();
         let inner = inner.as_ref().unwrap();
@@ -1079,6 +1132,35 @@ impl GStreamerPlayer {
                         .unwrap_or(0.0);
                     let elapsed = (seconds - anchor).max(0.0);
                     let _ = notify!(observer, PlayerEvent::PositionChanged(offset + elapsed));
+                }
+
+                // Pause watchdog on the pipeline's ACTUAL state: gstplay's own
+                // PlayState tracks requested state and keeps reporting Playing
+                // across the internal re-pause that wedges progressive playback
+                // (measured: full pipeline PLAYING→PAUSED ~20ms after first
+                // reaching PLAYING, sink threads parked in wait_preroll
+                // forever, zero buffering messages, no servo pause). When the
+                // real pipeline state is PAUSED while servo wants playback —
+                // not user-paused, no seek in flight — re-issue play().
+                // Rate-limited so a genuinely unplayable stream cannot spin.
+                if let Some(inner) = weak_inner_pos.upgrade() &&
+                    let Ok(inner) = inner.try_lock() &&
+                    inner.stream_type == StreamType::Seekable &&
+                    !inner.paused.get() &&
+                    inner.seek_lock.is_none()
+                {
+                    if inner.player.pipeline().current_state() == gstreamer::State::Paused {
+                        let now = std::time::Instant::now();
+                        let due = inner
+                            .wd_last_replay
+                            .get()
+                            .is_none_or(|last| now.duration_since(last).as_millis() > 1500);
+                        if due {
+                            inner.wd_last_replay.set(Some(now));
+                            eprintln!("[player] pause watchdog: pipeline PAUSED while playing — re-issuing play()");
+                            inner.player.play();
+                        }
+                    }
                 }
             });
         });

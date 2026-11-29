@@ -1690,6 +1690,7 @@ impl HTMLMediaElement {
         *current_fetch_context = Some(HTMLMediaElementFetchContext::new(
             request.id,
             global.core_resource_thread(),
+            offset.unwrap_or(0),
         ));
         let listener =
             HTMLMediaElementFetchListener::new(self, request.id, url, offset.unwrap_or(0));
@@ -3157,26 +3158,38 @@ impl HTMLMediaElement {
         }
     }
 
-    fn playback_need_data(&self) {
+    fn playback_need_data(&self, cx: &mut JSContext) {
         // The media engine signals that the source needs more data. If we already have a valid
         // fetch request, we do nothing. Otherwise, if we have no request and the previous request
         // was cancelled because we got an EnoughData event, we restart fetching where we left.
-        if let Some(ref current_fetch_context) = *self.current_fetch_context.borrow() &&
-            let Some(reason) = current_fetch_context.cancel_reason()
-        {
-            // XXX(ferjm) Ideally we should just create a fetch request from
-            // where we left. But keeping track of the exact next byte that the
-            // media backend expects is not the easiest task, so I'm simply
-            // seeking to the current playback position for now which will create
-            // a new fetch request for the last rendered frame.
-            if *reason == CancelReason::Backoff {
-                self.seek(
-                    self.current_playback_position.get(),
-                    /* approximate_for_speed */ false,
-                );
+        // Compute the resume point before touching the player-facing control
+        // path: fetch_request borrows the fetch context mutably, so the read
+        // borrow must end here.
+        let backoff_resume_offset = {
+            let borrow = self.current_fetch_context.borrow();
+            match borrow.as_ref().and_then(|ctx| ctx.cancel_reason().as_ref()) {
+                Some(CancelReason::Backoff) => borrow
+                    .as_ref()
+                    .map(|ctx| ctx.resume_byte_offset()),
+                Some(_) => return,
+                None => None,
             }
+        };
+        if let Some(resume_offset) = backoff_resume_offset {
+            // Byte-exact resume: restart the fetch at the precise offset
+            // where the byte stream stopped being pushed into the player.
+            // The stream stays continuous, so the pipeline observes no
+            // discontinuity at all — crucially there is no seek: a seek
+            // flushes the pipeline and resets the demuxer, whose re-preroll
+            // can never complete against a push-fed source (the already
+            // consumed init bytes are gone), wedging progressive playback
+            // permanently in a cancel-refetch storm (measured: flush-seek
+            // pairs every ~120ms, consumption dead at pts ~2s).
+            self.fetch_request(cx, Some(resume_offset), None);
             return;
         }
+        // Fall through when the context has no cancel reason: the normal
+        // need-data path unlocks the data source and drains the queue below.
 
         if let Some(ref mut current_fetch_context) = *self.current_fetch_context.borrow_mut() &&
             let Err(e) = {
@@ -3190,6 +3203,7 @@ impl HTMLMediaElement {
             // the current request. Otherwise, we continue the request
             // assuming that we may drop some frames.
             if e == PlayerError::EnoughData {
+                eprintln!("[mse] need_data: push hit EnoughData — backoff-cancelling fetch");
                 current_fetch_context.cancel(CancelReason::Backoff);
             }
         }
@@ -4263,6 +4277,12 @@ struct BufferedDataSource {
     locked: Cell<bool>,
     /// Temporary storage for incoming data.
     buffers: VecDeque<DataBuffer>,
+    /// Total payload bytes successfully pushed into the player by this data
+    /// source. Together with the fetch's initial stream offset this is the
+    /// exact byte position where a backoff-cancelled stream must resume —
+    /// restarting the fetch there keeps the byte stream continuous, so the
+    /// demuxer never observes the restart at all.
+    pushed_bytes: Cell<u64>,
 }
 
 impl BufferedDataSource {
@@ -4270,6 +4290,7 @@ impl BufferedDataSource {
         BufferedDataSource {
             locked: Cell::new(true),
             buffers: VecDeque::default(),
+            pushed_bytes: Cell::new(0),
         }
     }
 
@@ -4310,6 +4331,8 @@ impl BufferedDataSource {
                         if let Err(error) = player.push_data(payload.clone()) {
                             return Err(error);
                         }
+                        self.pushed_bytes
+                            .set(self.pushed_bytes.get() + payload.len() as u64);
                     },
                     Some(DataBuffer::EndOfStream) => {
                         if let Err(error) = player.end_of_stream() {
@@ -4323,6 +4346,10 @@ impl BufferedDataSource {
         }
 
         Ok(())
+    }
+
+    fn pushed_bytes(&self) -> u64 {
+        self.pushed_bytes.get()
     }
 
     fn reset(&mut self) {
@@ -4357,12 +4384,17 @@ pub(crate) struct HTMLMediaElementFetchContext {
     /// Fetch controller. Allows cancelling the current fetch request by
     /// manually calling its .cancel() method or automatically on Drop.
     fetch_controller: FetchController,
+    /// Byte offset into the media resource at which this fetch's byte stream
+    /// starts (0 for the initial fetch, the seek target for seek fetches,
+    /// the resume position for backoff restarts).
+    stream_offset: u64,
 }
 
 impl HTMLMediaElementFetchContext {
     fn new(
         request_id: RequestId,
         core_resource_thread: CoreResourceThread,
+        stream_offset: u64,
     ) -> HTMLMediaElementFetchContext {
         HTMLMediaElementFetchContext {
             request_id,
@@ -4371,7 +4403,17 @@ impl HTMLMediaElementFetchContext {
             origin_clean: true,
             data_source: RefCell::new(BufferedDataSource::new()),
             fetch_controller: FetchController::new(request_id, false, core_resource_thread),
+            stream_offset,
         }
+    }
+
+    /// The exact byte offset into the media resource where a backoff-cancelled
+    /// byte stream must resume: this fetch's start offset plus every byte it
+    /// successfully pushed into the player. Bytes received but not yet pushed
+    /// are dropped with the cancelled fetch and covered by the resumed one, so
+    /// the stream stays continuous and gapless either way.
+    fn resume_byte_offset(&self) -> u64 {
+        self.stream_offset + self.data_source.borrow().pushed_bytes()
     }
 
     fn request_id(&self) -> RequestId {
@@ -4818,7 +4860,7 @@ impl HTMLMediaElementEventHandler {
             PlayerEvent::MetadataUpdated(ref metadata) => {
                 element.playback_metadata_updated(cx, metadata)
             },
-            PlayerEvent::NeedData => element.playback_need_data(),
+            PlayerEvent::NeedData => element.playback_need_data(cx),
             PlayerEvent::PositionChanged(position) => {
                 element.playback_position_changed(cx, position)
             },
