@@ -385,6 +385,7 @@ struct PlayerInner {
     /// pipeline position runs ahead of media time by this shift. Reporting
     /// and seek decisions subtract it.
     mse_stream_shift: Cell<f64>,
+    mse_last_reported: Cell<f64>,
     /// Serializes MSE seek reset+state-cycle workers: overlapping seeks must
     /// not interleave pipeline state changes and appsrc recreation, or the
     /// pipeline wedges mid-transition (clock never restarts — sec1zt220).
@@ -559,23 +560,18 @@ impl PlayerInner {
             // player's next correction simply re-measures. Large jumps and
             // backward seeks keep the flush path: they genuinely need data
             // the pipeline does not have queued.
-            let cur_stream = self
-                .player
-                .pipeline()
-                .query_position::<gstreamer::ClockTime>()
-                .map(|p| p.seconds_f64())
-                .unwrap_or(0.0);
-            // The forward/backward decision must compare in ONE namespace.
-            // MSE pipelines never perform real gst seeks, so the raw pipeline
-            // position tracks presentation time (content pts) directly —
-            // subtracting mse_position_offset here double-corrects into a
-            // phantom backward delta: measured on twitch startup, a +0.1s
-            // forward gap-jump computed as -3.9s "backward" purely because a
-            // prior seek had set the offset, triggering the full seek_reset
-            // machinery during the fragile preroll window and wedging the
-            // pipeline terminally. Same vestigial-namespace root as the
-            // position-reporting corruption.
-            let fwd_delta = time - (cur_stream - self.mse_stream_shift.get());
+            // The forward/backward decision compares against the last
+            // REPORTED position — already in the media namespace (shift
+            // applied), always single-namespace, and immune to pipeline-query
+            // failure. Measured failure of the live-query approach it
+            // replaces: on a backward seek the script-side refeed preparation
+            // runs first and disrupts the pipeline state, so query_position
+            // fails and unwrap_or(0.0) yields cur_stream=0 — the backward
+            // seek misclassifies as a +110s forward jump, the reset never
+            // runs, refed bytes push into a non-reset pipeline that never
+            // re-plumbs them, and presentation freezes at the seek target
+            // while decode drains (local MSE rig, ms1.log).
+            let fwd_delta = time - self.mse_last_reported.get();
             // Forward-seek passthrough — ALL forward seeks, not just micro
             // (sec1zt565 analysis): the refeed architecture is vestigial in
             // the no-flush design. Forward content is either already in
@@ -1285,6 +1281,7 @@ impl GStreamerPlayer {
             seek_lock: None,
             mse_position_offset: Cell::new(0.0),
             mse_stream_shift: Cell::new(0.0),
+            mse_last_reported: Cell::new(0.0),
             mse_position_anchor: Cell::new(f64::NAN),
             mse_seek_serial: Arc::new(Mutex::new(())),
             mse_seek_gen: Arc::new(AtomicU64::new(0)),
@@ -1478,6 +1475,11 @@ impl GStreamerPlayer {
                     } else {
                         offset + elapsed
                     };
+                    if let Some(inner) = weak_inner_pos.upgrade() {
+                        if let Ok(i) = inner.try_lock() {
+                            i.mse_last_reported.set(reported);
+                        }
+                    }
                     let _ = notify!(observer, PlayerEvent::PositionChanged(reported));
                 }
 
