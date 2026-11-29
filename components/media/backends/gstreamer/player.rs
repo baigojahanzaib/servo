@@ -1471,17 +1471,12 @@ impl GStreamerPlayer {
                 if !is_mse {
                     continue;
                 }
-                let mut reported = timer_clock.lock().unwrap().now();
-                let duration_secs = inner_strong
-                    .try_lock()
-                    .ok()
-                    .and_then(|i| i.last_metadata.as_ref().and_then(|m| m.duration))
-                    .map(|d| d.as_secs_f64());
-                if let Some(dur) = duration_secs {
-                    if dur.is_finite() && reported > dur {
-                        reported = dur;
-                    }
-                }
+                // No duration clamp here: MSE duration is dynamic and
+                // element-controlled — the gst-side metadata duration is a
+                // probe-time estimate (measured pinning reported position at
+                // exactly 8.33s on the local rig, the duration of the first
+                // two segments, while the element correctly reported 117.67).
+                let reported = timer_clock.lock().unwrap().now();
                 if let Ok(i) = inner_strong.try_lock() {
                     i.mse_last_reported.set(reported);
                 }
@@ -1577,9 +1572,11 @@ impl GStreamerPlayer {
                                 .and_then(|i| i.last_metadata.as_ref().and_then(|m| m.duration))
                         })
                         .map(|d| d.as_secs_f64());
-                    if let Some(dur) = duration_secs {
-                        if dur.is_finite() && reported > dur {
-                            reported = dur;
+                    if !is_mse {
+                        if let Some(dur) = duration_secs {
+                            if dur.is_finite() && reported > dur {
+                                reported = dur;
+                            }
                         }
                     }
                     if let Some(inner) = weak_inner_pos.upgrade() {
