@@ -10466,3 +10466,15 @@ The user-visible 'video frames only appear when mouse moves' defect on real hard
 
 ## sec1zt514 — MSE pipeline diagnostic inventory (reusable, 2026-11-29)
 gdb full-thread backtrace on stalled servoshell is fast and decisive for gst wedges (`gdb -p PID -batch -ex "thread apply all bt"` — thread names visible: `appsrc0:src`, `vqueue:src`, `multiqueue0:src`). ServoMse has built-in diagnostic probes: FLOW/STREAMSTART eprintlns on each track ghost pad, per-appsrc +1/+2/+4s level/state/peer watchdog thread, `[mse] push track=` lines with post-push level. C harness /tmp/vidtest/mserepro.c replicates raw MSE topology in 100 lines — gcc against system gstreamer dev packages, no python-gi needed (not installed).
+## sec-win4: steady-state presentation freeze — FULL RESOLUTION (2026-11-29)
+
+Symptom: video decodes (ct advances) but screen pixel-frozen at first/last-load frame; mouse movement unfreezes on fast-GPU hardware. Symptom index entry: frozen-screen-with-advancing-clock -> painter.rs update_images repaint-reason chain + shell notify_new_frame_ready gate.
+
+Root cause chain (all verified with FEATHER_VPROF counters): decode-frame reaches MediaFrameRenderer (n=1000+), genframe fires in painter update_images, but Painter::render NEVER entered (count 0 over 1000+ frames) — the shell only paints on notify_new_frame_ready, servo only notifies webviews_needing_repaint, and video ImageUpdate::UpdateImage (epoch-less) never set any RepaintReason. Fix: set_needs_repaint(RepaintReason::NewWebRenderFrame) in the content_updated branch (commit 799e643ca51). Cross-platform defect — NOT Windows-specific; Linux verification measured genframe firing only, never pixels.
+
+VERIFICATION LESSONS (hard-won):
+- gdigrab capture hygiene: occluding windows (Docker Desktop, Chrome) silently corrupt crop analysis — a black/static capture can be ANOTHER WINDOW, not the browser. Always visually inspect a full frame of the recording before trusting crop diffs. Win+D window manipulation can leave windows in non-composing states — prefer fresh launch + taskbar click raise.
+- testsrc2 color bars are STATIC — motion lives in small elements (box/digits); full-crop mean diff can read near-zero even during real playback. Use full-frame-motion content (mandelbrot zoom, /wtest/motion.webm + motionplay.html) for unambiguous verification: frozen=0.0, playing=10+ mean diff, 100% nonzero pairs.
+- the fix verified: motion diff mean 10.4, 100% nonzero over 30s zero-input playback.
+
+Chain anatomy for future digs: decode (media_frame_renderer render) -> update_images txn -> generate_frame -> [RepaintReason gate] -> shell notify -> webview.paint() -> Painter::render -> paint_thread render (sync blocking, pt=true async=false on Windows default) -> consume_paint_thread_frame blit -> shell present. FEATHER_VPROF counters exist at each stage, 1/30 sampling, env-gated.
