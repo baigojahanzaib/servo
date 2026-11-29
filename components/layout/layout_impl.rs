@@ -1211,15 +1211,46 @@ impl LayoutThread {
 
         // Post-skip accounting for the layout-thrash feasibility dig:
         // how many layout queries hit the clean fast path vs trigger real
-        // recomputation. Gated on SERVO_SCRIPTPROF like the script-side
+        // recomputation — now per-VARIANT (the youtube 9,100/sec query-storm
+        // decomposition: which measurement APIs dominate and whether each
+        // hits the cache). Gated on SERVO_SCRIPTPROF like the script-side
         // counters. The ratio decides whether a fast-path improvement has
         // any value at all.
         thread_local! {
             static SKIP_PROF: std::cell::RefCell<(u32, u32, Option<std::time::Instant>)> =
                 std::cell::RefCell::new((0, 0, None));
+            static VARIANT_PROF: std::cell::RefCell<(
+                std::collections::HashMap<&'static str, (u32, u32)>,
+                u32,
+                Option<std::time::Instant>,
+            )> = std::cell::RefCell::new((std::collections::HashMap::new(), 0, None));
         }
         let prof_enabled = std::env::var("SERVO_SCRIPTPROF").is_ok();
-        let goal_is_query = matches!(reflow_request.reflow_goal, ReflowGoal::LayoutQuery(_));
+        let query_variant = match &reflow_request.reflow_goal {
+            ReflowGoal::LayoutQuery(query) => Some(match query {
+                QueryMsg::BoxArea => "BoxArea",
+                QueryMsg::BoxAreas => "BoxAreas",
+                QueryMsg::ClientRectQuery => "ClientRect",
+                QueryMsg::CurrentCSSZoomQuery => "CSSZoom",
+                QueryMsg::EffectiveOverflow => "EffectiveOverflow",
+                QueryMsg::ElementInnerOuterTextQuery => "InnerOuterText",
+                QueryMsg::ElementsFromPoint => "ElementsFromPoint",
+                QueryMsg::InnerWindowDimensionsQuery => "InnerWindowDim",
+                QueryMsg::NodesFromPointQuery => "NodesFromPoint",
+                QueryMsg::OffsetParentQuery => "OffsetParent",
+                QueryMsg::ScrollParentQuery => "ScrollParent",
+                QueryMsg::ResolvedFontStyleQuery => "ResolvedFontStyle",
+                QueryMsg::ResolvedStyleQuery(_) => "ResolvedStyle",
+                QueryMsg::ScrollingAreaOrOffsetQuery => "ScrollAreaOrOffset",
+                QueryMsg::StyleQuery => "Style",
+                QueryMsg::TextIndexOrSegmentQuery => "TextIndex",
+                QueryMsg::PaddingQuery => "Padding",
+                QueryMsg::FlushForUpdateTheRenderingQuery => "FlushForRendering",
+                QueryMsg::AccessKitNodeQuery => "AccessKit",
+            }),
+            _ => None,
+        };
+        let goal_is_query = query_variant.is_some();
 
         if self.can_skip_reflow_request_entirely(&reflow_request) {
             if prof_enabled {
@@ -1237,6 +1268,28 @@ impl LayoutThread {
                         *t = (0, 0, Some(now));
                     }
                 });
+                if let Some(variant) = query_variant {
+                    VARIANT_PROF.with(|c| {
+                        let mut t = c.borrow_mut();
+                        let entry = t.0.entry(variant).or_insert((0, 0));
+                        entry.0 += 1; // skipped-clean
+                        let now = std::time::Instant::now();
+                        let start = t.2.unwrap_or(now);
+                        if t.2.is_none() {
+                            t.2 = Some(now);
+                        } else if (now - start).as_secs() >= 10 {
+                            let mut rows: Vec<_> = t.0.iter().collect();
+                            rows.sort_by_key(|(_, counts)| std::cmp::Reverse(counts.0 + counts.1));
+                            let summary: Vec<String> = rows
+                                .iter()
+                                .take(8)
+                                .map(|(name, (skip, work))| format!("{name}: skip={skip} work={work}"))
+                                .collect();
+                            eprintln!("[queryhist] 10s: rendering-work={} | {}", t.1, summary.join(" | "));
+                            *t = (std::collections::HashMap::new(), 0, Some(now));
+                        }
+                    });
+                }
             }
             // We can skip layout, but we might need to update a scroll node.
             return self
@@ -1251,6 +1304,21 @@ impl LayoutThread {
                 let mut t = c.borrow_mut();
                 t.1 += 1;
             });
+            if let Some(variant) = query_variant {
+                VARIANT_PROF.with(|c| {
+                    let mut t = c.borrow_mut();
+                    let entry = t.0.entry(variant).or_insert((0, 0));
+                    entry.1 += 1; // forced real layout work
+                    if query_variant.is_none() {
+                        t.1 += 1;
+                    }
+                });
+            } else {
+                VARIANT_PROF.with(|c| {
+                    let mut t = c.borrow_mut();
+                    t.1 += 1; // rendering-driven work count for the header column
+                });
+            }
         }
 
         let document = unsafe { ServoLayoutNode::new(&reflow_request.document) };

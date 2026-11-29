@@ -98,14 +98,40 @@ impl D3d11Api {
 
         unsafe extern "system" {
             fn GetModuleHandleA(name: *const i8) -> *mut std::ffi::c_void;
+            fn LoadLibraryA(name: *const i8) -> *mut std::ffi::c_void;
             fn GetProcAddress(
                 module: *mut std::ffi::c_void,
                 name: *const i8,
             ) -> *mut std::ffi::c_void;
         }
 
-        let module = unsafe {
-            GetModuleHandleA(CString::new("gstd3d11-1.0.dll").unwrap().as_ptr())
+        // Rig-validated module name: the shipped msvc/cerbero runtime
+        // names the shared library gstd3d11-1.0-0.dll (verified in the
+        // alpha payload and the upstream 1.22.8 distribution) — the
+        // unsuffixed name exists nowhere. Try both, suffixed first.
+        let mut module: *mut std::ffi::c_void = std::ptr::null_mut();
+        for name in ["gstd3d11-1.0-0.dll", "gstd3d11-1.0.dll"] {
+            module = unsafe {
+                GetModuleHandleA(CString::new(name).unwrap().as_ptr())
+            };
+            if !module.is_null() {
+                break;
+            }
+        }
+        // Load-order hardening: renderer construction races plugin use —
+        // on a machine where the d3d11 decoder registers but no pipeline
+        // has pulled the library in yet, GetModuleHandle alone would
+        // fail resolution and zero-copy would never engage. LoadLibrary
+        // on an already-loaded library is a refcount no-op, and loading
+        // it ourselves is sound: the dll ships in the payload beside the
+        // exe (flat layout — plain-name lookup finds it), it is a pure
+        // shared library with no plugin registration side effects, and
+        // the process would have loaded it the moment any d3d11 element
+        // instantiated anyway.
+        let module = if module.is_null() {
+            unsafe { LoadLibraryA(CString::new("gstd3d11-1.0-0.dll").unwrap().as_ptr()) }
+        } else {
+            module
         };
         if module.is_null() {
             return None;

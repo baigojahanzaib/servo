@@ -214,13 +214,17 @@ impl RenderImport {
             },
         };
 
-        let enabled = std::env::var("SERVO_MEDIA_IMPORT").is_ok();
+        // Activation is default-ON (windows zero-copy wiring mission):
+        // every failure mode in the chain below degrades to the CPU
+        // path — construction refuses activation, or per-frame fallback
+        // in get_frame_from_sample maps the frame instead — so enabling
+        // by default carries no regression surface. SERVO_MEDIA_IMPORT=0
+        // is the kill-switch for A/B verification and field diagnosis.
+        let enabled = std::env::var("SERVO_MEDIA_IMPORT")
+            .map(|v| v != "0")
+            .unwrap_or(true);
         if !enabled {
-            eprintln!("[video-import] probe: egl-display: true | d3d11-plugin: {plugin_ok} | enabled-via-env: false — CPU path");
-            return None;
-        }
-        if !plugin_ok {
-            eprintln!("[video-import] activation requested but d3d11 plugin missing — CPU path");
+            eprintln!("[video-import] probe: egl-display: true | d3d11-plugin: {plugin_ok} | disabled-via-env — CPU path");
             return None;
         }
 
@@ -228,7 +232,12 @@ impl RenderImport {
         // these lines ARE the windows first-light evidence. Everything
         // resolves through mozangle's egl::get_proc_address: the same
         // ANGLE library surfman loaded, which is the only correct
-        // source of EGL entry points on this platform.
+        // source of EGL entry points on this platform. The EGL verdicts
+        // intentionally run BEFORE the plugin gate: decoder registration
+        // is hardware-conditional, so on machines without d3d11 decode
+        // the plugin probe alone would hide whether the ANGLE side of
+        // the chain is viable — the extension verdict is hardware-
+        // independent and is the more portable first-light fact.
         unsafe extern "C" fn angle_get_proc_address(
             name: *const std::ffi::c_char,
         ) -> *mut std::ffi::c_void {
@@ -289,6 +298,11 @@ impl RenderImport {
         }
         let make_current: EglMakeCurrentFn =
             unsafe { std::mem::transmute(make_current_ptr) };
+
+        if !plugin_ok {
+            eprintln!("[video-import] verdict: d3d11 decoder elements unregistered (hardware-conditional — no GPU decode on this machine) — CPU path");
+            return None;
+        }
 
         eprintln!("[video-import] ACTIVATED: windows zero-copy import path live");
         Some(RenderImport {
