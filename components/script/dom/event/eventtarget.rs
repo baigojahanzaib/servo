@@ -23,7 +23,9 @@ use rustc_hash::{FxBuildHasher, FxHashSet};
 use script_bindings::callback::{HasCallbackHolder, OwnerWindow, RootedCallback, TracedCallback};
 use script_bindings::cell::DomRefCell;
 use script_bindings::cformat;
-use script_bindings::reflector::{DomObject, Reflector, reflect_dom_object_with_proto};
+use script_bindings::reflector::{
+    AssociatedMemory, DomObject, Reflector, reflect_dom_object_with_proto,
+};
 use script_bindings::trace::RootedTraceableBox;
 use servo_constellation_traits::ConstellationInterest;
 use servo_url::ServoUrl;
@@ -119,7 +121,7 @@ pub(crate) enum ListenerPhase {
 /// <https://html.spec.whatwg.org/multipage/#internal-raw-uncompiled-handler>
 #[derive(Clone, JSTraceable, MallocSizeOf, PartialEq)]
 struct InternalRawUncompiledHandler {
-    source: DOMString,
+    source: String,
     #[no_trace]
     url: ServoUrl,
     line: usize,
@@ -438,7 +440,7 @@ type EventListenerMap = HashMapTracedValues<Atom, EventListeners, FxBuildHasher>
 
 #[dom_struct]
 pub struct EventTarget {
-    reflector_: Reflector,
+    reflector_: Reflector<AssociatedMemory>,
     handlers: DomRefCell<Option<Box<EventListenerMap>>>,
 }
 
@@ -667,7 +669,7 @@ impl EventTarget {
         };
 
         let handler = InternalRawUncompiledHandler {
-            source: DOMString::from(source),
+            source: source.to_owned(),
             line,
             url,
         };
@@ -699,7 +701,7 @@ impl EventTarget {
         }
 
         // Step 3.3
-        let body: Vec<u16> = handler.source.str().encode_utf16().collect();
+        let body: Vec<u16> = handler.source.encode_utf16().collect();
 
         // Step 3.4 is handler.line
 

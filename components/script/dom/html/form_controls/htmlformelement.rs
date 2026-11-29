@@ -23,7 +23,7 @@ use script_bindings::codegen::GenericBindings::DocumentFragmentBinding::Document
 use script_bindings::dom::UnrootedDom;
 use script_bindings::domstring::TracedDOMString;
 use script_bindings::match_domstring_ascii;
-use script_bindings::reflector::DomObject;
+use script_bindings::reflector::{AssociatedMemory, DomObject};
 use servo_constellation_traits::{LoadData, LoadOrigin, NavigationHistoryBehavior};
 use style::attr::AttrValue;
 use style::str::split_html_space_chars;
@@ -1796,7 +1796,7 @@ impl FormSubmitterElement<'_> {
     }
 }
 
-pub(crate) trait FormControl: DomObject<ReflectorType = ()> + NodeTraits {
+pub(crate) trait FormControl: DomObject<ReflectorType = AssociatedMemory> + NodeTraits {
     fn form_owner(&self) -> Option<DomRoot<HTMLFormElement>>;
     fn set_form_owner(&self, cx: &mut JSContext, form: Option<&HTMLFormElement>);
     fn to_html_element(&self) -> &HTMLElement;

@@ -130,11 +130,75 @@ use crate::event_loop::document_loader::DocumentLoader;
 use crate::event_loop::script_thread::ScriptThread;
 use crate::layout_dom::{ServoDangerousStyleElement, ServoDangerousStyleNode};
 
+/// Tracks how many nodes the current script thread has created and freed, so the
+/// script thread can collect garbage when DOM churn alone would never trigger it.
+///
+/// SpiderMonkey schedules GCs from JS heap and associated-memory growth, but a node's
+/// real cost (layout data, style data, text, attributes) is mostly invisible to it. Pages
+/// that keep replacing DOM content (chat, feeds) create detached nodes while barely
+/// allocating JS memory, so those nodes would wait minutes for a collection.
+/// Reports nodes to SpiderMonkey as external memory, so DOM churn schedules GCs.
+///
+/// Each reflector reports only `size_of` its Rust struct, but a node also owns layout
+/// boxes, style data, text and attributes. Pages that keep replacing DOM content
+/// (chats, feeds) allocate little JS memory, so without this the collector rarely runs
+/// and detached nodes pile up.
+pub(crate) mod node_memory {
+    use std::cell::Cell;
+    use std::sync::LazyLock;
+
+    /// Rough per-node cost of the data the node owns outside its own struct.
+    pub(crate) const ESTIMATED_NODE_EXTERNAL_BYTES: usize = 1024;
+
+    thread_local! {
+        static CREATED: Cell<u64> = const { Cell::new(0) };
+        static DROPPED: Cell<u64> = const { Cell::new(0) };
+    }
+
+    static CENSUS_LOGGING: LazyLock<bool> =
+        LazyLock::new(|| std::env::var_os("FEATHER_NODECENSUS").is_some());
+
+    fn count(counter: &'static std::thread::LocalKey<Cell<u64>>) {
+        if !*CENSUS_LOGGING {
+            return;
+        }
+        let value = counter.get() + 1;
+        counter.set(value);
+        if value % 2000 == 0 {
+            let (created, dropped) = (CREATED.get(), DROPPED.get());
+            eprintln!(
+                "[nodecensus] created={created} dropped={dropped} live={}",
+                created.saturating_sub(dropped)
+            );
+        }
+    }
+
+    /// Counts node creation and destruction when `FEATHER_NODECENSUS` is set.
+    pub(crate) struct Census;
+
+    impl Default for Census {
+        fn default() -> Self {
+            count(&CREATED);
+            Self
+        }
+    }
+
+    impl Drop for Census {
+        fn drop(&mut self) {
+            count(&DROPPED);
+        }
+    }
+}
+
 /// An HTML node.
 #[dom_struct]
 pub struct Node {
     /// The JavaScript reflector for this node.
     eventtarget: EventTarget,
+
+    #[no_trace]
+    #[ignore_malloc_size_of = "zero-sized"]
+    census: node_memory::Census,
 
     /// The parent of this node.
     parent_node: MutNullableDom<Node>,
@@ -2566,7 +2630,9 @@ impl Node {
         N: DerivedFrom<Node> + DomObject + DomObjectWrap<crate::DomTypeHolder>,
     {
         let window = document.window();
-        reflect_dom_object_with_proto(cx, node, window, proto)
+        let node = reflect_dom_object_with_proto(cx, node, window, proto);
+        Self::report_external_memory(&*node);
+        node
     }
 
     pub(crate) fn reflect_weak_referenceable_node_with_proto<N>(
@@ -2579,7 +2645,17 @@ impl Node {
         N: DerivedFrom<Node> + DomObject + WeakReferenceableDomObjectWrap<crate::DomTypeHolder>,
     {
         let window = document.window();
-        reflect_weak_referenceable_dom_object_with_proto(cx, node, window, proto)
+        let node = reflect_weak_referenceable_dom_object_with_proto(cx, node, window, proto);
+        Self::report_external_memory(&*node);
+        node
+    }
+
+    /// Must be passed the concrete node type, which the finalizer uses to compute the
+    /// associated memory size it releases.
+    fn report_external_memory<N: DerivedFrom<Node> + DomObject>(node: &N) {
+        node.upcast::<Node>()
+            .reflector()
+            .update_memory_size(node, node_memory::ESTIMATED_NODE_EXTERNAL_BYTES);
     }
 
     pub(crate) fn new_inherited(doc: &Document) -> Node {
@@ -2596,6 +2672,7 @@ impl Node {
     fn new_(flags: NodeFlags, doc: Option<&Document>) -> Node {
         Node {
             eventtarget: EventTarget::new_inherited(),
+            census: Default::default(),
             parent_node: Default::default(),
             first_child: Default::default(),
             last_child: Default::default(),

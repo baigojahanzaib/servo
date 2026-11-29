@@ -11162,6 +11162,22 @@ Instrumentation (in-tree, env-gated SERVO_SCRIPTPROF): script-side `[reflowprof]
 
 **CONFIRMED — the cycle leak reproduces in a minimal controlled harness**: domchurn.html (append 10 nodes/100ms, remove to steady-state 100 nodes — the exact pattern correct chat virtualization uses) leaks 289→304MB in 100s (~0.15MB/s) with CONSTANT live node count. Removed DOM nodes are never reclaimed. Rate scales with churn richness — matches the twitch observations (0.78MB/s chat-only, 2-4MB/s full page). This is servo's classic DOM reference-cycle leak class: detached nodes in JS↔DOM cycles invisible to refcounting, and whatever GC integration should collect them does not. Mission-critical for the daily-driver goal — ANY long-lived dynamic page leaks; user-facing impact independent of media. Harness preserved at /tmp/ytwall/domchurn.html.
 
+## sec1zt594 — DOM churn retention: nodes are NOT permarooted; the GC never ran
+
+**Mechanism (measured, field-owned drop counter on `Node`, `FEATHER_NODECENSUS=1`)**: removed nodes *are* finalized whenever a GC runs (forced GC: 20,000 created / 20,000 freed). The `ReflectorRoot` permaroot theory does not hold for plain nodes in this tree. The defect: each reflector reports only `size_of::<T>()` as associated memory, so a page that keeps replacing DOM content allocates almost nothing SpiderMonkey can see, and no GC is scheduled. On the stock tree, plain churn (`churn.html?mode=plain&n=10`) created 126,000 nodes over 10 min with **zero** freed.
+
+**Fix**: (1) `node_memory::MemoryAssociation` in `node.rs` adds 1 KiB of associated memory per reflected node (the same mechanism canvas/WebGL/media use; measured real cost is ~600 B RSS per plain div). SpiderMonkey's malloc trigger then schedules its normal incremental, pressure-proportional GCs. (2) The per-font shaped-text cache (keyed on full text, never evicted) is now a two-generation cache of 8,192 entries per generation; before this, unique text grew RSS even with forced GCs (`gc_uniq_nt`: 262→374 MB, while `gc_same` stayed flat at 255). An earlier attempt that forced a full `JS_GC` from the script thread every max(5000, live) nodes was rejected because it made Twitch pauses worse (max 172 ms vs 127 ms on stock).
+
+**Results, 10 min each, RSS MB (stock upstream main 2f516d13c6 vs fix)**:
+| case | stock | fix | GC pauses stock → fix (mean / p95 / max ms) |
+|---|---|---|---|
+| plain n=500 | 270→451 climbing | 287→293 flat | 28 / 45 / 45 → 10 / 12 / 19 |
+| plain n=10 | 228→266 (5 min), no GC | 248→286, GC → 261, 278 at 10 min (sawtooth) | none → 9.8 (1 GC) |
+| rich n=10 | sawtooth 247–338 | sawtooth 268–378 | 40 / 67 / 67 → 36 / 45 / 45 |
+| twitch popout chat, 15 min | 606→679 | 605→~695 | 40 / 127 / 127 → 33 / 94 / 94 |
+
+**Twitch is NOT fixed by this**: even with forced full GCs keeping live nodes at ~5k, Twitch chat grew the same as stock (603→678 vs 606→679 MB in 15 min). Twitch's growth is a different mechanism (not detached nodes, not the shape cache). Next dig: heaptrack attribution on the Twitch chat popout.
+
 ## sec1zt593 — DOM leak deep diagnosis: create/discard lifecycle itself, GC-independent, system-heap
 
 **Instrumentation win**: `expose_servointernals_globally` pref exposes `navigator.servo.reportMemory()` (categorized JSON) and `garbageCollectAllContexts()` (forced full GC) to any page — wired behind FEATHER_MEMPROBE=1 in feather engine.rs (investigation hook, uncommitted local). POST-logging harness server at /tmp/ytwall/memserver.py port 8898.
@@ -11191,6 +11207,23 @@ Instrumentation (in-tree, env-gated SERVO_SCRIPTPROF): script-side `[reflowprof]
 **Verified by probe harness** (durprobe.html, MSE 30s fmp4): `v.duration` reads 26.0 (spec-correct MediaSource greatest-buffered-end semantics) and `v.seekable.end()` matches — NOT the phantom 8.356 gst-backend estimate. The element's `Duration()` method already prefers `media_source.duration_value()` (htmlmediaelement.rs:4044) — the element-level plumbing pre-existed. sec1zt589's claim of user-facing progress-bar impact was wrong: the phantom duration only ever existed inside the gst backend, affecting nothing user-facing after the #97 clamp revert (the backend seek range-check is bypassed for MSE — early-return path). **The duration-plumbing design fork is closed as a no-op — no construction warranted.** Remaining consumer of phantom backend duration: internal backend metadata only, no user-facing effect.
 
 **Residual queue re-rank**: with duration-plumbing closed, EOS-drain is the only remaining media design fork. A fourth candidate beyond the three documented in sec1zt586: inject EOS downstream of the demuxer (pad-level, candidate 3 refined) to drain decoders WITHOUT terminalizing the appsrc — then on post-EOS appends send FLUSH_START/STOP to reset the decode chain (the standard gst seek-recovery mechanism). Never touches appsrc terminality — structurally immune to the proven-dead failure mode. Cost: hours of deep gst event-ordering work against multiqueue semantics. Benefit: the last ~2-4s of audio at end of MSE playback. Honest cost/benefit remains unfavorable absent a user complaint — recommended defer stands.
+
+## sec1zt595 — inline-handler GC pathology; final #112 numbers (supersedes the sec1zt593 permaroot reading for plain nodes)
+
+**Supersedes**: sec1zt593 attributes plain-node churn growth to permanent rooting. Census on this tree shows nodes are finalized whenever GC runs (forced GC: created == dropped); the growth was the GC not running (sec1zt594). Plain-node permarooting is not the mechanism here.
+
+**Inline handlers** (`setAttribute('onclick', ...)` churn): every `DOMString` is a mozjs `RootedTraceableBox` registered in a thread-local `Vec` (`RootedTraceableSet`) whose removal is a linear `rposition` scan. Inline handler sources were stored as `DOMString`, so finalizing N handler-bearing nodes cost O(N²). perf: `HTMLDivElement` finalize → `InlineEventListener` drop → `RootedTraceableSet::remove`. Stock: one 47 s GC pause in 5 min. Fix: store the source as `String`.
+
+**Accounting shape**: the node estimate (1024 B) is folded into the reflector's existing `DOMBinding` association via `Reflector<AssociatedMemory>::update_memory_size` (on `EventTarget`), not a second association (that aborts debug SpiderMonkey). Weak-referenceable nodes are charged too.
+
+Final build, n=500, 5 min (RSS MB; GC mean / p95 / max ms):
+
+| case | stock | fix |
+|---|---|---|
+| plain | 270→451 climbing; 28 / 45 / 45 | 277→280 flat; 5.7 / 6.3 / 11.7 (64 GCs) |
+| inline | sawtooth to ~496; one 47 s pause | 287→291 flat; 9.1 / 10.6 / 18.3 (63 GCs) |
+
+Twitch popout chat (xqc), 15 min, previous final-ish build: 606→953 peak, GC back to ~815; 102k nodes created / 14.6k live; GC 49.9 / 167.5 / 167.5. Chat traffic was ~4x the earlier stock run (28k nodes), so not comparable to stock 606→679. Twitch remains open; nodes are reclaimed, the residual growth is elsewhere.
 
 ## sec1zt604 — live motion cadence dig: CLOSED as environmental — pipeline verified faithful end-to-end
 
