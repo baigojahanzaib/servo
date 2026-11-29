@@ -11225,3 +11225,13 @@ During page load restyles run near-continuously somewhere in the tree, so the gl
 **Dead end documented**: extending the skip to geometry/scroll query variants (ClientRect, ScrollingAreaOrOffset, ScrollParentQuery etc) is UNSOUND — scroll-node state flows INTO layout during flushes (UpdatedScrollNodeOffset), so a skipped flush reads stale scroll geometry. Fonts (webfont load completion) and image intrinsic-size discovery are additional non-restyle state with unclear coverage. The blanket-skip generalization is not worth the correctness surface; storm was 99% ResolvedStyle anyway.
 
 **Measurement gotcha**: first-time-styling cost (fresh elements) is ~265us/query; small-dirty restyle flushes are far cheaper — do not conflate them when modeling boot cost.
+
+## sec-win13 — seek-direction coherence (the wedge fix)
+- Mechanism: the forward/backward MSE seek decision was computed twice — script layer against the element's current_playback_position, player layer re-derived from mse_last_reported (which lags badly across seeks). Live twitch evidence: script chose BACKWARD/refeed for target=0.333 pos=15 while the player chose forward passthrough for the same target in the same instant — the destructive mixed pairing: refeed bytes injected into a pipeline that never resets.
+- Wedge cascade: demuxer timestamp scramble → decode death → frozen position → player.js recovery-seek spiral → appends cap out and STOP mid-session. Captured live on a twitch mid-roll ad transition (pts restarting near zero, presenter namespace split) — the freeze repro harness caught it at t=672s on the unfixed binary.
+- Fix: seek_with_direction trait method — script layer decides once against the spec truth and passes the direction down; gstreamer uses it instead of re-deriving. Default ignores the hint (non-MSE backends unaffected). Coherent pairings by construction.
+- Symptom index entries:
+  - symptom: mid-session freeze, appends stop, no user seeks → suspect: ad-transition stream switch hitting the seek/reset race (namespace split in presenter ticks, pts restarting near zero)
+  - symptom: video frozen exactly at a seek target, rs=0, paused → suspect: mixed pairing refeed-without-reset (player passthrough + script refeed) — check for both "BACKWARD seek" (script) and "forward-seek passthrough" (player) lines for the same target in the same instant
+  - NEGATIVE: per-subtree cache granularity does not help boot (boot misses are no-entry — unique first-time queries); geometry-query flush-skip is unsound (scroll-node state flows through flushes)
+- [source: windows session; added: 2026-11-30; confidence: high]
