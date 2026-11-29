@@ -522,6 +522,9 @@ impl Font {
         };
         if in_previous_generation {
             let mut cache = self.cached_shape_data.write();
+            if let Some(shaped_text) = cache.shaped_text.get(&lookup_key) {
+                return shaped_text.clone();
+            }
             if let Some(shaped_text) = cache.previous_shaped_text.remove(&lookup_key) {
                 cache.insert_shaped_text(lookup_key, shaped_text.clone());
                 return shaped_text;
