@@ -77,6 +77,15 @@ impl MediaSourceCore {
         false
     }
 
+    /// Push the continuation-rebase shift into the attached player (position
+    /// mapping: media time = raw pipeline position - shift).
+    pub(crate) fn push_stream_shift(&self, shift: f64) {
+        let player = self.player.lock().unwrap();
+        if let Some(ref player) = *player {
+            player.lock().unwrap().set_mse_stream_shift(shift);
+        }
+    }
+
     pub(crate) fn end_of_stream(&self) {
         let player = self.player.lock().unwrap();
         if let Some(ref player) = *player {

@@ -10789,3 +10789,211 @@ synchronized measurement during confirmed-healthy twitch xqc playback (mse sampl
 **Negative results (do not re-walk)**: content dedupe ALREADY exists and works (Arc-shared raster, one WR key/upload per unique image — verified end-to-end). Animation machinery, intrinsic sizing, inline layout, paint/display-list, DOM element retention, GC — all exonerated by direct measurement. servo's memory profiler is a shell on Windows (empty heap_reports) — synthetic-ladder + env-gated counters are the working method.
 
 **Measurement lesson**: commit-growth measured at a fixed time point during a transient storm reads as per-element cost; always measure the time curve before attributing.
+
+
+
+
+sec1zt571 — backward-seek wedge REPRODUCED deterministically on twitch VOD
+(shroud offline vod): 3x Left-arrow from pts ~16s targets ~1s correctly
+(seek_reset target=0.7166 logged, in-band resequence marked nmarked=1), then
+decode DIES — zero video samples after the seek (last pts 29.4 pre-seek) —
+position freezes near 0.5-0.6 and the player enters a recovery loop re-seeking
+to the stuck position every ~5s (targets 0.51/0.61 alternating passthrough
+and seek_reset — the position corruption means even tiny recovery seeks
+sometimes compute as backward and fire full resequence). The repro is trivial:
+any twitch VOD + 3 arrow-left. NOTE the missing script-side refeed log for the
+initial backward seek — position was already misreported low enough that the
+delta computed forward — the position corruption PRECEDES the wedge. This is
+the case-(3) evidence for the rebase arc: in-band resequence for backward
+seeks does not revive decode at all currently.
+
+sec1zt572 — the backward-seek wedge CIRCLE fully traced (tvod.log timestamps):
+(1) backward seek → in-band resequence MARKED but never injected — ZERO
+inject-fire lines post-seek because injection rides the next push and NO PUSHES
+EVER COME; (2) pushes stop because twitch's append loop is buffer-ahead-capped
+on a frozen position AND the script-side refeed never fires (position already
+misreported → delta computes forward → passthrough); (3) position freezes at
+the seek target because gst position only advances with frames — no frames,
+frozen clock, elapsed ~0; (4) player recovery re-seeks the frozen position
+every ~5s forever. THE REFEED IS THE ONLY POSITION-INDEPENDENT BYTE SOURCE —
+it exists precisely to break this circle, and it currently doesn't fire/doesn't
+land. This validates the coordinator option-(a) focus completely: making refed
+bytes actually DECODE (continuation-aligned resequence) is the critical path,
+not a refinement. Implementation order implied: (i) fix refeed firing for
+genuine backward seeks regardless of position-report corruption (compute the
+delta against the SEEK TARGET history not the corrupted position), (ii) ensure
+injection rides refed pushes with coherent per-track segment epochs,
+(iii) position mapping continuity last.
+
+sec1zt573 — resequence failure precisely localized (tv2 repro, direction probes):
+the machinery now fires END-TO-END yet refed content never decodes. Chain:
+backward seek correctly identified (pos=17.89 tracking works — position
+corruption was STALE-read not machinery), refeed preps 10 chunks from 60
+frags, pushes LAND Ok (6+ pushes 12:05:00), injection fires completely
+(streamstart/caps/segment all true 12:05:03) — then post-seek samples drain
+the PRE-SEEK residual continuously pts 22→29 (the pre-seek decode frontier),
+and when residual exhausts, samples STOP FOREVER: not one frame ever emerges
+from the refed bytes. Wedge localization: qtdemux/decodebin does not emit
+frames for the resequenced stream — suspects ranked: (1) decodebin3 stream
+association — resequenced streamstart reuses original stream-id/group-id but
+the OLD stream never ended; decodebin may drop the new stream's buffers as
+belonging to an inactive/duplicate stream; (2) refed fmp4 missing/duplicate
+init — moov re-parse mid-stream may reset qtdemux into a state expecting a
+fresh codec setup it never gets; (3) segment clipping — injected segment
+start=seek-target but qtdemux pts rebasing may map refed frames outside.
+Experiment for next lane: GST_DEBUG=qtdemux:6,decodebin3:5 on the tv repro —
+20 seconds to reproduce, look for what qtdemux does with the first post-
+injection buffer. Also position-tracking NOTE: pos values in the direction
+probe were CORRECT (17.89) — the earlier "corruption" reading was a stale
+sample of a slow-climbing position, not broken machinery.
+
+sec1zt574 — resequence wedge deepened to exact qtdemux failure (GST_DEBUG repro
+tv3): 0 "unknown stream" warnings pre-injection, 352 post-injection — every
+refed fragment discarded at qtdemux_parse_tfhd because the track table doesn't
+have the track. KEY elimination: the init IS present at the refed stream head
+(first48 hex shows ftyp/mp42 box correctly prepended by the existing init
+machinery) — so this is NOT the naive missing-init bug. qtdemux receives
+init+media but still doesn't know the tracks. Refined hypotheses: (a) qtdemux
+in push mode does not reset parse state on the injected streamstart/segment —
+its soft-reset path only triggers on flush, and mid-stream it cannot adopt a
+new moov (measured: adapter processes bytes but track table stays stale);
+(b) the moov IS re-parsed but the interleaved av-fragments reference a track
+indexing that mismatches after re-sequence. DECISIVE EXPERIMENT for next lane:
+SERVO_MSE_REFEED_DUMP=1 on the tv repro, ffprobe the dumped bytes offline —
+if ffprobe parses clean the byte stream is fine and the defect is qtdemux
+live-state (fix direction: selective flush discipline or demux reset), if
+ffprobe chokes the byte assembly itself is wrong (fix script-side). 20-second
+repro: twitch VOD + 3 arrow-left.
+
+
+
+
+
+
+
+
+sec1zt575 — flush-injection experiment DEFINITIVE NEGATIVE: targeted flush-start/
+stop injected on the appsrc src pad before the resequence events (correct
+canonical order flush→streamstart→segment→bytes) kills the byte flow entirely —
+15 refed chunks pushed Ok but queue level ACCUMULATES 24→30MB undrained, zero
+FLOW lines on the ghost pad probe, zero samples, zero unknown-stream warnings
+(because nothing reaches qtdemux at all). The application-injected flush wedges
+the appsrc streaming task / downstream path even at the idle injection moment —
+the in-band no-flush design constraint is reaffirmed harder: there is NO flush
+variant available. CONSOLIDATED ARC STATE for the rebase lane: refed bytes are
+clean (ffprobe-verified), injection machinery works end-to-end, qtdemux live
+state cannot adopt the resequenced stream (352 unknown-stream discards without
+flush, total wedge with flush). Remaining viable directions ranked: (1) appsrc
+recreation — the OLD path — but with the byte-stream now verified clean, revisit
+why recreation died not-linked (the ghost-pad reactivation hack exists in
+reset_track_locked — maybe fixable now); (2) KEY INSIGHT CANDIDATE: don't
+resequence at all for backward seeks — push refed bytes as a PLAIN CONTINUATION
+of the live stream with timestamps rewritten to continue monotonically forward
+(the original option-(a) continuation-rebase, no streamstart/segment injection
+at all) — qtdemux never sees a discontinuity it must reset for, track table
+stays valid because the stream never re-inits... except refed bytes CONTAIN
+init — strip the init in the refeed for this path and rewrite tfdt forward —
+the stream becomes pure continuation media fragments; (3) decodebin-level
+stream restart. Direction (2) is the smallest wedge-avoiding construction and
+directly implements the coordinator's original option-(a) intent.
+
+sec1zt575 — flush-injection experiment DEFINITIVE NEGATIVE: targeted flush-start/
+stop injected on the appsrc src pad before the resequence events (correct
+canonical order flush→streamstart→segment→bytes) kills the byte flow entirely —
+15 refed chunks pushed Ok but queue level ACCUMULATES 24→30MB undrained, zero
+FLOW lines on the ghost pad probe, zero samples, zero unknown-stream warnings
+(because nothing reaches qtdemux at all). The application-injected flush wedges
+the appsrc streaming task / downstream path even at the idle injection moment —
+the in-band no-flush design constraint is reaffirmed harder: there is NO flush
+variant available. CONSOLIDATED ARC STATE for the rebase lane: refed bytes are
+clean (ffprobe-verified), injection machinery works end-to-end, qtdemux live
+state cannot adopt the resequenced stream (352 unknown-stream discards without
+flush, total wedge with flush). Remaining viable directions ranked: (1) appsrc
+recreation — the OLD path — but with the byte-stream now verified clean, revisit
+why recreation died not-linked (the ghost-pad reactivation hack exists in
+reset_track_locked — maybe fixable now); (2) KEY INSIGHT CANDIDATE: don't
+resequence at all for backward seeks — push refed bytes as a PLAIN CONTINUATION
+of the live stream with timestamps rewritten to continue monotonically forward
+(the original option-(a) continuation-rebase, no streamstart/segment injection
+at all) — qtdemux never sees a discontinuity it must reset for, track table
+stays valid because the stream never re-inits... except refed bytes CONTAIN
+init — strip the init in the refeed for this path and rewrite tfdt forward —
+the stream becomes pure continuation media fragments; (3) decodebin-level
+stream restart. Direction (2) is the smallest wedge-avoiding construction and
+directly implements the coordinator's original option-(a) intent.
+>>>>>>> 610159f60e0d95c0b4c0cdc952daec2c7c2fcdae
+
+sec1zt576 — burst-stall recharacterized as UNIFORM SLOW DRAIN (tv6 analysis):
+the cadence is not freeze-bursts — pushes continuous (mean gap 0.31s, zero
+>5s push-less stretches), samples flow steadily, but pts advances at ~0.15x
+wall (54s pts per 344s wall). ELIMINATIONS: not input pacing (supply constant),
+not decode throughput (test vod is 640x360@30 — trivially cheap), not CPU
+saturation (282% of 800% — headroom exists). The cap is mechanical in the MSE
+consumption path. Prime suspect: multiqueue interleave synchronization —
+video output parks until audio for the same running-time window exists, and
+audio decode/emission latency throttles the pair; also NV12 3-plane upload
+cost per frame on the streaming thread (vprof note) even at low res. NEXT
+DIG: GST_DEBUG=multiqueue:5 on the tv repro, watch high/low watermark
+oscillation and per-stream interleave waits. Compare progressive (1.0x drain
+post-#63, same decode+render path) — the difference is appsrc-push +
+interleaved multiqueue vs servosrc.
+>>>>>>> cdba378bfebfef79f043fbadff3d4012923fbd4d
+
+sec1zt577 — multiqueue interleave evidence captured (tv8.log, 34MB, on this VM
+at /tmp/ytwall/ — GST_DEBUG=multiqueue:6, level 6 required, level 4 captures
+nothing): queue asymmetry is EXTREME and perpetual — queue0 visible 0/5 buffers,
+bytes-fill 0.00 (starving) while queue1 visible 1299/1317 buffers, bytes-fill
+0.94, 21.65s of stream time held (backed up). Since twitch fmp4 is interleaved
+audio+video in the same input fragments, selective starvation cannot come from
+the input — the multiqueue itself is holding one stream hostage to the other:
+the empty queue's missing running-time blocks the full queue from draining
+(interleave synchronization). OPEN: which queue is audio vs video (probe the
+pad names in the log), why the starved queue starves when input is continuous.
+This is the consumption-cap mechanism surface — the 0.15x uniform drain.
+Analysis harness: python parse of 'queue N: visible X/Y, bytes' lines in tv8.log.
+
+## sec1zt578 — MSE position namespace corruption: the vestigial offset/anchor machinery (root-caused, fixed)
+
+**Symptom chain (the burst-stall / frozen-position cascade)**: twitch VOD playback dies within minutes; position frozen at low values while decode pts advances correctly; twitch player gap-jump seek storms (+0.1s repeatedly); pipeline eventually drops to PAUSED never to recover.
+
+**Root cause — ONE bug in two places**: the `mse_position_offset`/`mse_position_anchor` machinery is vestigial from the flush+reset design era, where real gst seeks restarted pipeline stream time at zero. In the no-flush no-real-seek design (MSE seeks are byte-oriented in-band refeeds; `player.seek()` is never invoked for MSE), the raw pipeline position IS presentation time — it tracks the pts of content reaching the sink, including correct backward movement when refed content presents. Every consumer of the offset machinery was pure corruption:
+
+1. **Position reporting** (player.rs position-updated callback): anchor captured at the first post-seek reading (e.g. 11.03s) pinned reported position permanently ~11s behind true presentation — measured live: raw=28.61 reported=17.58. Twitch reads the wrong-low position, concludes playback is stalled, gap-jumps +0.1s forever.
+2. **Forward/backward seek decision** (player.rs seek path): `target_stream = time - mse_position_offset` compared against raw pipeline position mixed namespaces — a +0.1s forward gap-jump computed as -3.9s "backward" whenever any prior seek had set the offset. Every twitch gap-jump triggered the full seek_reset machinery; during the startup preroll window even 3-4 resets wedge the pipeline terminally (drops PLAYING→PAUSED, preroll never completes, watchdog re-play ineffective).
+
+**The cascade, fully traced**: position misreports low → twitch gap-jump storm → each storm seek mis-computed as backward → seek_reset per seek → pipeline disruption during fragile windows → drop to PAUSED → position truly frozen → more storming. Death spiral from a single namespace error.
+
+**Fix**: (1) for `StreamType::MediaSource`, report raw pipeline position directly — no offset/anchor; (2) forward/backward decision compares `time - raw_position` with no offset subtraction. Non-MSE streams keep the original math (they perform real gst seeks where stream time does restart).
+
+**Verification** (twitch VOD, fixed build): position truthful advancing 0→116s in lockstep with decode pts; ZERO gap jumps; ZERO player seeks; ZERO seek_resets; pipeline PLAYING continuously; video samples flowing; x11grab motion 149/149 frames changed; screenshot shows real content rendering. Compare pre-fix: dozens of gap jumps/minute, 4+ destructive startup resets, terminal PAUSED wedge.
+
+**Negative/correction notes**: the multiqueue asymmetry evidence (sec1zt577 — one queue starved, one full) is REINTERPRETED: a full queue means downstream consumption blocked, not input starvation — and with this fix the consumption blockage is explained by the pipeline dropping to PAUSED, not by multiqueue interleave logic. The "uniform 0.15x slow drain" (sec1zt576) was the pause/storm cascade in slow motion, not a throughput cap: when actually PLAYING, raw position advances at exactly 1.0x realtime and CPU is unsaturated. gdb attach fails on this box (ptrace) — use /proc/pid/task jiffies + eprintln probes instead.
+
+## sec1zt580 — audio output landed: progressive + MSE verified continuous (servo PR #76)
+
+**Mechanism index: audio output / GstAudioRenderer / MSE audio / pulseaudio testing**
+
+Audio output never existed in feather (inherited servoshell gap): `AudioRenderer` is only implemented for the WebAudio node path, so normal playback decoded-then-dropped every audio frame. Implemented in `player.rs` as `AudioOutputPipeline`: appsrc (is-live, block, max-bytes 192KB) → audioconvert → audioresample → autoaudiosink, fed from the audio appsink new_sample callback when no renderer is present.
+
+**Pacing design (the hard part, 3 iterations)**: pts-preserving rebase — fixed pts offset anchored at first frame, reset on >1s discontinuity or backward jump (seeks), monotonic-output clamp. NOW-stamping (do-timestamp) only works for progressive because progressive input is clock-paced (sync=true); MSE frames burst-arrive (decode sink sync=false) and NOW-stamping compresses the output timeline so the sink renders everything late. Backpressure through the blocked appsrc paces input to the output device.
+
+**VERIFIED**: controlled MSE harness — `ffmpeg -i x.mp4 -c copy -movflags 'frag_keyframe+empty_moov+default_base_moof'` produces appendable fMP4; test page appends 64KB chunks via appendBuffer. 362/362 continuous 25ms capture chunks rms ~3000. Progressive 293/293 rms ~2900. Harness in /tmp/ytwall/msetest.html + avtest_frag.mp4.
+
+**CRITICAL TESTING GOTCHA — pulseaudio module-stream-restore**: pulse remembers per-application mute state FOREVER (`sink-input-by-application-name:feather-ui`). A test page with a `muted` attribute once permanently muted ALL future feather audio streams on that machine — independent of element/pipeline state. `pactl list sink-inputs` shows the truth (`Mute: yes/no`); fix with `pactl set-sink-input-mute <idx> 0`. Hours of debugging the correct implementation were lost to this artifact. When audio capture is silent, CHECK THIS FIRST before touching code.
+
+**Amplitude probe gotcha**: decode output format varies (S16LE vs F32LE); s16-misreading float bytes produces garbage small values — check negotiated caps before trusting peak readings. Twitch live/vod audio was near-silent content-wise in tests (copyright muting on VODs; quiet material on live) — use the controlled harness for chain verification, not platform content.
+
+**Open**: long-playback drift unmeasured; audio underruns when decode starves (0.19x consumption defect intersects); multi-element pages create one output pipeline each (harmless but wasteful).
+
+## sec1zt581 — h264 decode throughput: openh264 vs libav, the 0.19x consumption root cause
+
+**Mechanism index: video decode throughput / consumption rate / openh264 / avdec_h264 / packaging**
+
+The "0.19x consumption rate" defect on 1080p twitch was NOT a pipeline scheduling bug. Eliminated in order: render callback cost (extract ~250us + render ~6ms per frame — NOT the cap), multiqueue starvation (downstream symptom). The cap was the DECODER ITSELF: on a system without gstreamer1.0-libav, the only h264 decoder is **openh264dec — single-threaded, baseline-profile-oriented**. One core saturates at ~100% and frames arrive at ~14fps for 1080p30 (~0.4x, worse for 60fps content). Installing `gstreamer1.0-libav` (avdec_h264, multi-threaded) → **33.6fps arrival, realtime+**. Thread CPU evidence: vqueue:src saturated (~100%) because gst decode runs on the pushing thread.
+
+**CPU attribution method**: /proc/pid/task/*/stat jiffies delta over ~5s window + comm names — decisive and gdb-free. Also found: Script#1 (script thread) saturated and llvmpipe threads burning 4+ cores on GPU-less VMs — rasterization is software. This VM has no /dev/dri — hardware decode impossible; all measurements are software-decode bound.
+
+**PRODUCT IMPACT**: feather deb did NOT depend on gstreamer1.0-libav — user machines without it hit exactly this wall (frozen/buffering video). Fixed in feather PR #590. AppImage still relies on system plugins entirely — bundling future work.
+
+**Audio measurement note**: twitch live speech content verified audible post-libav (119/365 chunks loud — realistic for speech duty cycle). The controlled sine harness remains the chain-verification standard.
+>>>>>>> origin/feather-engine

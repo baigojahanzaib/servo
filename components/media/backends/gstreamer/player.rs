@@ -134,6 +134,135 @@ impl AsRef<[f32]> for GStreamerAudioChunk {
     }
 }
 
+/// Default audio output for media elements: decoded PCM frames are pushed
+/// into a small side pipeline (appsrc → audioconvert → audioresample →
+/// autoaudiosink) that renders to the system audio device. Without this
+/// path media playback is silent: the only AudioRenderer implementation in
+/// the tree belongs to the WebAudio MediaElementSourceNode, so ordinary
+/// playback drain-and-drops every audio frame (sec1zt579).
+///
+/// Pacing: the appsrc blocks when its internal queue is full, so once the
+/// device-side pipeline is saturated the push itself throttles the media
+/// pipeline's audio consumption to realtime — the audio device clock
+/// becomes the pacing authority, replacing the sync=false free-run that
+/// otherwise drains buffered audio at decode speed (measured 4.4x
+/// realtime on twitch). Input timestamps are rebased to zero at the first
+/// frame because the output pipeline's clock starts at creation.
+struct AudioOutputPipeline {
+    pipeline: gstreamer::Pipeline,
+    appsrc: gstreamer_app::AppSrc,
+    caps: gstreamer::Caps,
+    broken: bool,
+    in_base: Option<u64>,
+    out_base: u64,
+    last_in_pts: Option<u64>,
+    last_out_pts: u64,
+}
+
+impl AudioOutputPipeline {
+    fn create(caps: &gstreamer::CapsRef) -> Option<Self> {
+        let pipeline = gstreamer::Pipeline::new();
+        let caps_owned = caps.to_owned();
+        let appsrc = gstreamer_app::AppSrc::builder()
+            .caps(&caps_owned)
+            .format(gstreamer::Format::Time)
+            .block(true)
+            .do_timestamp(true)
+            .is_live(true)
+            .max_bytes(1024 * 192)
+            .build();
+        let convert = gstreamer::ElementFactory::make("audioconvert").build().ok()?;
+        let resample = gstreamer::ElementFactory::make("audioresample").build().ok()?;
+        let sink = gstreamer::ElementFactory::make("autoaudiosink").build().ok()?;
+        appsrc.set_property("name", "avout-src");
+        sink.set_property("name", "avout-sink");
+        let appsrc_elem = appsrc.clone().upcast();
+        pipeline
+            .add_many([&appsrc_elem, &convert, &resample, &sink])
+            .ok()?;
+        let linked = if std::env::var("AVOUT_DIRECT").is_ok() {
+            gstreamer::Element::link_many([&appsrc_elem, &sink])
+        } else {
+            gstreamer::Element::link_many([&appsrc_elem, &convert, &resample, &sink])
+        };
+        linked.ok()?;
+        let state_result = pipeline.set_state(gstreamer::State::Playing);
+        if state_result.is_err() {
+            return None;
+        }
+        Some(Self {
+            pipeline,
+            appsrc,
+            caps: caps.to_owned(),
+            broken: false,
+            in_base: None,
+            out_base: 0,
+            last_in_pts: None,
+            last_out_pts: 0,
+        })
+    }
+
+    fn push(&mut self, buffer: &gstreamer::BufferRef) {
+        if self.broken {
+            return;
+        }
+        let Ok(mut copy) = buffer.copy_deep() else {
+            self.broken = true;
+            return;
+        };
+        {
+            // MSE input frames are NOT clock-paced (the decode sink is
+            // sync=false — frames burst-arrive as fast as decode runs), so
+            // do-timestamp/NOW stamping compresses bursts in time and the
+            // sink drops nearly everything as late. Instead preserve the
+            // input inter-frame spacing: rebase pts by a fixed offset
+            // anchored at the first frame, resetting the anchor on stream
+            // discontinuities (seeks). Backpressure through the blocked
+            // appsrc then paces the input to the output device.
+            let copy_mut = copy.make_mut();
+            let in_pts = buffer.pts().map(|t| t.nseconds());
+            let running = self
+                .pipeline
+                .current_running_time()
+                .map(|t| t.nseconds())
+                .unwrap_or(0);
+            if let Some(pts) = in_pts {
+                let discontinuity = match self.last_in_pts {
+                    Some(last) => pts < last || pts > last + 1_000_000_000,
+                    None => true,
+                };
+                if discontinuity || self.in_base.is_none() {
+                    self.in_base = Some(pts);
+                    self.out_base = running;
+                    self.last_out_pts = running;
+                }
+                let in_base = self.in_base.unwrap();
+                let mut out = self.out_base + pts.saturating_sub(in_base);
+                if out <= self.last_out_pts {
+                    out = self.last_out_pts + 1_000_000;
+                }
+                self.last_out_pts = out;
+                self.last_in_pts = Some(pts);
+                copy_mut.set_pts(gstreamer::ClockTime::from_nseconds(out));
+                copy_mut.set_dts(Option::<gstreamer::ClockTime>::None);
+            } else {
+                copy_mut.set_pts(Option::<gstreamer::ClockTime>::None);
+                copy_mut.set_dts(Option::<gstreamer::ClockTime>::None);
+            }
+        }
+        if self.appsrc.push_buffer(copy).is_err() {
+            eprintln!("[audio] output push failed — disabling audio output");
+            self.broken = true;
+        }
+    }
+}
+
+impl Drop for AudioOutputPipeline {
+    fn drop(&mut self) {
+        let _ = self.pipeline.set_state(gstreamer::State::Null);
+    }
+}
+
 #[derive(PartialEq)]
 enum PlayerSource {
     Seekable(ServoSrc),
@@ -180,6 +309,11 @@ struct PlayerInner {
     /// the offset that must be added back. Zero before the first seek.
     mse_position_offset: Cell<f64>,
     mse_position_anchor: Cell<f64>,
+    /// Continuation-rebase shift (sec: position-correctness slice): refed and
+    /// appended fmp4 bytes are tfdt-rewritten forward-monotonic, so the raw
+    /// pipeline position runs ahead of media time by this shift. Reporting
+    /// and seek decisions subtract it.
+    mse_stream_shift: Cell<f64>,
     /// Serializes MSE seek reset+state-cycle workers: overlapping seeks must
     /// not interleave pipeline state changes and appsrc recreation, or the
     /// pipeline wedges mid-transition (clock never restarts — sec1zt220).
@@ -349,8 +483,17 @@ impl PlayerInner {
                 .query_position::<gstreamer::ClockTime>()
                 .map(|p| p.seconds_f64())
                 .unwrap_or(0.0);
-            let target_stream = time - self.mse_position_offset.get();
-            let fwd_delta = target_stream - cur_stream;
+            // The forward/backward decision must compare in ONE namespace.
+            // MSE pipelines never perform real gst seeks, so the raw pipeline
+            // position tracks presentation time (content pts) directly —
+            // subtracting mse_position_offset here double-corrects into a
+            // phantom backward delta: measured on twitch startup, a +0.1s
+            // forward gap-jump computed as -3.9s "backward" purely because a
+            // prior seek had set the offset, triggering the full seek_reset
+            // machinery during the fragile preroll window and wedging the
+            // pipeline terminally. Same vestigial-namespace root as the
+            // position-reporting corruption.
+            let fwd_delta = time - (cur_stream - self.mse_stream_shift.get());
             // Forward-seek passthrough — ALL forward seeks, not just micro
             // (sec1zt565 analysis): the refeed architecture is vestigial in
             // the no-flush design. Forward content is either already in
@@ -929,6 +1072,9 @@ impl GStreamerPlayer {
                 .as_ref()
                 .map(|renderer| Arc::downgrade(renderer));
 
+            let audio_output: Arc<Mutex<Option<AudioOutputPipeline>>> =
+                Arc::new(Mutex::new(None));
+
             audio_sink.set_callbacks(
                 gstreamer_app::AppSinkCallbacks::builder()
                     .new_preroll(|_| Ok(gstreamer::FlowSuccess::Ok))
@@ -943,8 +1089,22 @@ impl GStreamerPlayer {
                         }
 
                         let Some(ref weak_audio_renderer) = weak_audio_renderer else {
-                            // No audio renderer — drain and drop so the
-                            // stream never backpressures the pipeline.
+                            // No page-provided audio renderer (the ordinary
+                            // case — the trait is only populated through the
+                            // WebAudio node path): render to the system audio
+                            // device through the default output pipeline
+                            // instead of drain-and-dropping every frame.
+                            if let Some(caps) = sample.caps() {
+                                let mut output = audio_output.lock().unwrap();
+                                if output.as_ref().is_none_or(|o| o.caps.as_ref() != caps || o.broken) {
+                                    *output = AudioOutputPipeline::create(caps);
+                                }
+                                if let Some(ref mut output) = *output &&
+                                    let Some(buffer) = sample.buffer()
+                                {
+                                    output.push(buffer);
+                                }
+                            }
                             return Ok(gstreamer::FlowSuccess::Ok);
                         };
 
@@ -1040,6 +1200,7 @@ impl GStreamerPlayer {
             enough_data: Arc::new(AtomicBool::new(false)),
             seek_lock: None,
             mse_position_offset: Cell::new(0.0),
+            mse_stream_shift: Cell::new(0.0),
             mse_position_anchor: Cell::new(f64::NAN),
             mse_seek_serial: Arc::new(Mutex::new(())),
             mse_seek_gen: Arc::new(AtomicU64::new(0)),
@@ -1187,7 +1348,32 @@ impl GStreamerPlayer {
                         }))
                         .unwrap_or(0.0);
                     let elapsed = (seconds - anchor).max(0.0);
-                    let _ = notify!(observer, PlayerEvent::PositionChanged(offset + elapsed));
+                    // MSE pipelines never perform real gst seeks (the seek path
+                    // is byte-oriented in-band re-feeding), so the raw pipeline
+                    // position already tracks the pts of the content being
+                    // presented — including correct backward movement when a
+                    // backward seek's re-fed content reaches the sink. The
+                    // anchor/offset rebase was built for the flush+reset design
+                    // where stream time restarted at zero on each seek; here it
+                    // is pure corruption — measured on twitch: anchor captured
+                    // mid-stream pinned reported position ~11s behind the true
+                    // presentation position permanently, driving the player
+                    // into a gap-jump seek storm.
+                    let is_mse = weak_inner_pos
+                        .upgrade()
+                        .and_then(|inner| inner.try_lock().ok().map(|i| {
+                            i.stream_type == StreamType::MediaSource
+                        }))
+                        .unwrap_or(false);
+                    // Continuation-rebase mapping: stream pts runs in the
+                    // forward-monotonic continuation namespace; media time is
+                    // raw minus the script-pushed shift (zero pre-seek).
+                    let shift = weak_inner_pos
+                        .upgrade()
+                        .and_then(|inner| inner.try_lock().ok().map(|i| i.mse_stream_shift.get()))
+                        .unwrap_or(0.0);
+                    let reported = if is_mse { (seconds - shift).max(0.0) } else { offset + elapsed };
+                    let _ = notify!(observer, PlayerEvent::PositionChanged(reported));
                 }
 
                 // Pause watchdog on the pipeline's ACTUAL state: gstplay's own
@@ -1598,6 +1784,16 @@ macro_rules! inner_player_proxy {
 }
 
 impl Player for GStreamerPlayer {
+    fn set_mse_stream_shift(&self, shift: f64) {
+        if self.setup().is_err() {
+            return;
+        }
+        let inner = self.inner.borrow();
+        if let Some(ref inner) = *inner {
+            inner.lock().unwrap().mse_stream_shift.set(shift);
+        }
+    }
+
     inner_player_proxy!(play, ());
     inner_player_proxy!(pause, ());
     inner_player_proxy_getter!(paused, bool, DEFAULT_PAUSED);

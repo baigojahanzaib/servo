@@ -2456,13 +2456,20 @@ impl HTMLMediaElement {
         };
         if microseek_passthrough {
             eprintln!(
-                "[mse] script-side forward-seek passthrough target={} — no refeed",
-                time
+                "[mse] script-side forward-seek passthrough target={} pos={} — no refeed",
+                time,
+                self.current_playback_position.get()
+            );
+        } else if is_mse {
+            eprintln!(
+                "[mse] script-side BACKWARD seek target={} pos={} — refeed path",
+                time,
+                self.current_playback_position.get()
             );
         }
         if !microseek_passthrough {
             if let Some(ref ms) = *self.media_source.borrow() {
-                ms.notify_seek(time);
+                ms.notify_seek_from(time, self.current_playback_position.get());
             }
         }
         if let Some(ref core) = *self.mse_core.borrow() &&
