@@ -390,18 +390,20 @@ impl PlayerInner {
                             std::thread::sleep(std::time::Duration::from_millis(50));
                         }
                         source.seek_reset(time, 0);
-                        // No-cycle experiment (sec-media): the Ready->restore cycle makes
-                        // uridecodebin RE-INSTANTIATE the ServoMse source element — the
-                        // resequence flags marked pre-cycle die with the detached instance,
-                        // and the virgin post-cycle instance never triggers downstream
-                        // stream reselection (proven: per-seek instance addresses differ in
-                        // production logs, injection never fires). The hardened in-band
-                        // resequence (original stream-id/group-id, TIME segment, live base)
-                        // was never tested WITHOUT the cycle — the two landed together.
-                        // Skipping the cycle keeps the source instance alive so injection
-                        // can actually fire in the live pipeline. SERVO_MSE_CYCLE re-enables
-                        // the old behavior for A/B verification.
-                        if std::env::var("SERVO_MSE_NOCYCLE").is_err() {
+                        // No-cycle is the default (sec1zt537, twitch-verified):
+                        // the Ready->restore cycle makes uridecodebin RE-INSTANTIATE
+                        // the ServoMse source element mid-flight. Pushes in flight
+                        // during the cycle fail Err(Flushing), the resequence flags
+                        // marked pre-cycle die with the detached instance, and the
+                        // re-fed stream never reaches the new instance's demuxer —
+                        // measured on live twitch as a permanent wedge: 497 Flushing
+                        // failures, zero injection firings, playback dead after the
+                        // first seek storm. With the cycle skipped, the source
+                        // instance survives, injection fires on the live pipeline,
+                        // and playback flows through repeated live-edge seeks
+                        // (zero Flushing errors). SERVO_MSE_CYCLE re-enables the
+                        // old behavior for A/B verification.
+                        if std::env::var("SERVO_MSE_CYCLE").is_ok() {
                             let r = pipeline.set_state(gstreamer::State::Ready);
                             eprintln!("[mse] seek pipeline->ready {:?}", r);
                             let r = pipeline.set_state(restore);
