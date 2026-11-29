@@ -9069,6 +9069,7 @@ dependencies = [
  "servo-media-audio",
  "servo-media-gstreamer-render",
  "servo-media-gstreamer-render-android",
+ "servo-media-gstreamer-render-import",
  "servo-media-gstreamer-render-unix",
  "servo-media-player",
  "servo-media-streams",
@@ -9094,6 +9095,22 @@ dependencies = [
  "gstreamer-gl",
  "gstreamer-gl-egl",
  "gstreamer-video",
+ "servo-media-gstreamer-render",
+ "servo-media-player",
+]
+
+[[package]]
+name = "servo-media-gstreamer-render-import"
+version = "0.8.0"
+dependencies = [
+ "glib",
+ "glib-sys",
+ "gstreamer",
+ "gstreamer-sys",
+ "gstreamer-video",
+ "malloc_size_of_derive",
+ "mozangle",
+ "servo-malloc-size-of",
  "servo-media-gstreamer-render",
  "servo-media-player",
 ]

@@ -47,18 +47,114 @@ pub fn d3d11_plugin_present() -> bool {
     gstreamer::ElementFactory::find("d3d11h264dec").is_some()
 }
 
+// ---------------------------------------------------------------------------
+// Runtime-resolved gst-d3d11 memory API
+//
+// gstd3d11-1.0.dll ships inside the same gstreamer runtime the rest of
+// the media backend already loads, but it is only present when the
+// installation includes the d3d11 plugin — so all entry points are
+// resolved at runtime with LoadLibrary/GetProcAddress. Absence (or an
+// older runtime without the exports) degrades to the CPU path exactly
+// like every other probe failure.
+// ---------------------------------------------------------------------------
+
+use std::ffi::c_void;
+use std::sync::OnceLock;
+
+type GstBool = i32; // gboolean
+type IsD3d11Memory = unsafe extern "C" fn(*mut c_void) -> GstBool;
+type GetResourceHandle = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+type GetSubresourceIndex = unsafe extern "C" fn(*mut c_void) -> u32;
+type GetNativeType = unsafe extern "C" fn(*mut c_void) -> u32;
+
+struct D3d11Api {
+    is_d3d11_memory: IsD3d11Memory,
+    get_resource_handle: GetResourceHandle,
+    get_subresource_index: GetSubresourceIndex,
+    #[allow(dead_code)]
+    get_native_type: GetNativeType,
+}
+
+unsafe extern "C" {
+    fn LoadLibraryW(name: *const u16) -> *mut c_void;
+    fn GetProcAddress(module: *mut c_void, name: *const i8) -> *mut c_void;
+}
+
+fn d3d11_api() -> Option<&'static D3d11Api> {
+    static API: OnceLock<Option<D3d11Api>> = OnceLock::new();
+    API.get_or_init(|| unsafe {
+        let wide: Vec<u16> = "gstd3d11-1.0.dll\0".encode_utf16().collect();
+        let module = LoadLibraryW(wide.as_ptr());
+        if module.is_null() {
+            eprintln!("[video-import] probe: gstd3d11-1.0.dll not loadable — d3d11 extraction unavailable");
+            return None;
+        }
+        unsafe fn resolve<T>(module: *mut c_void, name: &str) -> Option<T> {
+            let cname = format!("{name}\0");
+            let ptr = unsafe { GetProcAddress(module, cname.as_ptr() as *const i8) };
+            if ptr.is_null() {
+                return None;
+            }
+            Some(unsafe { std::mem::transmute_copy(&ptr) })
+        }
+        let api = D3d11Api {
+            is_d3d11_memory: resolve(module, "gst_is_d3d11_memory")?,
+            get_resource_handle: resolve(module, "gst_d3d11_memory_get_resource_handle")?,
+            get_subresource_index: resolve(module, "gst_d3d11_memory_get_subresource_index")?,
+            get_native_type: resolve(module, "gst_d3d11_memory_get_native_type")?,
+        };
+        eprintln!("[video-import] probe: gst-d3d11 memory API resolved");
+        Some(api)
+    })
+    .as_ref()
+}
+
 /// Extract the D3D11 frame description from a sample whose buffer
 /// carries GstD3D11Memory.
 ///
-/// SKELETON: always returns `None`. Implementation requires resolving
-/// the gst-d3d11 memory API — either linking gstreamer-d3d11-1.0 when
-/// the shipped runtime exports it, or walking the GstMemory meta. The
-/// right mechanism is a first-light decision informed by probe output
-/// on the actual Windows rig, not something to guess at here.
+/// The resource handle IS the import token: ANGLE's
+/// EGL_ANGLE_d3d_texture_client_buffer consumes the ID3D11Texture2D
+/// pointer directly as the client buffer (the implementation performs
+/// the shared-resource opening and keyed-mutex dance internally for
+/// textures created with the keyed-mutex misc flag — the
+/// Chromium/Firefox semantics). Per-plane NV12 textures arrive as one
+/// memory block per plane in the buffer; the renderer imports each
+/// plane it can find, keyed by subresource order.
 pub unsafe fn extract_frame(
-    _sample: &gstreamer::Sample,
+    sample: &gstreamer::Sample,
     _egl: &EglImport,
 ) -> Option<D3d11Frame> {
+    let api = d3d11_api()?;
+    let buffer = sample.buffer()?;
+
+    // Frame dimensions come from the negotiated caps, not the memory
+    // descriptors — cheaper and always present.
+    let caps = sample.caps()?;
+    let info = gstreamer_video::VideoInfo::from_caps(caps).ok()?;
+    let width = info.width();
+    let height = info.height();
+    if width == 0 || height == 0 {
+        return None;
+    }
+
+    for idx in 0..buffer.n_memory() {
+        let memory = buffer.memory(idx)?;
+        let memory_ptr = memory.as_ptr() as *mut c_void;
+        if unsafe { (api.is_d3d11_memory)(memory_ptr) } == 0 {
+            continue;
+        }
+        let resource = unsafe { (api.get_resource_handle)(memory_ptr) };
+        if resource.is_null() {
+            continue;
+        }
+        let subresource_index = unsafe { (api.get_subresource_index)(memory_ptr) };
+        return Some(D3d11Frame {
+            nt_handle: resource,
+            subresource_index,
+            width,
+            height,
+        });
+    }
     None
 }
 

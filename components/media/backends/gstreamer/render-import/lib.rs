@@ -85,26 +85,63 @@ impl RenderImport {
 
         eprintln!("[video-import] probe: platform decode plugin present: {plugin_ok}");
 
-        // Resolving eglGetProcAddress requires a handle to the EGL
-        // library the process already uses (ANGLE via surfman). The
-        // correct library name is platform-specific and must be
-        // validated on hardware — part of the first-light checklist —
-        // so the skeleton stops here rather than guess.
-        //
-        // TODO(first-light): dlopen the ANGLE libEGL (platform-specific
-        // path), resolve eglGetProcAddress, then:
-        //   let egl = unsafe { EglImport::new(egl_display, proc)? };
-        //   verify egl.supports_d3d11() / egl.supports_iosurface()
-        //   and construct Some(RenderImport { egl }).
-        let _ = egl_display;
-        eprintln!(
-            "[video-import] probe: extraction implemented but not yet enabled — \
-             using CPU path (zero behavioral change). Enabling is a first-light \
-             decision after hardware validation of the meta-layout and import \
-             extension probes."
-        );
         let _ = plugin_ok;
-        None
+
+        // Activation: the EGL library the process uses is mozangle,
+        // statically linked - its eglGetProcAddress is directly
+        // callable, no dlopen needed. First-light is opt-in behind
+        // SERVO_MEDIA_IMPORT=1 (the enabling-design sequencing: probe
+        // validation first, single-frame validation before default-on).
+        #[cfg(target_os = "windows")]
+        {
+            if std::env::var("SERVO_MEDIA_IMPORT").is_err() {
+                eprintln!(
+                    "[video-import] probe: import renderer compiled in but inactive -                      set SERVO_MEDIA_IMPORT=1 for first-light validation"
+                );
+                return None;
+            }
+
+            unsafe extern "C" fn proc_adapter(
+                name: *const std::ffi::c_char,
+            ) -> *mut std::ffi::c_void {
+                let cstr = unsafe { std::ffi::CStr::from_ptr(name) };
+                mozangle::egl::get_proc_address(cstr.to_str().unwrap_or("")) as *mut _
+            }
+
+            let Some(egl) = (unsafe { EglImport::new(egl_display as egl::EGLDisplay, proc_adapter) }) else {
+                eprintln!("[video-import] probe: EGL import entry points unresolved - CPU path");
+                return None;
+            };
+            eprintln!(
+                "[video-import] probe: EGL import resolved; d3d11 client-buffer ext: {}",
+                egl.supports_d3d11()
+            );
+            if !egl.supports_d3d11() {
+                eprintln!("[video-import] probe: EGL_ANGLE_d3d_texture_client_buffer absent - CPU path");
+                return None;
+            }
+            let Some(gl) = (unsafe { egl::Gles2::new(proc_adapter) }) else {
+                eprintln!("[video-import] probe: GLES2 entry points unresolved - CPU path");
+                return None;
+            };
+            eprintln!("[video-import] probe: all probes passed - zero-copy import renderer ACTIVE");
+            return Some(RenderImport {
+                egl,
+                gl,
+                program: std::cell::Cell::new(0),
+                y_loc: std::cell::Cell::new(-1),
+                uv_loc: std::cell::Cell::new(-1),
+            });
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = egl_display;
+            eprintln!(
+                "[video-import] probe: activation not implemented on this platform - CPU path"
+            );
+            None
+        }
     }
 }
 
