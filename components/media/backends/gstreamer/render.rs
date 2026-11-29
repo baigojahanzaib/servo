@@ -18,11 +18,26 @@ use servo_media_player::video::{Buffer, VideoFrame, VideoFrameData};
     target_os = "freebsd",
     target_os = "netbsd",
     target_os = "openbsd",
-    target_os = "windows"
 ))]
 mod platform {
     extern crate servo_media_gstreamer_render_unix;
     pub use self::servo_media_gstreamer_render_unix::RenderUnix as Render;
+    use super::*;
+
+    pub fn create_render(gl_context: Box<dyn PlayerGLContext>) -> Option<Render> {
+        Render::new(gl_context)
+    }
+}
+
+// Windows and macOS use the manual-import renderer: gst-gl cannot help
+// on either platform (WGL-only on Windows, CGL on macOS — neither can
+// share textures with the ANGLE context servo renders through), so
+// frames are imported from their native surface representations
+// directly. See render-import/lib.rs and the compositing study.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+mod platform {
+    extern crate servo_media_gstreamer_render_import;
+    pub use self::servo_media_gstreamer_render_import::RenderImport as Render;
     use super::*;
 
     pub fn create_render(gl_context: Box<dyn PlayerGLContext>) -> Option<Render> {
@@ -49,6 +64,7 @@ mod platform {
     target_os = "openbsd",
     target_os = "android",
     target_os = "windows",
+    target_os = "macos",
 )))]
 mod platform {
     use servo_media_gstreamer_render::Render as RenderTrait;
