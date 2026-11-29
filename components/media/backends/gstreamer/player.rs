@@ -1861,11 +1861,11 @@ impl GStreamerPlayer {
                         {
                             renderer.lock().unwrap().render(frame);
                             let _ = notify!(presenter_observer, PlayerEvent::VideoFrameUpdated);
+                            n_presented += 1;
                         } else {
                             break;
                         }
                     }
-                    n_presented += 1;
                     }
                 });
             }
