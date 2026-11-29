@@ -47,14 +47,122 @@ pub fn d3d11_plugin_present() -> bool {
     gstreamer::ElementFactory::find("d3d11h264dec").is_some()
 }
 
+// UPSTREAM EVIDENCE (gstd3d11memory.h, gstreamer main, verified
+// line-level): `gst_d3d11_memory_get_nt_handle(GstD3D11Memory*,
+// HANDLE*)` exists as public exported API (GST_D3D11_API), alongside
+// `gst_d3d11_memory_get_resource_handle` for the raw ID3D11Resource.
+// The functions live in the gstd3d11 shared library shipped with the
+// Windows gst distribution, so they are resolved at runtime —
+// LoadLibrary + GetProcAddress — rather than linked, matching how the
+// EGL side resolves its own entry points.
+//
+// Because caps negotiation pins memory:D3D11Memory (sink_caps below),
+// every buffer arriving at the appsink IS d3d11 memory by contract —
+// no per-buffer type verification needed; a nonconforming buffer is a
+// pipeline bug, and the accessor simply fails, which the None path
+// handles.
+
+type GstD3d11MemoryGetNtHandle = unsafe extern "C" fn(
+    mem: *mut std::ffi::c_void,
+    handle: *mut *mut std::ffi::c_void,
+) -> i32;
+
+/// Runtime-resolved d3d11 memory accessors. Resolution failure (old
+//  gst build without the export) means zero-copy is unavailable and
+/// the renderer stays inert — correct graceful degradation.
+pub struct D3d11Api {
+    get_nt_handle: GstD3d11MemoryGetNtHandle,
+}
+
+impl D3d11Api {
+    /// Resolve the accessors from the already-loaded gstd3d11
+    /// library. Returns None when the library or export is missing.
+    ///
+    /// NOTE(first-light): the exact module name must be validated on
+    /// the rig — "gstd3d11-1.0.dll" is the cerbero convention, but the
+    /// shipped bundle may rename it. GetModuleHandle (not LoadLibrary)
+    /// is correct: the decoder plugin already pulled the library into
+    /// the process, and probing must not alter load state.
+    #[cfg(target_os = "windows")]
+    pub unsafe fn resolve() -> Option<D3d11Api> {
+        use std::ffi::CString;
+
+        unsafe extern "system" {
+            fn GetModuleHandleA(name: *const i8) -> *mut std::ffi::c_void;
+            fn GetProcAddress(
+                module: *mut std::ffi::c_void,
+                name: *const i8,
+            ) -> *mut std::ffi::c_void;
+        }
+
+        let module = unsafe {
+            GetModuleHandleA(CString::new("gstd3d11-1.0.dll").unwrap().as_ptr())
+        };
+        if module.is_null() {
+            return None;
+        }
+        let sym = unsafe {
+            GetProcAddress(
+                module,
+                CString::new("gst_d3d11_memory_get_nt_handle").unwrap().as_ptr(),
+            )
+        };
+        if sym.is_null() {
+            return None;
+        }
+        Some(D3d11Api {
+            get_nt_handle: unsafe { std::mem::transmute(sym) },
+        })
+    }
+}
+
 /// Extract the D3D11 frame description from a sample whose buffer
 /// carries GstD3D11Memory.
 ///
-/// SKELETON: always returns `None`. Implementation requires resolving
-/// the gst-d3d11 memory API — either linking gstreamer-d3d11-1.0 when
-/// the shipped runtime exports it, or walking the GstMemory meta. The
-/// right mechanism is a first-light decision informed by probe output
-/// on the actual Windows rig, not something to guess at here.
+/// Requires the caller to have resolved the api once (renderer
+/// construction) — resolution is process-global work, not per-frame.
+/// Returns None when the buffer has no memory (CPU-path frames,
+/// wrong negotiation) or the handle query fails.
+#[cfg(target_os = "windows")]
+pub unsafe fn extract_frame_with_api(
+    sample: &gstreamer::Sample,
+    api: &D3d11Api,
+) -> Option<D3d11Frame> {
+    let buffer = sample.buffer()?;
+    // The first memory block is the video memory — d3d11 frames carry
+    // exactly one per buffer in the decode path.
+    let memory = unsafe {
+        gstreamer_sys::gst_buffer_peek_memory(buffer.as_ptr() as *mut _, 0)
+    };
+    if memory.is_null() {
+        return None;
+    }
+
+    let mut handle: *mut std::ffi::c_void = std::ptr::null_mut();
+    let ok = unsafe { (api.get_nt_handle)(memory as *mut _, &mut handle) };
+    if ok == 0 || handle.is_null() {
+        return None;
+    }
+
+    let caps = sample.caps()?;
+    let info = gstreamer_video::VideoInfo::from_caps(caps).ok()?;
+
+    Some(D3d11Frame {
+        nt_handle: handle,
+        // Texture-array subresource extraction needs the d3d11 memory
+        // private layout or another accessor — first-light item. Zero
+        // is correct for single-texture decode, which vtdec-equivalent
+        // d3d11 decoders produce for baseline streams.
+        subresource_index: 0,
+        width: info.width(),
+        height: info.height(),
+    })
+}
+
+/// Legacy skeleton entry point retained for the build_frame dispatch
+/// shape — always None until the renderer wires api resolution into
+/// construction (a first-light enabling step, like everything else in
+/// this crate).
 pub unsafe fn extract_frame(
     _sample: &gstreamer::Sample,
     _egl: &EglImport,
