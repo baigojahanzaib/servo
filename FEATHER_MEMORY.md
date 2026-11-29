@@ -10658,7 +10658,6 @@ Measured on twitch live post-libav: audio decode consumed 16m50s of content pts 
 **Consequences**: (1) audio output wedges/dies minutes behind — the pts-rebase stamps frames by input spacing, the output queue jams with far-future timestamps; (2) screen shows content minutes ahead of the element's currentTime — video/audio/position mutually incoherent; (3) pure CPU waste — decoding minutes of content never watched; (4) audio pts lagged video pts by 3.5min once audio backpressure engaged selectively.
 **Design tension documented**: sync=true on the appsink is the textbook fix but is ALREADY measured wedging MSE playback (sec1zt551 — consumption dies after ~150 frames; cause under-analyzed, possibly pipeline-clock/media-pts base misalignment). The leaky-queue props (max-buffers/drop/qos) can't pace — they only drop when downstream is SLOW, and downstream is fast.
 **The fork** (surfaced to coordinator 2026-11-29): (A) throttle decode lookahead at the byte-push/emission-frontier level — cap how far decode runs ahead of playback position, small and pragmatic, kills the race and its CPU waste without solving sync; (B) position-coupled consumption — render/callback holds or drops frames keyed to element playback position (real A/V sync architecture, expensive, the correct end state); (C) re-investigate WHY sync=true wedges (sec1zt551) — if it's a clock-base misalignment it may be a small fix unlocking the textbook mechanism. C is the cheapest high-value next experiment; B is the end state; A is the pragmatic middle.
-||||||| cb3e8a23513
 ## sec1zt564 — YouTube post-wall cascade: full mechanism map (function: MSE seek/refeed/timestamps)
 The terminal wall (#65 fix) was layer one. Post-fix cascade anatomy, measured on live YouTube:
 1. SEEK-TO-20 EXPLAINED (negative result — NOT a servo bug): players set currentTime
@@ -10772,7 +10771,6 @@ synchronized measurement during confirmed-healthy twitch xqc playback (mse sampl
 **Reconciliation of original measurement**: original ~100% was likely boot/ad-phase or pre-#64 frame-flood era (30-60 media tasks/sec). Cross-platform agreement now: mac 7-21% busy, windows ~40% busy (windows hotter but same verdict direction).
 **Investment thesis impact**: SpiderMonkey upgrade/layout parallelism as THE bottleneck fix is NOT supported by steady-state evidence. The 2.5-core burn with zero saturated threads points at aggregate inefficiency (too many threads doing fractional work — GC helpers, raster, decode) as the cost center.
 **Methodology lesson banked**: utilization/wall-based busy measurement without wait-state subtraction overstates saturation for event-driven threads; even execution-counter instrumentation needs OS-level CPU cross-check. unaccounted 13-14% in scriptprof windows shows intra-loop wait not covered by buckets.
->>>>>>> 31ba67d8681 (memory: sec-win7 twitch saturation revised verdict — no single-thread saturation, distributed burn)
 
 ## sec-win8 — image-memory wall root cause: quadratic completion-fanout dispatch (FIXED, servo #80)
 
@@ -10929,7 +10927,6 @@ init — strip the init in the refeed for this path and rewrite tfdt forward —
 the stream becomes pure continuation media fragments; (3) decodebin-level
 stream restart. Direction (2) is the smallest wedge-avoiding construction and
 directly implements the coordinator's original option-(a) intent.
->>>>>>> 610159f60e0d95c0b4c0cdc952daec2c7c2fcdae
 
 sec1zt576 — burst-stall recharacterized as UNIFORM SLOW DRAIN (tv6 analysis):
 the cadence is not freeze-bursts — pushes continuous (mean gap 0.31s, zero
@@ -10945,7 +10942,6 @@ DIG: GST_DEBUG=multiqueue:5 on the tv repro, watch high/low watermark
 oscillation and per-stream interleave waits. Compare progressive (1.0x drain
 post-#63, same decode+render path) — the difference is appsrc-push +
 interleaved multiqueue vs servosrc.
->>>>>>> cdba378bfebfef79f043fbadff3d4012923fbd4d
 
 sec1zt577 — multiqueue interleave evidence captured (tv8.log, 34MB, on this VM
 at /tmp/ytwall/ — GST_DEBUG=multiqueue:6, level 6 required, level 4 captures
@@ -11004,8 +11000,6 @@ The "0.19x consumption rate" defect on 1080p twitch was NOT a pipeline schedulin
 **PRODUCT IMPACT**: feather deb did NOT depend on gstreamer1.0-libav — user machines without it hit exactly this wall (frozen/buffering video). Fixed in feather PR #590. AppImage still relies on system plugins entirely — bundling future work.
 
 **Audio measurement note**: twitch live speech content verified audible post-libav (119/365 chunks loud — realistic for speech duty cycle). The controlled sine harness remains the chain-verification standard.
->>>>>>> origin/feather-engine
->>>>>>> origin/feather-engine
 
 ## sec1zt583 — clock-driven video presenter architecture + the three mechanism discoveries (slice 3, servo#87)
 
@@ -11023,7 +11017,6 @@ The "0.19x consumption rate" defect on 1080p twitch was NOT a pipeline schedulin
 **Testing gotcha banked**: twitch channels go OFFLINE mid-testing — summit1g served a static offline page that looked like frozen video (motion 2/27). Verify isLiveBroadcast via curl before every live test run; the sidebar live list in the offline page gives current live channels.
 
 *Presenter instrumentation*: `[mse] presenter tick stash=N now=X front=Some(Y) presented=Z` every ~2s — front≈now is the health signature; front stuck at end-of-media pts with full stash means drops happened upstream.
->>>>>>> origin/feather-engine
 
 ## sec-win9 — image-load stall on dense pages: connect-flood, fixed by per-host fetch limiting (servo #89)
 
