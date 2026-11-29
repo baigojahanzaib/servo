@@ -11217,3 +11217,18 @@ Instrumentation (in-tree, env-gated SERVO_SCRIPTPROF): script-side `[reflowprof]
 5. Truncation identical pre/post EOS-forwarding — independent of the endOfStream mechanism; the tail never emerges in normal flow either.
 
 **Open hypotheses** (untested, in rough priority): (a) frames pushed but stranded in appsink internal queue because the new_sample callback emission/backpressure interaction stalls — appsink max-buffers semantics unknown in this wiring; (b) the blocking-hold in the audio callback (sec1zt584) wedges a shared upstream streaming thread in a way that silently drops at EOS drain; (c) some element in the playbin audio chain (scaletempo/aqueue/multiqueue) clips the tail. Next probe: GST_DEBUG=appsink:5 or count buffers at decoder-output vs appsink-input.
+
+## sec1zt597 — EOS-drain FINAL evidence chain: decode drain complete; residual truncation is a pre-existing MSE-output-layer defect, EOS-independent
+
+**The probe-sampling artifact correction** (important methodology note): the %100/%200 probe sampling made pulls/pushes LOOK truncated at pts 27.9 — with %10 density the truth emerged: audio appsink pulls complete to pts 29.997 of the 30.06s asset, output pushes complete to pts 30.00 with correct clock-truthful stamps (out = running + 0.5 throughout). Earlier "decode truncation" evidence was substantially artifact.
+
+**Verified facts** (msetest harness, avtest_frag.mp4 30.06s, EOS-forwarding build):
+1. Audio decode chain drains fully — pulls reach pts 29.997, EOS events propagate end-to-end to both appsinks (GST_EVENT trace).
+2. Output pipeline receives correctly-stamped frames through pts 30.00 — stamping math verified consistent at every probe.
+3. The asset itself is loud to 29s+ (standalone gst decode rms ~17700 throughout — not a harness artifact).
+4. Progressive playback of the same-content asset renders audio continuously (capture 403/403 loud chunks) — output pipeline hardware path is fine.
+5. MSE playback capture goes silent at ~capture-24.5s (consistent across runs) while pushes continue correctly to pts 30 — frames pushed but not rendered, or rendering ceases early. REAL residual defect, MSE-path-specific.
+6. The truncation is EOS-INDEPENDENT: identical pre/post EOS-forwarding — it predates the change.
+7. Anomaly observed: media clock runs to 139+ seconds on a 30s asset — playback never pauses/ends at end-of-stream — ended-detection itself is broken in the MSE path (end-of-stream completion doesn't pause the element).
+
+**Design verdict for the EOS fork**: downstream-EOS forwarding is the correct shape — decode drain verified, semantics correct, no regression observed. The post-EOS-append flush-reset half is implemented but untested. The residual rendering truncation is a SEPARATE defect in the MSE consumption/output path — candidate suspects ranked: (a) end-of-stream completion mishandling — whatever happens in the pipeline/element when EOS completes may kill rendering of the final seconds (correlation: silence onset approximately when the drain completes), (b) output pipeline underrun/recovery interaction specific to hold-paced input, (c) pulsesink sink-side behavior with future-stamped frames once input stops.
