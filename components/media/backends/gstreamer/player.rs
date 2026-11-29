@@ -671,6 +671,31 @@ pub struct GStreamerPlayer {
     download_buffering_enabled: AtomicBool,
 }
 
+/// Recursively disarm queue2's use-buffering in a bin, now and for elements
+/// added later. uridecodebin creates queue2 lazily deep inside the pipeline,
+/// so a one-shot walk is not enough — hooks propagate into child bins as
+/// they appear.
+fn arm_queue2_buffering_suppression(bin: &gstreamer::Bin) {
+    fn suppress(element: &gstreamer::Element) {
+        let is_queue2 = element
+            .factory()
+            .map(|factory| factory.name() == "queue2")
+            .unwrap_or(false);
+        if is_queue2 {
+            element.set_property("use-buffering", false);
+        }
+    }
+    for element in bin.iterate_recurse().into_iter().flatten() {
+        suppress(&element);
+    }
+    bin.connect_element_added(move |_bin, element| {
+        suppress(element);
+        if let Some(child_bin) = element.downcast_ref::<gstreamer::Bin>() {
+            arm_queue2_buffering_suppression(child_bin);
+        }
+    });
+}
+
 /// downloadbuffer keeps the download in the user cache directory and it will
 /// make the whole pipeline fail if it can't be accessed.
 fn ensure_download_directory() -> bool {
@@ -796,6 +821,20 @@ impl GStreamerPlayer {
         let player = gstreamer_play::Play::default();
         let signal_adapter = gstreamer_play::PlaySignalAdapter::new_sync_emit(&player);
         let pipeline = player.pipeline();
+
+        // queue2's buffering messages drive gst-side pause-on-low-buffer
+        // machinery that is structurally incompatible with servo's
+        // demand-driven feed: once the pipeline pauses, queue2 cannot
+        // refill (consumption pulls the feed), the level never recovers,
+        // and playback wedges permanently even with bytes available.
+        // Servo's own need-data/enough-data backpressure already performs
+        // buffer management for progressive streams, so the gst-level
+        // machinery is redundant as well as harmful here.
+        if self.stream_type == StreamType::Seekable {
+            if let Some(bin) = pipeline.downcast_ref::<gstreamer::Bin>() {
+                arm_queue2_buffering_suppression(bin);
+            }
+        }
 
         // FIXME(#43421): The progressive downloading breaks playback on Android.
         if !cfg!(target_os = "android")
