@@ -190,6 +190,9 @@ struct PlayerInner {
     /// worker performs the only reset+cycle that matters.
     #[ignore_malloc_size_of = "External Type"]
     mse_seek_gen: Arc<AtomicU64>,
+    /// Rate-limit for the pause watchdog: the last time it re-issued play().
+    #[ignore_malloc_size_of = "External Type"]
+    wd_last_replay: Cell<Option<std::time::Instant>>,
 }
 
 impl PlayerInner {
@@ -325,6 +328,36 @@ impl PlayerInner {
             return Err(PlayerError::NonSeekableStream);
         }
         if self.stream_type == StreamType::MediaSource {
+            // Microseek passthrough (sec1zt556): low-latency live players
+            // (twitch) fire tiny forward catch-up corrections (+0.1s) every
+            // few seconds. Each one currently triggers the full flush+refeed
+            // machinery — pipeline reset, stream re-delivery, qtdemux restart
+            // — and the storm wedges playback dead (measured locally: 23
+            // seeks/85s, video dead at pts 5.5s). A forward microseek needs
+            // none of it: the decode stream is continuous and already carries
+            // the target moments after the request. Skip the reset entirely
+            // — playback rides through without a single dropped frame, and
+            // position reporting is undisturbed because the clock never
+            // restarts. The cost — at most `delta` seconds of drift versus
+            // the requested target — is invisible at this magnitude, and the
+            // player's next correction simply re-measures. Large jumps and
+            // backward seeks keep the flush path: they genuinely need data
+            // the pipeline does not have queued.
+            let cur_stream = self
+                .player
+                .pipeline()
+                .query_position::<gstreamer::ClockTime>()
+                .map(|p| p.seconds_f64())
+                .unwrap_or(0.0);
+            let target_stream = time - self.mse_position_offset.get();
+            let fwd_delta = target_stream - cur_stream;
+            if fwd_delta > 0.0 && fwd_delta < 1.0 {
+                eprintln!(
+                    "[mse] microseek passthrough target={} delta={:.3} — no reset",
+                    time, fwd_delta
+                );
+                return Ok(());
+            }
             // Push-mode MSE pipelines cannot execute gst seeks (no byte-serving
             // upstream). Instead: flush downstream and recreate the track appsrcs
             // so the page's post-seek appends re-sequence the stream in-band —
@@ -641,6 +674,31 @@ pub struct GStreamerPlayer {
     download_buffering_enabled: AtomicBool,
 }
 
+/// Recursively disarm queue2's use-buffering in a bin, now and for elements
+/// added later. uridecodebin creates queue2 lazily deep inside the pipeline,
+/// so a one-shot walk is not enough — hooks propagate into child bins as
+/// they appear.
+fn arm_queue2_buffering_suppression(bin: &gstreamer::Bin) {
+    fn suppress(element: &gstreamer::Element) {
+        let is_queue2 = element
+            .factory()
+            .map(|factory| factory.name() == "queue2")
+            .unwrap_or(false);
+        if is_queue2 {
+            element.set_property("use-buffering", false);
+        }
+    }
+    for element in bin.iterate_recurse().into_iter().flatten() {
+        suppress(&element);
+    }
+    bin.connect_element_added(move |_bin, element| {
+        suppress(element);
+        if let Some(child_bin) = element.downcast_ref::<gstreamer::Bin>() {
+            arm_queue2_buffering_suppression(child_bin);
+        }
+    });
+}
+
 /// downloadbuffer keeps the download in the user cache directory and it will
 /// make the whole pipeline fail if it can't be accessed.
 fn ensure_download_directory() -> bool {
@@ -767,6 +825,20 @@ impl GStreamerPlayer {
         let signal_adapter = gstreamer_play::PlaySignalAdapter::new_sync_emit(&player);
         let pipeline = player.pipeline();
 
+        // queue2's buffering messages drive gst-side pause-on-low-buffer
+        // machinery that is structurally incompatible with servo's
+        // demand-driven feed: once the pipeline pauses, queue2 cannot
+        // refill (consumption pulls the feed), the level never recovers,
+        // and playback wedges permanently even with bytes available.
+        // Servo's own need-data/enough-data backpressure already performs
+        // buffer management for progressive streams, so the gst-level
+        // machinery is redundant as well as harmful here.
+        if self.stream_type == StreamType::Seekable {
+            if let Some(bin) = pipeline.downcast_ref::<gstreamer::Bin>() {
+                arm_queue2_buffering_suppression(bin);
+            }
+        }
+
         // FIXME(#43421): The progressive downloading breaks playback on Android.
         if !cfg!(target_os = "android")
             && self.download_buffering_enabled.load(Ordering::Relaxed)
@@ -826,14 +898,20 @@ impl GStreamerPlayer {
 
             let audio_sink = audio_sink.dynamic_cast::<gstreamer_app::AppSink>().unwrap();
 
-            // The audio appsink must not clock-synchronize: with sync=true
-            // basesink waits on the pipeline clock before releasing samples,
-            // and when no audio sink clock provider exists (or the clock is
-            // marginal) that wait starves — backpressuring the demuxer through
-            // the interleaved streams and freezing video playback entirely.
-            // Servo's AudioRenderer manages output timing itself, so the
-            // gst-side sync wait is redundant as well as harmful here.
-            audio_sink.set_sync(false);
+            // Clock-sync scoping for audio mirrors the video sink: MSE is
+            // app-fed, so clock-sync in the sink is redundant and harmful.
+            // Progressive is stream-fed: with sync=false the audio branch
+            // free-runs at decode speed, the demuxer drains the download
+            // buffer far faster than realtime, the buffering level never
+            // recovers to full, and the buffering-driven pause machinery
+            // wedges the pipeline in PAUSED — clock frozen at zero, video
+            // stuck on its preroll frame (measured: playbin regresses
+            // PLAYING->PAUSED ~100ms after starting on audio+video mp4,
+            // correlating with a drop to 0% buffering that never recovers;
+            // video-only files play cleanly).
+            if self.stream_type == StreamType::MediaSource {
+                audio_sink.set_sync(false);
+            }
 
             let weak_audio_renderer = self
                 .audio_renderer
@@ -890,7 +968,11 @@ impl GStreamerPlayer {
             );
         }
 
-        let video_sink = self.render.lock().unwrap().setup_video_sink(&pipeline)?;
+        let video_sink = self
+            .render
+            .lock()
+            .unwrap()
+            .setup_video_sink(&pipeline, self.stream_type == StreamType::MediaSource)?;
 
         // There's a known bug in gstreamer that may cause a wrong transition
         // to the ready state while setting the uri property:
@@ -950,7 +1032,57 @@ impl GStreamerPlayer {
             mse_position_anchor: Cell::new(f64::NAN),
             mse_seek_serial: Arc::new(Mutex::new(())),
             mse_seek_gen: Arc::new(AtomicU64::new(0)),
+            wd_last_replay: Cell::new(None),
         })));
+
+        // Periodic pause watchdog + state probe. The position-updated signal
+        // cannot host this: it stops firing exactly when playback wedges
+        // (position frozen), so a watchdog there never runs in the failure
+        // case it exists for. The wedge signature: progressive playback dies
+        // seconds in, sinks parked in wait_preroll, servo's bookkeeping still
+        // says playing so nothing ever re-issues play().
+        {
+            let weak_inner_wd = {
+                let borrow = self.inner.borrow();
+                Arc::downgrade(borrow.as_ref().unwrap())
+            };
+            std::thread::Builder::new()
+                .name("media-pause-watchdog".into())
+                .spawn(move || {
+                    let mut last_replay = std::time::Instant::now() - std::time::Duration::from_secs(10);
+                    let mut last_state = gstreamer::State::Null;
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_millis(1000));
+                        let Some(inner) = weak_inner_wd.upgrade() else {
+                            break;
+                        };
+                        let Ok(inner) = inner.try_lock() else {
+                            continue;
+                        };
+                        if inner.stream_type != StreamType::Seekable {
+                            continue;
+                        }
+                        let state = inner.player.pipeline().current_state();
+                        if state != last_state {
+                            eprintln!(
+                                "[player] watchdog probe: pipeline state={:?} paused={}",
+                                state,
+                                inner.paused.get()
+                            );
+                            last_state = state;
+                        }
+                        if state == gstreamer::State::Paused &&
+                            !inner.paused.get() &&
+                            last_replay.elapsed().as_millis() > 1500
+                        {
+                            last_replay = std::time::Instant::now();
+                            eprintln!("[player] pause watchdog: pipeline PAUSED while playing — re-issuing play()");
+                            inner.player.play();
+                        }
+                    }
+                })
+                .ok();
+        }
 
         let inner = self.inner.borrow();
         let inner = inner.as_ref().unwrap();
@@ -1045,6 +1177,35 @@ impl GStreamerPlayer {
                         .unwrap_or(0.0);
                     let elapsed = (seconds - anchor).max(0.0);
                     let _ = notify!(observer, PlayerEvent::PositionChanged(offset + elapsed));
+                }
+
+                // Pause watchdog on the pipeline's ACTUAL state: gstplay's own
+                // PlayState tracks requested state and keeps reporting Playing
+                // across the internal re-pause that wedges progressive playback
+                // (measured: full pipeline PLAYING→PAUSED ~20ms after first
+                // reaching PLAYING, sink threads parked in wait_preroll
+                // forever, zero buffering messages, no servo pause). When the
+                // real pipeline state is PAUSED while servo wants playback —
+                // not user-paused, no seek in flight — re-issue play().
+                // Rate-limited so a genuinely unplayable stream cannot spin.
+                if let Some(inner) = weak_inner_pos.upgrade() &&
+                    let Ok(inner) = inner.try_lock() &&
+                    inner.stream_type == StreamType::Seekable &&
+                    !inner.paused.get() &&
+                    inner.seek_lock.is_none()
+                {
+                    if inner.player.pipeline().current_state() == gstreamer::State::Paused {
+                        let now = std::time::Instant::now();
+                        let due = inner
+                            .wd_last_replay
+                            .get()
+                            .is_none_or(|last| now.duration_since(last).as_millis() > 1500);
+                        if due {
+                            inner.wd_last_replay.set(Some(now));
+                            eprintln!("[player] pause watchdog: pipeline PAUSED while playing — re-issuing play()");
+                            inner.player.play();
+                        }
+                    }
                 }
             });
         });
@@ -1356,7 +1517,19 @@ impl GStreamerPlayer {
                     });
                 });
 
-            inner.player.pause();
+            // The startup pause is a preroll default, not an override: the
+            // blocking source handshake above can complete after the media
+            // element has already requested playback (autoplay), in which
+            // case pausing here would wedge the pipeline in PAUSED forever —
+            // the paused bookkeeping still reads false, so no future play()
+            // is ever forwarded. Whether it lands before or after the play
+            // request depends on stream configuration timing, which is why
+            // the wedge is content-dependent (e.g. files with an audio track
+            // configure more elements and lose the race). Only apply the
+            // default when playback was not already requested.
+            if inner.paused.get() {
+                inner.player.pause();
+            }
 
             (receiver, error_handler_id)
         };

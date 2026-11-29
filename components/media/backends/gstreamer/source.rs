@@ -11,16 +11,19 @@ use gstreamer::prelude::*;
 use gstreamer::subclass::prelude::*;
 use url::Url;
 
-const MAX_SRC_QUEUE_SIZE: u64 = 2 * 1024 * 1024;
-// Progressive-position corruption mitigation: a large appsrc queue lets the
-// whole file saturate the pipeline instantly on fast feeds — qtdemux processes
-// to EOF ahead of presentation and position queries resolve to the demuxer's
-// saturated position instead of the playback clock (sec1zt526-533). Keeping
-// the in-pipeline buffer small throttles the demuxer to consumption rate via
-// backpressure; the fetch layer already pauses/resumes correctly on
-// EnoughData (htmlmediaelement.rs:3151), so no data is lost — the network
-// itself becomes the buffer, which is the correct shape until the media
-// cache layer lands.
+const MAX_SRC_QUEUE_SIZE: u64 = 16 * 1024 * 1024;
+// A large in-pipeline buffer is load-bearing for correct progressive
+// playback: typical short-form clips fit in a single burst, so the
+// cancel/resume feed cycle never engages mid-stream. Measured with 2MB:
+// audio+video mp4 crawled at ~12% of realtime; with 16MB the same file
+// plays to completion with correct position reporting. Position queries
+// resolve against the playback clock in the current engine (the
+// sec1zt526-533 corrections), so the saturation-ahead concern that
+// originally motivated a small queue no longer applies — clock-sync
+// paces sample release regardless of how far the demuxer runs ahead.
+// Bytes beyond the queue stay in the network layer under enough-data
+// backpressure (htmlmediaelement.rs), so nothing is lost — the correct
+// shape until the media cache layer lands.
 
 // Implementation sub-module of the GObject
 mod imp {

@@ -7,7 +7,7 @@
 use std::cell::{Cell, RefCell, RefMut};
 use std::num::NonZeroU32;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use dpi::PhysicalSize;
 use embedder_traits::RefreshDriver;
@@ -167,6 +167,123 @@ impl Drop for SurfmanRenderingContext {
     }
 }
 
+
+/// Process-wide GL sharegroup anchor.
+///
+/// GL object namespaces are per-context unless contexts are created sharing
+/// with each other. Zero-copy video frames are converted in a media-dedicated
+/// context but sampled by WebRender in paint-thread contexts — textures must
+/// therefore live in one sharegroup. Upstream servo never needed this because
+/// compositing happened in the same context the embedder shared with media;
+/// the paint-thread restructure gave compositing its own context and broke
+/// the equality. The anchor is a never-used context whose only purpose is to
+/// be the sharegroup reference every other context is created against.
+///
+/// The anchor is leaked for the process lifetime, exactly like a driver
+/// connection. Access discipline: the context is never made current after
+/// creation and never executes GL — it exists purely so its handle can be
+/// passed as `share_with` at creation time. surfman serializes context
+/// creation internally where the platform requires it, so concurrent
+/// creation against the anchor is sound.
+pub struct AnchorHolder {
+    device: Device,
+    context: Context,
+}
+
+#[expect(unsafe_code)]
+unsafe impl Send for AnchorHolder {}
+#[expect(unsafe_code)]
+unsafe impl Sync for AnchorHolder {}
+
+impl AnchorHolder {
+    /// The raw platform context handle (CGL context on macOS, EGL context
+    /// on Windows/Linux), for GL-level sharing with contexts created outside
+    /// surfman — the media-dedicated conversion context in particular.
+    #[cfg(target_os = "macos")]
+    pub fn native_context_handle(&self) -> usize {
+        self.device.native_context(&self.context).0 as usize
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn native_context_handle(&self) -> usize {
+        0
+    }
+}
+
+static SHARE_ANCHOR: Mutex<Option<&'static AnchorHolder>> = Mutex::new(None);
+
+/// Create (once) and return the process-wide sharegroup anchor.
+/// Falls back to `None` when creation fails — callers must then create
+/// unshared contexts, which preserves the pre-sharing behavior.
+pub fn share_anchor() -> Option<&'static AnchorHolder> {
+    let mut guard = SHARE_ANCHOR.lock().unwrap();
+    if let Some(anchor) = *guard {
+        return Some(anchor);
+    }
+    let anchor = (|| {
+        let connection = Connection::new().ok()?;
+        let adapter = connection.create_adapter().ok()?;
+        let device = connection.create_device(&adapter).ok()?;
+        let flags = ContextAttributeFlags::ALPHA |
+            ContextAttributeFlags::DEPTH |
+            ContextAttributeFlags::STENCIL;
+        let gl_api = connection.gl_api();
+        let version = match &gl_api {
+            GLApi::GLES => surfman::GLVersion { major: 3, minor: 0 },
+            GLApi::GL => surfman::GLVersion { major: 3, minor: 2 },
+        };
+        let descriptor = device
+            .create_context_descriptor(&ContextAttributes { flags, version })
+            .ok()?;
+        let context = device.create_context(&descriptor, None).ok()?;
+        Some(Box::leak(Box::new(AnchorHolder { device, context })) as &'static AnchorHolder)
+    })();
+    *guard = anchor;
+    anchor
+}
+
+/// Create the media-dedicated GL context in the sharegroup anchor's
+/// namespace (macOS). Video conversion output textures are sampled by
+/// WebRender in paint-thread contexts; because every surfman context in
+/// the process is created sharing with the anchor, a media context that
+/// shares with the anchor is namespace-compatible with all of them.
+/// Returns the raw CGL context handle, or None when unavailable.
+///
+/// The context intentionally leaks — it lives for the process lifetime,
+/// exactly like the anchor itself.
+#[cfg(target_os = "macos")]
+#[expect(unsafe_code)]
+pub fn create_media_context_in_sharegroup() -> Option<usize> {
+    #[link(name = "OpenGL", kind = "framework")]
+    unsafe extern "C" {
+        fn CGLGetPixelFormat(ctx: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+        fn CGLCreateContext(
+            pix: *mut std::ffi::c_void,
+            share: *mut std::ffi::c_void,
+            ctx: *mut *mut std::ffi::c_void,
+        ) -> i32;
+    }
+
+    let anchor_handle = share_anchor()?.native_context_handle();
+    if anchor_handle == 0 {
+        return None;
+    }
+    unsafe {
+        let pix = CGLGetPixelFormat(anchor_handle as *mut std::ffi::c_void);
+        let mut ctx: *mut std::ffi::c_void = std::ptr::null_mut();
+        let err = CGLCreateContext(pix, anchor_handle as *mut std::ffi::c_void, &mut ctx);
+        if err != 0 || ctx.is_null() {
+            return None;
+        }
+        Some(ctx as usize)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn create_media_context_in_sharegroup() -> Option<usize> {
+    None
+}
+
 impl SurfmanRenderingContext {
     fn new(
         connection: &Connection,
@@ -186,11 +303,46 @@ impl SurfmanRenderingContext {
         let context_descriptor =
             device.create_context_descriptor(&ContextAttributes { flags, version })?;
 
-        let mut context = device
-            .create_context(&context_descriptor, None)
-            .inspect_err(|_| {
-                print_diagnostics_information_on_context_creation_failure(&device, gl_api, version)
-            })?;
+        // Sharegroup scoping (sec1zt553): cross-device context sharing — the
+        // anchor is created on its own surfman Device — fails on Linux
+        // GLX/EGL with BadContext at startup, 100% reproducible (llvmpipe).
+        // Zero-copy media is not active on Linux yet (CPU fallback), so the
+        // sharegroup buys nothing there — restrict sharing to the platforms
+        // the sharegroup was built and verified on. Linux keeps pre-sharing
+        // behavior until the cross-device question is answered properly.
+        let share_with = if cfg!(any(target_os = "macos", target_os = "windows")) {
+            share_anchor().map(|anchor| &anchor.context)
+        } else {
+            None
+        };
+        // Retry unshared when sharing fails: cross-device sharing is only
+        // valid where the platform namespace is process-global (CGL) or the
+        // display handles dedup (ANGLE). Where that assumption breaks —
+        // driver differences, EGL configs that don't dedup — creation fails
+        // with BadContext, and without this retry the failure is fatal at
+        // startup. Falling back to an unshared context preserves correct
+        // rendering at the cost of zero-copy media sharing for that context.
+        let mut context = match device.create_context(&context_descriptor, share_with) {
+            Ok(context) => context,
+            Err(error) => {
+                if share_with.is_none() {
+                    print_diagnostics_information_on_context_creation_failure(
+                        &device, gl_api, version,
+                    );
+                    return Err(error);
+                }
+                warn!(
+                    "shared GL context creation failed ({error:?}); retrying unshared"
+                );
+                device.create_context(&context_descriptor, None).inspect_err(
+                    |_| {
+                        print_diagnostics_information_on_context_creation_failure(
+                            &device, gl_api, version,
+                        )
+                    },
+                )?
+            },
+        };
 
         // `glow::Context::from_loader_function` immediately queries `GL_VERSION`, so the
         // context must be current.

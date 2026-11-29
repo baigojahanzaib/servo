@@ -235,6 +235,7 @@ impl GStreamerRender {
     pub fn setup_video_sink(
         &self,
         pipeline: &gstreamer::Element,
+        mse: bool,
     ) -> Result<gstreamer_app::AppSink, PlayerError> {
         let appsink = gstreamer::ElementFactory::make("appsink")
             .build()
@@ -242,7 +243,27 @@ impl GStreamerRender {
             .downcast::<gstreamer_app::AppSink>()
             .unwrap();
 
-        if std::env::var("SERVO_MEDIA_NO_SYNC").is_ok() {
+        // The video appsink must not clock-synchronize, for the same reason
+        // the audio appsink must not (player.rs): with sync=true basesink
+        // waits on the pipeline clock before releasing samples, and when the
+        // clock is marginal that wait starves — backpressuring the demuxer
+        // and wedging playback dead after the first seconds (measured on
+        // 1080p60 fragmented-mp4 MSE: consumption dies after ~150 frames at a
+        // fixed pts, rescued completely by sync=false — sec1zt551). The
+        // multiqueue backpressure paces delivery to consumption rate, and
+        // servo's compositor manages presentation timing — the gst-side sync
+        // wait is redundant as well as harmful. SERVO_MEDIA_SYNC restores
+        // clock-sync for A/B verification.
+        // Clock-sync scoping: MSE is app-fed — the application paces delivery,
+        // so clock-sync in the sink is redundant as well as harmful (the
+        // sec1zt551 wedge). Progressive playback is stream-fed — the clock
+        // MUST pace frame release: with sync=false the pipeline free-runs at
+        // decode speed (hundreds of fps for 720p), each frame queuing a
+        // media-element invalidation task, and the script event loop drowns
+        // so thoroughly that timers, repaints and position updates all jam
+        // (measured: 50ms interval fires 5x in 17s with video vs 161x in 10s
+        // without; playback frozen at frame zero despite a PLAYING pipeline).
+        if (mse || std::env::var("SERVO_MEDIA_NOSYNC_PROG").is_ok()) && std::env::var("SERVO_MEDIA_SYNC").is_err() {
             appsink.set_sync(false);
         }
 
