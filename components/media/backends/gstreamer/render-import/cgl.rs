@@ -171,7 +171,13 @@ void main() {
         float((gl_VertexID << 1) & 2),
         float(gl_VertexID & 2)
     ) * 2.0 - 1.0;
-    uv = pos * 0.5 + 0.5;
+    // Flip vertically: the IOSurface planes are top-row-first, but
+    // WebRender samples media external images through a v-inverted
+    // TexelRect. Matching the CPU upload path's orientation requires
+    // the conversion output to be v-flipped relative to its input —
+    // verified empirically at first light: unflipped output composited
+    // upside-down while the CPU path rendered correct.
+    uv = vec2(pos.x, -pos.y) * 0.5 + 0.5;
     gl_Position = vec4(pos, 0.0, 1.0);
 }
 ";
