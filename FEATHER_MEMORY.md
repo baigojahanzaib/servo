@@ -10757,3 +10757,10 @@ freeze window) — post-event pushes not landing. Open: why recreation fires at
 all when the seek was passthrough'd (no seek_reset expected). Discriminator
 needed: push-probe timestamps correlated against freeze moment — tsfilter the
 next run.
+
+sec1zt570 — append-order probe (devin/mse-append-probe): [mse-append] per-append
+range logging added to sourcebuffer. Twitch live evidence: appends are cleanly
+monotonic-forward (184 appends, contiguous ranges, sub-0.05s boundary overlaps
+only) — backward pts does NOT originate from twitch append order. The YouTube
+backward-pts question remains open — evidence blocked by bot-wall. Instrumentation
+infrastructure landed for the rebase arc.

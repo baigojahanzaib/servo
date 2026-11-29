@@ -45,6 +45,7 @@ pub(crate) struct SourceBuffer {
     /// span, fragmenting the index into 1s islands with multi-second holes —
     /// the livestream starvation pattern sec1zt437).
     last_fmp4_start: std::cell::Cell<f64>,
+    last_append_end: std::cell::Cell<f64>,
     has_fmp4_start: std::cell::Cell<bool>,
     /// Sequence-mode timeline end: the highest indexed end timestamp
     /// (post-rebase) of everything appended so far. Per the MSE prepare-append
@@ -94,6 +95,7 @@ impl SourceBuffer {
             init_cache: script_bindings::cell::DomRefCell::new(Vec::new()),
             needs_init_refeed: std::cell::Cell::new(false),
             last_fmp4_start: std::cell::Cell::new(0.0),
+            last_append_end: std::cell::Cell::new(0.0),
             has_fmp4_start: std::cell::Cell::new(false),
             seq_append_end: std::cell::Cell::new(0.0),
             media_source: script_bindings::cell::DomRefCell::new(None),
@@ -686,6 +688,17 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
             let rs = fmp4_ranges.iter().map(|r| r.0).fold(f64::INFINITY, f64::min);
             let re = fmp4_ranges.iter().map(|r| r.1).fold(f64::NEG_INFINITY, f64::max);
             retained_range = Some((rs, re));
+            // Append-order observability (sec1zt569 open question): whether
+            // players re-append overlapping/out-of-order ranges — the suspected
+            // cause of backward demuxed pts with zero seeks.
+            eprintln!(
+                "[mse-append] track={} range={:.2}..{:.2} prev_end={:.2}",
+                self.track_id.get(),
+                rs,
+                re,
+                self.last_append_end.get()
+            );
+            self.last_append_end.set(re);
         }
         if let (Some(first), Some(last)) = (timecodes.first(), timecodes.last()) {
             // Segments are appended in presentation order by real players;
