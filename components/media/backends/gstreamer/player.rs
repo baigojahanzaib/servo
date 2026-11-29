@@ -1615,6 +1615,11 @@ impl GStreamerPlayer {
                 let observer = self.observer.clone();
                 let weak_video_renderer = Arc::downgrade(&video_renderer);
                 let video_clock = media_clock.clone();
+                let weak_inner_shift = self
+                    .inner
+                    .borrow()
+                    .as_ref()
+                    .map(|i| Arc::downgrade(i));
 
                 move |sample: gstreamer::Sample| {
                     run_callback_guarded(|| {
@@ -1636,10 +1641,32 @@ impl GStreamerPlayer {
                             .and_then(|b| b.pts())
                             .map(|t| t.nseconds() as f64 / 1_000_000_000.0);
                         if let Some(pts) = frame_pts {
+                            // Namespace correction (continuation-rebase): after
+                            // a backward seek the buffer pts run in the rebased
+                            // forward-monotonic continuation namespace, while
+                            // the media clock re-anchors in the media namespace
+                            // at the seek target. Comparing uncorrected values
+                            // puts every post-seek frame `shift` seconds in the
+                            // future — each one waits out the 30s cap, decode
+                            // backpressure freezes consumption, and position
+                            // never advances (measured on the local MSE rig:
+                            // frozen at the pre-seek position while frames
+                            // decoded continuously). Subtracting the shift
+                            // converts frame pts into the clock's namespace —
+                            // pre-seek the shift is zero and the math is
+                            // unchanged.
+                            let shift = weak_inner_shift
+                                .as_ref()
+                                .and_then(|w| w.upgrade())
+                                .and_then(|i| {
+                                    i.try_lock().ok().map(|i| i.mse_stream_shift.get())
+                                })
+                                .unwrap_or(0.0);
+                            let pts_media = pts - shift;
                             let mut waited_ms = 0u64;
                             loop {
                                 let now = video_clock.lock().unwrap().now();
-                                if pts - now <= 0.02 {
+                                if pts_media - now <= 0.02 {
                                     break;
                                 }
                                 if waited_ms >= 30_000 {
