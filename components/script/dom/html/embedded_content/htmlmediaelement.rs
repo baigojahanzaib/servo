@@ -3189,9 +3189,7 @@ impl HTMLMediaElement {
             // restart the download later from where we left, we cancel
             // the current request. Otherwise, we continue the request
             // assuming that we may drop some frames.
-            if e == PlayerError::EnoughData &&
-                self.current_playback_position.get() > 0.0
-            {
+            if e == PlayerError::EnoughData {
                 current_fetch_context.cancel(CancelReason::Backoff);
             }
         }
@@ -3209,9 +3207,6 @@ impl HTMLMediaElement {
         // network latency the initial fill overflows the player queue before
         // the demuxer finishes probing, and cancel-then-reseek-to-zero
         // livelocks playback permanently in a cancel-refetch storm.
-        if self.current_playback_position.get() <= 0.0 {
-            return;
-        }
         if let Some(ref mut current_fetch_context) = *self.current_fetch_context.borrow_mut() &&
             current_fetch_context.is_seekable()
         {
