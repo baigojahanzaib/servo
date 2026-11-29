@@ -513,18 +513,19 @@ impl Font {
             font_features,
         };
 
-        let previous_generation_hit = {
+        let in_previous_generation = {
             let cache = self.cached_shape_data.read();
             if let Some(shaped_text) = cache.shaped_text.get(&lookup_key) {
                 return shaped_text.clone();
             }
-            cache.previous_shaped_text.get(&lookup_key).cloned()
+            cache.previous_shaped_text.contains_key(&lookup_key)
         };
-        if let Some(shaped_text) = previous_generation_hit {
-            self.cached_shape_data
-                .write()
-                .insert_shaped_text(lookup_key, shaped_text.clone());
-            return shaped_text;
+        if in_previous_generation {
+            let mut cache = self.cached_shape_data.write();
+            if let Some(shaped_text) = cache.previous_shaped_text.remove(&lookup_key) {
+                cache.insert_shaped_text(lookup_key, shaped_text.clone());
+                return shaped_text;
+            }
         }
 
         let shaped_text = Arc::new(self.shaper.get_or_init(|| Shaper::new(self)).shape_text(
