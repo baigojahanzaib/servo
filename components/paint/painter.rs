@@ -6,6 +6,7 @@ use std::cell::{Cell, LazyCell, RefCell};
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 use dpi::PhysicalSize;
@@ -161,6 +162,11 @@ pub(crate) struct Painter {
 
     /// A counter used to generate new property binding keys for [`WebView`]s.
     property_binding_key_counter: Cell<u64>,
+
+    /// Timestamp of the last `RenderAsync` dispatched to the paint thread, used to pace
+    /// async rasterization to the display frame interval (~60 Hz) instead of burning
+    /// back-to-back renders at 200-370 Hz.
+    last_async_render_start: Cell<Option<Instant>>,
 }
 
 impl Drop for Painter {
@@ -413,6 +419,7 @@ impl Painter {
                 (*timer_refresh_driver).clone(),
             ),
             property_binding_key_counter: Default::default(),
+            last_async_render_start: Cell::new(None),
         };
         if painter.paint_thread.borrow().is_none() {
             painter.assert_gl_framebuffer_complete();
@@ -428,18 +435,28 @@ impl Painter {
         PropertyBindingKey::<T>::new(value)
     }
 
+    const MIN_ASYNC_RENDER_INTERVAL: Duration = Duration::from_millis(16);
+
     pub(crate) fn perform_updates(&mut self) {
+        let mut has_deferred_mouse_move = false;
         let mut need_zoom = false;
         let scroll_offset_updates: Vec<_> = self
             .webview_renderers
             .values_mut()
             .filter_map(|webview_renderer| {
+                if webview_renderer.flush_ready_pending_mouse_move(&self.webrender_api) {
+                    has_deferred_mouse_move = true;
+                }
                 let (zoom, scroll_result) = webview_renderer
                     .process_pending_scroll_and_pinch_zoom_events(&self.webrender_api);
                 need_zoom = need_zoom || (zoom == PinchZoomResult::DidPinchZoom);
                 scroll_result
             })
             .collect();
+
+        if has_deferred_mouse_move {
+            self.refresh_driver.wake_on_next_frame();
+        }
 
         let dynamic_properties_updated =
             self.web_content_animator.update(&self.webview_renderers) || need_zoom;
@@ -496,7 +513,28 @@ impl Painter {
             return false;
         }
 
-        !self.refresh_driver.wait_to_paint()
+        // Always allow newly completed paint-thread frames to be consumed immediately.
+        if repaint_reason.contains(RepaintReason::PaintThreadFrameReady) {
+            return true;
+        }
+
+        if self.refresh_driver.wait_to_paint() {
+            return false;
+        }
+
+        // In async paint-thread mode, pace new RenderAsync launches to the frame interval
+        // so rapid invalidations coalesce into one rasterization per display frame.
+        if self.paint_thread.borrow().is_some() &&
+            servo_config::pref!(gfx_async_paint_composite) &&
+            self.last_async_render_start
+                .get()
+                .is_some_and(|t| t.elapsed() < Self::MIN_ASYNC_RENDER_INTERVAL)
+        {
+            self.refresh_driver.wake_on_next_frame();
+            return false;
+        }
+
+        true
     }
 
     /// Returns true if any animation callbacks (ie `requestAnimationFrame`) are waiting for a response.
@@ -537,9 +575,10 @@ impl Painter {
         let refresh_driver = self.refresh_driver.clone();
         let notified_refresh_driver_observers = refresh_driver.notify_will_paint(self);
 
+        let mut deferred_async_repaint = RepaintReason::empty();
         if self.paint_thread.borrow().is_some() {
             if servo_config::pref!(gfx_async_paint_composite) {
-                self.render_on_paint_thread_async();
+                deferred_async_repaint = self.render_on_paint_thread_async();
             } else {
                 self.render_on_paint_thread(time_profiler_channel);
             }
@@ -572,8 +611,9 @@ impl Painter {
         }
 
         // We've painted the default target, which means that from the embedder's perspective,
-        // the scene no longer needs to be repainted.
-        self.needs_repaint.set(RepaintReason::empty());
+        // the scene no longer needs to be repainted — unless async render pacing deferred
+        // a new paint-thread launch to the next frame tick.
+        self.needs_repaint.set(deferred_async_repaint);
 
         if !notified_refresh_driver_observers {
             self.set_needs_repaint(RepaintReason::FrameStart);
@@ -620,12 +660,12 @@ impl Painter {
     /// render if no render is currently in flight and there is new content to
     /// render. Returns immediately in all cases — rasterization never blocks
     /// the calling thread.
-    fn render_on_paint_thread_async(&mut self) {
+    fn render_on_paint_thread_async(&mut self) -> RepaintReason {
         let mut consumed_nothing_new = false;
         {
             let paint_thread = self.paint_thread.borrow();
             let Some(paint_thread) = paint_thread.as_ref() else {
-                return;
+                return RepaintReason::empty();
             };
 
             // Consume a completed frame we have not consumed yet.
@@ -647,20 +687,28 @@ impl Painter {
         // (`PaintThreadFrameReady`) consumes the frame but never starts a new
         // render — otherwise rendering would loop forever.
         let repaint_reason = self.needs_repaint.get();
-        let has_new_content =
-            !repaint_reason.difference(RepaintReason::PaintThreadFrameReady).is_empty();
-        if !has_new_content {
-            return;
+        let new_content_reason = repaint_reason.difference(RepaintReason::PaintThreadFrameReady);
+        if new_content_reason.is_empty() {
+            return RepaintReason::empty();
         }
 
         let paint_thread = self.paint_thread.borrow();
         let Some(paint_thread) = paint_thread.as_ref() else {
-            return;
+            return RepaintReason::empty();
         };
         if self.paint_thread_requested_generation.get() != paint_thread.completed_generation() {
-            // A render is already in flight; the new content will be rendered
-            // by the kick that happens when it completes.
-            return;
+            // A render is already in flight; preserve the pending content reason so
+            // it is rendered once the in-flight frame completes.
+            return new_content_reason;
+        }
+
+        if self
+            .last_async_render_start
+            .get()
+            .is_some_and(|t| t.elapsed() < Self::MIN_ASYNC_RENDER_INTERVAL)
+        {
+            self.refresh_driver.wake_on_next_frame();
+            return new_content_reason;
         }
 
         let size = self.rendering_context.size2d().to_i32();
@@ -673,7 +721,9 @@ impl Painter {
         if paint_thread.render_async(self.webrender_document, size, epoch_pipelines) {
             self.paint_thread_requested_generation
                 .update(|generation| generation + 1);
+            self.last_async_render_start.set(Some(Instant::now()));
         }
+        RepaintReason::empty()
     }
 
     /// Handle the notification that the paint thread finished rasterizing a
@@ -1828,7 +1878,15 @@ impl Painter {
                     _ => {},
                 }
 
-                webview_renderer.notify_input_event(&self.webrender_api, &self.needs_repaint, event)
+                let sent = webview_renderer.notify_input_event(
+                    &self.webrender_api,
+                    &self.needs_repaint,
+                    event,
+                );
+                if webview_renderer.has_pending_mouse_move() {
+                    self.refresh_driver.wake_on_next_frame();
+                }
+                sent
             })
     }
 
