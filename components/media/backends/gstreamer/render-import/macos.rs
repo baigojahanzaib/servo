@@ -20,13 +20,25 @@
 //!    servo's own GLES context into a single RGBA texture matching
 //!    the existing single-texture VideoFrameData::Texture path.
 //!
+//! UPSTREAM EVIDENCE (vtdec.c, gstreamer main, verified line-level):
+//! the decode-output callback ALWAYS wraps the VideoToolbox
+//! CVPixelBuffer directly — `gst_core_video_buffer_new(image_buffer,
+//! &state->info, vtdec->texture_cache)` with no copy and no caps
+//! conditional — and session creation sets
+//! `kCVPixelBufferIOSurfacePropertiesKey` on the output buffer attrs,
+//! opting into IOSurface backing. So the buffer a servo appsink
+//! receives IS a corevideo buffer wrapping an IOSurface-backed
+//! CVPixelBuffer regardless of negotiated caps, and extraction via
+//! CVPixelBufferGetIOSurface is architecturally correct with no copy
+//! anywhere in the pipeline.
+//!
 //! This module is a SKELETON: FFI signatures and control flow are
 //! real and compile-verified on macOS, but extraction returns `None`
-//! pending a runtime probe that confirms what memory type actually
-//! backs vtdec buffers inside a servo pipeline (the gst-rs memory
-//! downcast for applemedia corevideo memory is not exposed through
-//! the rust bindings, so identification goes through the memory
-//! type name string — to be validated on hardware).
+//! pending resolution of one implementation detail — how to read the
+//! CVPixelBuffer pointer out of the gst memory object from Rust (the
+//! gst-rs bindings do not expose the applemedia corevideo memory type;
+//! identification goes through the allocator type-name string and the
+//! memory layout, to be validated on hardware before enabling).
 
 use super::egl::EglImport;
 
