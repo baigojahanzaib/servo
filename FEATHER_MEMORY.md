@@ -10679,3 +10679,6 @@ THREAD-LEVEL UTILIZATION during twitch playback (per-tid /proc sampling, 20s): S
 - Watchdog probes: position-updated can't host a watchdog (signal stops when wedged).
 - The freeze point nondeterminism (frames 0/60/210/300 across runs) = task-queue event ordering race signature.
 - qtdemux/multiqueue/gstplay were ALL innocent — every layer of gst pipeline verified healthy; the entire wedge was servo-side fetch pacing.
+
+## sec-win6 RESOLUTION — EOS-loop wedge FIXED by #63, statistically decisive (2026-11-29)
+Post-merge replication on the merged tip (10 consecutive runs of the exact harness that froze 50-75% pre-#63): 10/10 pass with sustained end-to-end motion through the EOS loop (96-99% nonzero consecutive-diff pairs, first-third ≈ last-third). Zero reproductions. If the wedge rate were still 50%, P(10/10 passes) ≈ 0.001 — resolved beyond doubt. #63's actual mechanism (byte-resume refetch replacing the seek-hack, need-data edge-trigger pairing, data-source unlock on resume) matches the sec-win6 characterization: backoff-cancels stranded because need-data is edge-triggered and the edge was consumed while the fetch was in-flight. Harness note: cvmf probe dir + wr-*.mp4 replication runs.
