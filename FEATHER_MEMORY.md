@@ -10701,3 +10701,11 @@ the flush path exists behind an env flag; if flushing downstream on real seeks
 clears residual namespace mixing without wedging (the documented wedge was in an
 older architecture), most of the chaos may evaporate without any rebase design.
 RUN THIS FIRST — it's zero code.
+
+FLUSH A/B RESULT (slice-0, negative): SERVO_MSE_FLUSH=1 live YouTube run — post-seek
+ZERO video/audio samples despite 52 healthy pushes; decode fully silenced. The
+documented flush-wedge is still live in the current architecture: flushing a
+push-fed pipeline kills it. Flush revival is OFF the table — the rebase slice-1
+is the only path. Also observed: seek target was 10.2 not 20 this run — the
+exactly-20 value varies with content/session, mildly favoring page-driven
+resume-position over any servo constant.
