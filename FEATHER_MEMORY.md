@@ -11258,3 +11258,32 @@ During page load restyles run near-continuously somewhere in the tree, so the gl
 **Dead end documented**: extending the skip to geometry/scroll query variants (ClientRect, ScrollingAreaOrOffset, ScrollParentQuery etc) is UNSOUND — scroll-node state flows INTO layout during flushes (UpdatedScrollNodeOffset), so a skipped flush reads stale scroll geometry. Fonts (webfont load completion) and image intrinsic-size discovery are additional non-restyle state with unclear coverage. The blanket-skip generalization is not worth the correctness surface; storm was 99% ResolvedStyle anyway.
 
 **Measurement gotcha**: first-time-styling cost (fresh elements) is ~265us/query; small-dirty restyle flushes are far cheaper — do not conflate them when modeling boot cost.
+
+## sec1zt609 — YouTube ad <-> content transition MSE/GStreamer deep analysis
+
+YouTube switches between ads and main content via (A) reusing the same `MediaSource`/`SourceBuffer` (`abort()`/`remove()`/`timestampOffset`/`changeType()` + new init segment), or (B) detaching and attaching a new `MediaSource`. Four ranked mechanisms in Servo's MSE/GStreamer stack explain the ad-transition stalls:
+
+1. **Rank 1 — Mid-stream init/codec/container switch on a live `SourceBuffer` breaks demuxing and freezes metadata:**
+   - `SourceBuffer.webidl:10-26`: `changeType()` is unimplemented.
+   - `components/script/dom/media/sourcebuffer.rs:659-664`: `init_cache` is write-once (`if self.init_cache.borrow().is_empty()`). A second init segment (`ftyp+moov` or EBML header) leaves `init_cache` stuck on the first stream's timescales/track table, breaking `scan_fmp4_timecodes` (`sourcebuffer.rs:763`, `ebml.rs:244-254`), `rewrite_tfdt_offsets` (`sourcebuffer.rs:701, 714`, `ebml.rs:420-430`), and post-seek init recovery (`sourcebuffer.rs:184-201, 449-462`).
+   - `sourcebuffer.rs:646-654`: `container_kind` (`1=WebM`, `2=fMP4`) is sticky once set; switching fMP4 <-> WebM disables the new container's indexer (`sourcebuffer.rs:754, 762`).
+   - `sourcebuffer.rs:745` & `components/media/backends/gstreamer/mse_source.rs:554-562`: raw mid-stream init bytes are pushed straight into the live `appsrc` with no flush/resequence, where push-mode `qtdemux` cannot adopt a mid-stream `moov` (drops as `unknown-stream`) and `matroskademux` chokes on a second EBML header.
+   - Confirm/refute: log `[mse] new-init` when `webm_init_len`/`fmp4_init_len` matches on non-empty `init_cache` + `GST_DEBUG=qtdemux:3,matroskademux:3`.
+
+2. **Rank 2 — Discontinuity primitives (`abort`, `remove`, WebM `timestampOffset`) are stubs or pipeline-blind:**
+   - `sourcebuffer.rs:883-886`: `Abort()` is a no-op (`Ok(())`); never resets `webm_indexer`, `last_fmp4_start`, `seq_append_end`, or partial segment state.
+   - `sourcebuffer.rs:675-679, 682-721`: `timestampOffset` is unimplemented for WebM (YouTube's VP9/Opus format); cluster timecodes pass through unshifted, injecting backward PTS jumps or gaps.
+   - `sourcebuffer.rs:889-925`: `Remove()` only updates JS `buffered`/`retained`; bytes already queued in the 50 MB `appsrc` (`mse_source.rs:19, 444`) and downstream `multiqueue`/decoders still drain out.
+   - Confirm/refute: log `[mse] abort`, `[mse] remove`, and `timestampOffset != 0` on WebM tracks (`container_kind == 1`).
+
+3. **Rank 3 — Obsolete 1.5 s refeed settle stall + WebM refeed cluster collision:**
+   - `sourcebuffer.rs:506-528`: `refeed_retained` spins on `elapsed < 1500` ms before pushing the first chunk after `handle_seek_from`, even though `components/media/backends/gstreamer/player.rs:696-716` defaults to no-cycle (`SERVO_MSE_CYCLE` off). While `refeed_queue` is non-empty, `sourcebuffer.rs:731-745` diverts all new player appends behind the 1.5 s stall and old retained chunks.
+   - `sourcebuffer.rs:216-252`: WebM refeed concatenates `retained` and sorts/deduplicates clusters by millisecond timecode (keeping the first occurrence), interleaving ad (0..15s) and content (0..N) clusters and dropping colliding content clusters.
+   - `player.rs:681-695`: seek worker polls `pipeline.state` for `VoidPending` up to 5 s.
+   - Confirm/refute: check `[mse] seek`, `divert append into refeed queue`, and `time-sorted dedupe` logs at ad boundaries.
+
+4. **Rank 4 — Post-EOS `readyState` gap + full `MediaSource` teardown latency:**
+   - `components/script/dom/media/mediasource.rs:331-337`: `EndOfStream` sets `ready_state = Ended`, and `AppendBuffer` (`sourcebuffer.rs:640`) never transitions `Ended -> Open` per MSE spec (`SetDuration`/`AddSourceBuffer` at `mediasource.rs:299, 309` reject). `mse_source.rs:328-341` flushes `appsrc` on the first post-EOS push.
+   - `components/script/dom/html/embedded_content/htmlmediaelement.rs:2081-2122`: full `MediaSource` swap tears down `playbin3` (`reset_media_player`) and cold-starts `servomse` waiting for `no_more_pads()` (`mse_source.rs:295-299`).
+
+**Recommended fix shape:** (1) Detect new init segments in `AppendBuffer` and implement `SourceBuffer.changeType()` — update `init_cache`/`container_kind`, reset indexer/retained state, and trigger a track-level reinit in `ServoMse`; (2) gate the 1,500 ms settle delay in `sourcebuffer.rs:506-528` on `SERVO_MSE_CYCLE`; (3) implement WebM `timestampOffset` rewriting, wire `Abort()` to reset parser/refeed state, and transition `MediaSource.ready_state` from `Ended -> Open` on `AppendBuffer`.
