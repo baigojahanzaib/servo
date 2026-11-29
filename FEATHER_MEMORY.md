@@ -10638,3 +10638,31 @@ player trying to unstick itself, not the disease.
 
 ## sec-win6 RESOLUTION — EOS-loop wedge FIXED by #63, statistically decisive (2026-11-29)
 Post-merge replication on the merged tip (10 consecutive runs of the exact harness that froze 50-75% pre-#63): 10/10 pass with sustained end-to-end motion through the EOS loop (96-99% nonzero consecutive-diff pairs, first-third ≈ last-third). Zero reproductions. If the wedge rate were still 50%, P(10/10 passes) ≈ 0.001 — resolved beyond doubt. #63's actual mechanism (byte-resume refetch replacing the seek-hack, need-data edge-trigger pairing, data-source unlock on resume) matches the sec-win6 characterization: backoff-cancels stranded because need-data is edge-triggered and the edge was consumed while the fetch was in-flight. Harness note: cvmf probe dir + wr-*.mp4 replication runs.
+
+## sec1zt564 — YouTube post-wall cascade: full mechanism map (function: MSE seek/refeed/timestamps)
+
+The terminal wall (#65 fix) was layer one. Post-fix cascade anatomy, measured on live YouTube:
+1. SEEK-TO-20 EXPLAINED (negative result — NOT a servo bug): players set currentTime
+   pre-metadata; spec step-8 of the metadata algorithm seeks to
+   default_playback_start_position when HAVE_METADATA fires — once per player instance
+   including each of YouTube's rebuild instances. The seeks are legitimate page behavior.
+2. YOUTUBE REBUILDS THE ENTIRE MSE PLAYER every few minutes when recovery fails — measured
+   3 instances in one run, each re-seeking. Position across 13 wall-minutes advanced only
+   20→30s of media: total starvation cascade.
+3. THE 83x REPEATED-CHUNK STORM IS YOUTUBE, NOT THE REFEED MACHINERY: divert count was
+   exactly 1 all run; the identical re-pushes come through the normal appendBuffer path —
+   position frozen → buffer tracking never sees consumption → player re-appends the same
+   fragment endlessly → byte-stream chaos deepens. The retry storm is a SYMPTOM of the
+   position freeze, no separable retry bug exists.
+4. PTS NAMESPACE CHAOS post-seek (the root target of the tsrebase spike): audio demuxed pts
+   restarts 0-based while video pts continues media-timeline 20→62 — the two tracks carry
+   incompatible time domains in one pipeline, A/V sync impossible, position clock cannot
+   advance coherently. Mechanism unconfirmed but evidence points at per-track resequence
+   incoherence + tfdt rewrite interactions.
+5. INSTRUMENTATION LANDMINE: GstPad has no 'segment' property — property lookup from a
+   streaming thread PANICS and kills the whole pipeline with 'general supporting library
+   error' + permanent Flushing rejections (measured 5729 Err(Flushing), zero frames).
+   Revert to plain pts probing.
+COORDINATOR DECISION (a): rebase refed timestamps to continue the media timeline
+monotonically — completes base_ns design intent. Option (b) spec-orthodox deletion is
+the documented fallback.
