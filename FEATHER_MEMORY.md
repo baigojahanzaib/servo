@@ -11076,6 +11076,14 @@ sec1zt586's EOS-drain design tension analysis stands unchanged; only the progres
 **Decisive progressive-vs-MSE comparison**: progressive playback of the same 30s asset plays audio to the very end — 626/626 chunks continuous through 31.2s of capture covering the full media. MSE truncates the tail (sec1zt585). Progressive always receives real gst EOS; MSE has EOS withheld (#69). The mechanism is therefore certain: EOS-withholding prevents the decode tail drain. The design fork (how to drain without terminal-wedging post-EOS appends) is unchanged — but now evidence-certain rather than suspected. Key additional insight for the fork design: post-EOS appends in practice cluster around SEEKS, and seeks already invoke the full refeed/reset machinery — the uncovered case is seekless rebuffer-appends (the YouTube 60s frontier freeze). A correct design may only need to handle the seekless case specially.
 
 **Debug-build performance caveat — applies to ALL cpu/choppiness measurements this session**: every verification ran the shell-new DEBUG build. SpiderMonkey and the media pipeline in debug are multiple-times slower than release. The twitch input starvation (script thread saturated) is therefore partly — possibly largely — a debug-build artifact; release-build behavior may be dramatically better even on this VM. Measurements of architecture correctness (pts locks, pacing, continuity) are build-independent and stand; throughput measurements are not representative of user experience.
+||||||| be235290cb7
+
+
+
+
+
+
+
 
 ## sec1zt589 — position-freeze root cause: wrong duration metadata × position clamp interaction
 
@@ -11098,3 +11106,11 @@ sec1zt586's EOS-drain design tension analysis stands unchanged; only the progres
 **Impact ranking**: cosmetic for playback itself post-#97-revert (position advances correctly; progress bar totals wrong on MSE VODs); the pre-revert clamp interaction proved any duration-keyed logic is dangerous until this is fixed. Ended-detection at line ~699 keys off duration — wrong durations can trigger premature end-of-playback on long VODs.
 
 **PRIORITY ELEVATION**: the wrong duration is NOT cosmetic — `seek()` at player.rs ~line 699 rejects any seek beyond metadata duration with SeekOutOfRange. With an 8.356s phantom duration on a 30s asset, all forward seeks past that point fail silently on MSE VODs (YouTube). The backward-seek harness passed only because target 5 < 8.356. This makes the duration-plumbing construction user-facing-critical for VOD seeking, not polish.
+
+**CORRECTION to the priority elevation above**: read the seek() flow fully — the MediaSource branch returns early at `return Ok(())` BEFORE the range check. The SeekOutOfRange rejection only applies to progressive/seekable streams, where gst duration estimation is accurate (pull-mode real files). MSE seeking is NOT blocked by phantom duration. The duration wrongness is back to cosmetic-plus-metadata-correctness: progress bar totals, the seekable-range report (player.rs:793 keys off duration), and any future duration-keyed logic. The cross-layer duration plumbing construction is real but lower-stakes than initially assessed — a correctness investment, not a ship-blocker.
+
+## sec1zt590 — progressive end-of-media behavior: substantially correct, no replay defect
+
+**Verified on release build, endtest harness (30s progressive mp4, position pings + ended-event instrumentation)**: position advances at wall rate to 29.50 then PINS — no overrun (pipeline clock freezes when playback_end pauses the pipeline), no replay loop, `ended` event fires exactly once (ec stayed 1 across 46 post-end pings). User-visible end behavior correct.
+
+**Residual spec-compliance wrinkle**: after end, `v.ended` and `v.paused` read FALSE in page JS despite playback having ended — the element's state flags don't reflect the gst-side end-of-playback pause. Minor upstream-grade polish; invisible to users on normal players since the ended event itself fires correctly and position pins.
