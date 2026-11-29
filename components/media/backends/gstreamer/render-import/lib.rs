@@ -67,6 +67,10 @@ pub struct RenderImport {
     /// the single-thread currency rule is trivially satisfied.
     #[cfg(target_os = "macos")]
     cgl_context: *mut std::ffi::c_void,
+    /// Texture ids awaiting deletion, queued by dropping frames.
+    /// Drained at frame entry where the context is current — see
+    /// ImportedBuffer.
+    destruction_queue: std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
 }
 
 impl RenderImport {
@@ -145,6 +149,7 @@ impl RenderImport {
             ysize_loc: std::cell::Cell::new(-1),
             uvsize_loc: std::cell::Cell::new(-1),
             cgl_context,
+            destruction_queue: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         })
     }
 
@@ -363,6 +368,7 @@ impl RenderImport {
                 width,
                 height,
                 imports,
+                destruction_queue: self.destruction_queue.clone(),
             }),
         )
     }
@@ -432,6 +438,17 @@ impl RenderImport {
     /// path. SAFETY: the calling thread must have the surfman CGL
     /// context current (the player frame callback contract).
     unsafe fn convert_frame_cgl(&self, frame: &macos::IOSurfaceFrame) -> Option<VideoFrame> {
+        // Drain the destruction queue first — the context was just
+        // made current at frame entry, so this is the correct place
+        // for GL object teardown.
+        {
+            let mut queue = self.destruction_queue.lock().unwrap();
+            if !queue.is_empty() {
+                unsafe { cgl::glDeleteTextures(queue.len() as i32, queue.as_ptr()) };
+                queue.clear();
+            }
+        }
+
         if self.program.get() == 0 {
             let (program, y_loc, uv_loc, ysize_loc, uvsize_loc) = unsafe { build_program_cgl() }?;
             self.program.set(program);
@@ -527,6 +544,7 @@ impl RenderImport {
                 width,
                 height,
                 imports: Vec::new(),
+                destruction_queue: self.destruction_queue.clone(),
             }),
         )
     }
@@ -541,11 +559,28 @@ struct ImportedBuffer {
     width: i32,
     height: i32,
     // Held for lifetime management — dropping them unbinds/destroys
-    // the EGL pbuffers and deletes the source textures. Ordering in
-    // the struct matters: textures die before the surfaces they were
-    // bound from.
+    // the EGL pbuffers. EGL object destruction is thread-safe per the
+    // EGL 1.5 spec (unlike GL calls), so destroying imports on
+    // whatever thread drops the frame is sound.
     #[allow(dead_code)]
     imports: Vec<egl::ImportedSurface>,
+    /// Texture destruction must happen with the media context current
+    /// — but frames drop on arbitrary threads (compositor teardown,
+    /// player shutdown). GL texture deletion is NOT thread-agnostic,
+    /// so destruction is deferred: the texture id is queued here and
+    /// the renderer drains the queue at the next frame entry, where
+    /// the context is known-current. Frames dropping after the last
+    /// frame leak their texture into context teardown, which is
+    /// correct — the context dying reclaims everything.
+    destruction_queue: std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
+}
+
+impl Drop for ImportedBuffer {
+    fn drop(&mut self) {
+        if self.texture != 0 {
+            self.destruction_queue.lock().unwrap().push(self.texture);
+        }
+    }
 }
 
 impl malloc_size_of::MallocSizeOf for ImportedBuffer {
