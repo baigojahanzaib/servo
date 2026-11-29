@@ -351,9 +351,20 @@ impl PlayerInner {
                 .unwrap_or(0.0);
             let target_stream = time - self.mse_position_offset.get();
             let fwd_delta = target_stream - cur_stream;
-            if fwd_delta > 0.0 && fwd_delta < 1.0 {
+            // Forward-seek passthrough — ALL forward seeks, not just micro
+            // (sec1zt565 analysis): the refeed architecture is vestigial in
+            // the no-flush design. Forward content is either already in
+            // flight downstream (seek within the appended window) or does not
+            // exist yet and arrives through normal appends (seek beyond the
+            // frontier) — in both cases re-feeding retained bytes only
+            // injects overlapping already-consumed media. The startup
+            // seek-to-position players fire at every init (youtube/twitch
+            // resume logic) is forward and hit the destructive path at the
+            // most fragile moment. Backward seeks keep the refeed path:
+            // re-presenting discarded frames genuinely requires it.
+            if fwd_delta >= 0.0 {
                 eprintln!(
-                    "[mse] microseek passthrough target={} delta={:.3} — no reset",
+                    "[mse] forward-seek passthrough target={} delta={:.3} — no reset",
                     time, fwd_delta
                 );
                 return Ok(());

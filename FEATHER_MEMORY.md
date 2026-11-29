@@ -10638,3 +10638,108 @@ player trying to unstick itself, not the disease.
 
 ## sec-win6 RESOLUTION — EOS-loop wedge FIXED by #63, statistically decisive (2026-11-29)
 Post-merge replication on the merged tip (10 consecutive runs of the exact harness that froze 50-75% pre-#63): 10/10 pass with sustained end-to-end motion through the EOS loop (96-99% nonzero consecutive-diff pairs, first-third ≈ last-third). Zero reproductions. If the wedge rate were still 50%, P(10/10 passes) ≈ 0.001 — resolved beyond doubt. #63's actual mechanism (byte-resume refetch replacing the seek-hack, need-data edge-trigger pairing, data-source unlock on resume) matches the sec-win6 characterization: backoff-cancels stranded because need-data is edge-triggered and the edge was consumed while the fetch was in-flight. Harness note: cvmf probe dir + wr-*.mp4 replication runs.
+
+## sec1zt564 — YouTube post-wall cascade: full mechanism map (function: MSE seek/refeed/timestamps)
+
+The terminal wall (#65 fix) was layer one. Post-fix cascade anatomy, measured on live YouTube:
+1. SEEK-TO-20 EXPLAINED (negative result — NOT a servo bug): players set currentTime
+   pre-metadata; spec step-8 of the metadata algorithm seeks to
+   default_playback_start_position when HAVE_METADATA fires — once per player instance
+   including each of YouTube's rebuild instances. The seeks are legitimate page behavior.
+2. YOUTUBE REBUILDS THE ENTIRE MSE PLAYER every few minutes when recovery fails — measured
+   3 instances in one run, each re-seeking. Position across 13 wall-minutes advanced only
+   20→30s of media: total starvation cascade.
+3. THE 83x REPEATED-CHUNK STORM IS YOUTUBE, NOT THE REFEED MACHINERY: divert count was
+   exactly 1 all run; the identical re-pushes come through the normal appendBuffer path —
+   position frozen → buffer tracking never sees consumption → player re-appends the same
+   fragment endlessly → byte-stream chaos deepens. The retry storm is a SYMPTOM of the
+   position freeze, no separable retry bug exists.
+4. PTS NAMESPACE CHAOS post-seek (the root target of the tsrebase spike): audio demuxed pts
+   restarts 0-based while video pts continues media-timeline 20→62 — the two tracks carry
+   incompatible time domains in one pipeline, A/V sync impossible, position clock cannot
+   advance coherently. Mechanism unconfirmed but evidence points at per-track resequence
+   incoherence + tfdt rewrite interactions.
+5. INSTRUMENTATION LANDMINE: GstPad has no 'segment' property — property lookup from a
+   streaming thread PANICS and kills the whole pipeline with 'general supporting library
+   error' + permanent Flushing rejections (measured 5729 Err(Flushing), zero frames).
+   Revert to plain pts probing.
+COORDINATOR DECISION (a): rebase refed timestamps to continue the media timeline
+monotonically — completes base_ns design intent. Option (b) spec-orthodox deletion is
+the documented fallback.
+
+## sec1zt565 — tsrebase spike: implementation plan + scan-fidelity negative result
+
+SCAN-FIDELITY LEAD DEAD (negative result): the fmp4 scanner reads correct times —
+first-generation small tc values (0.2/4/8/13) were genuine positions near zero,
+second-generation scans read correct media positions (audio tc=24.5/31.4, video
+tc=20/30 for target 27.94). The scan is NOT the poison. rewrite_tfdt_offsets
+returns immediately for delta==0 and is box-aware (never descends into mdat) —
+not corrupting either.
+OPEN CENTRAL QUESTION: why does audio demuxed pts restart at exactly 0 post-seek
+while video pts continues 20-62 continuous — both tracks get identical segment
+injection (start=target, base=live). Anything qtdemux does per-segment should be
+track-independent. Hypotheses ranked: (1) pre-seek residual video frames drain
+in original namespace while refed video not yet flowing — the 'continuous' pts
+was RESIDUAL, not refed — verify by correlating sample counts vs push timing;
+(2) audio/video refed content coverage differs (audio scan starts 24.5 vs target
+27.94 — frames pre-target get segment-clipped entirely, so the first EMITTED
+audio pts is relative/0-based per gst TIME-segment rebasing while video residuals
+mask the same effect on the video pad).
+IMPLEMENTATION PLAN for slice 1 (continuation-rebase): rewrite refed chunk tfdt
+per track so the first refed fragment continues the pre-seek stream monotonically:
+continuation_base = highest emitted pts per track pre-seek (needs per-track pts
+tracking in mse_source push path or player sample path); delta = continuation -
+fragment_scan_start; rewrite via existing box-aware rewrite_tfdt_offsets (it takes
+delta_sec and is timescale-correct per track). Position reporting then needs the
+stream-pts→media-time mapping recorded at rewrite time, replacing the anchor
+heuristics. INTRICACY WARNINGS: b-frame reorder means decode-time vs presentation-
+time both matter (tfdt is decode time); backward overlaps of a few seconds corrupt
+the decoder reference chain — the rewrite must align on GOP boundaries which the
+cluster-aligned refeed already approximates.
+ALTERNATIVE cheaper slice-0 experiment not yet tried: SERVO_MSE_FLUSH=1 env A/B —
+the flush path exists behind an env flag; if flushing downstream on real seeks
+clears residual namespace mixing without wedging (the documented wedge was in an
+older architecture), most of the chaos may evaporate without any rebase design.
+RUN THIS FIRST — it's zero code.
+
+FLUSH A/B RESULT (slice-0, negative): SERVO_MSE_FLUSH=1 live YouTube run — post-seek
+ZERO video/audio samples despite 52 healthy pushes; decode fully silenced. The
+documented flush-wedge is still live in the current architecture: flushing a
+push-fed pipeline kills it. Flush revival is OFF the table — the rebase slice-1
+is the only path. Also observed: seek target was 10.2 not 20 this run — the
+exactly-20 value varies with content/session, mildly favoring page-driven
+resume-position over any servo constant.
+
+sec1zt566 — forward-seek passthrough (devin/mse-tsrebase 94690179): ALL forward
+seeks now pass through both layers (player + script) with no reset and no refeed.
+Mechanism: refeed is vestigial for forward seeks in the no-flush design — forward
+content is in-flight or forthcoming via appends. Verified live YouTube: zero
+refeeds, decode continuous to pts 10:33 (was dead at ~62s), JS position advancing
+(cmt 263-614s). REMAINING: presentation black-box — decode healthy + position
+healthy + screen black ⇒ defect isolated to the compositor/sync presentation path,
+NOT the byte stream or refeed machinery. Next frontier: why appsink-consumed
+frames (n=17550 pulled) never reach the video element — suspects: frame pts vs
+presentation clock mismatch (frames pts far ahead of clock never present when
+sync engaged at render time), or the video-frame upload path keyed on position.
+
+sec1zt567 — frame-level proof post forward-passthrough: YouTube BBB presents
+continuous visible motion — x11grab 30s, video-region crop, 149/149 consecutive
+frames changed (5fps capture). The black-box observed earlier was transient
+startup state, NOT a persistent presentation defect — frames reach webrender
+unconditionally (render() has no pts gating; vprof decode-frame n=1861 non-GL
+NV12 854x480). Presentation path exonerated. YouTube MSE playback is now
+visually real on Linux: decode continuous, position advancing, motion sustained.
+
+sec1zt568 — long-run starvation anatomy (post-#68): YouTube playback runs
+healthy realtime for ~60s of media (video pts advancing 28→38→48→58 at exact
+30fps cadence, motion verified 149/149 frames), then decode freezes HARD at
+media pts ~59s on BOTH tracks simultaneously (video 58.9, audio 59.7) while
+JS-side position continues advancing deep (watchtime cmt 173→185s). Position
+machinery exonerated — YouTube observes progress. Simultaneous two-track
+freeze at a shared media-time frontier = byte supply stopped at ~60s of media
+per track, NOT a decode wedge. Prime suspect: the appsrc recreation/resequence
+events (logged "recreated appsrc +1s/+2s/+4s level=0" repeatedly around the
+freeze window) — post-event pushes not landing. Open: why recreation fires at
+all when the seek was passthrough'd (no seek_reset expected). Discriminator
+needed: push-probe timestamps correlated against freeze moment — tsfilter the
+next run.

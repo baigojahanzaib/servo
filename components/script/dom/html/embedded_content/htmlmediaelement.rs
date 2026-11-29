@@ -2447,13 +2447,16 @@ impl HTMLMediaElement {
         // escalating through the player's recovery seeks into a terminal
         // wedge. Presentation-time delta equals the player's stream-time
         // delta because the position offset cancels.
+        // Extended to ALL forward seeks (sec1zt565): forward content is either
+        // in flight or arrives through normal appends — re-feeding retained
+        // bytes only duplicates already-consumed media into the live stream.
         let microseek_passthrough = is_mse && {
             let delta = time - self.current_playback_position.get();
-            delta > 0.0 && delta < 1.0
+            delta >= 0.0
         };
         if microseek_passthrough {
             eprintln!(
-                "[mse] script-side microseek passthrough target={} — no refeed",
+                "[mse] script-side forward-seek passthrough target={} — no refeed",
                 time
             );
         }
