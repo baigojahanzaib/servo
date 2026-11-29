@@ -10682,3 +10682,15 @@ THREAD-LEVEL UTILIZATION during twitch playback (per-tid /proc sampling, 20s): S
 
 ## sec-win6 RESOLUTION — EOS-loop wedge FIXED by #63, statistically decisive (2026-11-29)
 Post-merge replication on the merged tip (10 consecutive runs of the exact harness that froze 50-75% pre-#63): 10/10 pass with sustained end-to-end motion through the EOS loop (96-99% nonzero consecutive-diff pairs, first-third ≈ last-third). Zero reproductions. If the wedge rate were still 50%, P(10/10 passes) ≈ 0.001 — resolved beyond doubt. #63's actual mechanism (byte-resume refetch replacing the seek-hack, need-data edge-trigger pairing, data-source unlock on resume) matches the sec-win6 characterization: backoff-cancels stranded because need-data is edge-triggered and the edge was consumed while the fetch was in-flight. Harness note: cvmf probe dir + wr-*.mp4 replication runs.
+
+## sec1zt582 — the 11x decode race: consumption is not coupled to playback position anywhere
+
+**Mechanism index: decode lookahead / consumption pacing / A/V sync architecture / live streaming**
+
+Measured on twitch live post-libav: audio decode consumed 16m50s of content pts in 90s wall — **11x realtime**. Video pts hit 26min in the same window. The decode pipeline free-runs through twitch's live rewind buffer because NOTHING downstream backpressures at the playback rate: video appsink is pts-blind (render-on-arrival, returns fast), max-buffers=2/drop=true never engages because the consumer is fast, and "the application paces delivery" assumption in the sync=false comment is false — twitch appends the rewind buffer as fast as we consume.
+
+**Consequences**: (1) audio output wedges/dies minutes behind — the pts-rebase stamps frames by input spacing, the output queue jams with far-future timestamps; (2) screen shows content minutes ahead of the element's currentTime — video/audio/position mutually incoherent; (3) pure CPU waste — decoding minutes of content never watched; (4) audio pts lagged video pts by 3.5min once audio backpressure engaged selectively.
+
+**Design tension documented**: sync=true on the appsink is the textbook fix but is ALREADY measured wedging MSE playback (sec1zt551 — consumption dies after ~150 frames; cause under-analyzed, possibly pipeline-clock/media-pts base misalignment). The leaky-queue props (max-buffers/drop/qos) can't pace — they only drop when downstream is SLOW, and downstream is fast.
+
+**The fork** (surfaced to coordinator 2026-11-29): (A) throttle decode lookahead at the byte-push/emission-frontier level — cap how far decode runs ahead of playback position, small and pragmatic, kills the race and its CPU waste without solving sync; (B) position-coupled consumption — render/callback holds or drops frames keyed to element playback position (real A/V sync architecture, expensive, the correct end state); (C) re-investigate WHY sync=true wedges (sec1zt551) — if it's a clock-base misalignment it may be a small fix unlocking the textbook mechanism. C is the cheapest high-value next experiment; B is the end state; A is the pragmatic middle.
