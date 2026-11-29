@@ -349,8 +349,17 @@ impl PlayerInner {
                 .query_position::<gstreamer::ClockTime>()
                 .map(|p| p.seconds_f64())
                 .unwrap_or(0.0);
-            let target_stream = time - self.mse_position_offset.get();
-            let fwd_delta = target_stream - cur_stream;
+            // The forward/backward decision must compare in ONE namespace.
+            // MSE pipelines never perform real gst seeks, so the raw pipeline
+            // position tracks presentation time (content pts) directly —
+            // subtracting mse_position_offset here double-corrects into a
+            // phantom backward delta: measured on twitch startup, a +0.1s
+            // forward gap-jump computed as -3.9s "backward" purely because a
+            // prior seek had set the offset, triggering the full seek_reset
+            // machinery during the fragile preroll window and wedging the
+            // pipeline terminally. Same vestigial-namespace root as the
+            // position-reporting corruption.
+            let fwd_delta = time - cur_stream;
             // Forward-seek passthrough — ALL forward seeks, not just micro
             // (sec1zt565 analysis): the refeed architecture is vestigial in
             // the no-flush design. Forward content is either already in
@@ -1187,7 +1196,25 @@ impl GStreamerPlayer {
                         }))
                         .unwrap_or(0.0);
                     let elapsed = (seconds - anchor).max(0.0);
-                    let _ = notify!(observer, PlayerEvent::PositionChanged(offset + elapsed));
+                    // MSE pipelines never perform real gst seeks (the seek path
+                    // is byte-oriented in-band re-feeding), so the raw pipeline
+                    // position already tracks the pts of the content being
+                    // presented — including correct backward movement when a
+                    // backward seek's re-fed content reaches the sink. The
+                    // anchor/offset rebase was built for the flush+reset design
+                    // where stream time restarted at zero on each seek; here it
+                    // is pure corruption — measured on twitch: anchor captured
+                    // mid-stream pinned reported position ~11s behind the true
+                    // presentation position permanently, driving the player
+                    // into a gap-jump seek storm.
+                    let is_mse = weak_inner_pos
+                        .upgrade()
+                        .and_then(|inner| inner.try_lock().ok().map(|i| {
+                            i.stream_type == StreamType::MediaSource
+                        }))
+                        .unwrap_or(false);
+                    let reported = if is_mse { seconds } else { offset + elapsed };
+                    let _ = notify!(observer, PlayerEvent::PositionChanged(reported));
                 }
 
                 // Pause watchdog on the pipeline's ACTUAL state: gstplay's own
