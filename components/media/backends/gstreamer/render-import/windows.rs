@@ -80,6 +80,7 @@ type GstD3d11MemoryGetResourceHandle =
 pub struct D3d11Api {
     get_nt_handle: Option<GstD3d11MemoryGetNtHandle>,
     get_resource_handle: Option<GstD3d11MemoryGetResourceHandle>,
+    is_d3d11_memory: Option<unsafe extern "C" fn(mem: *mut std::ffi::c_void) -> i32>,
 }
 
 impl D3d11Api {
@@ -137,7 +138,18 @@ impl D3d11Api {
                 "[video-import] probe: get_nt_handle absent (pre-1.24 runtime) —                  using resource-handle accessor"
             );
         }
+        let is_sym = unsafe {
+            GetProcAddress(
+                module,
+                CString::new("gst_is_d3d11_memory").unwrap().as_ptr(),
+            )
+        };
         Some(D3d11Api {
+            is_d3d11_memory: if is_sym.is_null() {
+                None
+            } else {
+                Some(unsafe { std::mem::transmute(is_sym) })
+            },
             get_nt_handle: if nt_sym.is_null() {
                 None
             } else {
@@ -172,6 +184,17 @@ pub unsafe fn extract_frame_with_api(
     };
     if memory.is_null() {
         return None;
+    }
+
+    // Union caps mean system-memory frames legitimately arrive here
+    // (software-decoded content: odd profiles, codecs whose d3d11
+    // decoder did not register on this hardware). Feeding non-d3d11
+    // memory to the accessor would misread layout — verify per frame;
+    // the CPU path takes the frame instead.
+    if let Some(is_d3d11) = api.is_d3d11_memory {
+        if unsafe { is_d3d11(memory as *mut _) } == 0 {
+            return None;
+        }
     }
 
     let handle = if let Some(get_resource_handle) = api.get_resource_handle {
@@ -222,8 +245,28 @@ pub unsafe fn extract_frame(
 /// handled by gstreamer's negotiation when no upstream element can
 /// produce it.
 pub fn sink_caps() -> gstreamer::Caps {
-    gstreamer::Caps::builder("video/x-raw")
+    // Union, preference-ordered: D3D11 memory first so hardware decode
+    // stays on GPU end-to-end; plain system memory second so software
+    // decode paths (codecs whose d3d11 decoder failed to register on
+    // this hardware, 10-bit profile fallbacks, odd streams) negotiate
+    // cleanly instead of failing or round-tripping through
+    // download+upload conversion. Per-frame verification in
+    // extract_frame_with_api sorts them: d3d11 frames import,
+    // system-memory frames take the CPU path. The bundled gst 1.22.8
+    // msvc build compiles in h264/h265/vp8/vp9/av1/mpeg2 d3d11
+    // decoders (verified in the plugin binary), but registration is
+    // hardware-conditional per codec — inventory alone does not
+    // guarantee negotiation.
+    let mut caps = gstreamer::Caps::builder("video/x-raw")
         .features(["memory:D3D11Memory"])
         .field("format", "NV12")
-        .build()
+        .build();
+    caps.get_mut()
+        .expect("freshly built caps are unique")
+        .append(
+            gstreamer::Caps::builder("video/x-raw")
+                .field("format", "NV12")
+                .build(),
+        );
+    caps
 }
