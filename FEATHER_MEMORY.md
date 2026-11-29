@@ -11037,3 +11037,11 @@ The "0.19x consumption rate" defect on 1080p twitch was NOT a pipeline schedulin
 **EOS-drain design tension (the end-of-media tail truncation — sec1zt585)**: naive EOS-forwarding is PROVEN DEAD by two prior attempts — gst appsrc EOS is terminal, every post-EOS push fails Err(Eos) forever, and YouTube DOES append after endOfStream (seeks/rebuffering) — measured as permanent decode freeze at the ~60s append frontier (sec1zt568 era). Any correct design must drain the decode tail without terminal state: candidates (1) delayed EOS injection — forward only when byte queues drained AND no appends for a window — fragile heuristic; (2) EOS injection with append-triggered pipeline reset that preserves byte continuity — the recreation path that already failed once; (3) pad-level decoder flush bypassing appsrc EOS entirely — unexplored gst depth. This is a genuine design fork, not an implementation task.
 
 **avtest.html did not exist until this session** — prior "progressive verification" citations used inline harnesses; the file is now permanent in /tmp/ytwall.
+
+## sec1zt587 — CORRECTION to sec1zt586: progressive video is NOT regressed — visual proof
+
+Frame-level visual verification (prog_frame.png, avtest.html progressive): the testsrc content renders perfectly — color bars, animated overlay, timestamp box — AND the control bar reads **00:15 / 00:30 mid-playback** — position reporting correct on progressive, playback state machine healthy. The motion 1/27 reading was a MEASUREMENT ARTIFACT: testsrc is mostly-static color bars — motion concentrates in small overlay regions, and the crop-diff threshold misses it at correct playback rate. The pts/count "incoherence" was the media element replaying after end (harness artifact of the autoplay+play() page), not a decode defect.
+
+**Standing measurement lesson — union with the existing rule**: hash-diff motion detection is unreliable on mostly-static content (testsrc bars); low motion numbers on such content are NOT evidence of freezing without a visual frame check. The inverse remains true: motion on genuinely-dynamic content IS strong evidence. Always capture and LOOK at one frame when a motion reading contradicts other evidence.
+
+sec1zt586's EOS-drain design tension analysis stands unchanged; only the progressive-regression reading is corrected here.
