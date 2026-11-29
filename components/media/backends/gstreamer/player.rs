@@ -316,6 +316,8 @@ struct MediaClock {
     anchor_wall: std::time::Instant,
     rate: f64,
     playing: bool,
+    first_frame_anchored: bool,
+    explicitly_seeked: bool,
 }
 
 impl MediaClock {
@@ -325,7 +327,30 @@ impl MediaClock {
             anchor_wall: std::time::Instant::now(),
             rate: 1.0,
             playing: false,
+            first_frame_anchored: false,
+            explicitly_seeked: false,
         }
+    }
+
+    /// Snap the clock to the first decoded frame's pts. Mid-stream starts
+    /// (timestamp navigation, position resume, live edge) deliver content
+    /// whose pts is far from zero while the clock initializes at zero — the
+    /// clock-driven presenter then holds every frame as far-future and the
+    /// video visibly freezes until the player JS fires its init seek
+    /// (measured on youtube ?t=120s: frozen ~2.5s). The spec-correct start
+    /// position is the earliest buffered content, so the first frame's pts
+    /// IS the correct initial anchor. Explicit seeks supersede: once the
+    /// element positions the clock, content arrival must not move it.
+    fn anchor_first_frame(&mut self, pts: f64) {
+        if self.first_frame_anchored || self.explicitly_seeked {
+            return;
+        }
+        self.first_frame_anchored = true;
+        if (pts - self.anchor_media).abs() > 1.0 {
+            eprintln!("[mse] media clock anchored to first frame pts={:.2}", pts);
+        }
+        self.anchor_media = pts;
+        self.anchor_wall = std::time::Instant::now();
     }
 
     fn now(&self) -> f64 {
@@ -346,6 +371,7 @@ impl MediaClock {
     }
 
     fn reanchor(&mut self, media_pos: f64) {
+        self.explicitly_seeked = true;
         self.anchor_media = media_pos;
         self.anchor_wall = std::time::Instant::now();
     }
@@ -1203,6 +1229,7 @@ impl GStreamerPlayer {
                                 .and_then(|b| b.pts())
                                 .map(|t| t.nseconds() as f64 / 1_000_000_000.0)
                             {
+                                audio_clock.lock().unwrap().anchor_first_frame(pts);
                                 let mut waited_ms = 0u64;
                                 loop {
                                     let now = audio_clock.lock().unwrap().now();
@@ -1724,6 +1751,7 @@ impl GStreamerPlayer {
                 let weak_video_renderer = Arc::downgrade(&video_renderer);
                 presenter_renderer_outer = weak_video_renderer.clone();
                 let frame_stash = frame_stash.clone();
+                let frame_clock = media_clock.clone();
 
                 move |sample: gstreamer::Sample| {
                     run_callback_guarded(|| {
@@ -1742,6 +1770,9 @@ impl GStreamerPlayer {
                             .buffer()
                             .and_then(|b| b.pts())
                             .map(|t| t.nseconds() as f64 / 1_000_000_000.0);
+                        if let Some(pts) = frame_pts {
+                            frame_clock.lock().unwrap().anchor_first_frame(pts);
+                        }
                         let Some(frame) = render.lock().unwrap().get_frame_from_sample(sample)
                         else {
                             return Err(gstreamer::FlowError::Error);
