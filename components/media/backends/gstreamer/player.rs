@@ -845,6 +845,11 @@ impl GStreamerPlayer {
                         let sample = audio_sink
                             .pull_sample()
                             .map_err(|_| gstreamer::FlowError::Eos)?;
+                        static AN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                        let ac = AN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        if ac % 100 == 0 || ac < 3 {
+                            eprintln!("[mse] audio sample n={} pts={:?}", ac, sample.buffer().map(|b| b.pts()));
+                        }
 
                         let Some(ref weak_audio_renderer) = weak_audio_renderer else {
                             // No audio renderer — drain and drop so the
