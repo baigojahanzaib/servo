@@ -213,7 +213,7 @@ impl DisplayListBuilder<'_> {
         reflow_statistics: &mut ReflowStatistics,
         frame_focused: bool,
         non_passive_wheel_nodes: &FxHashSet<OpaqueNode>,
-    ) -> BuiltDisplayList {
+    ) -> (BuiltDisplayList, Option<(LayoutVector2D, f32, f32)>) {
         // Build the rest of the display list which inclues all of the WebRender primitives.
         let paint_info = &mut stacking_context_tree.paint_info;
         let pipeline_id = paint_info.pipeline_id;
@@ -284,10 +284,52 @@ impl DisplayListBuilder<'_> {
             (0, 0), /* tag */
         );
 
-        PaintTraversal::traverse(&stacking_context_tree.root_stacking_context, &mut builder);
+        let root_scroll_node_id = builder.paint_info.root_scroll_node_id;
+        let viewport_layout_size = builder.paint_info.viewport_details.layout_size();
+        let cull_params = if highlighted_dom_node.is_none() &&
+            viewport_layout_size.width > 0.0 &&
+            viewport_layout_size.height > 0.0
+        {
+            let scroll_offset = builder
+                .paint_info
+                .scroll_tree
+                .get_node(root_scroll_node_id)
+                .offset()
+                .unwrap_or_default();
+            let margin_x = (viewport_layout_size.width * 1.0).max(800.0);
+            let margin_y = (viewport_layout_size.height * 2.0).max(1600.0);
+            let cull_rect = PhysicalRect::new(
+                PhysicalPoint::new(
+                    Au::from_f32_px(scroll_offset.x - margin_x),
+                    Au::from_f32_px(scroll_offset.y - margin_y),
+                ),
+                PhysicalSize::new(
+                    Au::from_f32_px(viewport_layout_size.width + margin_x * 2.0),
+                    Au::from_f32_px(viewport_layout_size.height + margin_y * 2.0),
+                ),
+            );
+            Some((
+                (root_scroll_node_id, cull_rect),
+                (scroll_offset, margin_x * 0.5, margin_y * 0.5),
+            ))
+        } else {
+            None
+        };
+
+        let culled_any = PaintTraversal::traverse_with_cull_rect(
+            &stacking_context_tree.root_stacking_context,
+            &mut builder,
+            cull_params.map(|(cull_info, _)| cull_info),
+        );
         builder.paint_dom_inspector_highlight();
 
-        webrender_display_list_builder.end().1
+        let culled_origin = if culled_any {
+            cull_params.map(|(_, origin_and_thresh)| origin_and_thresh)
+        } else {
+            None
+        };
+
+        (webrender_display_list_builder.end().1, culled_origin)
     }
 
     fn wr(&mut self) -> &mut wr::DisplayListBuilder {
