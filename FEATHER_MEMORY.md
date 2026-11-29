@@ -11018,6 +11018,26 @@ The "0.19x consumption rate" defect on 1080p twitch was NOT a pipeline schedulin
 
 *Presenter instrumentation*: `[mse] presenter tick stash=N now=X front=Some(Y) presented=Z` every ~2s — front≈now is the health signature; front stuck at end-of-media pts with full stash means drops happened upstream.
 
+## sec1zt584 — audio consumption coupling + the two silence mechanisms (servo#90)
+
+**Both total-silence-on-live mechanisms, probe-verified in the stamping math**:
+1. *Audio decode races ahead of the clock*: nothing backpressured the audio branch — pts hit 85s while the clock sat at 60. Clock-truthful stamping (`out = running + (in_pts - clock.now())`) then schedules every frame minutes into the output's future. Silence while decode "flows". Fix: audio callback holds frames >0.5s ahead of the clock — same backpressure as the video presenter. KEY INSIGHT: decode-sample pts flowing is NEVER evidence of audibility — frames can all be scheduled into the future or dropped into the past.
+2. *Late frames stamped in the output's past*: input-starved decode runs behind the clock; `delay` negative → target behind running time → sink drops past-stamped frames as too-late. Fix: `delay.max(0)` — late frames play on arrival, mirroring the video presenter. Degradation becomes coherent: both branches lag the clock together, staying mutually in sync.
+
+**Monotonic-clamp poisoning hazard** (design note, mitigated by the hold): the `out = last_out + 1ms` clamp means one frame stamped far in the future forces every later frame behind it — any transient race becomes permanent delay. The consumption hold prevents the race from developing; the clamp is safe only because of it.
+
+**Input starvation root on live twitch is NOT media**: Script#1 thread CPU-saturated ~100% executing twitch's player JS; feather main thread 73%; llvmpipe threads collective ~1 core. The append rate caps below realtime, decode starves to ~0.15x, motion choppy despite perfect pacing architecture. Controlled harness shows none of this (script thread idle, motion 20/24+). Environment/hardware-bound — on GPU hardware the picture changes fundamentally. SpiderMonkey JIT status in the build is the first question for any future script-throughput dig.
+
+**Verification harness recipe update**: always check `isLiveBroadcast` via curl before twitch tests (channels go offline mid-testing; the offline page shows a static splash that mimics frozen video).
+
+## sec1zt585 — end-of-media audio edge: byte-level evidence (open dig)
+
+**Symptom**: on the controlled MSE harness (30s avtest asset, audio 30.07s per ffprobe), audio output ceases several seconds before media end. Audio decode probe ends at pts 27.9 — ~2.1s of audio frames never emerge from the pipeline, and capture-correlated silence begins even earlier.
+
+**Evidence collected** (avS18): aout-push stamping is HEALTHY through the end (in_pts 27.91 stamped out 27.90 with correct +0.5 delay — frames ARE pushed properly for what decodes). The truncation is upstream of the output pipeline: frames for pts 27.9→30.07 never arrive. At end-of-playback `level=343915` — 344KB of the 475KB file still reported in the appsrc queue — either the level accounting misleads (contradicts decode reaching pts 27.9+ of 30) or tail bytes genuinely never drain. `end_of_stream marked — gst EOS withheld` fires (#69 design) — so the decode pipeline never receives a terminal flush. AAC decoder tail-loss is milliseconds not seconds — NOT the cause. Ranked suspects: (1) EOS-withholding means the multiqueue/decoder never gets the flush that would drain tail frames — a REAL tension with #69: endOfStream-is-terminal avoidance vs tail-drain — needs a design that drains without terminal state; (2) tail bytes stranded in appsrc because consumption backpressure outlives playback; (3) pts mis-stamping of tail frames hiding them in the future (least likely — the stamping probe shows correct math).
+
+**Probes available**: `[mse] aout push n= in_pts= media_now= running= out=` every 200 pushes (stamping health); appsrc `level=` in push lines. The dig needs wall-timestamped probes for exact capture correlation — eprintln lines carry no timestamps.
+
 ## sec-win9 — image-load stall on dense pages: connect-flood, fixed by per-host fetch limiting (servo #89)
 
 **Symptom**: image-dense pages lose most of their images; unique-image harnesses freeze at ~600 fetches. NOT a freeze — mass silent failure: loads complete as network errors without reaching the network ("client error (Connect)").
