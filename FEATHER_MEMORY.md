@@ -10764,3 +10764,16 @@ monotonic-forward (184 appends, contiguous ranges, sub-0.05s boundary overlaps
 only) — backward pts does NOT originate from twitch append order. The YouTube
 backward-pts question remains open — evidence blocked by bot-wall. Instrumentation
 infrastructure landed for the rebase arc.
+
+## sec-win7 — twitch script-thread saturation: REVISED VERDICT (2026-11-29)
+
+**Symptom (original claim)**: twitch script thread ~100% busy saturated — used to motivate SpiderMonkey/layout investment thesis.
+**REVISED after wait-aware cross-platform reconciliation** (mac #580 + this Windows measurement):
+synchronized measurement during confirmed-healthy twitch xqc playback (mse samples flowing, zero flushing, frame-level motion proof):
+- script thread (scriptprof, execution-time counters — NOT wall-sampling): idle-wait 59-60%, messages 20-21%, layout 6%, unaccounted 13-14%. Busy ≈ 40% at most, NOT saturated.
+- per-thread OS CPU deltas same window: process total 246% CPU (2.5 cores, matches mac 227%), but hottest single threads only 34-44% of one core each; 109 threads — CPU spread thin across JS-helper/WR/media pool.
+- VERDICT: no single-thread saturation in steady state. Script thread is majority idle-WAITING while process burns 2.5 cores. The bottleneck is distributed across decode/raster/JS-helper threads, not script.
+**Reconciliation of original measurement**: original ~100% was likely boot/ad-phase or pre-#64 frame-flood era (30-60 media tasks/sec). Cross-platform agreement now: mac 7-21% busy, windows ~40% busy (windows hotter but same verdict direction).
+**Investment thesis impact**: SpiderMonkey upgrade/layout parallelism as THE bottleneck fix is NOT supported by steady-state evidence. The 2.5-core burn with zero saturated threads points at aggregate inefficiency (too many threads doing fractional work — GC helpers, raster, decode) as the cost center.
+**Methodology lesson banked**: utilization/wall-based busy measurement without wait-state subtraction overstates saturation for event-driven threads; even execution-counter instrumentation needs OS-level CPU cross-check. unaccounted 13-14% in scriptprof windows shows intra-loop wait not covered by buckets.
+>>>>>>> 31ba67d8681 (memory: sec-win7 twitch saturation revised verdict — no single-thread saturation, distributed burn)
