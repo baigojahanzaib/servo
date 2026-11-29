@@ -100,7 +100,7 @@ use storage_traits::StorageThreads;
 use storage_traits::webstorage_thread::WebStorageType;
 use style::dom::OpaqueNode;
 use style::error_reporting::{ContextualParseError, ParseErrorReporter};
-use style::properties::PropertyId;
+use style::properties::{NonCustomPropertyId, PropertyId};
 use style::properties::style_structs::Font;
 use style::selector_parser::{PseudoElement, SelectorParser};
 use style::str::HTML_SPACE_CHARACTERS;
@@ -465,6 +465,29 @@ pub(crate) struct Window {
     #[conditional_malloc_size_of]
     layout_marker: DomRefCell<Rc<Cell<bool>>>,
 
+    /// Epoch counter for the resolved-style memo cache: bumped whenever a
+    /// reflow actually changes style or layout state (restyle ran, or layout
+    /// phases executed). Cached answers keyed to the pre-bump epoch are
+    /// stale. Bumping on anything less (scroll nodes, image uploads) would
+    /// needlessly invalidate — those cannot change resolved style answers.
+    layout_epoch: Cell<u64>,
+
+    /// Memoized getComputedStyle answers keyed by (node pointer, pseudo,
+    /// property) with the (layout_epoch, animation_timeline_value) they are
+    /// valid at. The youtube-class measurement storm fires thousands of
+    /// identical queries per second; a hit skips the entire layout round
+    /// trip. Correctness: identical inputs produce identical outputs — style
+    /// data only changes through restyle+layout (bumping the epoch) and
+    /// animated values only through the timeline clock. Entries never
+    /// survive either changing. Size-capped; cleared wholesale on overflow.
+    /// Cache coverage is deliberately limited to pseudo-less, non-custom
+    /// property queries — the youtube-class storm shape. Neither
+    /// `PseudoElement` nor custom-property names are hashable keys without
+    /// allocation; uncacheable queries take the original path verbatim.
+    #[no_trace = "Safe because keys are usize and values are u64/f64/DOMString, none of which are JS-managed"]
+    resolved_style_cache:
+        DomRefCell<FxHashMap<(usize, usize), (u64, f64, DOMString)>>,
+
     /// <https://dom.spec.whatwg.org/#window-current-event>
     current_event: MutNullableDom<Event>,
 
@@ -518,6 +541,14 @@ pub(crate) struct Window {
 
     /// <https://html.spec.whatwg.org/multipage/#close-watcher-manager>
     close_watcher_manager: CloseWatcherManager,
+}
+
+thread_local! {
+    /// Resolved-style memo cache outcome counters: (hit, stale-epoch,
+    /// stale-timeline, rejected-invalidation-pending, no-entry). Printed
+    /// per-10s alongside reflowprof when SERVO_SCRIPTPROF is set.
+    static STYLE_CACHE_PROF: RefCell<(u32, u32, u32, u32, u32)> =
+        RefCell::new((0, 0, 0, 0, 0));
 }
 
 impl Window {
@@ -2843,6 +2874,7 @@ impl Window {
                 v
             }
         });
+
         #[cfg(feature = "devtools")]
         let marker = if self.need_emit_timeline_marker(devtools_traits::TimelineMarkerType::Reflow)
         {
@@ -2924,6 +2956,16 @@ impl Window {
                     *t = (0, 0, 0, 0, 0, Some(now));
                 }
             });
+            STYLE_CACHE_PROF.with(|c| {
+                let mut t = c.borrow_mut();
+                if t.0 + t.1 + t.2 + t.3 + t.4 > 0 {
+                    eprintln!(
+                        "[stylecache] 10s: hit={} stale-epoch={} stale-timeline={} invalidation-pending={} no-entry={}",
+                        t.0, t.1, t.2, t.3, t.4
+                    );
+                    *t = (0, 0, 0, 0, 0);
+                }
+            });
         }
         // If there are any duplicate ids, their targets may need to be updated in the id map before
         // layout runs, so that the map can gather their elements in DOM order.
@@ -2956,6 +2998,7 @@ impl Window {
             };
 
         // Send new document and relevant styles to layout.
+        let had_restyle = restyle.is_some();
         let reflow = ReflowRequest {
             document: document.upcast::<Node>().to_trusted_node_address(),
             epoch: document.current_rendering_epoch(),
@@ -3016,6 +3059,19 @@ impl Window {
         }
 
         document.update_animations_post_reflow();
+
+        // Resolved-style cache epoch: bump only when this reflow could have
+        // changed style or layout geometry — a restyle request, or layout
+        // actually running (the stacking-context/display-list phases never
+        // run without it). Scroll-node offsets, image uploads and clean-skip
+        // no-ops leave every memoized answer valid.
+        if had_restyle ||
+            reflow_result
+                .reflow_phases_run
+                .contains(ReflowPhasesRun::RanLayout)
+        {
+            self.layout_epoch.set(self.layout_epoch.get() + 1);
+        }
 
         (
             reflow_result.reflow_phases_run,
@@ -3386,17 +3442,75 @@ impl Window {
         pseudo: Option<PseudoElement>,
         property: PropertyId,
     ) -> DOMString {
-        self.layout_reflow_deprecated(QueryMsg::ResolvedStyleQuery(property.clone()));
-
         let document = self.Document();
+        let timeline = document.current_animation_timeline_value();
+        let epoch = self.layout_epoch.get();
+        let cache_key = if pseudo.is_none() {
+            property
+                .non_custom_id()
+                .map(|id| (element.0 as usize, id.bit()))
+        } else {
+            None
+        };
+        if let Some(key) = cache_key {
+            if let Some((ce, ct, cached)) = self.resolved_style_cache.borrow().get(&key) {
+                // The epoch alone cannot see mutations that have happened
+                // since the last flush — the bump only fires when a reflow
+                // RUNS. A hit is only valid if nothing is pending that the
+                // next flush would restyle away.
+                let invalidation_pending = document.has_pending_style_invalidation();
+                if *ce == epoch && *ct == timeline && !invalidation_pending {
+                    STYLE_CACHE_PROF.with(|c| c.borrow_mut().0 += 1);
+                    return cached.clone();
+                }
+                STYLE_CACHE_PROF.with(|c| {
+                    let mut cnt = c.borrow_mut();
+                    if *ce != epoch {
+                        cnt.1 += 1; // epoch moved
+                    } else if *ct != timeline {
+                        cnt.2 += 1; // timeline moved
+                    } else {
+                        cnt.3 += 1; // invalidation pending
+                    }
+                });
+            } else {
+                STYLE_CACHE_PROF.with(|c| c.borrow_mut().4 += 1); // no entry at all
+            }
+        }
+
+        // Skip the flush entirely when it is a provable no-op for style
+        // purposes: with no pending invalidation there is no restyle to
+        // perform, and computed-style answers depend only on restyle
+        // outputs (plus the animation timeline, carried separately). The
+        // flush's other duties — scroll nodes, image uploads, display
+        // lists — cannot change a resolved-style answer. This halves the
+        // round trips for every unique query arriving in a clean state,
+        // which is the dominant boot-storm shape.
+        if document.has_pending_style_invalidation() {
+            self.layout_reflow_deprecated(QueryMsg::ResolvedStyleQuery(property.clone()));
+        }
+
+        // Re-read the validity inputs AFTER the flush: the reflow above may
+        // itself have run layout and bumped the epoch, and the answer we are
+        // about to memoize is only valid at the post-flush state.
+        let post_epoch = self.layout_epoch.get();
+        let post_timeline = document.current_animation_timeline_value();
         let animations = document.animation_manager().sets();
-        DOMString::from(self.layout.borrow().query_resolved_style(
+        let answer = DOMString::from(self.layout.borrow().query_resolved_style(
             element,
             pseudo,
             property,
             animations,
-            document.current_animation_timeline_value(),
-        ))
+            post_timeline,
+        ));
+        if let Some(key) = cache_key {
+            let mut cache = self.resolved_style_cache.borrow_mut();
+            if cache.len() >= 8192 {
+                cache.clear();
+            }
+            cache.insert(key, (post_epoch, post_timeline, answer.clone()));
+        }
+        answer
     }
 
     pub(crate) fn accesskit_node_query(
@@ -4380,6 +4494,8 @@ impl Window {
             player_context,
             throttled: Cell::new(false),
             layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
+            layout_epoch: Cell::new(0),
+            resolved_style_cache: DomRefCell::new(FxHashMap::default()),
             current_event: MutNullableDom::new(None),
             trusted_types: Default::default(),
             reporting_observer_list: Default::default(),

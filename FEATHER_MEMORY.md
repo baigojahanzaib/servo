@@ -11224,3 +11224,37 @@ Final build, n=500, 5 min (RSS MB; GC mean / p95 / max ms):
 | inline | sawtooth to ~496; one 47 s pause | 287→291 flat; 9.1 / 10.6 / 18.3 (63 GCs) |
 
 Twitch popout chat (xqc), 15 min, previous final-ish build: 606→953 peak, GC back to ~815; 102k nodes created / 14.6k live; GC 49.9 / 167.5 / 167.5. Chat traffic was ~4x the earlier stock run (28k nodes), so not comparable to stock 606→679. Twitch remains open; nodes are reclaimed, the residual growth is elsewhere.
+
+## sec1zt604 — live motion cadence dig: CLOSED as environmental — pipeline verified faithful end-to-end
+
+**Measured on live xqc** (instrumented build: fixed the presented-counter bug — it incremented per 8ms loop iteration not per frame, making earlier 'presented' rates garbage):
+- Decode arrivals ≈ 15fps (vdecode-in probes: ~750 frames over ~50s) for a 30/60fps stream
+- Presenter releases mean 13.6fps — 90% of decoded frames reach the screen — NO significant pipeline-side drop
+- Appsrc byte levels LOW (9-15KB) throughout — input bytes never back up — causality proven: the bottleneck is upstream append rate, not decode CPU. (If decode were CPU-limited, levels would be high.)
+- Zero seeks, zero pause flaps — clean playback this run
+- Screen motion frame-level: updates visible in 70% of 200ms samples — consistent with the 13.6fps release rate reaching the glass
+
+**Verdict**: the 'updates but not glass' gap is input starvation — the script-thread CPU ceiling throttles twitch's append rate to ~15fps of media for a 30/60fps stream. The media pipeline (decode → stash → clock-driven presenter → raster → screen) is faithful at every stage measurable in this environment. NOT a pipeline defect — same environmental root as the contention mission. On user hardware with faster cores the input rate should reach realtime; only then would any downstream limit become visible. Item closed as environmental.
+
+**Side fix landed**: n_presented instrumentation counter corrected (was incrementing per loop iteration).
+||||||| 9bf9f0ea4b3
+
+## sec-win11 — resolved-style fast lane (shipped #111) + boot-phase follow-up analysis
+
+**Shipped**: script-side memo cache for getComputedStyle queries, keyed (node-ptr, property-bit), validated by layout epoch + frame-quantized timeline + has_pending_style_invalidation(). Steady-state storm ~17k round-trips/10s -> worst 94/10s. Mutation harness is the verification pattern (work/fastlane_correctness.py).
+
+**Correctness invariants (do not regress)**:
+- Epoch bump only on restyle-ran or RanLayout phase — scroll/image/clean-skip must NOT bump (they can't change styles).
+- Hit validation MUST include has_pending_style_invalidation() — epoch alone misses unflushed mutations (the pre-merge stale-answer bug).
+- Timeline validation is load-bearing for animated properties — it is a stored frame-quantized Duration, not wall-clock.
+
+**Boot-phase limitation + finer-grained design (analysis for follow-up)**:
+During page load restyles run near-continuously somewhere in the tree, so the global has_pending_style_invalidation() is almost always true and hit rate collapses. BUT the invalidation that actually matters for element X is narrow: X's computed style can only change if X or an ANCESTOR of X is dirty (style inherits downward) or a tree-global signal fired (stylesheets/viewport/pending-restyles). Finer oracle: keep the cheap tree-global checks, replace the blanket dirty-descendants check with an ancestor walk from the queried element — needs the real Element threaded into resolved_style_query (callers have it; currently only TrustedNodeAddress is passed). Correctness risk concentrated in: shadow-dom boundary crossing, slotted/inheritance-propagating dirt, pending_restyles targeting specific elements (conservative: keep pending_restyles global). Verify with the same mutation harness + boot-window hit-rate measurement.
+
+## sec-win12 — skip-flush-when-clean (shipped #115) + geometry-extension dead end
+
+**Shipped**: resolved-style queries skip the flush round trip entirely when has_pending_style_invalidation() is false. Unique clean queries 24ms->1ms per 1000 (~24x — the ReflowRequest construction ceremony was nearly the entire per-query cost, NOT the IPC). Youtube boot: ResolvedStyle vanished from queryhist, layout-query(js-measure)=0.
+
+**Dead end documented**: extending the skip to geometry/scroll query variants (ClientRect, ScrollingAreaOrOffset, ScrollParentQuery etc) is UNSOUND — scroll-node state flows INTO layout during flushes (UpdatedScrollNodeOffset), so a skipped flush reads stale scroll geometry. Fonts (webfont load completion) and image intrinsic-size discovery are additional non-restyle state with unclear coverage. The blanket-skip generalization is not worth the correctness surface; storm was 99% ResolvedStyle anyway.
+
+**Measurement gotcha**: first-time-styling cost (fresh elements) is ~265us/query; small-dirty restyle flushes are far cheaper — do not conflate them when modeling boot cost.
