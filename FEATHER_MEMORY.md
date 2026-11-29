@@ -10878,3 +10878,18 @@ the stream becomes pure continuation media fragments; (3) decodebin-level
 stream restart. Direction (2) is the smallest wedge-avoiding construction and
 directly implements the coordinator's original option-(a) intent.
 >>>>>>> 610159f60e0d95c0b4c0cdc952daec2c7c2fcdae
+
+sec1zt576 — burst-stall recharacterized as UNIFORM SLOW DRAIN (tv6 analysis):
+the cadence is not freeze-bursts — pushes continuous (mean gap 0.31s, zero
+>5s push-less stretches), samples flow steadily, but pts advances at ~0.15x
+wall (54s pts per 344s wall). ELIMINATIONS: not input pacing (supply constant),
+not decode throughput (test vod is 640x360@30 — trivially cheap), not CPU
+saturation (282% of 800% — headroom exists). The cap is mechanical in the MSE
+consumption path. Prime suspect: multiqueue interleave synchronization —
+video output parks until audio for the same running-time window exists, and
+audio decode/emission latency throttles the pair; also NV12 3-plane upload
+cost per frame on the streaming thread (vprof note) even at low res. NEXT
+DIG: GST_DEBUG=multiqueue:5 on the tv repro, watch high/low watermark
+oscillation and per-stream interleave waits. Compare progressive (1.0x drain
+post-#63, same decode+render path) — the difference is appsrc-push +
+interleaved multiqueue vs servosrc.
