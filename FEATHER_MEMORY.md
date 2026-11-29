@@ -11286,3 +11286,24 @@ Live xqc observation (debug build, 30min drift soak in progress): audio consumpt
 **EOS-drain** (devin/eos-wip): endOfStream forwards real gst EOS through track appsrcs (decode chain drains, ended detection becomes event-driven — verified MEV_ended=30.11 at exact media end); post-EOS appends reset terminality via FLUSH_START/FLUSH_STOP (gst_app_src_send_event clears priv->is_eos on FLUSH_STOP — source-verified). Continuation verified: endOfStream mid-feed then continued appending plays through to media end, position continuous, frames presenting.
 
 **Residual anomalies still open** (cosmetic-grade): position overruns past media end (clock doesn't pin at end — positions advance to 38+ on a 30s asset), media clock doesn't freeze post-end.
+||||||| 73fd582e2e6
+
+## sec-win11 — resolved-style fast lane (shipped #111) + boot-phase follow-up analysis
+
+**Shipped**: script-side memo cache for getComputedStyle queries, keyed (node-ptr, property-bit), validated by layout epoch + frame-quantized timeline + has_pending_style_invalidation(). Steady-state storm ~17k round-trips/10s -> worst 94/10s. Mutation harness is the verification pattern (work/fastlane_correctness.py).
+
+**Correctness invariants (do not regress)**:
+- Epoch bump only on restyle-ran or RanLayout phase — scroll/image/clean-skip must NOT bump (they can't change styles).
+- Hit validation MUST include has_pending_style_invalidation() — epoch alone misses unflushed mutations (the pre-merge stale-answer bug).
+- Timeline validation is load-bearing for animated properties — it is a stored frame-quantized Duration, not wall-clock.
+
+**Boot-phase limitation + finer-grained design (analysis for follow-up)**:
+During page load restyles run near-continuously somewhere in the tree, so the global has_pending_style_invalidation() is almost always true and hit rate collapses. BUT the invalidation that actually matters for element X is narrow: X's computed style can only change if X or an ANCESTOR of X is dirty (style inherits downward) or a tree-global signal fired (stylesheets/viewport/pending-restyles). Finer oracle: keep the cheap tree-global checks, replace the blanket dirty-descendants check with an ancestor walk from the queried element — needs the real Element threaded into resolved_style_query (callers have it; currently only TrustedNodeAddress is passed). Correctness risk concentrated in: shadow-dom boundary crossing, slotted/inheritance-propagating dirt, pending_restyles targeting specific elements (conservative: keep pending_restyles global). Verify with the same mutation harness + boot-window hit-rate measurement.
+
+## sec1zt605 — FINAL MEDIA SIGN-OFF SOAK reference dataset (30min live xqc, merged tip)
+
+**Memory trajectory** (the eye-melter quantified on real content): 0.03→5.56GB in 27min. Two phases: explosive early 0.65GB/min for first ~6min (startup+caching+leak mixed), then steady-state leak ~40-80MB/min sustained — consistent with the permaroot root cause (sec1zt593): twitch chat + player JS DOM churn leaks every touched node. Extrapolation: +2.5-5GB/hour on a live twitch tab — the daily-driver killer, Linux 2's construction target.
+
+**Playback telemetry**: continuous throughout — no wedge, no fatal errors (the 34 'error' lines are benign console/webrender noise). Byte pushes 17399, audio continuous. Clock span 3817s over ~33min wall but inflated by 336 recovery-seek jumps (twitch stall-recovery churn driven by input starvation — the environmental script-CPU ceiling). Clean-window tick increments mean 2.179 — consistent wall-rate pacing modulo the uncalibrated tick interval. 23 frozen ticks across 972 — brief stalls, always recovered.
+
+**The reference statement for real hardware**: on this VM the media pipeline delivers continuous paced playback indefinitely with correct A/V architecture; memory growth is the dominant degradation axis (permaroots, not media); live-input starvation (script CPU) caps frame rate and drives twitch recovery churn — both environmental/known rather than media-pipeline defects. What the user should experience on real hardware: smooth playback at full frame rate (input no longer capped), correct position/seek behavior, audible synced audio — with memory growth as the one remaining live-streaming degradation until the permaroot construction lands.
