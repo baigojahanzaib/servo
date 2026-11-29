@@ -10851,7 +10851,39 @@ if ffprobe parses clean the byte stream is fine and the defect is qtdemux
 live-state (fix direction: selective flush discipline or demux reset), if
 ffprobe chokes the byte assembly itself is wrong (fix script-side). 20-second
 repro: twitch VOD + 3 arrow-left.
+
+
+
+
+
+
+
 >>>>>>> 610159f60e0d95c0b4c0cdc952daec2c7c2fcdae
+
+sec1zt575 — flush-injection experiment DEFINITIVE NEGATIVE: targeted flush-start/
+stop injected on the appsrc src pad before the resequence events (correct
+canonical order flush→streamstart→segment→bytes) kills the byte flow entirely —
+15 refed chunks pushed Ok but queue level ACCUMULATES 24→30MB undrained, zero
+FLOW lines on the ghost pad probe, zero samples, zero unknown-stream warnings
+(because nothing reaches qtdemux at all). The application-injected flush wedges
+the appsrc streaming task / downstream path even at the idle injection moment —
+the in-band no-flush design constraint is reaffirmed harder: there is NO flush
+variant available. CONSOLIDATED ARC STATE for the rebase lane: refed bytes are
+clean (ffprobe-verified), injection machinery works end-to-end, qtdemux live
+state cannot adopt the resequenced stream (352 unknown-stream discards without
+flush, total wedge with flush). Remaining viable directions ranked: (1) appsrc
+recreation — the OLD path — but with the byte-stream now verified clean, revisit
+why recreation died not-linked (the ghost-pad reactivation hack exists in
+reset_track_locked — maybe fixable now); (2) KEY INSIGHT CANDIDATE: don't
+resequence at all for backward seeks — push refed bytes as a PLAIN CONTINUATION
+of the live stream with timestamps rewritten to continue monotonically forward
+(the original option-(a) continuation-rebase, no streamstart/segment injection
+at all) — qtdemux never sees a discontinuity it must reset for, track table
+stays valid because the stream never re-inits... except refed bytes CONTAIN
+init — strip the init in the refeed for this path and rewrite tfdt forward —
+the stream becomes pure continuation media fragments; (3) decodebin-level
+stream restart. Direction (2) is the smallest wedge-avoiding construction and
+directly implements the coordinator's original option-(a) intent.
 
 sec1zt575 — flush-injection experiment DEFINITIVE NEGATIVE: targeted flush-start/
 stop injected on the appsrc src pad before the resequence events (correct
@@ -10893,3 +10925,17 @@ DIG: GST_DEBUG=multiqueue:5 on the tv repro, watch high/low watermark
 oscillation and per-stream interleave waits. Compare progressive (1.0x drain
 post-#63, same decode+render path) — the difference is appsrc-push +
 interleaved multiqueue vs servosrc.
+>>>>>>> cdba378bfebfef79f043fbadff3d4012923fbd4d
+
+sec1zt577 — multiqueue interleave evidence captured (tv8.log, 34MB, on this VM
+at /tmp/ytwall/ — GST_DEBUG=multiqueue:6, level 6 required, level 4 captures
+nothing): queue asymmetry is EXTREME and perpetual — queue0 visible 0/5 buffers,
+bytes-fill 0.00 (starving) while queue1 visible 1299/1317 buffers, bytes-fill
+0.94, 21.65s of stream time held (backed up). Since twitch fmp4 is interleaved
+audio+video in the same input fragments, selective starvation cannot come from
+the input — the multiqueue itself is holding one stream hostage to the other:
+the empty queue's missing running-time blocks the full queue from draining
+(interleave synchronization). OPEN: which queue is audio vs video (probe the
+pad names in the log), why the starved queue starves when input is continuous.
+This is the consumption-cap mechanism surface — the 0.15x uniform drain.
+Analysis harness: python parse of 'queue N: visible X/Y, bytes' lines in tv8.log.
