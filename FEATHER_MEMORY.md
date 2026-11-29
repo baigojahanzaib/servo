@@ -11255,3 +11255,15 @@ Live xqc observation (debug build, 30min drift soak in progress): audio consumpt
 **Ended-detection VERIFIED working post-EOS-forwarding**: MEV_ended=30.11 fires at correct media end time on the msevtest harness (30.06s asset) — before the fix no gst EOS ever reached the pipeline and end-of-stream never completed (clock ran to 139s+ on a 30s media). The EOS-forwarding change thus delivers real correctness value beyond tail drain: proper end-of-media element behavior. Caveat observed: the media clock itself doesn't freeze post-end (presenter now keeps advancing) — position reporting pins correctly regardless; minor.
 
 **Contention lever measurement final**: ad-class requests 4%, telemetry 4% (near-zero rate steady-state), core youtube 92% of requests on a watch page — ad/tracking filtering is NOT a meaningful contention lever for youtube; the script-thread saturation is core player+app-shell JS. Cosmetic filtering for render-cost reduction untested, different mechanism.
+
+## sec1zt601 — seek-position latency root cause: media clock starts at 0 regardless of content timeline; playback freezes until the player's init seek reanchors
+
+**Measured on youtube ?t=120s navigation** (aqz-KE-bpKQ, debug build):
+- Youtube appends fragments starting at the keyframe before 120 (pts ~110-116) and fires a script-side forward seek target=120 — correctly passthrough'd, no refeed needed.
+- But the media clock initializes at 0. The first frames decode at pts 110-116 while clock sits at 0-2.67 — the clock-driven presenter holds every frame as "far future" (releases only when clock reaches pts) — visible result: frozen initial frame for seconds.
+- At ~2.5s in, youtube's init seek fires, reanchors the clock to ~120 — everything aligns and flows (front locks to clock exactly thereafter).
+- Control: start-at-0 navigation shows no misalignment (first front 0.567 at clock 0.56) — the defect is specific to mid-stream starts: timestamp navigation, position resume, live DVR windows.
+
+**The spec-correct behavior**: playback of MSE content should start at the earliest buffered position when currentTime precedes it — the initial position snaps to the content timeline rather than sitting at 0. Servo/firefox/chrome all do this alignment natively; servo's clock doesn't.
+
+**Fix fork** (genuinely expensive design decision — needs call): anchor the media clock to the first decoded frame's pts at pipeline start when no explicit seek has occurred. Correct for both mid-stream VOD starts AND live edge starts (first frame IS the live edge). Edge cases: timestampOffset remapping, multi-track pts skew (audio vs video first-arrival), seeked-vs-unseeked state tracking. Alternative narrower fix: presenter releases frames when the clock is BEFORE the entire stash rather than holding (degrades to play-on-arrival for the pre-seek window — cheaper but masks rather than fixes position truth).
