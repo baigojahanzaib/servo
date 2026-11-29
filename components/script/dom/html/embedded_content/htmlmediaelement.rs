@@ -516,7 +516,19 @@ impl HTMLMediaElement {
             .as_ref()
             .is_some_and(|player| !player.lock().unwrap().paused());
 
-        if self.is_potentially_playing() && !is_playing {
+        // Backend pipeline control must key off playback *intent*, not data
+        // availability. The spec's potentially-playing concept excludes a
+        // "blocked" media element (readyState <= HaveCurrentData), but blocked
+        // is precisely when the pipeline must keep pulling data — pausing the
+        // backend then deadlocks stream startup: no data flows because the
+        // pipeline is paused, and the pipeline stays paused because no data
+        // flows. Chromium/Firefox never gate the pipeline on buffered data;
+        // starvation surfaces as waiting events, not pipeline state.
+        let playback_intended = !self.paused.get() &&
+            !self.ended_playback(LoopCondition::Included) &&
+            self.error.get().is_none();
+
+        if playback_intended && !is_playing {
             if let Some(ref player) = *self.player.borrow() {
                 let player = player.lock().unwrap();
 
@@ -530,7 +542,8 @@ impl HTMLMediaElement {
                     error!("Could not play media: {error:?}");
                 }
             }
-        } else if is_playing &&
+        } else if !playback_intended &&
+            is_playing &&
             let Some(ref player) = *self.player.borrow() &&
             let Err(error) = player.lock().unwrap().pause()
         {
