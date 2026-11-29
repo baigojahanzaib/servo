@@ -10765,6 +10765,7 @@ only) — backward pts does NOT originate from twitch append order. The YouTube
 backward-pts question remains open — evidence blocked by bot-wall. Instrumentation
 infrastructure landed for the rebase arc.
 
+
 sec1zt571 — backward-seek wedge REPRODUCED deterministically on twitch VOD
 (shroud offline vod): 3x Left-arrow from pts ~16s targets ~1s correctly
 (seek_reset target=0.7166 logged, in-band resequence marked nmarked=1), then
