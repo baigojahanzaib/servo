@@ -890,7 +890,11 @@ impl GStreamerPlayer {
             );
         }
 
-        let video_sink = self.render.lock().unwrap().setup_video_sink(&pipeline)?;
+        let video_sink = self
+            .render
+            .lock()
+            .unwrap()
+            .setup_video_sink(&pipeline, self.stream_type == StreamType::MediaSource)?;
 
         // There's a known bug in gstreamer that may cause a wrong transition
         // to the ready state while setting the uri property:

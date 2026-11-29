@@ -235,6 +235,7 @@ impl GStreamerRender {
     pub fn setup_video_sink(
         &self,
         pipeline: &gstreamer::Element,
+        mse: bool,
     ) -> Result<gstreamer_app::AppSink, PlayerError> {
         let appsink = gstreamer::ElementFactory::make("appsink")
             .build()
@@ -253,7 +254,16 @@ impl GStreamerRender {
         // servo's compositor manages presentation timing — the gst-side sync
         // wait is redundant as well as harmful. SERVO_MEDIA_SYNC restores
         // clock-sync for A/B verification.
-        if std::env::var("SERVO_MEDIA_SYNC").is_err() {
+        // Clock-sync scoping: MSE is app-fed — the application paces delivery,
+        // so clock-sync in the sink is redundant as well as harmful (the
+        // sec1zt551 wedge). Progressive playback is stream-fed — the clock
+        // MUST pace frame release: with sync=false the pipeline free-runs at
+        // decode speed (hundreds of fps for 720p), each frame queuing a
+        // media-element invalidation task, and the script event loop drowns
+        // so thoroughly that timers, repaints and position updates all jam
+        // (measured: 50ms interval fires 5x in 17s with video vs 161x in 10s
+        // without; playback frozen at frame zero despite a PLAYING pipeline).
+        if mse && std::env::var("SERVO_MEDIA_SYNC").is_err() {
             appsink.set_sync(false);
         }
 
