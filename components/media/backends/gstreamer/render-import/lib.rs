@@ -462,8 +462,6 @@ impl RenderImport {
     /// path. SAFETY: the calling thread must have the surfman CGL
     /// context current (the player frame callback contract).
     unsafe fn convert_frame_cgl(&self, frame: &macos::IOSurfaceFrame) -> Option<VideoFrame> {
-        let _conversion_guard = CONVERSION_LOCK.lock().unwrap();
-
         // Drain the destruction queue first — the context was just
         // made current at frame entry, so this is the correct place
         // for GL object teardown.
@@ -684,6 +682,11 @@ impl Render for RenderImport {
 
         #[cfg(target_os = "macos")]
         {
+            // Serialization must be acquired BEFORE the currency
+            // switch: a GL context may be current on only one thread
+            // at a time, so the lock has to cover the currency change
+            // itself, not just the GL work after it.
+            let _conversion_guard = CONVERSION_LOCK.lock().unwrap();
             // Currency: the media-dedicated context must be current on
             // THIS thread before any GL work. It is never current
             // anywhere else, so setting it cannot contend with the
