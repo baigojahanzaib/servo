@@ -57,6 +57,12 @@ unsafe extern "C" {
     /// how the import finds its context without any plumbing through
     /// the media crate boundary.
     pub fn CGLGetCurrentContext() -> CGLContextObj;
+
+    /// Set the current CGL context for this thread. The media
+    /// renderer calls this at frame-entry with the media-dedicated
+    /// context — never current anywhere else, so no contention with
+    /// the compositor's use of the main context.
+    pub fn CGLSetCurrentContext(ctx: CGLContextObj) -> CGLError;
 }
 
 // Desktop GL entry points used by the conversion blit. On macOS these
