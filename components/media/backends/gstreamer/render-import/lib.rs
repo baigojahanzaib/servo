@@ -45,7 +45,12 @@ mod windows;
 use egl::EglImport;
 
 pub struct RenderImport {
+    // The EGL import machinery is Windows-only: macOS imports through
+    // native CGL (cgl.rs) and needs no EGL objects at all.
+    #[cfg(target_os = "windows")]
+    #[allow(dead_code)]
     egl: EglImport,
+    #[cfg(target_os = "windows")]
     gl: egl::Gles2,
     /// Compiled NV12→RGB conversion program (lazily built on first
     /// frame — GL object creation must happen on a thread where the
@@ -157,7 +162,7 @@ impl RenderImport {
     /// context current — this is the player frame callback contract
     /// (same thread the media pipeline delivers samples on, where the
     /// renderer was configured with the shared context).
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     unsafe fn convert_nv12_frame<F>(&self, frame: &F, _is_d3d11: bool) -> Option<VideoFrame>
     where
         F: NativeFrame,
@@ -301,28 +306,12 @@ impl RenderImport {
 
 /// Platform-neutral view of an extracted native frame — the small
 /// delta between the D3D11 and IOSurface front-ends.
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(target_os = "windows")]
 trait NativeFrame {
     fn native_handle(&self) -> *mut std::ffi::c_void;
     fn width(&self) -> u32;
     fn height(&self) -> u32;
     fn is_d3d11(&self) -> bool;
-}
-
-#[cfg(target_os = "macos")]
-impl NativeFrame for macos::IOSurfaceFrame {
-    fn native_handle(&self) -> *mut std::ffi::c_void {
-        self.iosurface
-    }
-    fn width(&self) -> u32 {
-        self.width
-    }
-    fn height(&self) -> u32 {
-        self.height
-    }
-    fn is_d3d11(&self) -> bool {
-        false
-    }
 }
 
 #[cfg(target_os = "windows")]
@@ -513,12 +502,13 @@ impl Render for RenderImport {
     }
 
     fn build_frame(&self, sample: gstreamer::Sample) -> Option<VideoFrame> {
-        let gl = &self.gl;
-
         // Lazily compile the conversion program on first use — GL
         // object creation requires the context current on THIS thread.
+        // Windows uses the dynamically-resolved GLES2 path; macOS
+        // compiles its own desktop-GL program inside convert_frame_cgl.
+        #[cfg(target_os = "windows")]
         if self.program.get() == 0 {
-            let (program, y_loc, uv_loc) = unsafe { build_program(gl) }?;
+            let (program, y_loc, uv_loc) = unsafe { build_program(&self.gl) }?;
             self.program.set(program);
             self.y_loc.set(y_loc);
             self.uv_loc.set(uv_loc);
@@ -526,7 +516,7 @@ impl Render for RenderImport {
 
         #[cfg(target_os = "macos")]
         {
-            let frame = unsafe { macos::extract_frame(&sample, &self.egl) }?;
+            let frame = unsafe { macos::extract_frame(&sample) }?;
             return unsafe { self.convert_frame_cgl(&frame) };
         }
 
