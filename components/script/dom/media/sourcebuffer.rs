@@ -314,7 +314,7 @@ impl SourceBuffer {
                     // Push the shift to the player so position reporting and
                     // seek decisions map back to media time (media = raw - shift).
                     if let Some(ref ms) = *self.media_source.borrow() {
-                        ms.core().push_stream_shift(new_shift);
+                        ms.set_stream_shift(new_shift);
                     }
                 }
             }
