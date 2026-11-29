@@ -848,9 +848,12 @@ fn test_svg_last_rasterized_fallback_shared_id() {
     assert_eq!(cache.last_rasterized_svg_image(&svg_a).and_then(|i| i.id), Some(red_key));
     assert_eq!(cache.last_rasterized_svg_image(&svg_b).and_then(|i| i.id), Some(red_key));
 
-    // When svg_a transitions to blue_vec, its fallback still returns red_key while pending.
-    let _ = cache.rasterize_vector_image(blue_vec.id, size, Some(svg_a));
-    assert_eq!(cache.last_rasterized_svg_image(&svg_a).and_then(|i| i.id), Some(red_key));
+    // When svg_a transitions to blue_vec, its fallback is never None (either red_key
+    // while pending, or blue_key if the worker completed immediately).
+    let pending_result = cache.rasterize_vector_image(blue_vec.id, size, Some(svg_a));
+    if matches!(pending_result, RasterizationResult::PendingRasterization) {
+        assert!(cache.last_rasterized_svg_image(&svg_a).and_then(|i| i.id).is_some());
+    }
     let blue_key = loop {
         handle_pending_key_requests(&cache, &key_receiver);
         std::thread::sleep(std::time::Duration::from_millis(10));

@@ -799,9 +799,22 @@ impl ImageCacheStore {
 
         // First evict ids retired on an earlier completion (their display lists
         // have since been superseded by newer frames).
+        self.evict_retired_svg_images(pending_image_id);
+
+        // Defer deleting this cycle's superseded keys until the next completion
+        // (or element unbind / cache clear) so the active WebRender display list
+        // never references a deleted ImageKey before layout publishes the new one.
+        for old_id in superseded_ids {
+            if old_id != pending_image_id && !self.retired_svg_image_ids.contains(&old_id) {
+                self.retired_svg_image_ids.push(old_id);
+            }
+        }
+    }
+
+    fn evict_retired_svg_images(&mut self, keep_id: PendingImageId) {
         let to_evict_now = std::mem::take(&mut self.retired_svg_image_ids);
         for old_id in to_evict_now {
-            if old_id == pending_image_id {
+            if old_id == keep_id {
                 continue;
             }
             if self
@@ -822,15 +835,6 @@ impl ImageCacheStore {
                 .collect::<Vec<_>>();
             for (id, size) in images_to_remove {
                 self.remove_rasterized_vector_image(&id, &size);
-            }
-        }
-
-        // Defer deleting this cycle's superseded keys until the next completion
-        // (or element unbind / cache clear) so the active WebRender display list
-        // never references a deleted ImageKey before layout publishes the new one.
-        for old_id in superseded_ids {
-            if old_id != pending_image_id && !self.retired_svg_image_ids.contains(&old_id) {
-                self.retired_svg_image_ids.push(old_id);
             }
         }
     }
@@ -1466,6 +1470,7 @@ impl ImageCache for ImageCacheImpl {
             return RasterizationResult::InvalidSvgParameters;
         };
 
+        let mut replaced_old_image_id = None;
         if let Some(svg_id) = svg_id {
             let ids = store.image_id_to_svg_ids.entry(image_id).or_default();
             if !ids.contains(&svg_id) {
@@ -1475,9 +1480,13 @@ impl ImageCache for ImageCacheImpl {
                 self.svg_id_image_id_map.lock().insert(svg_id, image_id) &&
                 old_mapped_image_id != image_id
             {
-                store
-                    .pending_svg_replacements
-                    .push((image_id, old_mapped_image_id));
+                if let Some(old_ids) = store.image_id_to_svg_ids.get_mut(&old_mapped_image_id) {
+                    old_ids.retain(|id| id != &svg_id);
+                    if old_ids.is_empty() {
+                        store.image_id_to_svg_ids.remove(&old_mapped_image_id);
+                    }
+                }
+                replaced_old_image_id = Some(old_mapped_image_id);
             }
         }
 
@@ -1496,7 +1505,16 @@ impl ImageCache for ImageCacheImpl {
                     .last_rasterized_svg_images
                     .insert(svg_id, (image_id, result.clone()));
             }
+            if let Some(old_id) = replaced_old_image_id {
+                store.evict_retired_svg_images(image_id);
+                if old_id != image_id && !store.retired_svg_image_ids.contains(&old_id) {
+                    store.retired_svg_image_ids.push(old_id);
+                }
+            }
             return RasterizationResult::Image(result);
+        }
+        if let Some(old_id) = replaced_old_image_id {
+            store.pending_svg_replacements.push((image_id, old_id));
         }
 
         let natural_size = vector_image.svg_tree.size().to_int_size();
@@ -1989,6 +2007,10 @@ impl ImageCacheStore {
         self.completed_loads_bytes = 0;
         self.completed_loads_lru = Default::default();
         self.rasterized_vector_images = Default::default();
+        self.last_rasterized_svg_images.clear();
+        self.image_id_to_svg_ids.clear();
+        self.pending_svg_replacements.clear();
+        self.retired_svg_image_ids.clear();
     }
 }
 
