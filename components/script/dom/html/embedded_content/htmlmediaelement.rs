@@ -2430,10 +2430,35 @@ impl HTMLMediaElement {
         // keeps buffered across seeks — impossible in a push pipeline). This has
         // to happen before the seeking event so handlers observe empty ranges.
         let is_mse = self.is_mse_backed();
-        if let Some(ref ms) = *self.media_source.borrow() {
-            ms.notify_seek(time);
+        // Microseek passthrough alignment (sec1zt563): the player layer skips
+        // the flush+reset for small forward catch-up corrections (delta in
+        // (0, 1s)) because the continuous decode stream already carries the
+        // target — nothing is discarded. The script-side refeed machinery
+        // must make the SAME decision: re-feeding retained bytes into a
+        // pipeline that was never reset injects overlapping already-consumed
+        // media (init segment + old clusters mid-stream), scrambling demuxer
+        // timestamps — measured on YouTube VOD as playback-position stalls
+        // escalating through the player's recovery seeks into a terminal
+        // wedge. Presentation-time delta equals the player's stream-time
+        // delta because the position offset cancels.
+        let microseek_passthrough = is_mse && {
+            let delta = time - self.current_playback_position.get();
+            delta > 0.0 && delta < 1.0
+        };
+        if microseek_passthrough {
+            eprintln!(
+                "[mse] script-side microseek passthrough target={} — no refeed",
+                time
+            );
         }
-        if let Some(ref core) = *self.mse_core.borrow() {
+        if !microseek_passthrough {
+            if let Some(ref ms) = *self.media_source.borrow() {
+                ms.notify_seek(time);
+            }
+        }
+        if let Some(ref core) = *self.mse_core.borrow() &&
+            !microseek_passthrough
+        {
             // The MediaSource lives in another thread: post the seek
             // notification into its event loop, where the refeed machinery
             // runs. Re-fed bytes flow back into this element's player through
