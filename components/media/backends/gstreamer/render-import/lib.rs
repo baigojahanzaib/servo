@@ -458,6 +458,9 @@ impl RenderImport {
         {
             let mut queue = self.destruction_queue.lock().unwrap();
             if !queue.is_empty() {
+                if std::env::var("SERVO_MEDIA_IMPORT_DEBUG").is_ok() {
+                    eprintln!("[video-import] draining {} textures: {:?}", queue.len(), queue);
+                }
                 unsafe { cgl::glDeleteTextures(queue.len() as i32, queue.as_ptr()) };
                 queue.clear();
             }
@@ -618,6 +621,9 @@ struct ImportedBuffer {
 impl Drop for ImportedBuffer {
     fn drop(&mut self) {
         if self.texture != 0 {
+            if std::env::var("SERVO_MEDIA_IMPORT_DEBUG").is_ok() {
+                eprintln!("[video-import] frame drop: queuing texture {}", self.texture);
+            }
             self.destruction_queue.lock().unwrap().push(self.texture);
         }
     }
