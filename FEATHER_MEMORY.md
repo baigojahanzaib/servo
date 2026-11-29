@@ -11114,3 +11114,16 @@ sec1zt586's EOS-drain design tension analysis stands unchanged; only the progres
 **Verified on release build, endtest harness (30s progressive mp4, position pings + ended-event instrumentation)**: position advances at wall rate to 29.50 then PINS — no overrun (pipeline clock freezes when playback_end pauses the pipeline), no replay loop, `ended` event fires exactly once (ec stayed 1 across 46 post-end pings). User-visible end behavior correct.
 
 **Residual spec-compliance wrinkle**: after end, `v.ended` and `v.paused` read FALSE in page JS despite playback having ended — the element's state flags don't reflect the gst-side end-of-playback pause. Minor upstream-grade polish; invisible to users on normal players since the ended event itself fires correctly and position pins.
+
+## sec-win10 — measurement-loop forced-layout churn: NEGATIVE RESULT, already optimized (2026-11-29, windows lane)
+
+Symptom hypothesis: JS measurement loops (getBoundingClientRect etc.) force expensive synchronous layouts — candidate cost center for amazon-class CPU burn.
+
+Verdict: NOT a frontier. The fast path already exists and dominates:
+- `layout_impl::can_skip_reflow_request_entirely` skips layout when no restyle + fragment tree clean; most query types (ClientRect, StyleQuery, ResolvedFontStyle etc.) need ZERO additional phases.
+- Measured on shipping binary (SERVO_SCRIPTPROF): amazon active-load window: 2432 queries/10s, 72% skip clean; amazon steady state: 33 rendering-driven reflows/sec but real-layout-work=0/10s — ALL skip. youtube steady: 1-2 reflows/sec, real-layout-work=0.
+- Residual real layout work during active use is content-driven restyle (pages genuinely mutating DOM — ads, carousels) = inherent work chrome also does, not a defect.
+
+Negative-result bank so no lane re-digs: do NOT invest in forced-layout fast paths — they exist. Amazon-class residual CPU burn is NOT layout; look at compositor/paint/JS/decode instead.
+
+Instrumentation (in-tree, env-gated SERVO_SCRIPTPROF): script-side `[reflowprof]` per-10s counts by goal class + restyle presence; layout-side `[layoutskip]` queries-skipped-clean vs real-layout-work.
