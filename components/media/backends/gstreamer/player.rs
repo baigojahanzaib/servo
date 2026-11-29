@@ -856,14 +856,20 @@ impl GStreamerPlayer {
 
             let audio_sink = audio_sink.dynamic_cast::<gstreamer_app::AppSink>().unwrap();
 
-            // The audio appsink must not clock-synchronize: with sync=true
-            // basesink waits on the pipeline clock before releasing samples,
-            // and when no audio sink clock provider exists (or the clock is
-            // marginal) that wait starves — backpressuring the demuxer through
-            // the interleaved streams and freezing video playback entirely.
-            // Servo's AudioRenderer manages output timing itself, so the
-            // gst-side sync wait is redundant as well as harmful here.
-            audio_sink.set_sync(false);
+            // Clock-sync scoping for audio mirrors the video sink: MSE is
+            // app-fed, so clock-sync in the sink is redundant and harmful.
+            // Progressive is stream-fed: with sync=false the audio branch
+            // free-runs at decode speed, the demuxer drains the download
+            // buffer far faster than realtime, the buffering level never
+            // recovers to full, and the buffering-driven pause machinery
+            // wedges the pipeline in PAUSED — clock frozen at zero, video
+            // stuck on its preroll frame (measured: playbin regresses
+            // PLAYING->PAUSED ~100ms after starting on audio+video mp4,
+            // correlating with a drop to 0% buffering that never recovers;
+            // video-only files play cleanly).
+            if self.stream_type == StreamType::MediaSource {
+                audio_sink.set_sync(false);
+            }
 
             let weak_audio_renderer = self
                 .audio_renderer
@@ -1390,7 +1396,19 @@ impl GStreamerPlayer {
                     });
                 });
 
-            inner.player.pause();
+            // The startup pause is a preroll default, not an override: the
+            // blocking source handshake above can complete after the media
+            // element has already requested playback (autoplay), in which
+            // case pausing here would wedge the pipeline in PAUSED forever —
+            // the paused bookkeeping still reads false, so no future play()
+            // is ever forwarded. Whether it lands before or after the play
+            // request depends on stream configuration timing, which is why
+            // the wedge is content-dependent (e.g. files with an audio track
+            // configure more elements and lose the race). Only apply the
+            // default when playback was not already requested.
+            if inner.paused.get() {
+                inner.player.pause();
+            }
 
             (receiver, error_handler_id)
         };
