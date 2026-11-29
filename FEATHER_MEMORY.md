@@ -11065,6 +11065,11 @@ Frame-level visual verification (prog_frame.png, avtest.html progressive): the t
 **Standing measurement lesson — union with the existing rule**: hash-diff motion detection is unreliable on mostly-static content (testsrc bars); low motion numbers on such content are NOT evidence of freezing without a visual frame check. The inverse remains true: motion on genuinely-dynamic content IS strong evidence. Always capture and LOOK at one frame when a motion reading contradicts other evidence.
 
 sec1zt586's EOS-drain design tension analysis stands unchanged; only the progressive-regression reading is corrected here.
+||||||| be235290cb7
+
+
+
+
 
 ## sec1zt588 — end-of-media tail mechanism CONFIRMED MSE-EOS-specific + debug-build performance caveat
 
@@ -11109,3 +11114,20 @@ sec1zt586's EOS-drain design tension analysis stands unchanged; only the progres
 **Verified on release build, endtest harness (30s progressive mp4, position pings + ended-event instrumentation)**: position advances at wall rate to 29.50 then PINS — no overrun (pipeline clock freezes when playback_end pauses the pipeline), no replay loop, `ended` event fires exactly once (ec stayed 1 across 46 post-end pings). User-visible end behavior correct.
 
 **Residual spec-compliance wrinkle**: after end, `v.ended` and `v.paused` read FALSE in page JS despite playback having ended — the element's state flags don't reflect the gst-side end-of-playback pause. Minor upstream-grade polish; invisible to users on normal players since the ended event itself fires correctly and position pins.
+
+## sec1zt591 — installer-size audit: the 40MB budget vs the 140MB binary
+
+**Measurement (release binary, already strip=true)**: 139.6MB on disk, 54.4MB gzipped — the binary alone exceeds the 40MB installer budget before any gstreamer bundling. Section composition: .text 88.9MB (code dominates), .rodata 27MB, eh_frame+gcc_except 11.4MB (unwind tables), rela.dyn 6.2MB, data.rel.ro 4MB.
+
+**Attribution (rlib sizes — pre-LTO proxy)**: script 206MB, script_bindings 163MB, style 94MB, mozjs_sys 80MB, ash 69MB (vulkan FFI — mostly dead-code-eliminated), jemalloc 41MB, read_fonts 29+17MB (two copies — duplication), gstreamer 26MB, webrender 22MB, layout 20MB, naga+wgpu_core 36MB (webgpu stack — feature-cut candidate for a 90%-web browser).
+
+**Duplication**: 56 crates with multiple versions in tree (rand/hashbrown/itertools/getrandom ×3 — small; tiny-skia ×2 — notable). Marginal wins only.
+
+**Levers ranked**:
+1. opt-level="z"/"s" — biggest cheap lever, typically -25-40% code size; runtime perf cost lands exactly on the media/script-heavy user mission — a product tradeoff, not a free win
+2. webgpu/wgpu feature cut — naga+wgpu+ash stack, unused by ~most of the web; feature-cut decision
+3. panic=abort — kills 11.4MB unwind tables; risky — servo uses catch_unwind for script-thread isolation
+4. dedupe tiny-skia + version unification — small
+5. mozjs/spidermonkey — not trammable without upstream-grade surgery
+
+**Bottom line**: 54→40MB needs -26%. Achievable in principle (opt-level=z alone plausibly does it) but every lever is a product/perf tradeoff decision, not an engineering freebie. The AppImage gst-plugin bundling question is noise by comparison (~12-15MB compressed for the full playback stack).
