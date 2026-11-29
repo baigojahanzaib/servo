@@ -59,6 +59,60 @@ unsafe extern "C" {
     pub fn CGLGetCurrentContext() -> CGLContextObj;
 }
 
+// Desktop GL entry points used by the conversion blit. On macOS these
+// link directly from the OpenGL framework — no dynamic resolution
+// needed (unlike EGL/GLES, where the library is surfman-owned).
+#[link(name = "OpenGL", kind = "framework")]
+unsafe extern "C" {
+    pub fn glGenTextures(n: i32, textures: *mut u32);
+    pub fn glDeleteTextures(n: i32, textures: *const u32);
+    pub fn glBindTexture(target: u32, texture: u32);
+    pub fn glTexParameteri(target: u32, pname: u32, param: i32);
+    pub fn glTexImage2D(
+        target: u32,
+        level: i32,
+        internal_format: i32,
+        width: i32,
+        height: i32,
+        border: i32,
+        format: u32,
+        ty: u32,
+        pixels: *const c_void,
+    );
+    pub fn glCreateShader(ty: u32) -> u32;
+    pub fn glShaderSource(shader: u32, count: i32, string: *const *const i8, length: *const i32);
+    pub fn glCompileShader(shader: u32);
+    pub fn glCreateProgram() -> u32;
+    pub fn glAttachShader(program: u32, shader: u32);
+    pub fn glLinkProgram(program: u32);
+    pub fn glUseProgram(program: u32);
+    pub fn glGetUniformLocation(program: u32, name: *const i8) -> i32;
+    pub fn glUniform1i(location: i32, v0: i32);
+    pub fn glUniform2f(location: i32, v0: f32, v1: f32);
+    pub fn glGenFramebuffers(n: i32, ids: *mut u32);
+    pub fn glDeleteFramebuffers(n: i32, ids: *const u32);
+    pub fn glBindFramebuffer(target: u32, framebuffer: u32);
+    pub fn glFramebufferTexture2D(target: u32, attachment: u32, textarget: u32, texture: u32, level: i32);
+    pub fn glDrawArrays(mode: u32, first: i32, count: i32);
+    pub fn glViewport(x: i32, y: i32, width: i32, height: i32);
+    pub fn glActiveTexture(texture: u32);
+}
+
+pub const GL_TEXTURE_2D: u32 = 0x0DE1;
+pub const GL_RGBA: u32 = 0x1908;
+pub const GL_FRAMEBUFFER: u32 = 0x8D40;
+pub const GL_COLOR_ATTACHMENT0: u32 = 0x8CE0;
+pub const GL_TRIANGLES: u32 = 0x0004;
+pub const GL_TEXTURE0: u32 = 0x84C0;
+pub const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
+pub const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
+pub const GL_TEXTURE_WRAP_S: u32 = 0x2802;
+pub const GL_TEXTURE_WRAP_T: u32 = 0x2803;
+pub const GL_LINEAR: i32 = 0x2601;
+pub const GL_CLAMP_TO_EDGE: i32 = 0x812F;
+pub const GL_VERTEX_SHADER: u32 = 0x8B31;
+pub const GL_FRAGMENT_SHADER: u32 = 0x8B30;
+
 /// Import one plane of an IOSurface into the currently-bound texture
 /// of the thread's current CGL context. Returns false if there is no
 /// current context (the frame callback contract violated — the caller
@@ -117,14 +171,15 @@ in vec2 uv;
 out vec4 frag;
 uniform sampler2DRect ytex;
 uniform sampler2DRect uvtex;
+uniform vec2 ysize;
+uniform vec2 uvsize;
 void main() {
-    // sampler2DRect: unnormalized coordinates — multiply uv by the
-    // texture size. The uniforms carry plane dimensions.
-    // NOTE(first-light): texture_rectangle sampling uses texel
-    // coordinates; the conversion pass must scale uv by plane size —
-    // handled by the caller passing dimensions, refined when enabled.
-    float y = texture(ytex, uv).r;
-    vec2 cbcr = texture(uvtex, uv).rg;
+    // sampler2DRect uses unnormalized texel coordinates: scale uv by
+    // the plane dimensions. Chroma is half-resolution; uv scaling
+    // handles the resample through the rectangle texture's own
+    // filtering.
+    float y = texture(ytex, uv * ysize).r;
+    vec2 cbcr = texture(uvtex, uv * uvsize).rg;
     y = (y - 0.0625) * 1.164;
     float cb = cbcr.r - 0.5;
     float cr = cbcr.g - 0.5;

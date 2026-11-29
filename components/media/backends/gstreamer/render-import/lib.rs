@@ -45,14 +45,23 @@ mod windows;
 use egl::EglImport;
 
 pub struct RenderImport {
+    // The EGL import machinery is Windows-only: macOS imports through
+    // native CGL (cgl.rs) and needs no EGL objects at all.
+    #[cfg(target_os = "windows")]
+    #[allow(dead_code)]
     egl: EglImport,
+    #[cfg(target_os = "windows")]
     gl: egl::Gles2,
     /// Compiled NV12→RGB conversion program (lazily built on first
     /// frame — GL object creation must happen on a thread where the
-    /// EGL context is current, which construction cannot guarantee).
+    /// GL context is current, which construction cannot guarantee).
     program: std::cell::Cell<u32>,
     y_loc: std::cell::Cell<i32>,
     uv_loc: std::cell::Cell<i32>,
+    #[cfg(target_os = "macos")]
+    ysize_loc: std::cell::Cell<i32>,
+    #[cfg(target_os = "macos")]
+    uvsize_loc: std::cell::Cell<i32>,
 }
 
 impl RenderImport {
@@ -153,7 +162,7 @@ impl RenderImport {
     /// context current — this is the player frame callback contract
     /// (same thread the media pipeline delivers samples on, where the
     /// renderer was configured with the shared context).
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     unsafe fn convert_nv12_frame<F>(&self, frame: &F, _is_d3d11: bool) -> Option<VideoFrame>
     where
         F: NativeFrame,
@@ -297,28 +306,12 @@ impl RenderImport {
 
 /// Platform-neutral view of an extracted native frame — the small
 /// delta between the D3D11 and IOSurface front-ends.
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(target_os = "windows")]
 trait NativeFrame {
     fn native_handle(&self) -> *mut std::ffi::c_void;
     fn width(&self) -> u32;
     fn height(&self) -> u32;
     fn is_d3d11(&self) -> bool;
-}
-
-#[cfg(target_os = "macos")]
-impl NativeFrame for macos::IOSurfaceFrame {
-    fn native_handle(&self) -> *mut std::ffi::c_void {
-        self.iosurface
-    }
-    fn width(&self) -> u32 {
-        self.width
-    }
-    fn height(&self) -> u32 {
-        self.height
-    }
-    fn is_d3d11(&self) -> bool {
-        false
-    }
 }
 
 #[cfg(target_os = "windows")]
@@ -334,6 +327,144 @@ impl NativeFrame for windows::D3d11Frame {
     }
     fn is_d3d11(&self) -> bool {
         true
+    }
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn build_program_cgl() -> Option<(u32, i32, i32, i32, i32)> {
+    unsafe fn compile(kind: u32, source: &str) -> Option<u32> {
+        let shader = unsafe { cgl::glCreateShader(kind) };
+        let ptr = source.as_ptr() as *const i8;
+        let len = source.len() as i32;
+        unsafe {
+            cgl::glShaderSource(shader, 1, &ptr, &len);
+            cgl::glCompileShader(shader);
+        }
+        Some(shader)
+    }
+
+    let vert = unsafe { compile(cgl::GL_VERTEX_SHADER, cgl::NV12_VERT)? };
+    let frag = unsafe { compile(cgl::GL_FRAGMENT_SHADER, cgl::NV12_FRAG)? };
+    let program = unsafe { cgl::glCreateProgram() };
+    unsafe {
+        cgl::glAttachShader(program, vert);
+        cgl::glAttachShader(program, frag);
+        cgl::glLinkProgram(program);
+    }
+    let y_loc = unsafe { cgl::glGetUniformLocation(program, b"ytex\0".as_ptr() as *const i8) };
+    let uv_loc = unsafe { cgl::glGetUniformLocation(program, b"uvtex\0".as_ptr() as *const i8) };
+    let ysize_loc = unsafe { cgl::glGetUniformLocation(program, b"ysize\0".as_ptr() as *const i8) };
+    let uvsize_loc = unsafe { cgl::glGetUniformLocation(program, b"uvsize\0".as_ptr() as *const i8) };
+    if y_loc < 0 || uv_loc < 0 || ysize_loc < 0 || uvsize_loc < 0 {
+        return None;
+    }
+    Some((program, y_loc, uv_loc, ysize_loc, uvsize_loc))
+}
+
+#[cfg(target_os = "macos")]
+impl RenderImport {
+    /// Import both NV12 planes through CGLTexImageIOSurface2D and
+    /// convert to a single RGBA texture — the macOS-native zero-copy
+    /// path. SAFETY: the calling thread must have the surfman CGL
+    /// context current (the player frame callback contract).
+    unsafe fn convert_frame_cgl(&self, frame: &macos::IOSurfaceFrame) -> Option<VideoFrame> {
+        if self.program.get() == 0 {
+            let (program, y_loc, uv_loc, ysize_loc, uvsize_loc) = unsafe { build_program_cgl() }?;
+            self.program.set(program);
+            self.y_loc.set(y_loc);
+            self.uv_loc.set(uv_loc);
+            self.ysize_loc.set(ysize_loc);
+            self.uvsize_loc.set(uvsize_loc);
+        }
+
+        let width = frame.width as i32;
+        let height = frame.height as i32;
+        let mut plane_textures = [0u32; 2];
+        unsafe { cgl::glGenTextures(2, plane_textures.as_mut_ptr()) };
+
+        // plane 0: full-res luma; plane 1: half-res interleaved chroma
+        let plane_dims = [(width, height), (width / 2, height / 2)];
+        for plane in 0..2u32 {
+            let texture = plane_textures[plane as usize];
+            let (pw, ph) = plane_dims[plane as usize];
+            unsafe {
+                cgl::glBindTexture(cgl::GL_TEXTURE_RECTANGLE_ARB, texture);
+                cgl::glTexParameteri(cgl::GL_TEXTURE_RECTANGLE_ARB, cgl::GL_TEXTURE_MIN_FILTER, cgl::GL_LINEAR);
+                cgl::glTexParameteri(cgl::GL_TEXTURE_RECTANGLE_ARB, cgl::GL_TEXTURE_MAG_FILTER, cgl::GL_LINEAR);
+                cgl::glTexParameteri(cgl::GL_TEXTURE_RECTANGLE_ARB, cgl::GL_TEXTURE_WRAP_S, cgl::GL_CLAMP_TO_EDGE);
+                cgl::glTexParameteri(cgl::GL_TEXTURE_RECTANGLE_ARB, cgl::GL_TEXTURE_WRAP_T, cgl::GL_CLAMP_TO_EDGE);
+            }
+            if !unsafe { cgl::import_plane(frame.iosurface, plane, pw, ph) } {
+                unsafe { cgl::glDeleteTextures(2, plane_textures.as_ptr()) };
+                return None;
+            }
+        }
+
+        let mut out_texture = 0u32;
+        let mut fbo = 0u32;
+        unsafe {
+            cgl::glGenTextures(1, &mut out_texture);
+            cgl::glBindTexture(cgl::GL_TEXTURE_2D, out_texture);
+            cgl::glTexParameteri(cgl::GL_TEXTURE_2D, cgl::GL_TEXTURE_MIN_FILTER, cgl::GL_LINEAR);
+            cgl::glTexParameteri(cgl::GL_TEXTURE_2D, cgl::GL_TEXTURE_MAG_FILTER, cgl::GL_LINEAR);
+            cgl::glTexParameteri(cgl::GL_TEXTURE_2D, cgl::GL_TEXTURE_WRAP_S, cgl::GL_CLAMP_TO_EDGE);
+            cgl::glTexParameteri(cgl::GL_TEXTURE_2D, cgl::GL_TEXTURE_WRAP_T, cgl::GL_CLAMP_TO_EDGE);
+            cgl::glTexImage2D(
+                cgl::GL_TEXTURE_2D,
+                0,
+                cgl::GL_RGBA as i32,
+                width,
+                height,
+                0,
+                cgl::GL_RGBA,
+                cgl::GL_UNSIGNED_BYTE,
+                std::ptr::null(),
+            );
+
+            cgl::glGenFramebuffers(1, &mut fbo);
+            cgl::glBindFramebuffer(cgl::GL_FRAMEBUFFER, fbo);
+            cgl::glFramebufferTexture2D(
+                cgl::GL_FRAMEBUFFER,
+                cgl::GL_COLOR_ATTACHMENT0,
+                cgl::GL_TEXTURE_2D,
+                out_texture,
+                0,
+            );
+
+            cgl::glViewport(0, 0, width, height);
+            cgl::glUseProgram(self.program.get());
+
+            cgl::glActiveTexture(cgl::GL_TEXTURE0);
+            cgl::glBindTexture(cgl::GL_TEXTURE_RECTANGLE_ARB, plane_textures[0]);
+            cgl::glUniform1i(self.y_loc.get(), 0);
+            cgl::glUniform2f(self.ysize_loc.get(), width as f32, height as f32);
+
+            cgl::glActiveTexture(cgl::GL_TEXTURE0 + 1);
+            cgl::glBindTexture(cgl::GL_TEXTURE_RECTANGLE_ARB, plane_textures[1]);
+            cgl::glUniform1i(self.uv_loc.get(), 1);
+            cgl::glUniform2f(
+                self.uvsize_loc.get(),
+                (width / 2) as f32,
+                (height / 2) as f32,
+            );
+
+            cgl::glDrawArrays(cgl::GL_TRIANGLES, 0, 3);
+
+            cgl::glBindFramebuffer(cgl::GL_FRAMEBUFFER, 0);
+            cgl::glDeleteFramebuffers(1, &fbo);
+            cgl::glDeleteTextures(2, plane_textures.as_ptr());
+        }
+
+        VideoFrame::new(
+            width,
+            height,
+            std::sync::Arc::new(ImportedBuffer {
+                texture: out_texture,
+                width,
+                height,
+                imports: Vec::new(),
+            }),
+        )
     }
 }
 
@@ -371,12 +502,13 @@ impl Render for RenderImport {
     }
 
     fn build_frame(&self, sample: gstreamer::Sample) -> Option<VideoFrame> {
-        let gl = &self.gl;
-
         // Lazily compile the conversion program on first use — GL
         // object creation requires the context current on THIS thread.
+        // Windows uses the dynamically-resolved GLES2 path; macOS
+        // compiles its own desktop-GL program inside convert_frame_cgl.
+        #[cfg(target_os = "windows")]
         if self.program.get() == 0 {
-            let (program, y_loc, uv_loc) = unsafe { build_program(gl) }?;
+            let (program, y_loc, uv_loc) = unsafe { build_program(&self.gl) }?;
             self.program.set(program);
             self.y_loc.set(y_loc);
             self.uv_loc.set(uv_loc);
@@ -384,15 +516,8 @@ impl Render for RenderImport {
 
         #[cfg(target_os = "macos")]
         {
-            // ARCHITECTURE NOTE: this conversion invocation is
-            // EGL-flavored, but servo-mac renders through native CGL
-            // (see cgl.rs) — the macOS conversion path must be
-            // rewritten against cgl::import_plane + desktop GL before
-            // enabling. Harmless while inert: construction returns
-            // None, so this code never runs. The extraction half
-            // (macos.rs) is path-independent and correct as written.
-            let frame = unsafe { macos::extract_frame(&sample, &self.egl) }?;
-            return unsafe { self.convert_nv12_frame(&frame, false) };
+            let frame = unsafe { macos::extract_frame(&sample) }?;
+            return unsafe { self.convert_frame_cgl(&frame) };
         }
 
         #[cfg(target_os = "windows")]

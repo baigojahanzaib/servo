@@ -46,8 +46,6 @@
 //! identification goes through the allocator type-name string and the
 //! memory layout, to be validated on hardware before enabling).
 
-use super::egl::EglImport;
-
 #[link(name = "CoreVideo", kind = "framework")]
 unsafe extern "C" {
     fn CVPixelBufferGetIOSurface(pixel_buffer: *const std::ffi::c_void)
@@ -81,10 +79,7 @@ pub fn videotoolbox_present() -> bool {
 /// Returns None — cleanly, no UB — when the buffer carries no core
 /// video meta (wrong decoder path, CPU-uploaded source, non-vtdec
 /// pipeline): the caller falls back for that frame.
-pub unsafe fn extract_frame(
-    sample: &gstreamer::Sample,
-    _egl: &EglImport,
-) -> Option<IOSurfaceFrame> {
+pub unsafe fn extract_frame(sample: &gstreamer::Sample) -> Option<IOSurfaceFrame> {
     use glib::translate::IntoGlib;
 
     let api_type = glib::Type::from_name("GstCoreVideoMetaAPI")?.into_glib();
