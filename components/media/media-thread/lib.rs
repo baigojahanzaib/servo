@@ -139,6 +139,29 @@ impl WindowGLContext {
             return;
         }
 
+        // Zero-copy conversion output textures are sampled by WebRender in
+        // paint-thread contexts, so the media context must share a GL
+        // namespace with them. The embedder-created context only shares with
+        // the shell window context — useless for compositing. On macOS,
+        // replace the handoff with a context created in the process-wide
+        // sharegroup anchor's namespace (see paint_api::rendering_context);
+        // every paint-thread context joins the same sharegroup at creation.
+        #[cfg(target_os = "macos")]
+        let context = if matches!(context, GlContext::Cgl(..)) {
+            match paint_api::rendering_context::create_media_context_in_sharegroup() {
+                Some(handle) => {
+                    eprintln!("[gl-media] media context created in sharegroup anchor namespace");
+                    GlContext::Cgl(handle)
+                },
+                None => {
+                    warn!("sharegroup media context creation failed — zero-copy frames will not composite");
+                    context
+                },
+            }
+        } else {
+            context
+        };
+
         let mut window_gl_context = WINDOW_GL_CONTEXT.lock().unwrap();
         if window_gl_context.glplayer_thread_sender.is_some() {
             warn!("Not going to initialize GL accelerated media playback more than once.");
