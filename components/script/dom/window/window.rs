@@ -3478,7 +3478,17 @@ impl Window {
             }
         }
 
-        self.layout_reflow_deprecated(QueryMsg::ResolvedStyleQuery(property.clone()));
+        // Skip the flush entirely when it is a provable no-op for style
+        // purposes: with no pending invalidation there is no restyle to
+        // perform, and computed-style answers depend only on restyle
+        // outputs (plus the animation timeline, carried separately). The
+        // flush's other duties — scroll nodes, image uploads, display
+        // lists — cannot change a resolved-style answer. This halves the
+        // round trips for every unique query arriving in a clean state,
+        // which is the dominant boot-storm shape.
+        if document.has_pending_style_invalidation() {
+            self.layout_reflow_deprecated(QueryMsg::ResolvedStyleQuery(property.clone()));
+        }
 
         // Re-read the validity inputs AFTER the flush: the reflow above may
         // itself have run layout and bumped the epoch, and the answer we are
