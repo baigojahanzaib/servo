@@ -185,11 +185,39 @@ fn read_vint_size(data: &[u8]) -> (u64, usize) {
 /// its tfdt start; the end of the last is estimated by mirroring the average
 /// inter-moof spacing, matching the webm scanner's tail-span heuristic.
 pub(crate) fn scan_fmp4_timecodes(data: &[u8], init: &[u8]) -> Vec<(f64, f64)> {
-    let timescale = mdhd_timescale(init).unwrap_or(90000) as f64;
-    let mut starts = Vec::new();
+    // Per-track scan: av-interleaved fmp4 (twitch-class) carries fragments for
+    // multiple tracks in one byte stream, and tracks use DIFFERENT timescales
+    // (twitch: audio 48000, video 1000000). The flat byte-scan divided every
+    // tfdt by the audio timescale and indexed (min, max) across both series as
+    // one range — inflating video timestamps 20x+ and producing multi-day
+    // phantom buffered ranges. Pair each tfdt with its preceding tfhd track id
+    // and convert with that track's own timescale.
+    let track_timescales = parse_init_track_timescales(init);
+    let fallback_ts = track_timescales
+        .first()
+        .map(|(_, ts)| *ts)
+        .unwrap_or(90000) as f64;
+    let ts_for = |track: u32| -> f64 {
+        track_timescales
+            .iter()
+            .find(|(id, _)| *id == track)
+            .map(|(_, ts)| *ts)
+            .unwrap_or(fallback_ts as u32) as f64
+    };
+    // (track, seconds) hits in stream order. A tfdt is attributed to the
+    // nearest preceding tfhd within 96 bytes — inside a traf the two boxes are
+    // adjacent (observed 16 bytes apart); orphans keep the fallback timescale.
+    let mut per_track: std::collections::HashMap<u32, Vec<f64>> = std::collections::HashMap::new();
+    let mut last_tfhd: Option<(usize, u32)> = None;
     let mut pos = 0usize;
     while pos + 8 <= data.len() {
-        if &data[pos + 4..pos + 8] == b"tfdt" {
+        let tag = &data[pos + 4..pos + 8];
+        if tag == b"tfhd" {
+            if pos + 16 <= data.len() {
+                let track = u32::from_be_bytes(data[pos + 12..pos + 16].try_into().unwrap());
+                last_tfhd = Some((pos, track));
+            }
+        } else if tag == b"tfdt" {
             let ver = data[pos + 8];
             let val = if ver == 1 {
                 if pos + 20 > data.len() { break; }
@@ -198,21 +226,66 @@ pub(crate) fn scan_fmp4_timecodes(data: &[u8], init: &[u8]) -> Vec<(f64, f64)> {
                 if pos + 16 > data.len() { break; }
                 u32::from_be_bytes(data[pos + 12..pos + 16].try_into().unwrap()) as u64
             };
-            starts.push(val as f64 / timescale);
+            let track = match last_tfhd {
+                Some((tpos, track)) if pos - tpos < 96 => track,
+                _ => 0,
+            };
+            per_track.entry(track).or_default().push(val as f64 / ts_for(track));
         }
         pos += 1;
     }
-    if starts.is_empty() {
-        return Vec::new();
+    let mut ranges = Vec::new();
+    let mut tracks: Vec<_> = per_track.into_iter().collect();
+    // Deterministic ordering: primary (lowest track id) first.
+    tracks.sort_by_key(|(track, _)| *track);
+    for (_, mut starts) in tracks {
+        if starts.is_empty() {
+            continue;
+        }
+        starts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let first = *starts.first().unwrap();
+        let last = *starts.last().unwrap();
+        let span = if starts.len() > 1 {
+            (last - first) / (starts.len() - 1) as f64
+        } else {
+            1.0
+        };
+        ranges.push((first, last + span));
     }
-    let first = *starts.first().unwrap();
-    let last = *starts.last().unwrap();
-    let span = if starts.len() > 1 {
-        (last - first) / (starts.len() - 1) as f64
-    } else {
-        1.0
-    };
-    vec![(first, last + span)]
+    ranges
+}
+
+/// Parse an fmp4 init segment for (track_ID, timescale) pairs. tkhd carries
+/// the track id (v0: u32 at +20 past box start; v1: +28), mdhd the timescale
+/// (v0: +20; v1: +28). Within a trak the tkhd always precedes the mdia/mdhd,
+/// so pairing each mdhd with the nearest preceding tkhd attributes timescales
+/// correctly for well-formed init segments.
+fn parse_init_track_timescales(init: &[u8]) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    let mut pending_track: Option<u32> = None;
+    let mut pos = 0usize;
+    while pos + 8 <= init.len() {
+        let tag = &init[pos + 4..pos + 8];
+        if tag == b"tkhd" {
+            let ver = init[pos + 8];
+            let off = if ver == 1 { pos + 28 } else { pos + 20 };
+            if off + 4 <= init.len() {
+                pending_track = Some(u32::from_be_bytes(init[off..off + 4].try_into().unwrap()));
+            }
+        } else if tag == b"mdhd" {
+            let ver = init[pos + 8];
+            let off = if ver == 1 { pos + 28 } else { pos + 20 };
+            if off + 4 <= init.len() {
+                let ts = u32::from_be_bytes(init[off..off + 4].try_into().unwrap());
+                if ts > 0 {
+                    out.push((pending_track.unwrap_or(0), ts));
+                    pending_track = None;
+                }
+            }
+        }
+        pos += 1;
+    }
+    out
 }
 
 /// Timescale from the mdhd box of an fmp4 init segment (version 0: u32 at
