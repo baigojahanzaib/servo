@@ -11010,3 +11010,15 @@ The "0.19x consumption rate" defect on 1080p twitch was NOT a pipeline schedulin
 **Testing gotcha banked**: twitch channels go OFFLINE mid-testing — summit1g served a static offline page that looked like frozen video (motion 2/27). Verify isLiveBroadcast via curl before every live test run; the sidebar live list in the offline page gives current live channels.
 
 *Presenter instrumentation*: `[mse] presenter tick stash=N now=X front=Some(Y) presented=Z` every ~2s — front≈now is the health signature; front stuck at end-of-media pts with full stash means drops happened upstream.
+
+## sec1zt584 — audio consumption coupling + the two silence mechanisms (servo#90)
+
+**Both total-silence-on-live mechanisms, probe-verified in the stamping math**:
+1. *Audio decode races ahead of the clock*: nothing backpressured the audio branch — pts hit 85s while the clock sat at 60. Clock-truthful stamping (`out = running + (in_pts - clock.now())`) then schedules every frame minutes into the output's future. Silence while decode "flows". Fix: audio callback holds frames >0.5s ahead of the clock — same backpressure as the video presenter. KEY INSIGHT: decode-sample pts flowing is NEVER evidence of audibility — frames can all be scheduled into the future or dropped into the past.
+2. *Late frames stamped in the output's past*: input-starved decode runs behind the clock; `delay` negative → target behind running time → sink drops past-stamped frames as too-late. Fix: `delay.max(0)` — late frames play on arrival, mirroring the video presenter. Degradation becomes coherent: both branches lag the clock together, staying mutually in sync.
+
+**Monotonic-clamp poisoning hazard** (design note, mitigated by the hold): the `out = last_out + 1ms` clamp means one frame stamped far in the future forces every later frame behind it — any transient race becomes permanent delay. The consumption hold prevents the race from developing; the clamp is safe only because of it.
+
+**Input starvation root on live twitch is NOT media**: Script#1 thread CPU-saturated ~100% executing twitch's player JS; feather main thread 73%; llvmpipe threads collective ~1 core. The append rate caps below realtime, decode starves to ~0.15x, motion choppy despite perfect pacing architecture. Controlled harness shows none of this (script thread idle, motion 20/24+). Environment/hardware-bound — on GPU hardware the picture changes fundamentally. SpiderMonkey JIT status in the build is the first question for any future script-throughput dig.
+
+**Verification harness recipe update**: always check `isLiveBroadcast` via curl before twitch tests (channels go offline mid-testing; the offline page shows a static splash that mimics frozen video).
