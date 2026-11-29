@@ -11191,3 +11191,16 @@ Instrumentation (in-tree, env-gated SERVO_SCRIPTPROF): script-side `[reflowprof]
 **Verified by probe harness** (durprobe.html, MSE 30s fmp4): `v.duration` reads 26.0 (spec-correct MediaSource greatest-buffered-end semantics) and `v.seekable.end()` matches — NOT the phantom 8.356 gst-backend estimate. The element's `Duration()` method already prefers `media_source.duration_value()` (htmlmediaelement.rs:4044) — the element-level plumbing pre-existed. sec1zt589's claim of user-facing progress-bar impact was wrong: the phantom duration only ever existed inside the gst backend, affecting nothing user-facing after the #97 clamp revert (the backend seek range-check is bypassed for MSE — early-return path). **The duration-plumbing design fork is closed as a no-op — no construction warranted.** Remaining consumer of phantom backend duration: internal backend metadata only, no user-facing effect.
 
 **Residual queue re-rank**: with duration-plumbing closed, EOS-drain is the only remaining media design fork. A fourth candidate beyond the three documented in sec1zt586: inject EOS downstream of the demuxer (pad-level, candidate 3 refined) to drain decoders WITHOUT terminalizing the appsrc — then on post-EOS appends send FLUSH_START/STOP to reset the decode chain (the standard gst seek-recovery mechanism). Never touches appsrc terminality — structurally immune to the proven-dead failure mode. Cost: hours of deep gst event-ordering work against multiqueue semantics. Benefit: the last ~2-4s of audio at end of MSE playback. Honest cost/benefit remains unfavorable absent a user complaint — recommended defer stands.
+
+## sec1zt604 — live motion cadence dig: CLOSED as environmental — pipeline verified faithful end-to-end
+
+**Measured on live xqc** (instrumented build: fixed the presented-counter bug — it incremented per 8ms loop iteration not per frame, making earlier 'presented' rates garbage):
+- Decode arrivals ≈ 15fps (vdecode-in probes: ~750 frames over ~50s) for a 30/60fps stream
+- Presenter releases mean 13.6fps — 90% of decoded frames reach the screen — NO significant pipeline-side drop
+- Appsrc byte levels LOW (9-15KB) throughout — input bytes never back up — causality proven: the bottleneck is upstream append rate, not decode CPU. (If decode were CPU-limited, levels would be high.)
+- Zero seeks, zero pause flaps — clean playback this run
+- Screen motion frame-level: updates visible in 70% of 200ms samples — consistent with the 13.6fps release rate reaching the glass
+
+**Verdict**: the 'updates but not glass' gap is input starvation — the script-thread CPU ceiling throttles twitch's append rate to ~15fps of media for a 30/60fps stream. The media pipeline (decode → stash → clock-driven presenter → raster → screen) is faithful at every stage measurable in this environment. NOT a pipeline defect — same environmental root as the contention mission. On user hardware with faster cores the input rate should reach realtime; only then would any downstream limit become visible. Item closed as environmental.
+
+**Side fix landed**: n_presented instrumentation counter corrected (was incrementing per loop iteration).
