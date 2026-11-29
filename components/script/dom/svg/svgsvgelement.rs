@@ -455,32 +455,54 @@ impl VirtualMethods for SVGSVGElement {
         // targets, so re-resolve every use in the document. Resolution is
         // idempotent: already-resolved uses cheaply reclone, unresolved ones
         // get their first chance at content.
-        // Skip shadow-tree insertions: use-instance clones are svg elements
-        // inserted into the use's shadow root — re-resolving from there is
-        // infinite recursion (clone insertion triggers re-resolution triggers
-        // clone insertion).
-        if context.tree_connected && !self.upcast::<Node>().is_in_a_shadow_tree() {
+        // Skip user-agent shadow-tree insertions: use-instance clones are svg
+        // elements inserted into the use's (UA) shadow root — re-resolving from
+        // there is infinite recursion (clone insertion triggers re-resolution
+        // triggers clone insertion). Author shadow trees (YouTube player chrome
+        // and friends) must NOT be skipped: sprites injected inside an author
+        // shadow root need the same cross-invalidation as main-document ones,
+        // which is exactly where video-player control icons live.
+        if context.tree_connected && !self.upcast::<Node>().is_in_ua_widget() {
             let document = self.upcast::<Node>().owner_doc();
             let this_node = self.upcast::<Node>();
+            // Two-pass: collect first, act after. Re-resolution inserts
+            // use-instance clones synchronously, and with a shadow-including
+            // traversal those insertions land inside the traversal's own
+            // scope — mutating a live traversal is unsound. The collect pass
+            // is cheap relative to the rasterization work that follows.
+            let mut uses = Vec::new();
+            let mut svgs = Vec::new();
             for node in document
                 .upcast::<Node>()
-                .traverse_preorder(ShadowIncluding::No)
+                .traverse_preorder(ShadowIncluding::Yes)
             {
-                if let Some(use_element) = node.downcast::<crate::dom::svg::svguseelement::SVGUseElement>() {
-                    use_element.resolve_instance(cx);
+                // Never touch user-agent widget content: use-instance clones
+                // live there and re-resolving them is both wrong (they are
+                // generated content, not author uses) and recursive.
+                if node.is_in_ua_widget() {
+                    continue;
                 }
-                // Rasterization reads the live document at serialization
-                // time, so freshly-injected sprite content only needs every
-                // OTHER svg's cached serialization dropped — re-resolution at
-                // bind time can't work anyway since the injected subtree's ids
-                // register after this hook runs.
+                if let Some(use_element) = node.downcast::<crate::dom::svg::svguseelement::SVGUseElement>() {
+                    uses.push(DomRoot::from_ref(use_element));
+                }
                 if !std::ptr::eq(&*node as &crate::dom::node::Node, this_node) &&
                     let Some(svg) = node.downcast::<SVGSVGElement>()
                 {
-                    svg.invalidate_cached_serialized_subtree_and_rasterization_result(
-                        cx.no_gc(),
-                    );
+                    svgs.push(DomRoot::from_ref(svg));
                 }
+            }
+            for use_element in uses {
+                use_element.resolve_instance(cx);
+            }
+            // Rasterization reads the live document at serialization
+            // time, so freshly-injected sprite content only needs every
+            // OTHER svg's cached serialization dropped — re-resolution at
+            // bind time can't work anyway since the injected subtree's ids
+            // register after this hook runs.
+            for svg in svgs {
+                svg.invalidate_cached_serialized_subtree_and_rasterization_result(
+                    cx.no_gc(),
+                );
             }
         }
     }
