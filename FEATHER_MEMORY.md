@@ -10956,3 +10956,19 @@ Analysis harness: python parse of 'queue N: visible X/Y, bytes' lines in tv8.log
 **Verification** (twitch VOD, fixed build): position truthful advancing 0→116s in lockstep with decode pts; ZERO gap jumps; ZERO player seeks; ZERO seek_resets; pipeline PLAYING continuously; video samples flowing; x11grab motion 149/149 frames changed; screenshot shows real content rendering. Compare pre-fix: dozens of gap jumps/minute, 4+ destructive startup resets, terminal PAUSED wedge.
 
 **Negative/correction notes**: the multiqueue asymmetry evidence (sec1zt577 — one queue starved, one full) is REINTERPRETED: a full queue means downstream consumption blocked, not input starvation — and with this fix the consumption blockage is explained by the pipeline dropping to PAUSED, not by multiqueue interleave logic. The "uniform 0.15x slow drain" (sec1zt576) was the pause/storm cascade in slow motion, not a throughput cap: when actually PLAYING, raw position advances at exactly 1.0x realtime and CPU is unsaturated. gdb attach fails on this box (ptrace) — use /proc/pid/task jiffies + eprintln probes instead.
+
+## sec1zt580 — audio output landed: progressive + MSE verified continuous (servo PR #76)
+
+**Mechanism index: audio output / GstAudioRenderer / MSE audio / pulseaudio testing**
+
+Audio output never existed in feather (inherited servoshell gap): `AudioRenderer` is only implemented for the WebAudio node path, so normal playback decoded-then-dropped every audio frame. Implemented in `player.rs` as `AudioOutputPipeline`: appsrc (is-live, block, max-bytes 192KB) → audioconvert → audioresample → autoaudiosink, fed from the audio appsink new_sample callback when no renderer is present.
+
+**Pacing design (the hard part, 3 iterations)**: pts-preserving rebase — fixed pts offset anchored at first frame, reset on >1s discontinuity or backward jump (seeks), monotonic-output clamp. NOW-stamping (do-timestamp) only works for progressive because progressive input is clock-paced (sync=true); MSE frames burst-arrive (decode sink sync=false) and NOW-stamping compresses the output timeline so the sink renders everything late. Backpressure through the blocked appsrc paces input to the output device.
+
+**VERIFIED**: controlled MSE harness — `ffmpeg -i x.mp4 -c copy -movflags 'frag_keyframe+empty_moov+default_base_moof'` produces appendable fMP4; test page appends 64KB chunks via appendBuffer. 362/362 continuous 25ms capture chunks rms ~3000. Progressive 293/293 rms ~2900. Harness in /tmp/ytwall/msetest.html + avtest_frag.mp4.
+
+**CRITICAL TESTING GOTCHA — pulseaudio module-stream-restore**: pulse remembers per-application mute state FOREVER (`sink-input-by-application-name:feather-ui`). A test page with a `muted` attribute once permanently muted ALL future feather audio streams on that machine — independent of element/pipeline state. `pactl list sink-inputs` shows the truth (`Mute: yes/no`); fix with `pactl set-sink-input-mute <idx> 0`. Hours of debugging the correct implementation were lost to this artifact. When audio capture is silent, CHECK THIS FIRST before touching code.
+
+**Amplitude probe gotcha**: decode output format varies (S16LE vs F32LE); s16-misreading float bytes produces garbage small values — check negotiated caps before trusting peak readings. Twitch live/vod audio was near-silent content-wise in tests (copyright muting on VODs; quiet material on live) — use the controlled harness for chain verification, not platform content.
+
+**Open**: long-playback drift unmeasured; audio underruns when decode starves (0.19x consumption defect intersects); multi-element pages create one output pipeline each (harmless but wasteful).
