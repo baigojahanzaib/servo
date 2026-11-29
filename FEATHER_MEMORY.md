@@ -10652,9 +10652,14 @@ player trying to unstick itself, not the disease.
 
 ## sec-win6 RESOLUTION — EOS-loop wedge FIXED by #63, statistically decisive (2026-11-29)
 Post-merge replication on the merged tip (10 consecutive runs of the exact harness that froze 50-75% pre-#63): 10/10 pass with sustained end-to-end motion through the EOS loop (96-99% nonzero consecutive-diff pairs, first-third ≈ last-third). Zero reproductions. If the wedge rate were still 50%, P(10/10 passes) ≈ 0.001 — resolved beyond doubt. #63's actual mechanism (byte-resume refetch replacing the seek-hack, need-data edge-trigger pairing, data-source unlock on resume) matches the sec-win6 characterization: backoff-cancels stranded because need-data is edge-triggered and the edge was consumed while the fetch was in-flight. Harness note: cvmf probe dir + wr-*.mp4 replication runs.
-
+## sec1zt582 — the 11x decode race: consumption is not coupled to playback position anywhere
+**Mechanism index: decode lookahead / consumption pacing / A/V sync architecture / live streaming**
+Measured on twitch live post-libav: audio decode consumed 16m50s of content pts in 90s wall — **11x realtime**. Video pts hit 26min in the same window. The decode pipeline free-runs through twitch's live rewind buffer because NOTHING downstream backpressures at the playback rate: video appsink is pts-blind (render-on-arrival, returns fast), max-buffers=2/drop=true never engages because the consumer is fast, and "the application paces delivery" assumption in the sync=false comment is false — twitch appends the rewind buffer as fast as we consume.
+**Consequences**: (1) audio output wedges/dies minutes behind — the pts-rebase stamps frames by input spacing, the output queue jams with far-future timestamps; (2) screen shows content minutes ahead of the element's currentTime — video/audio/position mutually incoherent; (3) pure CPU waste — decoding minutes of content never watched; (4) audio pts lagged video pts by 3.5min once audio backpressure engaged selectively.
+**Design tension documented**: sync=true on the appsink is the textbook fix but is ALREADY measured wedging MSE playback (sec1zt551 — consumption dies after ~150 frames; cause under-analyzed, possibly pipeline-clock/media-pts base misalignment). The leaky-queue props (max-buffers/drop/qos) can't pace — they only drop when downstream is SLOW, and downstream is fast.
+**The fork** (surfaced to coordinator 2026-11-29): (A) throttle decode lookahead at the byte-push/emission-frontier level — cap how far decode runs ahead of playback position, small and pragmatic, kills the race and its CPU waste without solving sync; (B) position-coupled consumption — render/callback holds or drops frames keyed to element playback position (real A/V sync architecture, expensive, the correct end state); (C) re-investigate WHY sync=true wedges (sec1zt551) — if it's a clock-base misalignment it may be a small fix unlocking the textbook mechanism. C is the cheapest high-value next experiment; B is the end state; A is the pragmatic middle.
+||||||| cb3e8a23513
 ## sec1zt564 — YouTube post-wall cascade: full mechanism map (function: MSE seek/refeed/timestamps)
-
 The terminal wall (#65 fix) was layer one. Post-fix cascade anatomy, measured on live YouTube:
 1. SEEK-TO-20 EXPLAINED (negative result — NOT a servo bug): players set currentTime
    pre-metadata; spec step-8 of the metadata algorithm seeks to
@@ -10680,9 +10685,7 @@ The terminal wall (#65 fix) was layer one. Post-fix cascade anatomy, measured on
 COORDINATOR DECISION (a): rebase refed timestamps to continue the media timeline
 monotonically — completes base_ns design intent. Option (b) spec-orthodox deletion is
 the documented fallback.
-
 ## sec1zt565 — tsrebase spike: implementation plan + scan-fidelity negative result
-
 SCAN-FIDELITY LEAD DEAD (negative result): the fmp4 scanner reads correct times —
 first-generation small tc values (0.2/4/8/13) were genuine positions near zero,
 second-generation scans read correct media positions (audio tc=24.5/31.4, video
@@ -10715,7 +10718,6 @@ the flush path exists behind an env flag; if flushing downstream on real seeks
 clears residual namespace mixing without wedging (the documented wedge was in an
 older architecture), most of the chaos may evaporate without any rebase design.
 RUN THIS FIRST — it's zero code.
-
 FLUSH A/B RESULT (slice-0, negative): SERVO_MSE_FLUSH=1 live YouTube run — post-seek
 ZERO video/audio samples despite 52 healthy pushes; decode fully silenced. The
 documented flush-wedge is still live in the current architecture: flushing a
@@ -10723,7 +10725,6 @@ push-fed pipeline kills it. Flush revival is OFF the table — the rebase slice-
 is the only path. Also observed: seek target was 10.2 not 20 this run — the
 exactly-20 value varies with content/session, mildly favoring page-driven
 resume-position over any servo constant.
-
 sec1zt566 — forward-seek passthrough (devin/mse-tsrebase 94690179): ALL forward
 seeks now pass through both layers (player + script) with no reset and no refeed.
 Mechanism: refeed is vestigial for forward seeks in the no-flush design — forward
@@ -10735,7 +10736,6 @@ NOT the byte stream or refeed machinery. Next frontier: why appsink-consumed
 frames (n=17550 pulled) never reach the video element — suspects: frame pts vs
 presentation clock mismatch (frames pts far ahead of clock never present when
 sync engaged at render time), or the video-frame upload path keyed on position.
-
 sec1zt567 — frame-level proof post forward-passthrough: YouTube BBB presents
 continuous visible motion — x11grab 30s, video-region crop, 149/149 consecutive
 frames changed (5fps capture). The black-box observed earlier was transient
@@ -10743,7 +10743,6 @@ startup state, NOT a persistent presentation defect — frames reach webrender
 unconditionally (render() has no pts gating; vprof decode-frame n=1861 non-GL
 NV12 854x480). Presentation path exonerated. YouTube MSE playback is now
 visually real on Linux: decode continuous, position advancing, motion sustained.
-
 sec1zt568 — long-run starvation anatomy (post-#68): YouTube playback runs
 healthy realtime for ~60s of media (video pts advancing 28→38→48→58 at exact
 30fps cadence, motion verified 149/149 frames), then decode freezes HARD at
@@ -10757,16 +10756,13 @@ freeze window) — post-event pushes not landing. Open: why recreation fires at
 all when the seek was passthrough'd (no seek_reset expected). Discriminator
 needed: push-probe timestamps correlated against freeze moment — tsfilter the
 next run.
-
 sec1zt570 — append-order probe (devin/mse-append-probe): [mse-append] per-append
 range logging added to sourcebuffer. Twitch live evidence: appends are cleanly
 monotonic-forward (184 appends, contiguous ranges, sub-0.05s boundary overlaps
 only) — backward pts does NOT originate from twitch append order. The YouTube
 backward-pts question remains open — evidence blocked by bot-wall. Instrumentation
 infrastructure landed for the rebase arc.
-
 ## sec-win7 — twitch script-thread saturation: REVISED VERDICT (2026-11-29)
-
 **Symptom (original claim)**: twitch script thread ~100% busy saturated — used to motivate SpiderMonkey/layout investment thesis.
 **REVISED after wait-aware cross-platform reconciliation** (mac #580 + this Windows measurement):
 synchronized measurement during confirmed-healthy twitch xqc playback (mse samples flowing, zero flushing, frame-level motion proof):
@@ -10777,6 +10773,18 @@ synchronized measurement during confirmed-healthy twitch xqc playback (mse sampl
 **Investment thesis impact**: SpiderMonkey upgrade/layout parallelism as THE bottleneck fix is NOT supported by steady-state evidence. The 2.5-core burn with zero saturated threads points at aggregate inefficiency (too many threads doing fractional work — GC helpers, raster, decode) as the cost center.
 **Methodology lesson banked**: utilization/wall-based busy measurement without wait-state subtraction overstates saturation for event-driven threads; even execution-counter instrumentation needs OS-level CPU cross-check. unaccounted 13-14% in scriptprof windows shows intra-loop wait not covered by buckets.
 >>>>>>> 31ba67d8681 (memory: sec-win7 twitch saturation revised verdict — no single-thread saturation, distributed burn)
+
+## sec-win8 — image-memory wall root cause: quadratic completion-fanout dispatch (FIXED, servo #80)
+
+**Symptom**: memory appears to cost ~1.5MB per `<img>` element on image-dense pages; scales nonlinearly with a cliff around 1000-1500 images; browser churns CPU while "idle" on image-heavy pages.
+
+**Actual mechanism**: NOT per-image texture cost, NOT a leak. `complete_load` responded once per listener; script-side dispatch re-broadcast each message to all callbacks under the shared load id — O(n²) dispatch storm. Transient memory balloons (10.9GB at n=3000) then drains after ~100s. The per-image cost was a time-correlated measurement artifact.
+
+**Suspect locations for similar symptoms**: any cache→script fanout where listeners share a pipeline channel; check dispatch amplification (messages × callbacks-per-message) before believing per-element cost measurements.
+
+**Negative results (do not re-walk)**: content dedupe ALREADY exists and works (Arc-shared raster, one WR key/upload per unique image — verified end-to-end). Animation machinery, intrinsic sizing, inline layout, paint/display-list, DOM element retention, GC — all exonerated by direct measurement. servo's memory profiler is a shell on Windows (empty heap_reports) — synthetic-ladder + env-gated counters are the working method.
+
+**Measurement lesson**: commit-growth measured at a fixed time point during a transient storm reads as per-element cost; always measure the time curve before attributing.
 
 ## sec-win8 — image-memory wall root cause: quadratic completion-fanout dispatch (FIXED, servo #80)
 
@@ -10996,4 +11004,5 @@ The "0.19x consumption rate" defect on 1080p twitch was NOT a pipeline schedulin
 **PRODUCT IMPACT**: feather deb did NOT depend on gstreamer1.0-libav — user machines without it hit exactly this wall (frozen/buffering video). Fixed in feather PR #590. AppImage still relies on system plugins entirely — bundling future work.
 
 **Audio measurement note**: twitch live speech content verified audible post-libav (119/365 chunks loud — realistic for speech duty cycle). The controlled sine harness remains the chain-verification standard.
+>>>>>>> origin/feather-engine
 >>>>>>> origin/feather-engine

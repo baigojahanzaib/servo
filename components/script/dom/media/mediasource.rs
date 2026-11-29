@@ -142,6 +142,14 @@ impl MediaSource {
         self.core.push_data(track, self.source_buffers.len() as u64, bytes)
     }
 
+    pub(crate) fn set_stream_shift(&self, shift: f64) {
+        if let Some(ref element) = *self.media_element.borrow() {
+            element.set_mse_stream_shift(shift);
+            return;
+        }
+        self.core.push_stream_shift(shift);
+    }
+
     pub(crate) fn signal_end_of_stream(&self) {
         if let Some(ref element) = *self.media_element.borrow() {
             element.push_media_source_eos();
