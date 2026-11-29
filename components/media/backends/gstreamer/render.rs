@@ -191,9 +191,20 @@ impl GStreamerRender {
     }
 
     pub fn get_frame_from_sample(&self, sample: gstreamer::Sample) -> Option<VideoFrame> {
+        // Per-frame fallback: when the GL renderer is active but cannot
+        // handle THIS frame — software-decoded content carries no
+        // native surface (dav1d AV1/VP9 has no VideoToolbox path, i.e.
+        // much of YouTube), 10-bit chains renegotiate through
+        // videoconvert which drops the corevideo meta — the CPU mapping
+        // path must take the frame instead of erroring the whole
+        // pipeline. Without this, activating the GL renderer regresses
+        // exactly the content users watch most.
         if let Some(render) = self.render.as_ref() {
-            render.build_frame(sample)
-        } else {
+            if let Some(frame) = render.build_frame(sample.clone()) {
+                return Some(frame);
+            }
+        }
+        {
             let buffer = sample.buffer_owned()?;
             let caps = sample.caps()?;
             let info = gstreamer_video::VideoInfo::from_caps(caps).ok()?;
