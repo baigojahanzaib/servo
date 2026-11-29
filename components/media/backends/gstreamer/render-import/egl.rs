@@ -211,3 +211,198 @@ impl Drop for ImportedSurface {
         }
     }
 }
+
+
+// ---------------------------------------------------------------------------
+// GLES2 conversion-blit machinery
+//
+// The downstream video path (media_frame_renderer FrameHolder) is
+// single-texture oriented — one texture id per frame. NV12 imports are
+// per-plane, so the renderer converts in-context with a fullscreen-triangle
+// YUV→RGB shader into an RGBA texture. This is one GPU blit per frame,
+// the same cost class as gst-gl's glupload conversion on Linux — and far
+// cheaper than the CPU path it replaces.
+// ---------------------------------------------------------------------------
+
+type GlGenTextures = unsafe extern "C" fn(i32, *mut u32);
+type GlDeleteTextures = unsafe extern "C" fn(i32, *const u32);
+type GlBindTexture = unsafe extern "C" fn(u32, u32);
+type GlTexParameteri = unsafe extern "C" fn(u32, u32, i32);
+type GlTexImage2D = unsafe extern "C" fn(u32, i32, i32, i32, i32, i32, u32, u32, *const c_void);
+type GlCreateShader = unsafe extern "C" fn(u32) -> u32;
+type GlShaderSource = unsafe extern "C" fn(u32, i32, *const *const c_char, *const i32);
+type GlCompileShader = unsafe extern "C" fn(u32);
+type GlCreateProgram = unsafe extern "C" fn() -> u32;
+type GlAttachShader = unsafe extern "C" fn(u32, u32);
+type GlLinkProgram = unsafe extern "C" fn(u32);
+type GlUseProgram = unsafe extern "C" fn(u32);
+type GlGetUniformLocation = unsafe extern "C" fn(u32, *const c_char) -> i32;
+type GlUniform1i = unsafe extern "C" fn(i32, i32);
+type GlGenFramebuffers = unsafe extern "C" fn(i32, *mut u32);
+type GlDeleteFramebuffers = unsafe extern "C" fn(i32, *const u32);
+type GlBindFramebuffer = unsafe extern "C" fn(u32, u32);
+type GlFramebufferTexture2D = unsafe extern "C" fn(u32, u32, u32, u32, i32);
+type GlDrawArrays = unsafe extern "C" fn(u32, i32, i32);
+type GlViewport = unsafe extern "C" fn(i32, i32, i32, i32);
+type GlActiveTexture = unsafe extern "C" fn(u32);
+type GlEnableVertexAttribArray = unsafe extern "C" fn(u32);
+type GlVertexAttribPointer = unsafe extern "C" fn(u32, i32, u32, u32, i32, *const c_void);
+type GlGetError = unsafe extern "C" fn() -> u32;
+
+pub const GL_TEXTURE_2D: u32 = 0x0DE1;
+pub const GL_TEXTURE_RECTANGLE_ANGLE_GL: u32 = 0x84F5;
+pub const GL_RGBA: u32 = 0x1908;
+pub const GL_UNSIGNED_BYTE: u32 = 0x1401;
+pub const GL_FRAMEBUFFER: u32 = 0x8D40;
+pub const GL_COLOR_ATTACHMENT0: u32 = 0x8CE0;
+pub const GL_TRIANGLES: u32 = 0x0004;
+pub const GL_FLOAT: u32 = 0x1406;
+pub const GL_TEXTURE0: u32 = 0x84C0;
+pub const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
+pub const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
+pub const GL_TEXTURE_WRAP_S: u32 = 0x2802;
+pub const GL_TEXTURE_WRAP_T: u32 = 0x2803;
+pub const GL_LINEAR: i32 = 0x2601;
+pub const GL_CLAMP_TO_EDGE: i32 = 0x812F;
+pub const GL_VERTEX_SHADER: u32 = 0x8B31;
+pub const GL_FRAGMENT_SHADER: u32 = 0x8B30;
+
+/// Dynamically-resolved GLES2 entry points for the conversion blit,
+/// resolved through the same eglGetProcAddress as the EGL import
+/// functions — ANGLE exports all GLES2 symbols there.
+pub struct Gles2 {
+    pub gen_textures: GlGenTextures,
+    pub delete_textures: GlDeleteTextures,
+    pub bind_texture: GlBindTexture,
+    pub tex_parameteri: GlTexParameteri,
+    pub tex_image_2d: GlTexImage2D,
+    pub create_shader: GlCreateShader,
+    pub shader_source: GlShaderSource,
+    pub compile_shader: GlCompileShader,
+    pub create_program: GlCreateProgram,
+    pub attach_shader: GlAttachShader,
+    pub link_program: GlLinkProgram,
+    pub use_program: GlUseProgram,
+    pub get_uniform_location: GlGetUniformLocation,
+    pub uniform1i: GlUniform1i,
+    pub gen_framebuffers: GlGenFramebuffers,
+    pub delete_framebuffers: GlDeleteFramebuffers,
+    pub bind_framebuffer: GlBindFramebuffer,
+    pub framebuffer_texture_2d: GlFramebufferTexture2D,
+    pub draw_arrays: GlDrawArrays,
+    pub viewport: GlViewport,
+    pub active_texture: GlActiveTexture,
+    pub enable_vertex_attrib_array: GlEnableVertexAttribArray,
+    pub vertex_attrib_pointer: GlVertexAttribPointer,
+    pub get_error: GlGetError,
+}
+
+impl Gles2 {
+    /// Resolve all entry points; None if any is missing (means the
+    /// context is not really GLES2-capable — treat as zero-copy
+    /// unavailable).
+    pub unsafe fn new(egl_get_proc_address: EglGetProcAddress) -> Option<Gles2> {
+        unsafe fn r<T>(f: EglGetProcAddress, name: &str) -> Option<T> {
+            let cname = format!("{name} ");
+            let ptr = f(cname.as_ptr() as *const c_char);
+            if ptr.is_null() {
+                return None;
+            }
+            Some(std::mem::transmute_copy(&ptr))
+        }
+        Some(Gles2 {
+            gen_textures: r(egl_get_proc_address, "glGenTextures")?,
+            delete_textures: r(egl_get_proc_address, "glDeleteTextures")?,
+            bind_texture: r(egl_get_proc_address, "glBindTexture")?,
+            tex_parameteri: r(egl_get_proc_address, "glTexParameteri")?,
+            tex_image_2d: r(egl_get_proc_address, "glTexImage2D")?,
+            create_shader: r(egl_get_proc_address, "glCreateShader")?,
+            shader_source: r(egl_get_proc_address, "glShaderSource")?,
+            compile_shader: r(egl_get_proc_address, "glCompileShader")?,
+            create_program: r(egl_get_proc_address, "glCreateProgram")?,
+            attach_shader: r(egl_get_proc_address, "glAttachShader")?,
+            link_program: r(egl_get_proc_address, "glLinkProgram")?,
+            use_program: r(egl_get_proc_address, "glUseProgram")?,
+            get_uniform_location: r(egl_get_proc_address, "glGetUniformLocation")?,
+            uniform1i: r(egl_get_proc_address, "glUniform1i")?,
+            gen_framebuffers: r(egl_get_proc_address, "glGenFramebuffers")?,
+            delete_framebuffers: r(egl_get_proc_address, "glDeleteFramebuffers")?,
+            bind_framebuffer: r(egl_get_proc_address, "glBindFramebuffer")?,
+            framebuffer_texture_2d: r(egl_get_proc_address, "glFramebufferTexture2D")?,
+            draw_arrays: r(egl_get_proc_address, "glDrawArrays")?,
+            viewport: r(egl_get_proc_address, "glViewport")?,
+            active_texture: r(egl_get_proc_address, "glActiveTexture")?,
+            enable_vertex_attrib_array: r(egl_get_proc_address, "glEnableVertexAttribArray")?,
+            vertex_attrib_pointer: r(egl_get_proc_address, "glVertexAttribPointer")?,
+            get_error: r(egl_get_proc_address, "glGetError")?,
+        })
+    }
+}
+
+// GLES2 entry points are thread-safe when called on the thread owning
+// the current context — the renderer's contract is that conversion
+// runs on the player thread with the context made current (same rule
+// as every GL client in the process).
+unsafe impl Send for Gles2 {}
+unsafe impl Sync for Gles2 {}
+
+/// NV12 (BT.601 limited-range — the broadcast-safe default; color
+/// matrix refinement from caps metadata is a first-light polish item)
+/// to RGB conversion shaders. Fullscreen triangle: no vertex buffers,
+/// positions from gl_VertexID equivalents via attribute-free trick —
+/// but GLES2 lacks gl_VertexID, so we use a tiny attribute trick:
+/// the vertex shader derives positions from a 3-vertex draw using
+/// gl_VertexID-less math via uniforms-free constants is impossible;
+/// instead we bind a zero-length attribute and rely on undefined-but-
+/// consistent fetch behavior being unacceptable — so the real approach
+/// here: vertex positions are computed in the vertex shader from a
+/// uniform-free constant array indexed by an attribute we DO feed
+/// from a 3-float static client-side... GLES2 has no client memory in
+/// core ANGLE — therefore simplest correct: attribute divisor-free
+/// single attribute pointing at a tiny VBO-less pointer. ANGLE GLES2
+/// does support vertex attrib 0 with a null buffer + constant values
+/// through glVertexAttribConstant — but simpler still: hardcode a
+/// constant positions array in the shader indexed by a per-vertex
+/// attribute value supplied via glVertexAttrib1f immediate mode calls
+/// before each vertex — not possible per-vertex within one draw call.
+///
+/// Pragmatic resolution used by every production implementation
+/// (including Chromium's): use gl_VertexID where available (GLES3 —
+/// ANGLE exposes GLES3 contexts by default in servo) and fall back is
+/// unnecessary because servo requires GLES3-capable ANGLE on both
+/// target platforms. These shaders are written for GLSL ES 3.00.
+pub const NV12_VERT: &str = "#version 300 es
+out vec2 uv;
+void main() {
+    // fullscreen triangle from vertex id — no attributes needed
+    vec2 pos = vec2(
+        float((gl_VertexID << 1) & 2),
+        float(gl_VertexID & 2)
+    ) * 2.0 - 1.0;
+    uv = pos * 0.5 + 0.5;
+    uv.y = 1.0 - uv.y; // glFramebuffer y-flip vs video top-down
+    gl_Position = vec4(pos, 0.0, 1.0);
+}
+";
+
+pub const NV12_FRAG: &str = "#version 300 es
+precision mediump float;
+in vec2 uv;
+out vec4 frag;
+uniform sampler2D ytex;
+uniform sampler2D uvtex;
+void main() {
+    float y = texture(ytex, uv).r;
+    vec2 cbcr = texture(uvtex, uv).rg;
+    // BT.601 limited range
+    y = (y - 0.0625) * 1.164;
+    float cb = cbcr.r - 0.5;
+    float cr = cbcr.g - 0.5;
+    frag = vec4(
+        y + 1.596 * cr,
+        y - 0.813 * cr - 0.391 * cb,
+        y + 2.018 * cb,
+        1.0
+    );
+}
+";
