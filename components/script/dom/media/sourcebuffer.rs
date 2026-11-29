@@ -46,6 +46,10 @@ pub(crate) struct SourceBuffer {
     /// the livestream starvation pattern sec1zt437).
     last_fmp4_start: std::cell::Cell<f64>,
     last_append_end: std::cell::Cell<f64>,
+    /// Container sniff: 0 unknown, 1 webm, 2 fmp4. Sticky once set —
+    /// lets the append path skip whole-container scans that can never
+    /// match (webm vint-scanning fmp4 bytes is pure waste).
+    container_kind: std::cell::Cell<u8>,
     has_fmp4_start: std::cell::Cell<bool>,
     /// Sequence-mode timeline end: the highest indexed end timestamp
     /// (post-rebase) of everything appended so far. Per the MSE prepare-append
@@ -96,6 +100,7 @@ impl SourceBuffer {
             needs_init_refeed: std::cell::Cell::new(false),
             last_fmp4_start: std::cell::Cell::new(0.0),
             last_append_end: std::cell::Cell::new(0.0),
+            container_kind: std::cell::Cell::new(0),
             has_fmp4_start: std::cell::Cell::new(false),
             seq_append_end: std::cell::Cell::new(0.0),
             media_source: script_bindings::cell::DomRefCell::new(None),
@@ -574,6 +579,15 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
             return Err(Error::InvalidState(None));
         }
         let mut bytes = crate::dom::bindings::buffer_source::get_buffer_source_copy((&data).into());
+        if self.container_kind.get() == 0 && bytes.len() >= 8 {
+            if bytes[..4] == [0x1A, 0x45, 0xDF, 0xA3] {
+                self.container_kind.set(1);
+            } else if bytes[4..8] == *b"ftyp" ||
+                crate::dom::media::ebml::fmp4_has_moof(&bytes) ||
+                bytes[4..8] == *b"moov" || bytes[4..8] == *b"moof" {
+                self.container_kind.set(2);
+            }
+        }
         // Init segment caching: detect webm (EBML magic 0x1A45DFA3, init ends at
         // the first Cluster 0x1F43B675) or fmp4 (init ends at the first moof box).
         // Needed because post-seek appends are media-only and the reset demuxer
@@ -601,7 +615,7 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
         let offset = self.timestamp_offset.get();
         // Rewrite whenever moof boxes are present — tfdt only exists inside
         // media segments, so concatenated init+media appends are safe too.
-        if bytes.len() >= 8 && bytes.windows(4).any(|w| w == b"moof") {
+        if bytes.len() >= 8 && crate::dom::media::ebml::fmp4_has_moof(&bytes) {
             if self.mode.get() == AppendMode::Sequence || offset != 0.0 {
                 eprintln!(
                     "[mse] append track={} mode={:?} offset={}",
@@ -665,11 +679,15 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
         }
         self.updating.set(true);
         let prev_indexed_tc = self.webm_indexer.borrow().last_timecode();
-        let timecodes = self.webm_indexer.borrow_mut().feed(&bytes);
+        let timecodes = if self.container_kind.get() != 2 {
+            self.webm_indexer.borrow_mut().feed(&bytes)
+        } else {
+            Vec::new()
+        };
         // fmp4 path: webm scan finds nothing in mp4 — fall back to tfdt scanning
         // so buffered indexing works for twitch/vimeo-class mp4 appends.
         let mut fmp4_ranges = Vec::new();
-        if timecodes.is_empty() {
+        if timecodes.is_empty() && self.container_kind.get() != 1 {
             fmp4_ranges = crate::dom::media::ebml::scan_fmp4_timecodes(&bytes, &self.init_cache.borrow());
         }
         let mut retained_range = None;
@@ -787,7 +805,7 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
                 this.updating.set(false);
                 this.fire_simple_event_cx(cx, Atom::from("updateend"));
             }));
-        Ok(())
+                Ok(())
     }
 
     /// <https://w3c.github.io/media-source/#dom-sourcebuffer-abort>
