@@ -254,6 +254,13 @@ pub(crate) struct HTMLMediaElement {
     show_poster: Cell<bool>,
     /// <https://html.spec.whatwg.org/multipage/#dom-media-duration>
     duration: Cell<f64>,
+    /// Count of upward duration revisions after the first finite value —
+    /// live streams grow their duration continuously (twitch mirrors the
+    /// broadcast length, ticking upward in real time) while VOD duration is
+    /// set once and never revised. The only reliable live signal available:
+    /// twitch sets a FINITE duration (measured 35442s), so duration infinity
+    /// cannot detect liveness.
+    duration_growth_count: Cell<u32>,
     /// <https://html.spec.whatwg.org/multipage/#current-playback-position>
     current_playback_position: Cell<f64>,
     /// Absolute file offset of the next byte the demuxer expects: the fetch
@@ -486,6 +493,7 @@ impl HTMLMediaElement {
             event_handler: Default::default(),
             show_poster: Cell::new(true),
             duration: Cell::new(f64::NAN),
+            duration_growth_count: Cell::new(0),
             current_playback_position: Cell::new(0.),
             bytes_fed: Cell::new(0),
             need_data_edge_consumed: Cell::new(false),
@@ -2462,7 +2470,63 @@ impl HTMLMediaElement {
         // bytes only duplicates already-consumed media into the live stream.
         let microseek_passthrough = is_mse && {
             let delta = time - self.current_playback_position.get();
-            delta >= 0.0
+            if delta >= 0.0 {
+                true
+            } else {
+                // Unsatisfiable-backward gate (sec-win15): a backward seek
+                // whose target precedes the entire buffered window cannot be
+                // satisfied — there is nothing to re-feed, so the pipeline
+                // reset is pure destruction. This is exactly the twitch
+                // live boot dance: player.js targets 0.33 while the live
+                // window sits at [3400..3520]; the reset+refeed destroyed a
+                // healthy pipeline, the rebase machinery then split the
+                // stream into two namespaces, and playback wedged into the
+                // terminal pause. In chrome the same seek is a cheap no-op
+                // because data is chunk-indexed; treating it as a passthrough
+                // here preserves the running pipeline, and the inverted
+                // position truth (sec-win14) honestly reports where playback
+                // actually is so the player's live-edge logic converges.
+                // Live-stream passthrough (sec-win16): in a live stream
+                // (duration NaN/infinite) no backward seek is ever worth the
+                // pipeline reset. Player.js's live-edge bookkeeping fires
+                // backward seeks into the tiny priming range or below the
+                // sliding window as part of normal operation — they are
+                // latency-management noise, not user intent — and each one
+                // currently destroys a healthy pipeline via reset+refeed at
+                // the most fragile moment. Chrome rides the same dance
+                // because its seeks are free; ours are destructive. Live
+                // playback is by definition at the frontier: passthrough
+                // keeps the pipeline continuous and the inverted position
+                // truth reports where playback actually is. VOD backward
+                // seeks (finite duration) keep the reset+refeed path —
+                // rewind is a real user feature there — and the
+                // unsatisfiable-window gate still guards the case where even
+                // VOD data cannot be re-fed.
+                let is_live = {
+                    let d = self.duration.get();
+                    !d.is_finite() || self.duration_growth_count.get() >= 2
+                };
+                let unsatisfiable = is_live || self
+                    .mse_core
+                    .borrow()
+                    .as_ref()
+                    .map(|core| {
+                        let ranges = core.buffered_ranges();
+                        let earliest = ranges
+                            .iter()
+                            .map(|(start, _)| *start)
+                            .fold(f64::INFINITY, f64::min);
+                        !earliest.is_finite() || time < earliest - 0.5
+                    })
+                    .unwrap_or(false);
+                if unsatisfiable {
+                    eprintln!(
+                        "[mse] backward seek target={} unsatisfiable (live or precedes retained window) — passthrough",
+                        time
+                    );
+                }
+                unsatisfiable
+            }
         };
         if microseek_passthrough {
             eprintln!(
@@ -2472,9 +2536,11 @@ impl HTMLMediaElement {
             );
         } else if is_mse {
             eprintln!(
-                "[mse] script-side BACKWARD seek target={} pos={} — refeed path",
+                "[mse] script-side BACKWARD seek target={} pos={} — refeed path (dur={} growth={})",
                 time,
-                self.current_playback_position.get()
+                self.current_playback_position.get(),
+                self.duration.get(),
+                self.duration_growth_count.get()
             );
         }
         if !microseek_passthrough {
@@ -3209,6 +3275,16 @@ impl HTMLMediaElement {
 
         if self.duration.get() == duration {
             return;
+        }
+
+        // Live-detection (sec-win16): upward revisions of an already-finite
+        // duration mean the media timeline is still growing — the stream is
+        // live. Two or more revisions required so a one-off VOD duration
+        // refinement cannot false-positive.
+        let prev = self.duration.get();
+        if prev.is_finite() && duration.is_finite() && duration > prev + 0.5 {
+            self.duration_growth_count
+                .set(self.duration_growth_count.get() + 1);
         }
 
         self.duration.set(duration);

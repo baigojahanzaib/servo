@@ -424,6 +424,10 @@ struct PlayerInner {
     /// and seek decisions subtract it.
     mse_stream_shift: Cell<f64>,
     mse_last_reported: Cell<f64>,
+    /// Media time (stream pts minus shift) of the most recently PRESENTED
+    /// video frame — the only position truth the user can actually see.
+    /// NaN until the first frame presents.
+    mse_present_pos: Cell<f64>,
     /// Serializes MSE seek reset+state-cycle workers: overlapping seeks must
     /// not interleave pipeline state changes and appsrc recreation, or the
     /// pipeline wedges mid-transition (clock never restarts — sec1zt220).
@@ -1368,6 +1372,7 @@ impl GStreamerPlayer {
             mse_position_offset: Cell::new(0.0),
             mse_stream_shift: Cell::new(0.0),
             mse_last_reported: Cell::new(0.0),
+            mse_present_pos: Cell::new(f64::NAN),
             mse_position_anchor: Cell::new(f64::NAN),
             mse_seek_serial: Arc::new(Mutex::new(())),
             mse_seek_gen: Arc::new(AtomicU64::new(0)),
@@ -1596,8 +1601,34 @@ impl GStreamerPlayer {
                     // starvation shows as late-presenting frames under a
                     // truthful clock — degraded but coherent, and
                     // self-correcting.
+                    // Position truth inversion (sec-win14): report the media
+                    // time of the last frame that actually presented. The
+                    // reanchored wall clock it replaces hallucinated position
+                    // after namespace-hopping live seeks — the clock jumped
+                    // to player.js's target while the data lived in the
+                    // rebased continuation namespace, and the hallucinated
+                    // positions drove player.js into the backward/forward
+                    // reset spiral that wedged presentation permanently
+                    // (twitch boot dance: targets oscillating 1732/3461/0.266,
+                    // clock frozen at 1732 while frames decoded at pts 3490+).
+                    // Honest position means player.js's live-edge model never
+                    // diverges from reality: when frames flow the position
+                    // advances at wall rate exactly as before; when starved
+                    // it freezes — which is the truth the recovery logic in
+                    // the player is designed around. The clock remains as the
+                    // pre-first-frame fallback only.
                     let reported = if is_mse {
-                        pos_clock.lock().unwrap().now()
+                        let present = weak_inner_pos
+                            .upgrade()
+                            .and_then(|inner| {
+                                inner.try_lock().ok().map(|i| i.mse_present_pos.get())
+                            })
+                            .unwrap_or(f64::NAN);
+                        if present.is_nan() {
+                            pos_clock.lock().unwrap().now()
+                        } else {
+                            present
+                        }
                     } else {
                         offset + elapsed
                     };
@@ -1872,11 +1903,25 @@ impl GStreamerPlayer {
                         if pts - shift - now > 0.01 {
                             break;
                         }
-                        let frame = stash.lock().unwrap().pop_front().map(|(_, f)| f);
-                        if let (Some(frame), Some(renderer)) =
-                            (frame, weak_video_renderer.upgrade())
+                        let popped = stash.lock().unwrap().pop_front();
+                        if let (Some((frame_pts, frame)), Some(renderer)) =
+                            (popped, weak_video_renderer.upgrade())
                         {
                             renderer.lock().unwrap().render(frame);
+                            // Position truth inversion (sec-win14): the frame
+                            // hitting the screen IS the position. Record its
+                            // media time (stream pts minus the continuation
+                            // shift) so position reporting can derive from
+                            // what presented instead of what the seek
+                            // machinery hoped would present.
+                            if let Some(inner) = weak_inner_shift
+                                .as_ref()
+                                .and_then(|w| w.upgrade())
+                            {
+                                if let Ok(i) = inner.try_lock() {
+                                    i.mse_present_pos.set(frame_pts - shift);
+                                }
+                            }
                             let _ = notify!(presenter_observer, PlayerEvent::VideoFrameUpdated);
                             n_presented += 1;
                         } else {
