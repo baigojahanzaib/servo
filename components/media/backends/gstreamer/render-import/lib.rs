@@ -825,6 +825,17 @@ impl Render for RenderImport {
                     std::ptr::null_mut(),
                 );
             }
+            static CONVERT_LOGGED: std::sync::atomic::AtomicUsize =
+                std::sync::atomic::AtomicUsize::new(0);
+            let state = if out.is_some() { 1usize } else { 2usize };
+            let prev = CONVERT_LOGGED.swap(state, std::sync::atomic::Ordering::Relaxed);
+            if prev != state {
+                if state == 1 {
+                    eprintln!("[video-import] PATH: conversion blit OK — ZERO-COPY FRAMES FLOWING to webrender");
+                } else {
+                    eprintln!("[video-import] PATH: conversion blit FAILED — frame cpu-fallback (import or GL error)");
+                }
+            }
             return out;
         }
 

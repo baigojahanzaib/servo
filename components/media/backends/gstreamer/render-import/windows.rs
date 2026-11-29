@@ -193,6 +193,12 @@ pub unsafe fn extract_frame_with_api(
     // the CPU path takes the frame instead.
     if let Some(is_d3d11) = api.is_d3d11_memory {
         if unsafe { is_d3d11(memory as *mut _) } == 0 {
+            static SYSMEM_LOGGED: std::sync::atomic::AtomicUsize =
+                std::sync::atomic::AtomicUsize::new(0);
+            let n = SYSMEM_LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n == 0 {
+                eprintln!("[video-import] PATH: system-memory frame (software decode) — CPU path for these frames (further occurrences suppressed)");
+            }
             return None;
         }
     }
@@ -211,7 +217,18 @@ pub unsafe fn extract_frame_with_api(
         return None;
     };
     if handle.is_null() {
+        static ACCESSOR_LOGGED: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        if !ACCESSOR_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("[video-import] PATH: d3d11 memory but handle accessor FAILED — CPU path (further occurrences suppressed)");
+        }
         return None;
+    }
+
+    static D3D11_LOGGED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    if !D3D11_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        eprintln!("[video-import] PATH: D3D11 frame extracted — zero-copy import ENGAGED");
     }
 
     let caps = sample.caps()?;
