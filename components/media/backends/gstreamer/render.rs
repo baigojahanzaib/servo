@@ -127,12 +127,21 @@ impl Buffer for GStreamerBuffer {
         let data = self.frame.plane_data(0).ok()?;
         if self.is_nv12 {
             // NV12: plane 0 is full-resolution Y (row_bytes == width), plane 1
-            // is half-height interleaved CbCr with the same byte width per row.
+            // is half-height interleaved CbCr. The chroma row is ceil(width/2)
+            // interleaved pairs — for odd widths that is width+1 bytes, NOT
+            // width: copying only `width` bytes per row leaves an odd row
+            // length, which flips the Cb/Cr byte parity on every alternating
+            // row of the packed plane and renders as horizontal green/pink
+            // striping (measured on 853-wide video). The same ceil applies
+            // to the row count for odd heights.
             let height = self.frame.height() as usize;
+            let width = self.frame.width() as usize;
+            let uv_row_bytes = width.div_ceil(2) * 2;
+            let uv_rows = height.div_ceil(2);
             let uv_stride = usize::try_from(*self.frame.plane_stride().get(1)?).ok()?;
             let uv_data = self.frame.plane_data(1).ok()?;
             let y = pack_plane(data, self.stride, self.row_bytes, height);
-            let uv = pack_plane(uv_data, uv_stride, self.row_bytes, height / 2);
+            let uv = pack_plane(uv_data, uv_stride, uv_row_bytes, uv_rows);
             return Some(VideoFrameData::NV12 {
                 y: Arc::new(y),
                 uv: Arc::new(uv),

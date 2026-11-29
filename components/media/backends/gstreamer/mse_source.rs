@@ -318,13 +318,17 @@ mod imp {
                 // retries appends in an endless Err(Eos) storm. Recreate the
                 // track's appsrc on the first post-EOS append; a fresh appsrc
                 // re-sequences the stream naturally.
+                // Post-EOS appends need no machinery (sec1zt568): the appsrc
+                // never receives gst EOS anymore — end_of_stream_ordered only
+                // marks the flag — so pushes flow unconditionally. The old
+                // recreation path destroyed byte continuity on a live
+                // pipeline (fresh appsrc, in-flight bytes dropped, next append
+                // a mid-stream fragment without init) — measured on YouTube
+                // as permanent decode freeze at the ~60s append frontier.
                 if tracks.get(&track).is_some_and(|t| t.eos) {
-                    eprintln!("[mse] post-eos append track={} - recreating appsrc", track);
-                    self.reset_track_locked(&mut tracks, track);
-                    if self.pending_resequence.lock().unwrap().is_some() {
-                        if let Some(t) = tracks.get_mut(&track) {
-                            t.needs_resequence = true;
-                        }
+                    eprintln!("[mse] post-eos append track={} — continuing in-band (no recreation)", track);
+                    if let Some(t) = tracks.get_mut(&track) {
+                        t.eos = false;
                     }
                 }
                 let Some(t) = tracks.get_mut(&track) else {
@@ -340,6 +344,19 @@ mod imp {
             if was_resequence {
                 eprintln!("[mse] inject-fire inst={:x} track={}", self as *const _ as usize, track);
                 if let Some(srcpad) = appsrc.static_pad("src") {
+                    // Targeted flush before the resequence events (sec1zt574):
+                    // the refed byte stream is verified clean offline (ffprobe
+                    // parses init+media, h264/aac decode) yet live qtdemux
+                    // discards every fragment as unknown-stream — its parse
+                    // state from the pre-seek stream persists because ONLY a
+                    // flush resets the adapter/track table in push mode. The
+                    // flush travels downstream as a normal stream event; the
+                    // documented full-pipeline flush wedge does not apply to
+                    // this single-pad injection moment (streaming task idle
+                    // by construction — no post-seek data pushed yet).
+                    let fs = srcpad.push_event(gstreamer::event::FlushStart::new());
+                    let ft = srcpad.push_event(gstreamer::event::FlushStop::new(true));
+                    eprintln!("[mse] inject flush start={} stop={} track={}", fs, ft, track);
                     let (stream_id, group_id) = stream_id_pair
                         .map(|(i, g)| (i, g))
                         .unwrap_or_else(|| (format!("servomse-{track}-reseq"), None));
@@ -459,9 +476,16 @@ mod imp {
                 }
                 tracks.values().map(|t| t.appsrc.clone()).collect()
             };
-            for a in appsrcs {
-                let _ = a.end_of_stream();
-            }
+            // Do NOT propagate gst EOS to the appsrcs (sec1zt568): appsrc EOS
+            // is terminal — every subsequent push fails Err(Eos) forever —
+            // but players call endOfStream for duration declaration and then
+            // KEEP APPENDING on seeks/rebuffers/quality switches, which is
+            // legal per the MSE spec. Withholding gst EOS costs correct
+            // pipeline draining at true end-of-media (ended detection must
+            // be position-based); propagating it costs all post-EOS appends.
+            // Playback continuity wins.
+            let _ = appsrcs;
+            eprintln!("[mse] end_of_stream marked — gst EOS withheld");
         }
 
         /// MSE seek support: flush downstream demuxers/decoders, then recreate
@@ -510,12 +534,21 @@ mod imp {
                 for id in ids {
                     self.reset_track_locked(&mut tracks, id);
                 }
-            } else {
+            } else if std::env::var("SERVO_MSE_INJECT").is_ok() {
                 let nmarked = tracks.len();
                 for t in tracks.values_mut() {
                     t.needs_resequence = true;
                 }
                 eprintln!("[mse] seek_reset: tracks marked for in-band resequence inst={:x} nmarked={}", self as *const _ as usize, nmarked);
+            } else {
+                // Plain-continuation design (sec1zt575 direction-2): NO
+                // resequence events at all. qtdemux cannot adopt a re-inited
+                // stream mid-flow (352 unknown-stream discards, ffprobe-verified
+                // clean bytes) and flush wedges the streaming task — so the
+                // refed bytes are pushed as a plain continuation of the live
+                // stream. The demuxer never sees a discontinuity requiring
+                // reset; the track table stays valid throughout.
+                eprintln!("[mse] seek_reset: plain-continuation (no resequence) inst={:x}", self as *const _ as usize);
             }
         }
 

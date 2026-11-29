@@ -45,6 +45,17 @@ pub(crate) struct SourceBuffer {
     /// span, fragmenting the index into 1s islands with multi-second holes —
     /// the livestream starvation pattern sec1zt437).
     last_fmp4_start: std::cell::Cell<f64>,
+    last_append_end: std::cell::Cell<f64>,
+    /// Container sniff: 0 unknown, 1 webm, 2 fmp4. Sticky once set —
+    /// lets the append path skip whole-container scans that can never
+    /// match (webm vint-scanning fmp4 bytes is pure waste).
+    container_kind: std::cell::Cell<u8>,
+    /// Continuation-rebase shift: stream namespace pts = orig pts + shift.
+    /// Replaced (not accumulated) on each backward seek; applied to refed
+    /// bytes AND all subsequent appends so the demuxer only ever sees a
+    /// forward-monotonic timeline. Position reporting subtracts it.
+    stream_shift: std::cell::Cell<f64>,
+    seek_pre_pos: std::cell::Cell<f64>,
     has_fmp4_start: std::cell::Cell<bool>,
     /// Sequence-mode timeline end: the highest indexed end timestamp
     /// (post-rebase) of everything appended so far. Per the MSE prepare-append
@@ -94,6 +105,10 @@ impl SourceBuffer {
             init_cache: script_bindings::cell::DomRefCell::new(Vec::new()),
             needs_init_refeed: std::cell::Cell::new(false),
             last_fmp4_start: std::cell::Cell::new(0.0),
+            last_append_end: std::cell::Cell::new(0.0),
+            container_kind: std::cell::Cell::new(0),
+            stream_shift: std::cell::Cell::new(0.0),
+            seek_pre_pos: std::cell::Cell::new(0.0),
             has_fmp4_start: std::cell::Cell::new(false),
             seq_append_end: std::cell::Cell::new(0.0),
             media_source: script_bindings::cell::DomRefCell::new(None),
@@ -128,8 +143,13 @@ impl SourceBuffer {
     /// the engine pipeline reset is asynchronous — pushes landing mid-reset
     /// are rejected by the not-yet-playing appsrc.
     pub(crate) fn handle_seek(&self, seek_target: f64) {
+        self.handle_seek_from(seek_target, seek_target);
+    }
+
+    pub(crate) fn handle_seek_from(&self, seek_target: f64, pre_seek_pos: f64) {
         self.needs_init_refeed.set(true);
         self.webm_indexer.borrow_mut().reset();
+        self.seek_pre_pos.set(pre_seek_pos);
         self.prepare_cluster_aligned_refeed(seek_target);
         *self.seek_instant.borrow_mut() = Some(std::time::Instant::now());
         self.refeed_retained(seek_target, 0, 0);
@@ -264,6 +284,41 @@ impl SourceBuffer {
             0
         };
         let start_off = boundaries[start_idx].0;
+        // Continuation-rebase for fmp4 (position-correctness slice): refed
+        // media must continue the stream forward-monotonically rather than
+        // jump backward to original timestamps — qtdemux's running-time
+        // segment cannot represent backward jumps, so unrebased refed frames
+        // play pts-blind with incoherent position. Uniform affine model:
+        // stream_pts = orig + shift; shift continues the stream from the
+        // pre-seek position (in stream namespace) and the SAME shift applies
+        // to all subsequent appends, so position reporting can subtract one
+        // value everywhere.
+        if !has_timecodes && !full.iter().any(|(_, tc, _, _)| *tc > 0.0) {
+            // fmp4 path: boundary timecodes are original media seconds
+            let first_refed = boundaries[start_idx].1;
+            if first_refed > 0.0 || start_idx > 0 {
+                let continuation = self.seek_pre_pos.get() + self.stream_shift.get();
+                let new_shift = continuation - first_refed;
+                let delta = new_shift - self.stream_shift.get();
+                if delta.abs() > 0.001 {
+                    crate::dom::media::ebml::rewrite_tfdt_offsets(
+                        &mut stream,
+                        new_shift,
+                        &self.init_cache.borrow(),
+                    );
+                    eprintln!(
+                        "[mse-refeed] continuation-rebase: first_refed={:.2} continuation={:.2} shift {:.2}->{:.2}",
+                        first_refed, continuation, self.stream_shift.get(), new_shift
+                    );
+                    self.stream_shift.set(new_shift);
+                    // Push the shift to the player so position reporting and
+                    // seek decisions map back to media time (media = raw - shift).
+                    if let Some(ref ms) = *self.media_source.borrow() {
+                        ms.set_stream_shift(new_shift);
+                    }
+                }
+            }
+        }
         // Timestamp re-basing (sec1zt128/129): the refed clusters carry their
         // ORIGINAL timecodes, but the post-reset pipeline restarts at zero —
         // the collision drops/clips frames in the overlap region (the Swiss-
@@ -368,8 +423,15 @@ impl SourceBuffer {
         // prepending a second copy produces init+init+media — the exact
         // garbage the demuxer chokes on (sec1zt128: "large block of size
         // 1794238142" — a duplicated-ebml-header length misread).
+        // Plain-continuation design (sec1zt575): do NOT prepend init for fmp4
+        // — the pipeline demuxer never resets, so the stream must continue as
+        // pure media fragments; a mid-stream moov is exactly what breaks
+        // qtdemux's live track table. Webm init recovery above is container-
+        // specific and unaffected.
+        let is_fmp4 = fmp4_init_len(&stream).is_some() ||
+            stream.windows(4).any(|w| w == b"moof");
         let init = self.init_cache.borrow().clone();
-        if !init.is_empty() {
+        if !init.is_empty() && !is_fmp4 {
             let already = chunks
                 .front()
                 .map(|first| first.len() >= init.len() && first[..init.len()] == init[..])
@@ -565,6 +627,15 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
             return Err(Error::InvalidState(None));
         }
         let mut bytes = crate::dom::bindings::buffer_source::get_buffer_source_copy((&data).into());
+        if self.container_kind.get() == 0 && bytes.len() >= 8 {
+            if bytes[..4] == [0x1A, 0x45, 0xDF, 0xA3] {
+                self.container_kind.set(1);
+            } else if bytes[4..8] == *b"ftyp" ||
+                crate::dom::media::ebml::fmp4_has_moof(&bytes) ||
+                bytes[4..8] == *b"moov" || bytes[4..8] == *b"moof" {
+                self.container_kind.set(2);
+            }
+        }
         // Init segment caching: detect webm (EBML magic 0x1A45DFA3, init ends at
         // the first Cluster 0x1F43B675) or fmp4 (init ends at the first moof box).
         // Needed because post-seek appends are media-only and the reset demuxer
@@ -592,7 +663,7 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
         let offset = self.timestamp_offset.get();
         // Rewrite whenever moof boxes are present — tfdt only exists inside
         // media segments, so concatenated init+media appends are safe too.
-        if bytes.len() >= 8 && bytes.windows(4).any(|w| w == b"moof") {
+        if bytes.len() >= 8 && crate::dom::media::ebml::fmp4_has_moof(&bytes) {
             if self.mode.get() == AppendMode::Sequence || offset != 0.0 {
                 eprintln!(
                     "[mse] append track={} mode={:?} offset={}",
@@ -609,19 +680,27 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
                     &bytes,
                     &self.init_cache.borrow(),
                 ) {
-                    let shift = self.seq_append_end.get() - native_start;
+                    let shift = self.seq_append_end.get() - native_start +
+                        self.stream_shift.get();
                     crate::dom::media::ebml::rewrite_tfdt_offsets(
                         &mut bytes,
                         shift,
                         &self.init_cache.borrow(),
                     );
                 }
-            } else if offset != 0.0 {
-                crate::dom::media::ebml::rewrite_tfdt_offsets(
-                    &mut bytes,
-                    offset,
-                    &self.init_cache.borrow(),
-                );
+            } else {
+                // Continuation-rebase composition: post-backward-seek the
+                // stream namespace is shifted, and every new append must
+                // carry the same shift to stay monotonic with the refed
+                // content it follows.
+                let total = offset + self.stream_shift.get();
+                if total != 0.0 {
+                    crate::dom::media::ebml::rewrite_tfdt_offsets(
+                        &mut bytes,
+                        total,
+                        &self.init_cache.borrow(),
+                    );
+                }
             }
         }
         // <https://w3c.github.io/media-source/#dom-sourcebuffer-appendbuffer>
@@ -656,11 +735,15 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
         }
         self.updating.set(true);
         let prev_indexed_tc = self.webm_indexer.borrow().last_timecode();
-        let timecodes = self.webm_indexer.borrow_mut().feed(&bytes);
+        let timecodes = if self.container_kind.get() != 2 {
+            self.webm_indexer.borrow_mut().feed(&bytes)
+        } else {
+            Vec::new()
+        };
         // fmp4 path: webm scan finds nothing in mp4 — fall back to tfdt scanning
         // so buffered indexing works for twitch/vimeo-class mp4 appends.
         let mut fmp4_ranges = Vec::new();
-        if timecodes.is_empty() {
+        if timecodes.is_empty() && self.container_kind.get() != 1 {
             fmp4_ranges = crate::dom::media::ebml::scan_fmp4_timecodes(&bytes, &self.init_cache.borrow());
         }
         let mut retained_range = None;
@@ -686,6 +769,17 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
             let rs = fmp4_ranges.iter().map(|r| r.0).fold(f64::INFINITY, f64::min);
             let re = fmp4_ranges.iter().map(|r| r.1).fold(f64::NEG_INFINITY, f64::max);
             retained_range = Some((rs, re));
+            // Append-order observability (sec1zt569 open question): whether
+            // players re-append overlapping/out-of-order ranges — the suspected
+            // cause of backward demuxed pts with zero seeks.
+            eprintln!(
+                "[mse-append] track={} range={:.2}..{:.2} prev_end={:.2}",
+                self.track_id.get(),
+                rs,
+                re,
+                self.last_append_end.get()
+            );
+            self.last_append_end.set(re);
         }
         if let (Some(first), Some(last)) = (timecodes.first(), timecodes.last()) {
             // Segments are appended in presentation order by real players;
@@ -767,7 +861,7 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
                 this.updating.set(false);
                 this.fire_simple_event_cx(cx, Atom::from("updateend"));
             }));
-        Ok(())
+                Ok(())
     }
 
     /// <https://w3c.github.io/media-source/#dom-sourcebuffer-abort>

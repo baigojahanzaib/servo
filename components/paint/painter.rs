@@ -728,6 +728,14 @@ impl Painter {
         if let Some((previous_texture, _, _)) = previous &&
             let Some(surface) = self.rendering_context.destroy_texture(previous_texture)
         {
+            // The recycled surface backs memory the consumer's in-flight
+            // blits may still sample: GL texture deletion defers object
+            // destruction, but the surface memory belongs to the swap chain,
+            // so re-rendering it on the paint thread races in-flight
+            // consumer reads — measured as horizontal-stripe corruption on
+            // video content with async compositing. Correctness first:
+            // drain this context's pipeline before the surface cycles.
+            self.webrender_gl.finish();
             swap_chain.recycle_surface(surface);
         }
     }

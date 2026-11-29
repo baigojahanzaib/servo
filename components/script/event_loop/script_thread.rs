@@ -78,6 +78,7 @@ use paint_api::{CrossProcessPaintApi, PinchZoomInfos, PipelineExitSource};
 use percent_encoding::percent_decode;
 use profile_traits::mem::{ProcessReports, ReportsChan, perform_memory_report};
 use profile_traits::time::ProfilerCategory;
+use profile_traits::time::{TimerMetadata, TimerMetadataFrameType, TimerMetadataReflowType};
 use profile_traits::time_profile;
 use rand::TryRng;
 use rand::rngs::SysRng;
@@ -1707,7 +1708,21 @@ impl ScriptThread {
                     f
                 ),
                 ScriptThreadEventCategory::NetworkEvent => {
-                    time_profile!(ProfilerCategory::ScriptNetworkEvent, None, profiler_chan, f)
+                    // Attribute the event to the pipeline's document url —
+                    // decomposition of script-thread time needs to know WHICH
+                    // document's network handlers carry the cost (transmux-
+                    // class JS on media pages). Without metadata the rows
+                    // aggregate as N/A and attribution is impossible.
+                    let meta = pipeline_id.and_then(|id| {
+                        self.documents.borrow().find_document(id).map(|doc| {
+                            TimerMetadata {
+                                url: doc.url().as_str().to_owned(),
+                                iframe: TimerMetadataFrameType::RootWindow,
+                                incremental: TimerMetadataReflowType::FirstReflow,
+                            }
+                        })
+                    });
+                    time_profile!(ProfilerCategory::ScriptNetworkEvent, meta, profiler_chan, f)
                 },
                 ScriptThreadEventCategory::PortMessage => {
                     time_profile!(ProfilerCategory::ScriptPortMessage, None, profiler_chan, f)

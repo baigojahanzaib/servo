@@ -26,36 +26,65 @@ enum FrameStatus {
 }
 
 #[derive(MallocSizeOf)]
-pub(crate) struct FrameHolder(FrameStatus, VideoFrame);
+pub(crate) struct FrameHolder {
+    status: FrameStatus,
+    frame: VideoFrame,
+    /// Recently replaced frames, held back from being dropped.
+    ///
+    /// WebRender's unlock only means the GL commands sampling the texture
+    /// have been *issued*, not that they have completed — GL execution is
+    /// asynchronous. Dropping a frame releases its gstreamer buffer back to
+    /// the decoder pool, whose memory then gets overwritten by new decode
+    /// output while the GPU pipeline may still sample it as a texture —
+    /// measured as horizontal-stripe/chroma corruption once compositing
+    /// moved off the UI thread (previously masked by the synchronous
+    /// render's implicit pipeline drain). Until fence-based synchronization
+    /// lands, retire frames through a short delay queue so the GL pipeline
+    /// has drained by the time the buffer returns to the pool.
+    retired: std::collections::VecDeque<VideoFrame>,
+}
+
+/// How many replaced frames are kept alive before the oldest is dropped.
+/// At 30fps this holds buffers back ~100ms — comfortably beyond any GL
+/// pipeline drain lag — at the cost of a few MB per playing video.
+const RETIRED_FRAMES_KEPT: usize = 4;
 
 impl FrameHolder {
     fn new(frame: VideoFrame) -> FrameHolder {
-        FrameHolder(FrameStatus::Unlocked, frame)
+        FrameHolder {
+            status: FrameStatus::Unlocked,
+            frame,
+            retired: std::collections::VecDeque::new(),
+        }
     }
 
     fn lock(&mut self) {
-        if self.0 == FrameStatus::Unlocked {
-            self.0 = FrameStatus::Locked;
+        if self.status == FrameStatus::Unlocked {
+            self.status = FrameStatus::Locked;
         };
     }
 
     fn unlock(&mut self) {
-        if self.0 == FrameStatus::Locked {
-            self.0 = FrameStatus::Unlocked;
+        if self.status == FrameStatus::Locked {
+            self.status = FrameStatus::Unlocked;
         };
     }
 
     fn set(&mut self, new_frame: VideoFrame) {
-        if self.0 == FrameStatus::Unlocked {
-            self.1 = new_frame
+        if self.status == FrameStatus::Unlocked {
+            let old = std::mem::replace(&mut self.frame, new_frame);
+            self.retired.push_back(old);
+            if self.retired.len() > RETIRED_FRAMES_KEPT {
+                self.retired.pop_front();
+            }
         };
     }
 
     fn get(&self) -> (u32, Size2D<i32>, usize) {
-        if self.0 == FrameStatus::Locked {
+        if self.status == FrameStatus::Locked {
             (
-                self.1.get_texture_id(),
-                Size2D::new(self.1.get_width(), self.1.get_height()),
+                self.frame.get_texture_id(),
+                Size2D::new(self.frame.get_width(), self.frame.get_height()),
                 0,
             )
         } else {
@@ -64,7 +93,7 @@ impl FrameHolder {
     }
 
     pub(crate) fn get_frame(&self) -> VideoFrame {
-        self.1.clone()
+        self.frame.clone()
     }
 }
 
@@ -294,10 +323,12 @@ impl VideoFrameRenderer for MediaFrameRenderer {
             // batch the copies.
             let u: Vec<u8> = uv.iter().step_by(2).copied().collect();
             let v: Vec<u8> = uv.iter().skip(1).step_by(2).copied().collect();
+            // Chroma planes are ceil(width/2) x ceil(height/2) for NV12 —
+            // floor division skews every row of odd-width video.
             Some((
                 plane_descriptor(width, height, ImageFormat::R8),
                 SerializableImageData::Raw(GenericSharedMemory::from_arc_vec(y)),
-                plane_descriptor(width / 2, height / 2, ImageFormat::R8),
+                plane_descriptor((width + 1) / 2, (height + 1) / 2, ImageFormat::R8),
                 SerializableImageData::Raw(GenericSharedMemory::from_vec(u)),
                 SerializableImageData::Raw(GenericSharedMemory::from_vec(v)),
             ))

@@ -145,6 +145,15 @@ fn decode_bytes_sync(
     DecoderMsg { key, image }
 }
 
+pub(crate) static IMGCOUNT_UPLOADS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+pub(crate) static IMGCOUNT_HIT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+pub(crate) static IMGCOUNT_MISS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+pub(crate) static IMGCOUNT_COMPLETED: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 fn set_webrender_image_key(
     paint_api: &CrossProcessPaintApi,
     image: &mut RasterImage,
@@ -157,6 +166,14 @@ fn set_webrender_image_key(
     let (descriptor, ipc_shared_memory, should_be_cached) =
         image.webrender_image_descriptor_and_data_for_frame(0);
     let data = SerializableImageData::Raw(ipc_shared_memory);
+    let n = IMGCOUNT_UPLOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if std::env::var("FEATHER_IMGPROF").is_ok() {
+        eprintln!(
+            "IMGPROF upload#{} key={:?} desc={}x{} nframes={}",
+            n, image_key, descriptor.size.width, descriptor.size.height,
+            image.frames.len()
+        );
+    }
 
     paint_api.add_image(image_key, descriptor, data, should_be_cached);
     image.id = Some(image_key);
@@ -661,6 +678,9 @@ impl ImageCacheStore {
     }
 
     fn fetch_more_image_keys(&mut self) {
+        if std::env::var("FEATHER_IMGPROF").is_ok() {
+            eprintln!("IMGPROF fetch_more_keys");
+        }
         self.key_cache.cache = KeyCacheState::PendingBatch;
         self.paint_api
             .generate_image_key_async(self.webview_id, self.pipeline_id);
@@ -668,6 +688,9 @@ impl ImageCacheStore {
 
     /// Insert received keys into the cache and complete the loading of images.
     fn insert_keys_and_load_images(&mut self, image_keys: Vec<WebRenderImageKey>) {
+        if std::env::var("FEATHER_IMGPROF").is_ok() {
+            eprintln!("IMGPROF insert_keys n={} pending={}", image_keys.len(), self.key_cache.images_pending_keys.len());
+        }
         match &mut self.key_cache.cache {
             KeyCacheState::Processing => {
                 // We can set this now to ready as we have the exclusive write access.
@@ -754,6 +777,9 @@ impl ImageCacheStore {
 
     /// The rest of complete load. This requires that images have a valid `WebRenderImageKey`.
     fn complete_load(&mut self, key: LoadKey, load_result: LoadResult) {
+        if std::env::var("FEATHER_IMGPROF").is_ok() {
+            eprintln!("IMGPROF complete_load key={:?}", key);
+        }
         debug!("Completed decoding for {:?}", load_result);
         let pending_load = match self.pending_loads.remove(&key) {
             Some(load) => load,
@@ -809,8 +835,16 @@ impl ImageCacheStore {
         self.enforce_completed_load_budget();
         self.enforce_resident_byte_budget();
 
+        // Dedupe fanout by pipeline: all listeners of one pipeline share the
+        // window's image-cache channel, and the script-side dispatch already
+        // broadcasts each message to every callback registered under the id.
+        // Without this, n listeners produce n messages each re-broadcast to n
+        // callbacks — quadratic dispatch cost on image-dense pages.
+        let mut seen_pipelines = std::collections::HashSet::new();
         for listener in pending_load.listeners {
-            listener.respond(image_response.clone());
+            if seen_pipelines.insert(listener.pipeline_id()) {
+                listener.respond(image_response.clone());
+            }
         }
     }
 
@@ -1038,6 +1072,9 @@ impl ImageCacheStore {
     /// Handle a message from one of the decoder worker threads or from a sync
     /// decoding operation.
     fn handle_decoder(&mut self, msg: DecoderMsg) {
+        if std::env::var("FEATHER_IMGPROF").is_ok() {
+            eprintln!("IMGPROF handle_decoder key={:?} ok={}", msg.key, msg.image.is_some());
+        }
         let image = match msg.image {
             None => LoadResult::FailedToLoadOrDecode,
             Some(DecodedImage::Raster(raster_image)) => {
@@ -1264,6 +1301,10 @@ impl ImageCache for ImageCacheImpl {
             match result {
                 Ok((image, image_url)) => {
                     debug!("{} is available", url);
+                    let n = IMGCOUNT_COMPLETED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    if std::env::var("FEATHER_IMGPROF").is_ok() && n % 250 == 0 {
+                        eprintln!("IMGPROF completed-hit#{}", n);
+                    }
                     return ImageCacheResult::Available(ImageOrMetadataAvailable::ImageAvailable {
                         image,
                         url: image_url,
@@ -1280,7 +1321,12 @@ impl ImageCache for ImageCacheImpl {
             .pending_loads
             .get_cached(url.clone(), origin, cors_setting);
         match result {
-            CacheResult::Hit(key, pl) => match (&pl.result, &pl.metadata) {
+            CacheResult::Hit(key, pl) => {
+                let n = IMGCOUNT_HIT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if std::env::var("FEATHER_IMGPROF").is_ok() && n % 250 == 0 {
+                    eprintln!("IMGPROF pending-hit#{}", n);
+                }
+                match (&pl.result, &pl.metadata) {
                 (&Some(Ok(_)), _) => ImageCacheResult::Pending(key),
                 (&None, Some(meta)) => {
                     debug!("Metadata available for {} ({:?})", url, key);
@@ -1292,9 +1338,14 @@ impl ImageCache for ImageCacheImpl {
                     debug!("{} ({:?}) is still pending", url, key);
                     ImageCacheResult::Pending(key)
                 },
+                }
             },
             CacheResult::Miss(Some((key, _pl))) => {
                 debug!("Should be requesting {} ({:?})", url, key);
+                let n = IMGCOUNT_MISS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if std::env::var("FEATHER_IMGPROF").is_ok() {
+                    eprintln!("IMGPROF miss#{} url={}", n, url);
+                }
                 ImageCacheResult::ReadyForRequest(key)
             },
             CacheResult::Miss(None) => {
@@ -1617,8 +1668,11 @@ impl ImageCache for ImageCacheImpl {
                                 width: info.width as u32,
                                 height: info.height as u32,
                             };
+                            let mut seen_pipelines = std::collections::HashSet::new();
                             for listener in &pending_load.listeners {
-                                listener.respond(ImageResponse::MetadataLoaded(img_metadata));
+                                if seen_pipelines.insert(listener.pipeline_id()) {
+                                    listener.respond(ImageResponse::MetadataLoaded(img_metadata));
+                                }
                             }
                             pending_load.metadata = Some(img_metadata);
                         }
