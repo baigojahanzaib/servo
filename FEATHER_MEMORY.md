@@ -10796,3 +10796,25 @@ genuine backward seeks regardless of position-report corruption (compute the
 delta against the SEEK TARGET history not the corrupted position), (ii) ensure
 injection rides refed pushes with coherent per-track segment epochs,
 (iii) position mapping continuity last.
+
+sec1zt573 — resequence failure precisely localized (tv2 repro, direction probes):
+the machinery now fires END-TO-END yet refed content never decodes. Chain:
+backward seek correctly identified (pos=17.89 tracking works — position
+corruption was STALE-read not machinery), refeed preps 10 chunks from 60
+frags, pushes LAND Ok (6+ pushes 12:05:00), injection fires completely
+(streamstart/caps/segment all true 12:05:03) — then post-seek samples drain
+the PRE-SEEK residual continuously pts 22→29 (the pre-seek decode frontier),
+and when residual exhausts, samples STOP FOREVER: not one frame ever emerges
+from the refed bytes. Wedge localization: qtdemux/decodebin does not emit
+frames for the resequenced stream — suspects ranked: (1) decodebin3 stream
+association — resequenced streamstart reuses original stream-id/group-id but
+the OLD stream never ended; decodebin may drop the new stream's buffers as
+belonging to an inactive/duplicate stream; (2) refed fmp4 missing/duplicate
+init — moov re-parse mid-stream may reset qtdemux into a state expecting a
+fresh codec setup it never gets; (3) segment clipping — injected segment
+start=seek-target but qtdemux pts rebasing may map refed frames outside.
+Experiment for next lane: GST_DEBUG=qtdemux:6,decodebin3:5 on the tv repro —
+20 seconds to reproduce, look for what qtdemux does with the first post-
+injection buffer. Also position-tracking NOTE: pos values in the direction
+probe were CORRECT (17.89) — the earlier "corruption" reading was a stale
+sample of a slow-climbing position, not broken machinery.
