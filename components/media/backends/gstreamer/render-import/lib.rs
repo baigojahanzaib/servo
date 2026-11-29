@@ -62,6 +62,8 @@ pub struct RenderImport {
     egl: EglImport,
     #[cfg(target_os = "windows")]
     gl: egl::Gles2,
+    #[cfg(target_os = "windows")]
+    d3d11_api: Option<windows::D3d11Api>,
     /// Compiled NV12→RGB conversion program (lazily built on first
     /// frame — GL object creation must happen on a thread where the
     /// GL context is current, which construction cannot guarantee).
@@ -253,6 +255,7 @@ impl RenderImport {
         Some(RenderImport {
             egl: egl_import,
             gl,
+            d3d11_api,
             program: std::cell::Cell::new(0),
             y_loc: std::cell::Cell::new(-1),
             uv_loc: std::cell::Cell::new(-1),
@@ -752,7 +755,11 @@ impl Render for RenderImport {
 
         #[cfg(target_os = "windows")]
         {
-            let frame = unsafe { windows::extract_frame(&sample, &self.egl) }?;
+            // Accessor-based extraction: without the resolved d3d11
+            // api there is no path to the nt handle, so the frame
+            // falls back (returns None here → cpu path per frame).
+            let api = self.d3d11_api.as_ref()?;
+            let frame = unsafe { windows::extract_frame_with_api(&sample, api) }?;
             return unsafe { self.convert_nv12_frame(&frame, true) };
         }
 
