@@ -488,8 +488,44 @@ impl WebViewRenderer {
         }
 
         if let InputEvent::Wheel(wheel_event) = event_and_id.event {
-            self.pending_wheel_events
-                .insert(event_and_id.id, wheel_event);
+            let device_point = wheel_event
+                .point
+                .as_device_point(self.device_pixels_per_page_pixel());
+            let hit_results = self.hit_test(render_api, device_point);
+            let Some(top_hit) = hit_results.first().cloned() else {
+                warn!("Empty hit test result for wheel event, ignoring.");
+                return false;
+            };
+            let hit_has_non_passive_wheel = hit_results
+                .iter()
+                .any(|h| h.pipeline_id == top_hit.pipeline_id && h.has_non_passive_wheel_listener);
+            let can_fast_path = self.pipelines.get(&top_hit.pipeline_id).is_some_and(|p| {
+                !p.has_document_non_passive_wheel &&
+                    p.applied_wheel_generation >= p.expected_wheel_generation &&
+                    !hit_has_non_passive_wheel
+            });
+
+            if can_fast_path {
+                let scroll_delta =
+                    DeviceVector2D::new(-wheel_event.delta.x as f32, -wheel_event.delta.y as f32);
+                self.notify_scroll_event(Scroll::Delta(scroll_delta.into()), wheel_event.point);
+            } else {
+                self.pending_wheel_events
+                    .insert(event_and_id.id, wheel_event);
+            }
+
+            return if let Err(error) = self.embedder_to_constellation_sender.send(
+                EmbedderToConstellationMessage::ForwardInputEvent(
+                    self.id,
+                    event_and_id,
+                    Some(top_hit),
+                ),
+            ) {
+                warn!("Sending event to constellation failed ({error:?}).");
+                false
+            } else {
+                true
+            };
         }
 
         self.dispatch_input_event_with_hit_testing(render_api, event_and_id)
@@ -1009,6 +1045,7 @@ impl WebViewRenderer {
             // all the way through script and back here.
             point_in_viewport: Default::default(),
             external_scroll_id,
+            has_non_passive_wheel_listener: false,
         };
 
         self.send_scroll_positions_to_layout_for_pipeline(root_pipeline_id, external_scroll_id);

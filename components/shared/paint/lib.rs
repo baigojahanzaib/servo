@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::fmt::{Debug, Error, Formatter};
 
 use crossbeam_channel::Sender;
+pub use embedder_traits::HIT_TEST_FLAG_NON_PASSIVE_WHEEL;
 use embedder_traits::{AnimationState, EventLoopWaker};
 use euclid::{Rect, Scale, Size2D};
 use log::warn;
@@ -127,6 +128,18 @@ pub enum PaintMessage {
         pipeline_id: PipelineId,
         /// The new [`Epoch`] value.
         epoch: Epoch,
+    },
+    /// Update non-passive `wheel` event listener state for a pipeline so `Paint` can
+    /// decide whether compositor wheel scrolling can fast-path without waiting for script.
+    SetWheelListenerState {
+        /// The [`WebViewId`] that this pipeline belongs to.
+        webview_id: WebViewId,
+        /// The [`PipelineId`] of the `Pipeline` to update.
+        pipeline_id: PipelineId,
+        /// Whether `Window`, `Document`, `documentElement`, or `body` has a non-passive `wheel` listener.
+        has_document_non_passive_wheel: bool,
+        /// Monotonic generation of element-level non-passive `wheel` listener state.
+        generation: u64,
     },
     /// Inform WebRender of a new display list for the given pipeline.
     SendDisplayList {
@@ -324,6 +337,24 @@ impl CrossProcessPaintApi {
             epoch,
         }) {
             warn!("Error updating epoch for pipeline: {error:?}");
+        }
+    }
+
+    /// Inform the renderer about non-passive `wheel` listener state for a pipeline.
+    pub fn set_wheel_listener_state(
+        &self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        has_document_non_passive_wheel: bool,
+        generation: u64,
+    ) {
+        if let Err(error) = self.0.send(PaintMessage::SetWheelListenerState {
+            webview_id,
+            pipeline_id,
+            has_document_non_passive_wheel,
+            generation,
+        }) {
+            warn!("Error updating wheel listener state for pipeline: {error:?}");
         }
     }
 
