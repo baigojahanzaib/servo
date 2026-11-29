@@ -62,6 +62,15 @@ pub struct RenderImport {
     ysize_loc: std::cell::Cell<i32>,
     #[cfg(target_os = "macos")]
     uvsize_loc: std::cell::Cell<i32>,
+    /// The media-dedicated CGL context (macOS) — made current on the
+    /// player thread at frame entry. Never current anywhere else, so
+    /// the single-thread currency rule is trivially satisfied.
+    #[cfg(target_os = "macos")]
+    cgl_context: *mut std::ffi::c_void,
+    /// Texture ids awaiting deletion, queued by dropping frames.
+    /// Drained at frame entry where the context is current — see
+    /// ImportedBuffer.
+    destruction_queue: std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
 }
 
 impl RenderImport {
@@ -70,19 +79,6 @@ impl RenderImport {
     /// outcome is logged: on first-light runs these lines ARE the
     /// verdicts the sequencing documents ask for.
     pub fn new(app_gl_context: Box<dyn PlayerGLContext>) -> Option<RenderImport> {
-        // The import architecture requires the application GL context
-        // to be EGL (ANGLE everywhere servo runs accelerated).
-        let egl_display = match (
-            app_gl_context.get_gl_context(),
-            app_gl_context.get_native_display(),
-        ) {
-            (GlContext::Egl(_), NativeDisplay::Egl(display)) => display as egl::EGLDisplay,
-            _ => {
-                eprintln!("[video-import] probe: app GL context is not EGL — zero-copy unavailable");
-                return None;
-            },
-        };
-
         // Platform plugin probe — if the decoder side can't produce
         // native-memory frames there is nothing to import.
         #[cfg(target_os = "windows")]
@@ -94,25 +90,98 @@ impl RenderImport {
 
         eprintln!("[video-import] probe: platform decode plugin present: {plugin_ok}");
 
-        // Resolving eglGetProcAddress requires a handle to the EGL
-        // library the process already uses (ANGLE via surfman). The
-        // correct library name is platform-specific and must be
-        // validated on hardware — part of the first-light checklist —
-        // so the skeleton stops here rather than guess.
-        //
-        // TODO(first-light): dlopen the ANGLE libEGL (platform-specific
-        // path), resolve eglGetProcAddress, then:
-        //   let egl = unsafe { EglImport::new(egl_display, proc)? };
-        //   verify egl.supports_d3d11() / egl.supports_iosurface()
-        //   and construct Some(RenderImport { egl }).
-        let _ = egl_display;
+        #[cfg(target_os = "macos")]
+        {
+            return Self::new_macos(app_gl_context, plugin_ok);
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            return Self::new_windows(app_gl_context, plugin_ok);
+        }
+
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            let _ = app_gl_context;
+            let _ = plugin_ok;
+            None
+        }
+    }
+
+    /// macOS construction. Requires a CGL context handle (the
+    /// media-dedicated sharegroup context the shell creates) and
+    /// VideoToolbox. Activation is gated on SERVO_MEDIA_IMPORT=1 —
+    /// without it the probe runs and logs but construction returns
+    /// None, preserving the CPU path exactly.
+    #[cfg(target_os = "macos")]
+    fn new_macos(app_gl_context: Box<dyn PlayerGLContext>, plugin_ok: bool) -> Option<RenderImport> {
+        let cgl_context = match app_gl_context.get_gl_context() {
+            GlContext::Cgl(handle) => handle as *mut std::ffi::c_void,
+            other => {
+                eprintln!(
+                    "[video-import] probe: no CGL context provided ({other:?}) — \
+                     shell plumbing missing; CPU path"
+                );
+                return None;
+            },
+        };
+
+        let meta_type_present = glib::Type::from_name("GstCoreVideoMetaAPI").is_some();
+        let enabled = std::env::var("SERVO_MEDIA_IMPORT").is_ok();
         eprintln!(
-            "[video-import] probe: extraction implemented but not yet enabled — \
-             using CPU path (zero behavioral change). Enabling is a first-light \
-             decision after hardware validation of the meta-layout and import \
-             extension probes."
+            "[video-import] probe: cgl-context: true | vtdec: {plugin_ok} | \
+             corevideo-meta-type: {meta_type_present} | enabled-via-env: {enabled}"
         );
-        let _ = plugin_ok;
+
+        if !enabled {
+            return None;
+        }
+        if !plugin_ok || !meta_type_present {
+            eprintln!("[video-import] activation requested but preconditions failed — CPU path");
+            return None;
+        }
+
+        eprintln!("[video-import] ACTIVATED: zero-copy IOSurface import path live");
+        Some(RenderImport {
+            program: std::cell::Cell::new(0),
+            y_loc: std::cell::Cell::new(-1),
+            uv_loc: std::cell::Cell::new(-1),
+            ysize_loc: std::cell::Cell::new(-1),
+            uvsize_loc: std::cell::Cell::new(-1),
+            cgl_context,
+            destruction_queue: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        })
+    }
+
+    /// Windows construction. Requires EGL handles; activation gated
+    /// on SERVO_MEDIA_IMPORT=1 plus the d3d11 accessor resolution,
+    /// which is itself a first-light validation item.
+    #[cfg(target_os = "windows")]
+    fn new_windows(
+        app_gl_context: Box<dyn PlayerGLContext>,
+        plugin_ok: bool,
+    ) -> Option<RenderImport> {
+        let egl_display = match (
+            app_gl_context.get_gl_context(),
+            app_gl_context.get_native_display(),
+        ) {
+            (GlContext::Egl(_), NativeDisplay::Egl(display)) => display as egl::EGLDisplay,
+            _ => {
+                eprintln!("[video-import] probe: app GL context is not EGL — zero-copy unavailable");
+                return None;
+            },
+        };
+
+        // TODO(first-light): resolve eglGetProcAddress via mozangle's
+        // egl module (in-tree, verified), construct EglImport + Gles2,
+        // resolve the d3d11 accessors, then construct Some(...) behind
+        // the env flag as macOS does. Until then: probe and refuse.
+        let enabled = std::env::var("SERVO_MEDIA_IMPORT").is_ok();
+        eprintln!(
+            "[video-import] probe: egl-display: true | d3d11-plugin: {plugin_ok} | \
+             enabled-via-env: {enabled} — windows construction not yet wired, CPU path"
+        );
+        let _ = egl_display;
         None
     }
 }
@@ -299,6 +368,7 @@ impl RenderImport {
                 width,
                 height,
                 imports,
+                destruction_queue: self.destruction_queue.clone(),
             }),
         )
     }
@@ -368,6 +438,17 @@ impl RenderImport {
     /// path. SAFETY: the calling thread must have the surfman CGL
     /// context current (the player frame callback contract).
     unsafe fn convert_frame_cgl(&self, frame: &macos::IOSurfaceFrame) -> Option<VideoFrame> {
+        // Drain the destruction queue first — the context was just
+        // made current at frame entry, so this is the correct place
+        // for GL object teardown.
+        {
+            let mut queue = self.destruction_queue.lock().unwrap();
+            if !queue.is_empty() {
+                unsafe { cgl::glDeleteTextures(queue.len() as i32, queue.as_ptr()) };
+                queue.clear();
+            }
+        }
+
         if self.program.get() == 0 {
             let (program, y_loc, uv_loc, ysize_loc, uvsize_loc) = unsafe { build_program_cgl() }?;
             self.program.set(program);
@@ -463,6 +544,7 @@ impl RenderImport {
                 width,
                 height,
                 imports: Vec::new(),
+                destruction_queue: self.destruction_queue.clone(),
             }),
         )
     }
@@ -477,11 +559,28 @@ struct ImportedBuffer {
     width: i32,
     height: i32,
     // Held for lifetime management — dropping them unbinds/destroys
-    // the EGL pbuffers and deletes the source textures. Ordering in
-    // the struct matters: textures die before the surfaces they were
-    // bound from.
+    // the EGL pbuffers. EGL object destruction is thread-safe per the
+    // EGL 1.5 spec (unlike GL calls), so destroying imports on
+    // whatever thread drops the frame is sound.
     #[allow(dead_code)]
     imports: Vec<egl::ImportedSurface>,
+    /// Texture destruction must happen with the media context current
+    /// — but frames drop on arbitrary threads (compositor teardown,
+    /// player shutdown). GL texture deletion is NOT thread-agnostic,
+    /// so destruction is deferred: the texture id is queued here and
+    /// the renderer drains the queue at the next frame entry, where
+    /// the context is known-current. Frames dropping after the last
+    /// frame leak their texture into context teardown, which is
+    /// correct — the context dying reclaims everything.
+    destruction_queue: std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
+}
+
+impl Drop for ImportedBuffer {
+    fn drop(&mut self) {
+        if self.texture != 0 {
+            self.destruction_queue.lock().unwrap().push(self.texture);
+        }
+    }
 }
 
 impl malloc_size_of::MallocSizeOf for ImportedBuffer {
@@ -495,6 +594,14 @@ impl servo_media_player::video::Buffer for ImportedBuffer {
         Some(servo_media_player::video::VideoFrameData::Texture(self.texture))
     }
 }
+
+// The media-dedicated CGL context handle is a raw pointer, but the
+// usage contract is sound: the context is only ever made current on
+// the player thread (at frame entry), and GL object lifetime is tied
+// to frames flowing through that same thread. EGL-side fields are
+// already covered by the impls in egl.rs.
+unsafe impl Send for RenderImport {}
+unsafe impl Sync for RenderImport {}
 
 impl Render for RenderImport {
     fn is_gl(&self) -> bool {
@@ -516,6 +623,13 @@ impl Render for RenderImport {
 
         #[cfg(target_os = "macos")]
         {
+            // Currency: the media-dedicated context must be current on
+            // THIS thread before any GL work. It is never current
+            // anywhere else, so setting it cannot contend with the
+            // compositor's use of the main context.
+            unsafe {
+                cgl::CGLSetCurrentContext(self.cgl_context);
+            }
             let frame = unsafe { macos::extract_frame(&sample) }?;
             return unsafe { self.convert_frame_cgl(&frame) };
         }
