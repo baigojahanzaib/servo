@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{RecvTimeoutError, Sender};
 use embedder_traits::{EventLoopWaker, RefreshDriver};
@@ -27,6 +27,8 @@ pub(crate) struct BaseRefreshDriver {
     /// Whether or not the [`BaseRefreshDriver`] is waiting for a frame. Once the [`RefreshDriver`]
     /// informs the base that a frame start happened, this becomes false.
     waiting_for_frame: Arc<AtomicBool>,
+    /// Whether a pacing wakeup (for deferred async renders or coalesced input) is already scheduled.
+    pacing_wake_pending: Arc<AtomicBool>,
     /// An [`EventLooperWaker`] which alerts the main UI event loop when a frame start occurs.
     event_loop_waker: Box<dyn EventLoopWaker>,
     /// A list of internal observers that watch for frame starts.
@@ -45,6 +47,7 @@ impl BaseRefreshDriver {
         let refresh_driver = refresh_driver.unwrap_or_else(|| (**timer_refresh_driver).clone());
         Self {
             waiting_for_frame: Arc::new(AtomicBool::new(false)),
+            pacing_wake_pending: Arc::new(AtomicBool::new(false)),
             event_loop_waker,
             observers: Default::default(),
             refresh_driver,
@@ -97,6 +100,24 @@ impl BaseRefreshDriver {
         }));
     }
 
+    /// Schedule a single wakeup on the next frame start from the [`RefreshDriver`],
+    /// used to flush coalesced input or deferred async renders without busy-spinning.
+    pub(crate) fn wake_on_next_frame(&self) {
+        if self
+            .pacing_wake_pending
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        let pacing_wake_pending = self.pacing_wake_pending.clone();
+        let event_loop_waker = self.event_loop_waker.clone_box();
+        self.refresh_driver.observe_next_frame(Box::new(move || {
+            pacing_wake_pending.store(false, Ordering::Release);
+            event_loop_waker.wake();
+        }));
+    }
+
     /// Whether or not the renderer should trigger a message to the embedder to request a
     /// repaint. This might be true if we are animating and we are still waiting for a new
     /// frame from the `RefreshDriver`.
@@ -126,13 +147,21 @@ pub(crate) struct AnimationRefreshDriverObserver {
 
     /// Whether or not we are currently animating via a timer.
     pub(crate) animating: Cell<bool>,
+
+    /// Timestamp of the last `TickAnimation` sent to the constellation, used to prevent
+    /// rapid `NoAnimations <-> Animating` transitions (e.g. scroll-triggered rAF) from
+    /// bypassing vsync pacing and flooding `ScriptThread` with unthrottled ticks.
+    last_tick_time: Cell<Option<Instant>>,
 }
 
 impl AnimationRefreshDriverObserver {
+    const MIN_TICK_INTERVAL: Duration = Duration::from_millis(16);
+
     pub(crate) fn new(constellation_sender: Sender<EmbedderToConstellationMessage>) -> Self {
         Self {
             constellation_sender,
             animating: Default::default(),
+            last_tick_time: Cell::new(None),
         }
     }
 
@@ -146,13 +175,21 @@ impl AnimationRefreshDriverObserver {
             return false;
         }
 
-        if let Err(error) =
-            self.constellation_sender
-                .send(EmbedderToConstellationMessage::TickAnimation(vec![
-                    webview_renderer.id,
-                ]))
-        {
-            warn!("Sending tick to constellation failed ({error:?}).");
+        let can_tick_now = self
+            .last_tick_time
+            .get()
+            .is_none_or(|t| t.elapsed() >= Self::MIN_TICK_INTERVAL);
+        if can_tick_now {
+            if let Err(error) =
+                self.constellation_sender
+                    .send(EmbedderToConstellationMessage::TickAnimation(vec![
+                        webview_renderer.id,
+                    ]))
+            {
+                warn!("Sending tick to constellation failed ({error:?}).");
+            } else {
+                self.last_tick_time.set(Some(Instant::now()));
+            }
         }
 
         if self.animating.get() {
@@ -187,6 +224,7 @@ impl RefreshDriverObserver for AnimationRefreshDriverObserver {
             return false;
         }
 
+        self.last_tick_time.set(Some(Instant::now()));
         self.animating.set(true);
         true
     }
@@ -256,7 +294,7 @@ impl TimerRefreshDriver {
 
 impl RefreshDriver for TimerRefreshDriver {
     fn observe_next_frame(&self, new_start_frame_callback: Box<dyn Fn() + Send + 'static>) {
-        const FRAME_DURATION: Duration = Duration::from_millis(1000 / 120);
+        const FRAME_DURATION: Duration = Duration::from_micros(16_667);
         self.queue_timer(FRAME_DURATION, new_start_frame_callback);
     }
 }

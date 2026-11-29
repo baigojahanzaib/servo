@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 use embedder_traits::{
@@ -104,6 +105,10 @@ pub(crate) struct WebViewRenderer {
     /// but are waiting for processing. When they are handled by script, they may trigger
     /// scroll events depending on whether `preventDefault()` was called on the event.
     pending_wheel_events: FxHashMap<InputEventId, WheelEvent>,
+    /// Most recent `MouseMove` deferred for per-frame coalescing before WebRender hit-testing.
+    pending_mouse_move: Option<InputEventAndId>,
+    /// Timestamp of the last `MouseMove` dispatched through hit-testing.
+    last_mouse_move_dispatch: Option<Instant>,
     /// Touch input state machine
     touch_handler: TouchHandler,
     /// "Desktop-style" zoom that resizes the viewport to fit the window.
@@ -160,6 +165,8 @@ impl WebViewRenderer {
             touch_handler: TouchHandler::new(webview_id),
             pending_scroll_zoom_events: Default::default(),
             pending_wheel_events: Default::default(),
+            pending_mouse_move: None,
+            last_mouse_move_dispatch: None,
             page_zoom: DEFAULT_PAGE_ZOOM,
             pinch_zoom: PinchZoom::new(rect),
             hidpi_scale_factor: Scale::new(hidpi_scale_factor.0),
@@ -477,12 +484,61 @@ impl WebViewRenderer {
         }
     }
 
+    const MOUSE_MOVE_COALESCE_INTERVAL: Duration = Duration::from_millis(16);
+
+    pub(crate) fn has_pending_mouse_move(&self) -> bool {
+        self.pending_mouse_move.is_some()
+    }
+
+    pub(crate) fn flush_pending_mouse_move(&mut self, render_api: &RenderApi) {
+        if let Some(event_and_id) = self.pending_mouse_move.take() {
+            self.last_mouse_move_dispatch = Some(Instant::now());
+            let _ = self.dispatch_input_event_with_hit_testing(render_api, event_and_id);
+        }
+    }
+
+    /// Flush a coalesced `MouseMove` if the coalescing window has elapsed.
+    /// Returns `true` if a `MouseMove` is still buffered waiting for the next frame tick.
+    pub(crate) fn flush_ready_pending_mouse_move(&mut self, render_api: &RenderApi) -> bool {
+        if self.pending_mouse_move.is_none() {
+            return false;
+        }
+        let ready = self
+            .last_mouse_move_dispatch
+            .is_none_or(|t| t.elapsed() >= Self::MOUSE_MOVE_COALESCE_INTERVAL);
+        if ready {
+            self.flush_pending_mouse_move(render_api);
+            false
+        } else {
+            true
+        }
+    }
+
     pub(crate) fn notify_input_event(
         &mut self,
         render_api: &RenderApi,
         repaint_reason: &Cell<RepaintReason>,
         event_and_id: InputEventAndId,
     ) -> bool {
+        if let InputEvent::MouseMove(move_event) = event_and_id.event &&
+            !move_event.is_compatibility_event_for_touch
+        {
+            let can_dispatch_now = self
+                .last_mouse_move_dispatch
+                .is_none_or(|t| t.elapsed() >= Self::MOUSE_MOVE_COALESCE_INTERVAL);
+            if can_dispatch_now {
+                self.pending_mouse_move = None;
+                self.last_mouse_move_dispatch = Some(Instant::now());
+                return self.dispatch_input_event_with_hit_testing(render_api, event_and_id);
+            }
+            self.pending_mouse_move = Some(event_and_id);
+            return true;
+        }
+
+        // Preserve strict input ordering: flush any buffered MouseMove before
+        // dispatching clicks, wheels, touches, or viewport-leave events.
+        self.flush_pending_mouse_move(render_api);
+
         if let InputEvent::Touch(touch_event) = event_and_id.event {
             return self.on_touch_event(render_api, repaint_reason, touch_event, event_and_id.id);
         }
