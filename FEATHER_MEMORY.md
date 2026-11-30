@@ -12479,3 +12479,58 @@ To make JS wrappers genuinely lazy **without** rewriting Servo's entire DOM into
 - [ ] **HOLD `#145`** until rebased on `#161` and its 3 `bug` findings are fixed.
 - [ ] **Optional 1-line win:** Drop `session_history_max_length` from `5` -> `2` in `feather/shell-new/src/engine.rs:651` before cutting the build.
 - [ ] **Runtime escape hatches ready for RTX 3060 dogfooding:** `FEATHER_IMGMEM=0` (if blank `<img>`), `SERVO_MEM_VALVE_MB=0` (if unexpected video drops), `FEATHER_SYNC_COMPOSITE=1` (if async paint-thread glitch), `FEATHER_SOFTWARE_GL=1` (GPU isolation).
+
+---
+
+## Page-Load Levers Real-Site Effectiveness Audit (`#153`, `#160`, `#151`, `#150+#158`) `sec-audit-pageload-effectiveness`
+- **Audited revisions:** `baigojahanzaib/servo@2a43a4142d1` (`feather-engine`, includes `#150`, `#151`, `#153`, `#158`; `#160` still open) + `baigojahanzaib/feather@4acd88c` (`main`, includes `#598`).
+- **Methodology:** Code-path trace of every gate in `prefetch.rs`, `servoparser/mod.rs`, `bytecode_cache.rs`, `htmlscriptelement.rs`, `http_loader.rs`, `http_cache.rs`, `disk_cache.rs`, and `feather/shell-new/src/main.rs`, evaluated directly against live HTTP responses fetched from 6 real sites (YouTube, BBC News, GitHub, MDN, The Guardian, Hacker News). Note: Linux 3 has no prebuilt `target/` binary on disk, so live-binary `FEATHER_BYTECODE_PROF=1` / SQLite row-count confirmation commands are included at the bottom for a prebuilt machine.
+
+### 1. Real-Site Measurement Matrix (Live Fetch Against Exact Servo Gates)
+| Site | HTML (`wire` / `dec`) | Preload Scanner (`#153`) | HTTP Disk Cache (`#150+#158`) | Bytecode Cache (`#151`) | Dominant Slow-Path Leak |
+|---|---|---|---|---|---|
+| **YouTube** (`youtube.com/`) | 266 KB / 917 KB (`no-store`) | **FIRES:** 8/8 ext JS (all 8 blocking), 7/7 links (5 CSS + 2 preload) | **BROKEN ON 97.4% OF JS BYTES:** 7/8 small JS pass, but main bundle `m=kevlar_base_module,...` is **2,363 KB wire (`CL=2,419,809`, 9,618 KB dec, `max-age=31536000`)** -> **DROPPED by `MAX_MEMORY_CACHED_BODY=1 MiB`** (`http_cache.rs:1299`) | **PARTIAL (4/8 `>=16KB` classic HIT on repeat):** 9.39 MB bundle caches XDR, but still re-downloads 2.31 MiB + SHA-256 hashes 9.39 MB every visit; **883 KB inline JS (33 tags, max 816 KB) = 0% cached**; 4/8 `1-16KB` forgotten on restart | **97.4% JS wire bytes bypass HTTP cache** + **883 KB inline JS** uncached |
+| **GitHub** (`github.com/rust-lang/rust`) | 45 KB / 312 KB (`max-age=0`) | **FIRES:** 6/6 ext JS, **85/85 links (19 CSS + 66 preload + 58 modulepreload)**, 10/10 imgs | **PASSES:** 6/6 JS (469 KB wire) + 8/8 sampled CSS (174 KB wire) all `<1 MiB`, cacheable (only persists on clean `exiting()`) | **0% HIT RATE (0/6 JS, 0/1,456 KB):** all 6 scripts + 58 modulepreloads are `type="module"` -> `#151` only wired classic scripts! | **100% of JS (ES modules) bypasses bytecode cache** |
+| **MDN** (`developer.mozilla.org/...`) | 29 KB / 200 KB (`max-age=3600`) | **FIRES:** 5/5 ext JS, 19/19 links (17 CSS + 2 preload) | **PASSES:** 5/5 JS + 8/8 CSS + HTML (`max-age=3600`) all `<1 MiB` (only persists on clean `exiting()`) | **0% HIT RATE (0/5 JS, 0/168 KB):** all 5 scripts are `type="module"` | **100% of JS (ES modules) bypasses bytecode cache** |
+| **BBC News** (`bbc.com/news`) | 64 KB / 377 KB (`max-age=0, swr=30`) | **OVER-FIRES:** 0 blocking scripts, yet 1st inline `</script>` activates scanner -> 49 JS + 27 imgs = 76 prefetch msgs while parser is unblocked | **PASSES:** 25/25 sampled JS (442 KB wire / 1,501 KB dec) all `<1 MiB` (only persists on clean `exiting()`) | **84% HIT (21/25 classic `>=16KB`):** 1/25 module (0% cached), 3/25 `1-16KB` (forgotten on restart) | Non-clean exit loses 100% of HTTP disk cache |
+| **The Guardian** (`theguardian.com/international`) | 150 KB / 1,476 KB (`max-age=60`) | **BLIND SPOT:** scans 4/4 JS, 19/19 imgs, **misses 714 `<picture><source srcset>` tags** | **PASSES:** 4/4 JS + 1/1 CSS all `<1 MiB` | **25% HIT (1/4 JS):** 2/4 are `type="module"` (0% cached), 1/4 `<1KB` | **714 `<source srcset>`** unscanned + **50% module JS** uncached |
+| **Hacker News** (`news.ycombinator.com/`) | 5 KB / 31 KB (`max-age=0`) | **0 scanned** (single `<script>` at bottom of `<body>` — expected, never blocked) | **PASSES:** 1/1 JS (1 KB wire, heuristic freshness) | **0% on restart:** 1/1 JS is 5 KB (`1-16KB` tier; `SEEN_SMALL_SCRIPTS` in-memory only) | Restart forgets `1-16KB` warm set |
+
+### 2. Per-Lever Effectiveness Verdict & Exact Slow-Path Gaps
+
+1. **Preload Scanner (`#153`) — FIRES DURING SCRIPT-BLOCKED PARSE (PROVEN), WITH 3 GAPS:**
+   - **Proof it fires while blocked:** `ServoParser::parse_bytes_chunk` (`components/script/dom/servoparser/mod.rs:728-737`) unconditionally calls `self.push_bytes_input_chunk(input)` -> `self.prefetch_tokenizer.feed(&self.prefetch_input)` (`mod.rs:632-644`) **before** checking `if !self.suspended.get()`. Even when the main parser is suspended on a blocking `<script>` (`mod.rs:773-775`), subsequent HTML chunks are tokenized and issued as `CoreResourceMsg::Fetch(..., FetchChannels::Prefetch)` (`prefetch.rs:297-301`), which runs `resource_manager.fetch(..., DiscardFetch, ...)` (`resource_thread.rs:450-457`) and populates `http_cache`.
+   - **Gap A (P0 interaction with `#160`):** `prefetch.rs:361` hardcodes `render_blocking: false` on ALL prefetched `<script>` requests. Once `#160` (fetch prioritization) lands, every blocking `<head>` script discovered by the preload scanner (e.g., all 8 blocking scripts on YouTube) will be **demoted to `Low` priority (`u=4, i`)** instead of `High` (`u=1`), gating behind the 6-per-origin low-priority cap! **Fix:** set `render_blocking: !has_async && !has_defer && !is_module` in `prefetch.rs:361`.
+   - **Gap B (P1):** `prefetch.rs:225-232` ignores `<picture><source srcset=...>` completely (714 elements on The Guardian). **Fix:** track `<picture>` nesting + scan first matching `<source srcset>` before fallback `<img>`.
+   - **Gap C (P2):** `prefetch.rs:211-214` sets `prefetching = true` on ANY `</script>` end tag (including inline scripts and `async`/`defer` scripts), firing 76 speculative `Prefetch` messages on BBC News even when the parser has 0 blocking scripts (deduped in `http_cache`, but adds IPC + `DiscardFetch` churn).
+
+2. **Fetch Prioritization (`#160`) — 0% ACTIVE ON TIP (NOT YET MERGED):**
+   - `baigojahanzaib/servo#160` is **still open** (not merged to `feather-engine@2a43a4142d1`). On current tip, **100% of subresources fetch at equal priority** with zero per-origin `Low` gating and zero RFC 9218 `Priority` headers.
+   - Before/when merging `#160`, fix Gap A above (`prefetch.rs:361` `render_blocking`) and plumb `fetchpriority` on `<img>`/`<link>` (LCP hero promotion).
+
+3. **Bytecode Disk Cache (`#151`) — FIRES FOR CLASSIC `>=16KB` SCRIPTS, 0% FOR ES MODULES / INLINE / WORKERS:**
+   - **Proof it fires:** `prefs.rs:552-553` defaults BOTH `dom_script_asynch: true` and `dom_script_bytecode_cache_enabled: true`. `http_loader.rs:1825-1849` attaches `cached_code_metadata` from SQLite `code_cache` on both HTTP cache hits and network 200 OKs; `htmlscriptelement.rs:455-575` validates `(ETag/Last-Modified, SHA-256, encoding, ScriptOptions, build_id)` and calls `decode_stencil_offthread` (logs `[bytecode-cache] HIT decode` under `FEATHER_BYTECODE_PROF=1`).
+   - **Gap A (P0 — 0% hit rate on modern ES-module sites):** `#151` ONLY wired `ClassicContext::process_response_eof` (`htmlscriptelement.rs:455-575`). **ES modules (`<script type="module">` -> `fetch_an_external_module_script`, `htmlscriptelement.rs:994`) have ZERO bytecode cache support.** On GitHub (6/6 JS + 58 modulepreloads) and MDN (5/5 JS), bytecode cache hit rate is literally **0%**; on The Guardian, **50%** of JS is uncached. **Fix:** wire `decode_stencil_offthread` / `CompileModuleToStencil` XDR into `components/script/scripting/module.rs` (`is_module: true`).
+   - **Gap B (P1 — dead SQLite lookups on Workers):** `http_loader.rs:1829-1830` queries SQLite `code_cache` for `Destination::Worker | Destination::SharedWorker`, but **no worker loader reads `metadata.cached_code_metadata`** (only `htmlscriptelement.rs:401` consumes it) — wasted SQLite lock/read on every worker load and 0% worker bytecode caching.
+   - **Gap C (P2 — restart amnesia for `1-16 KiB` tier):** `SEEN_SMALL_SCRIPTS` (`bytecode_cache.rs:50-78`) is an in-memory `FxHashSet`, so 1–16 KiB scripts (4/8 on YouTube, 3/25 on BBC, 1/1 on HN) never persist their "seen" bit across restarts.
+   - **Gap D (P2 — inline scripts):** 883 KB of inline JS on YouTube (33 tags, max 816 KB) is never bytecode-cached (Chrome caches large inline scripts keyed by URL + source hash).
+
+4. **HTTP Disk Cache (`#150+#158` + `feather#598`) — BROKEN ON `>1 MiB` BUNDLES & NON-CLEAN EXITS:**
+   - **Proof it works on `<1 MiB` assets after clean quit:** `feather/shell-new/src/engine.rs:660-663` sets `network_http_disk_cache` (`256 MiB`) and `feather/shell-new/src/main.rs:374` synchronously calls `store_http_cache_to_disk()` (`network_manager.rs:99-104` blocks on `receiver.recv()` until `drain_to_disk().await` finishes).
+   - **Gap A (P0 — 97.4% of YouTube JS wire bytes rejected!):** `http_cache.rs:1299-1309` (legacy PR #116 gate written before `ByteWeighter` existed) drops ANY response with `Content-Length > 1 MiB` (`1,048,576 B`) before it enters memory cache — which also blocks it from EVER reaching SQLite `disk_cache` (whose own cap at `disk_cache.rs:271` is **64 MiB**!). YouTube's main JS bundle (`CL=2,419,809`, `max-age=31536000`) is dropped on every single load, forcing a 2.31 MiB network download on every visit and every restart. **Fix:** raise `MAX_MEMORY_CACHED_BODY` to `8–16 MiB` (now safe because `ByteWeighter` enforces the 64 MiB total memory budget + `video/*`/`audio/*` are already skipped at `http_cache.rs:1295`), OR stream `>1 MiB` non-media cacheable responses straight to `disk_cache`!
+   - **Gap B (P0 — 0% disk persistence on crash / SIGKILL / Task Manager):** `http_cache.rs:456-462` only writes to SQLite on memory-cache eviction (>64 MiB) or clean `exiting()` (`main.rs:374`). Unlike Chrome's `SimpleCache` (write-through during load) and unlike Servo's own `code_cache` (`put_code_cache` writes immediately), a crash or force-quit loses **100%** of the session's HTTP disk cache. **Fix:** write completed cacheable responses asynchronously to `disk_cache.store()` on body EOF (or periodic background flush every 30 s) in addition to `on_evict`/`drain_to_disk`.
+
+### 3. Live-Binary Confirmation Commands (Run on Prebuilt Machine)
+```bash
+# 1. Bytecode cache HIT/MISS/ENCODE log on repeat visit + restart:
+FEATHER_BYTECODE_PROF=1 ./feather https://www.bbc.com/news
+# Expect: [bytecode-cache] MISS compile + ENCODE on run 1; HIT decode on run 2.
+# On https://github.com/rust-lang/rust: expect ZERO [bytecode-cache] lines (0% module coverage).
+
+# 2. Disk cache row inspection after clean quit vs kill -9:
+sqlite3 ~/.local/share/feather/cache.sqlite3 \
+  "SELECT 'disk_cache', COUNT(*), COALESCE(SUM(size),0) FROM disk_cache
+   UNION ALL
+   SELECT 'code_cache', COUNT(*), COALESCE(SUM(size),0) FROM code_cache;"
+# On YouTube: expect code_cache to contain kevlar_base_module, while disk_cache is MISSING it (>1 MiB drop).
+```
