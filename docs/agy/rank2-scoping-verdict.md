@@ -27,3 +27,18 @@ The SERVO_SCRIPTPROF/FEATHER counters exist. Before any multi-day rewrite:
 3. Cheap hygiene regardless: cache the env-var lookups in OnceLock (layout_impl.rs:765,1262) — trivial.
 
 ## Estimated cost if justified: 3-5 days, high regression risk on transformed/positioned content.
+
+## MEASUREMENT VERDICT (2026-11-30, telemetry landed as #236)
+
+YouTube search scroll-wave rig, debug build, SERVO_SCRIPTPROF:
+- stacking-tree rebuilds during active scroll saturation: 9-26 rebuilds per 10s window,
+  avg cost growing 4.5ms -> 26.7ms as DOM deepens; worst window 293ms/10s.
+- denominator from scriptprof breakdown: rendering-update(layout) = ~90% of the script
+  thread's 4s windows during saturation (~3.6s per 4s window).
+- rebuild fraction of layout cost: ~100ms per 4s window / 3600ms = ~3%.
+
+VERDICT: rank-2 geometry-query decoupling is DEAD as a saturation lever. Eliminating the
+ENTIRE stacking-tree rebuild cost saves ~3% of the layout time that dominates saturation.
+The 90% lives in restyle/box-tree/fragment-tree/display-list work itself. Do NOT do the
+multi-day rewrite. agy's ranked-list premise falsified by measurement — exactly what the
+measure-first step was for.
