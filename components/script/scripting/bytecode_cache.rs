@@ -132,6 +132,13 @@ fn schedule_seen_flush(seen: &mut SeenSmallScripts) {
         }
         let mut urls: Vec<String> = merged.into_iter().collect();
         urls.sort_unstable();
+        // The persisted snapshot must obey the same MAX_SEEN_SCRIPT_URLS
+        // bound as the in-memory set: the runtime clear-on-full eviction
+        // discards urls, and union-merging them back in here would both
+        // resurrect evicted entries and grow the snapshot unboundedly —
+        // a restored over-full set would then be wiped entirely by the
+        // first unfamiliar script's clear-on-full.
+        urls.truncate(MAX_SEEN_SCRIPT_URLS);
         let Ok(serialized) = serde_json::to_string(&urls) else {
             return;
         };
