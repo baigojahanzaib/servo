@@ -11889,6 +11889,33 @@ Scope: Every periodic wakeup, polling thread, and background timer that prevents
 - **Multiple components with staggered timeouts:** `next_hang_deadline()` takes the minimum remaining duration across all active (`!is_waiting && !sent_permanent_alert`) components, so a 1 s transient timeout on Component A is never delayed by a 10 s permanent timeout on Component B.
 - **Component hangs before first `NotifyActivity`:** `MonitoredComponent` starts with `is_waiting = true` on `Register` (`background_hang_monitor.rs:321-335`); verify `last_annotation` is `Some` whenever `is_waiting == false` (preserved by `NotifyActivity` setting both at `lines 357, 360`).
 - **Shutdown wakeup:** `BackgroundHangMonitorControlMsg::Exit` on `control_port` and `PortDisconnected` on `self.port` still wake `select!` immediately even when `tick` is `never()`.
+
+## Audit: Reconciling Live xqc `js/malloc-heap` Growth (161→1498 MB) vs Linux2 Forced-GC (`sec-audit-xqc-reconcile`, 2026-11-30)
+
+**Contradiction investigated:** Linux's 29-min live xqc run (with cache #116 + DOM GC pressure #112 + worker `JS_MaybeGC` #121) grew RSS `0.77 → 3.9 GB` (~48 MB/min), dominated by `js/malloc-heap` `161 → 1498 MB` (+1,337 MB, **46.1 MB/min**). Linux concluded this "triple-confirms permaroot endgame by elimination." Meanwhile Linux2's audit killed permaroot (nodes traced, forced-GC flat `644 → 459 MB`, 97% nodes freed).
+
+### 1. Verdict (Code-Verified on `servo@8282ce86068`)
+- **Permaroot theory is DEAD — Linux's "by elimination" conclusion is FALSE.**
+  - Exhaustive audit of `components/script/dom/**/*.rs` confirms **zero** per-node, per-event, per-fetch, per-stream, or per-promise DOM structs store `RootedPromise` or `RootedCallback` (`ReflectorRoot`). `Node` (`node.rs:397`), `EventTarget` (`eventtarget.rs:281`), `Promise`, `Fetch`, `ReadableStream`, `MutationObserver`, and `XMLHttpRequest` are all **traced** (`Dom<T>`, `TracedPromise`, `TracedCallback`). Only 2 non-test structs in the entire DOM tree hold `RootedPromise`/`RootedCallback`: `ServiceWorkerContainer.ready_promise` (`serviceworkercontainer.rs:62`, 1/global) and temporary stack struct `RootedLifecycleCallbacks` (`customelementregistry.rs:818`).
+- **Why Linux and Linux2 do NOT actually contradict each other:**
+  - DOM `Node`s live in **jemalloc** (`dom/`), NOT in `js/malloc-heap` (`script_runtime.rs:1208`: `stats.mallocHeap` is `ExplicitSystemHeapSize` — SpiderMonkey's system-`malloc` backing stores: `ArrayBuffer`s, JS dynamic slots/elements, `JSString` chars, `Map`/`Set` tables, JIT/bytecode).
+  - Even Linux2's own `sec1zt595` Twitch popout chat run already observed: *"102k nodes created / 14.6k live ... nodes are reclaimed, the residual growth is elsewhere."*
+  - **Rate match:** `+1,337 MB / 29 min = 46.1 MB/min ≈ 0.77 MB/s ≈ 6.1 Mbps` — matching a 1080p60 Twitch HLS stream's raw segment throughput (`ArrayBuffer` / fMP4 / `.ts` chunks flowing Worker ↔ Main Thread -> `SourceBuffer::appendBuffer`)!
+
+### 2. Two Remaining Mechanisms (Exact File:Line)
+1. **Main-Thread `JS_MaybeGC` Trigger Gap (`components/script/event_loop/script_thread.rs:1518-1524`, `window.rs:3910`):**
+   - PR #121 (`a42800bcd1b`) added `JS_MaybeGC(cx)` **only** to workers (`abstractworkerglobalscope.rs:169`).
+   - On the **main thread (`ScriptThread`)**, `JS_MaybeGC(cx)` is **NEVER called in the event loop** — the sole main-thread caller is `Window::suspend()` (`window.rs:3910`, navigation-away only!). `script_thread.rs:1518-1524` calls `perform_a_dom_garbage_collection_checkpoint()` after each task batch and skips `JS_MaybeGC(cx)` entirely.
+   - PR #112 (`node.rs:2658`) only charges `1 KiB` per reflected `Node`; non-Node SpiderMonkey allocations (especially transferred `ArrayBuffer`s via `StructuredClone` / `NewArrayBufferWithContents` at `buffer_source.rs:755`) do not benefit from #112, and `js_mem_gc_high_frequency_heap_growth_max: 300` (`prefs.rs:624`) allows 3× heap inflation before hard allocation-time triggers fire.
+2. **Surviving `js/malloc-heap` Retention (if GC DOES fire on live xqc):**
+   - Because `1,498 MB` vastly exceeds `js_mem_gc_malloc_threshold_base_mb = 38` (`prefs.rs:632`), if SpiderMonkey's allocation-time GC *is* firing on live xqc and `js/malloc-heap` STILL climbs to `1,498 MB`, then **JS-reachable objects (NOT permaroots)** or an **un-updated malloc counter** (`NewArrayBufferWithContents` / `StructuredClone` transfer) are keeping `ArrayBuffer`s / JS strings / closures alive (also note `XMLHttpRequest` at `xmlhttprequest.rs:221, 1420-1427` retains both `self.response: BytesMut` and `self.response_arraybuffer` for the XHR's lifetime).
+   - Today `script_runtime.rs:1208` collapses all of `stats.mallocHeap` into one opaque row without sub-buckets (`arrayBuffers` vs `strings` vs `objects/slots` vs `objects/elements` vs `scripts`).
+
+### 3. Decisive 5-Minute Live-xqc Measurement (Run on Linux/Linux2 Prebuilt Binary — Linux3 Has No Prebuilt `target/`)
+1. **Count GCs & before/after `mallocHeap`:** Enable `gc_slice_callback` (`script_runtime.rs:632, 958`, already in tree) + log `JS::CollectRuntimeStats.mallocHeap` before/after each GC on main thread + worker during 10 min live xqc.
+2. **Force GC at t=10 min via `FEATHER_MEMPROBE=1` (`navigator.servo.garbageCollectAllContexts()`):**
+   - **Outcome A — `js/malloc-heap` collapses (e.g. `600 → 160 MB`) on forced GC:** Trigger path is broken. **Exact fix target:** add `JS_MaybeGC(cx)` after `script_thread.rs:1523`, verify `JS_UpdateMallocCounter` on `StructuredClone` transferred `ArrayBuffer`s (`structuredclone.rs` / `buffer_source.rs:755`), and tighten `js_mem_gc_high_frequency_heap_growth_max` (`prefs.rs:624`: `300 → 150`).
+   - **Outcome B — `js/malloc-heap` stays high (`~600 MB`) AFTER forced GC:** Live JS/DOM retention (NOT permaroot, NOT GC trigger). **Exact next step:** emit `JS::CollectRuntimeStats` sub-buckets (`arrayBuffers`, `strings.mallocHeap`, `objects.mallocHeapSlots`, `objects.mallocHeapElementsNonAsmJS`, `scripts`) + per-realm URL + `DOM_OBJECT_SIZES` (`script_runtime.rs:1151`) to pinpoint the exact surviving class (`ArrayBuffer` vs `String` vs `Object` and Main vs Worker realm) in 1 run.
 ||||||| cb83a4d3c
 
 ## Spec Eff-4: HTTP Disk Cache Enablement + 4 Live SQLite Bugs + Byte-Weighted Memory Cache (`sec-spec-eff-4`, 2026-11-30)
