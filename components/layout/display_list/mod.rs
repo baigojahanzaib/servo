@@ -298,8 +298,13 @@ impl DisplayListBuilder<'_> {
                 .get_node(root_scroll_node_id)
                 .offset()
                 .unwrap_or_default();
+            // Hysteresis quick win (mega-audit paint P1-4): the rebuild trigger
+            // is margin*0.5, so 2x vh margins force a full display-list rebuild
+            // every 1x vh of scroll — periodic 8-25ms hitch spikes on long feeds.
+            // 3x vh margins move the trigger to 1.5x vh and enlarge the retained
+            // window, at the cost of more upfront raster outside the viewport.
             let margin_x = (viewport_layout_size.width * 1.0).max(800.0);
-            let margin_y = (viewport_layout_size.height * 2.0).max(1600.0);
+            let margin_y = (viewport_layout_size.height * 3.0).max(2400.0);
             let root_cull_rect = PhysicalRect::new(
                 PhysicalPoint::new(
                     Au::from_f32_px(scroll_offset.x - margin_x),
