@@ -2753,6 +2753,13 @@ impl HTMLMediaElement {
         // frame and queueing another is pure waste. On a saturated script
         // thread these tasks pile up unboundedly otherwise.
         let frame_task_pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // Latest presentation timestamp, updated on every frame event before
+        // the coalescing decision: a coalesced-away event still represents a
+        // real presentation newer than the queued task's payload, and the
+        // task reads the renderer's newest frame — the timestamp must be the
+        // newest frame's too, or callbacks pair latest dimensions with a
+        // stale frame's presentation time.
+        let latest_frame_wall = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let action_callback = generic_channel::GenericCallback::new(move |message| {
             let event = message.unwrap();
             let weak_event_handler = weak_event_handler.clone();
@@ -2761,9 +2768,15 @@ impl HTMLMediaElement {
             // vs executed VideoFrameUpdated tasks. The queued count is the
             // inflow rate; the executed count tracks how many the loop
             // actually processes; both feed the coalescing design verdict.
-            let is_frame_update = matches!(event, PlayerEvent::VideoFrameUpdated);
+            let is_frame_update = matches!(event, PlayerEvent::VideoFrameUpdated(_));
             if is_frame_update {
                 FRAME_TASKS_QUEUED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if let PlayerEvent::VideoFrameUpdated(wall) = event {
+                    latest_frame_wall.store(
+                        wall.to_bits(),
+                        std::sync::atomic::Ordering::Release,
+                    );
+                }
                 if frame_task_pending.swap(true, std::sync::atomic::Ordering::AcqRel) {
                     FRAME_TASKS_COALESCED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     return;
@@ -2772,6 +2785,7 @@ impl HTMLMediaElement {
 
             let shared_player_id_clone = shared_player_id_clone.clone();
             let frame_task_pending_task = frame_task_pending.clone();
+            let latest_frame_wall_task = latest_frame_wall.clone();
             task_source.queue(task!(handle_player_event: move |cx| {
                 trace!("HTMLMediaElement event: {event:?}");
 
@@ -2779,6 +2793,13 @@ impl HTMLMediaElement {
                     frame_task_pending_task.store(false, std::sync::atomic::Ordering::Release);
                     FRAME_TASKS_EXECUTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
+                let event = if is_frame_update {
+                    PlayerEvent::VideoFrameUpdated(f64::from_bits(
+                        latest_frame_wall_task.load(std::sync::atomic::Ordering::Acquire),
+                    ))
+                } else {
+                    event
+                };
 
                 let Some(event_handler) = weak_event_handler.upgrade() else {
                     return;
@@ -3336,7 +3357,7 @@ impl HTMLMediaElement {
         }
     }
 
-    fn playback_video_frame_updated(&self, cx: &mut JSContext) {
+    fn playback_video_frame_updated(&self, cx: &mut JSContext, presented_wall: f64) {
         frame_prof_maybe_dump();
         let no_gc = &cx.no_gc();
         let Some(video_element) = self.downcast::<HTMLVideoElement>() else {
@@ -3382,7 +3403,7 @@ impl HTMLMediaElement {
         // these APIs — with them absent the player concludes a permanent
         // stall and fires pause-recovery cycles (measured on live twitch).
         let media_time: f64 = *self.CurrentTime();
-        video_element.on_frame_presented(cx, media_time);
+        video_element.on_frame_presented(cx, media_time, presented_wall);
     }
 
     fn playback_need_data(&self, cx: &JSContext) {
@@ -5164,7 +5185,7 @@ impl HTMLMediaElementEventHandler {
             },
             PlayerEvent::SeekDone(position) => element.playback_seek_done(cx, position),
             PlayerEvent::StateChanged(ref state) => element.playback_state_changed(cx, state),
-            PlayerEvent::VideoFrameUpdated => element.playback_video_frame_updated(cx),
+            PlayerEvent::VideoFrameUpdated(presented_wall) => element.playback_video_frame_updated(cx, presented_wall),
         }
     }
 }

@@ -2343,7 +2343,14 @@ impl GStreamerPlayer {
                         if delta.abs() > 0.02 {
                             c.reanchor(now + delta.clamp(-0.5, 0.5));
                         }
-                        let _ = notify!(presenter_observer, PlayerEvent::VideoFrameUpdated);
+                        let presented_wall = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs_f64())
+                            .unwrap_or(0.0);
+                        let _ = notify!(
+                            presenter_observer,
+                            PlayerEvent::VideoFrameUpdated(presented_wall)
+                        );
                         n_presented += 1;
                     }
                     }
