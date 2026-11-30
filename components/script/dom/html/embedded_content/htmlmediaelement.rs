@@ -3653,6 +3653,11 @@ impl HTMLMediaElement {
                     self.change_ready_state(cx, ReadyState::HaveEnoughData);
                 } else if self.ready_state.get() == ReadyState::HaveNothing {
                     self.advance_after_metadata.set(true);
+                } else if self.ready_state.get() < ReadyState::HaveEnoughData {
+                    // Data availability recovered while paused: readiness is
+                    // about buffered data, not play state — players waiting on
+                    // canplay before resuming deadlock without this.
+                    self.change_ready_state(cx, ReadyState::HaveEnoughData);
                 }
             },
             PlaybackState::Playing => {
@@ -3661,9 +3666,23 @@ impl HTMLMediaElement {
                     self.change_ready_state(cx, ReadyState::HaveEnoughData);
                 } else if self.ready_state.get() == ReadyState::HaveNothing {
                     self.advance_after_metadata.set(true);
+                } else if self.ready_state.get() < ReadyState::HaveEnoughData {
+                    // Recovery from a starvation downgrade: re-fire the
+                    // readiness events. Player state machines (twitch boot
+                    // dance, stall recovery) wait on canplay after buffering —
+                    // without re-firing they deadlock paused (measured live:
+                    // frozen boots revive fully on a single manual play()).
+                    self.change_ready_state(cx, ReadyState::HaveEnoughData);
                 }
             },
             PlaybackState::Buffering => {
+                // Starvation: downgrade so the transition machinery fires
+                // waiting (and canplay re-fires on recovery). Without the
+                // downgrade readyState sticks at HaveEnoughData forever and
+                // no recovery event ever fires again.
+                if self.ready_state.get() > ReadyState::HaveCurrentData {
+                    self.change_ready_state(cx, ReadyState::HaveCurrentData);
+                }
                 // Do not send the media session playback state change event
                 // in this case as a None_ state is expected to clean up the
                 // session.
