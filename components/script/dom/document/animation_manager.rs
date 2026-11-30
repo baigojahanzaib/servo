@@ -120,7 +120,7 @@ impl AnimationManager {
     pub(crate) fn sets_for_script_animation(
         &self,
     ) -> &RwLock<rustc_hash::FxHashMap<AnimationSetKey, ElementAnimationSet>> {
-        &self.sets.sets
+        self.sets.sets.as_ref()
     }
 
     pub(crate) fn sets(&self) -> DocumentAnimationSet {
@@ -867,7 +867,7 @@ pub(crate) fn register_script_animation(
                 }
             }
             let offset = keyframe.offset.map(|offset| *offset);
-            parsed_steps.push((offset, Arc::new(shared_lock.wrap(merged)), None));
+            parsed_steps.push((offset, servo_arc::Arc::new(shared_lock.wrap(merged)), None));
         }
     }
 
