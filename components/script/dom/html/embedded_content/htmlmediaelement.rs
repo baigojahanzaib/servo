@@ -2536,7 +2536,30 @@ impl HTMLMediaElement {
                             .iter()
                             .map(|(start, _)| *start)
                             .fold(f64::INFINITY, f64::min);
-                        !earliest.is_finite() || time < earliest - 0.5
+                        if !earliest.is_finite() || time < earliest - 0.5 {
+                            return true;
+                        }
+                        // Boot-shaped live signature: the buffered layout
+                        // is a tiny isolated priming segment far behind a
+                        // distant frontier — the gap shape no VOD ever
+                        // boots with. A backward seek into the priming
+                        // segment is player.js latency noise, and the
+                        // reset+refeed it triggers both destroys the
+                        // pipeline AND arms the continuation-rebase
+                        // machinery whose shift inflation is the boot
+                        // freeze's compounding half. 300s is far beyond
+                        // any legitimate rewind granularity that a 0.4s
+                        // priming segment could satisfy.
+                        let frontier = ranges
+                            .iter()
+                            .map(|(_, end)| *end)
+                            .fold(0.0f64, f64::max);
+                        let target_segment_end = ranges
+                            .iter()
+                            .find(|(start, end)| time >= *start - 0.5 && time <= *end + 0.5)
+                            .map(|(_, end)| *end)
+                            .unwrap_or(0.0);
+                        frontier - target_segment_end > 300.0
                     })
                     .unwrap_or(false);
                 if unsatisfiable {
