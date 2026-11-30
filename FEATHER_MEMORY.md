@@ -11388,3 +11388,11 @@ VERIFIED (real but zeal-weaker): incremental GC slicing genuinely active during 
 **GC slice callback registration:** gating SetGCSliceCallback on gc-profile disables the incremental-marking TLS flag in production — the entire SATB barrier inert exactly where it matters. Register always; gate only the prints.
 **Soak-freeze pattern:** copy binary aside + sed the runner to the copy BEFORE dev builds — otherwise rotations pick up half-tested dev binaries and contaminate overnight evidence. Rotation pkill must match the copy's comm name.
 **pkill self-match variant:** ANY command containing both `pkill -f pattern` AND a literal string matching the pattern (e.g. a file path in a sed) kills the invoking shell — split into separate exec calls.
+
+## sec1zt619 — fetch prioritization mechanisms + test-infra footguns (2026-11-30)
+
+**Scheduler design invariant:** criticals must NEVER wait — deadlock freedom by construction, since waiters only wait on slots active holders always release. Permits release at response HEADERS not body EOF (SSE streams would throttle everything forever otherwise). Gate limitation honestly documented: the gate can't hold images for criticals that haven't STARTED yet (script fetch latency through the script pipeline) — same in Chrome.
+**Priority header matrix verified:** stylesheet u=0, blocking script u=1, deferred script u=4,i, fetch() u=1, images u=4,i.
+**servo bug found:** htmlscriptelement hardcoded render_blocking:false in ScriptFetchOptions despite computing potentially_render_blocking 10 lines later — fixed, was mis-tiering every script.
+**test-infra footgun (thrice-hit):** python http.server holding an open log file — `rm`ing the log doesn't reset it, writes go to the deleted inode silently. NEVER rm the log of a running server; restart the server instead. Second variant: stale test servers squatting ports for DAYS (cwd /tmp/vidtest deleted, pid from yesterday) — check `ss -tlnp` for the real listener pid when a fresh server silently fails to bind (bind crash goes to the log you don't read).
+**disk-full breaker:** shell-new/target hits 64GB+ over a session — servo/workspace target (useless on this box — freetype), stale /tmp test dirs are the cheap frees.
