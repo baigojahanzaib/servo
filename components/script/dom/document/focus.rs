@@ -708,6 +708,8 @@ impl DocumentFocusHandler {
                 .element()
                 .and_then(|element| element.downcast::<HTMLElement>())
                 && html_element.is_editing_host()
+                && self.focused_area().element().as_deref() ==
+                    Some(html_element.upcast::<Element>())
             {
                 html_element.show_ime_for_contenteditable(cx);
             }
