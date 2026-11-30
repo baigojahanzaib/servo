@@ -402,6 +402,14 @@ impl AnimationManager {
     }
 
     fn update_running_animations_presence(&self, window: &Window, new_value: bool) {
+        // Canceling or finishing the last running script animation must not
+        // disarm the tick machinery before the queued script events are
+        // delivered: keep presence armed while either script queue is
+        // non-empty. The flush unregisters after firing, which re-evaluates
+        // presence and disarms on the following tick.
+        let new_value = new_value ||
+            !self.pending_script_cancels.borrow().is_empty() ||
+            !self.pending_script_finishes.borrow().is_empty();
         let had_running_animations = self.has_running_animations.get();
         if new_value == had_running_animations {
             return;
@@ -413,7 +421,9 @@ impl AnimationManager {
 
     fn handle_animation_presence_or_pending_events_change(&self, window: &Window) {
         let has_running_animations = self.has_running_animations.get();
-        let has_pending_events = !self.pending_events.borrow().is_empty();
+        let has_pending_events = !self.pending_events.borrow().is_empty() ||
+            !self.pending_script_cancels.borrow().is_empty() ||
+            !self.pending_script_finishes.borrow().is_empty();
 
         // Do not send the AnimationCallbacksAbsent state until all pending
         // animation events are delivered.
@@ -711,6 +721,7 @@ impl AnimationManager {
         let script_finishes = std::mem::take(&mut *self.pending_script_finishes.safe_borrow_mut(cx.no_gc()));
         for animation in script_finishes {
             use crate::dom::bindings::inheritance::Castable;
+            animation.resolve_finished_promise(cx);
             animation
                 .upcast::<crate::dom::eventtarget::EventTarget>()
                 .fire_event(cx, stylo_atoms::atom!("finish"));
@@ -719,6 +730,7 @@ impl AnimationManager {
         let script_cancels = std::mem::take(&mut *self.pending_script_cancels.safe_borrow_mut(cx.no_gc()));
         for (animation, effect) in script_cancels {
             use crate::dom::bindings::inheritance::Castable;
+            animation.reject_finished_promise(cx);
             animation
                 .upcast::<crate::dom::eventtarget::EventTarget>()
                 .fire_event(cx, stylo_atoms::atom!("cancel"));
