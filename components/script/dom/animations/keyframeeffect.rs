@@ -359,21 +359,23 @@ fn process_a_keyframes_argument(
 
 /// <https://drafts.csswg.org/web-animations-1/#keyframe>
 #[derive(JSTraceable, MallocSizeOf)]
-struct Keyframe {
-    offset: Option<Finite<f64>>,
-    easing_function: DOMString,
-    composite: CompositeOperationOrAuto,
-    declarations: Vec<KeyframePropertyDeclaration>,
+pub(crate) struct Keyframe {
+    pub(crate) offset: Option<Finite<f64>>,
+    pub(crate) easing_function: DOMString,
+    #[expect(dead_code)]
+    pub(crate) composite: CompositeOperationOrAuto,
+    pub(crate) declarations: Vec<KeyframePropertyDeclaration>,
 }
 
 #[derive(JSTraceable, MallocSizeOf)]
-struct KeyframePropertyDeclaration {
+pub(crate) struct KeyframePropertyDeclaration {
     #[no_trace]
-    property_id: PropertyId,
+    #[expect(dead_code)]
+    pub(crate) property_id: PropertyId,
     /// The block is known to only contain declarations for `property_id`. There might
     /// be more than one value if `property_id` is a shorthand.
     #[no_trace]
-    block: PropertyDeclarationBlock,
+    pub(crate) block: PropertyDeclarationBlock,
 }
 
 /// <https://drafts.csswg.org/web-animations-1/#process-a-keyframe-like-object>
