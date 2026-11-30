@@ -2536,7 +2536,22 @@ impl HTMLMediaElement {
                 // pos=1461 executed the refeed on the merged binary).
                 let deep_backward_into_start = time < 2.0 &&
                     self.current_playback_position.get() - time > 60.0;
-                let unsatisfiable = is_live || in_cooldown || deep_backward_into_start || self
+                // Boot priming rewind (sec-win21f): a backward seek landing
+                // in the first two seconds of a stream whose total duration
+                // is still under a minute is never user intent — nobody
+                // rewinds a minute of a minute-long clip, and nobody rewinds
+                // anything seconds after opening a live stream. It is the
+                // priming-dance artifact, and its reset+refeed re-plumbing
+                // flap is what triggers player.js's stall detection into the
+                // terminal pause-fight (measured: target=0 pos=1.68 refeeded
+                // at boot in the frozen boots AND the clean ones — the flap
+                // is the lottery). Tiny clips lose nothing user-visible: the
+                // rewind target is content they are already watching.
+                let d = self.duration.get();
+                let boot_priming_rewind = time < 2.0 && d.is_finite() && d < 60.0 &&
+                    self.current_playback_position.get() < 120.0;
+                let unsatisfiable = is_live || in_cooldown || deep_backward_into_start ||
+                    boot_priming_rewind || self
                     .mse_core
                     .borrow()
                     .as_ref()
