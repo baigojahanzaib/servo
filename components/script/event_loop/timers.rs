@@ -86,6 +86,8 @@ pub(crate) struct OneshotTimers {
     next_timer_handle: Cell<OneshotTimerHandle>,
     timers: DomRefCell<VecDeque<OneshotTimer>>,
     suspended_since: Cell<Option<Instant>>,
+    /// sec-spec-comp-5: when background throttling began.
+    throttled_since: Cell<Option<Instant>>,
     /// Initially 0, increased whenever the associated document is reactivated
     /// by the amount of ms the document was inactive. The current time can be
     /// offset back by this amount for a coherent time across document
@@ -281,6 +283,7 @@ impl OneshotTimers {
             next_timer_handle: Cell::new(OneshotTimerHandle(1)),
             timers: DomRefCell::new(VecDeque::new()),
             suspended_since: Cell::new(None),
+            throttled_since: Cell::new(None),
             suspension_offset: Cell::new(Duration::ZERO),
             expected_event_id: Cell::new(TimerEventId(0)),
             map_of_active_timers: Default::default(),
@@ -412,11 +415,38 @@ impl OneshotTimers {
         duration: Duration,
         source: TimerSource,
     ) {
+        let mut scheduled_for = self.base_time() + duration;
+        if let Some(grid) = self.js_timers.throttle_grid() {
+            // sec-spec-comp-5: phase alignment — round the fire time UP to
+            // the shared grid. All script threads in the process share the
+            // same monotonic clock and process-wide anchor, so aligned
+            // deadlines coincide across tabs and the OS batches the wakeups.
+            use std::sync::OnceLock;
+            static GRID_ANCHOR: OnceLock<Instant> = OnceLock::new();
+            let anchor = GRID_ANCHOR.get_or_init(Instant::now);
+            if let Some(elapsed) = scheduled_for.checked_duration_since(*anchor) {
+                let grid_ns = grid.as_nanos();
+                // Ceil to the grid with a small slack: recurring timers
+                // re-schedule a few ms after their ideal tick, and a strict
+                // ceil then skips a whole tick every time (measured: a
+                // systematic 2.0 s cadence instead of the intended 1 Hz).
+                // Treating deadlines within 100 ms past a tick as belonging
+                // to that tick keeps the cadence at the padded frequency
+                // while still landing all tabs on shared ticks.
+                let slack_ns = Duration::from_millis(100).as_nanos().min(grid_ns / 4);
+                let adjusted = elapsed.as_nanos().saturating_sub(slack_ns);
+                let aligned_ns = (adjusted / grid_ns + 1) * grid_ns;
+                // Note: this can fire up to ~slack (100 ms) earlier than the
+                // padded deadline — the inherent cost of phase alignment, and
+                // small against the 1 s/60 s pads.
+                scheduled_for = *anchor + Duration::from_nanos(aligned_ns as u64);
+            }
+        }
         let timer = OneshotTimer {
             data: OneshotTimerData {
                 handle: new_handle,
                 source,
-                scheduled_for: self.base_time() + duration,
+                scheduled_for,
             },
             callback,
         };
@@ -583,10 +613,21 @@ impl OneshotTimers {
         let min_duration_ms = pref!(js_timers_minimum_duration) as u64;
         self.js_timers
             .set_min_duration(Duration::from_millis(min_duration_ms));
+        // sec-spec-comp-5: mark the throttle onset — escalation to intensive
+        // (1/min) happens 5 minutes in. Only set on the transition so repeated
+        // slow_down calls don't reset the clock.
+        if self.throttled_since.get().is_none() {
+            self.throttled_since.set(Some(Instant::now()));
+        }
+        self.js_timers
+            .throttled_since
+            .set(self.throttled_since.get());
     }
 
     pub(crate) fn speed_up(&self) {
         self.js_timers.remove_min_duration();
+        self.throttled_since.set(None);
+        self.js_timers.throttled_since.set(None);
     }
 
     pub(crate) fn suspend(&self) {
@@ -712,6 +753,9 @@ pub(crate) struct JsTimers {
     nesting_level: Cell<u32>,
     /// Used to introduce a minimum delay in event intervals
     min_duration: Cell<Option<Duration>>,
+    /// sec-spec-comp-5: mirror of the throttle onset so user_agent_pad can
+    /// escalate without cross-struct plumbing.
+    throttled_since: Cell<Option<Instant>>,
 }
 
 impl JsTimers {
@@ -796,6 +840,7 @@ impl Default for JsTimers {
             active_timers: DomRefCell::new(FxHashMap::default()),
             nesting_level: Cell::new(0),
             min_duration: Cell::new(None),
+            throttled_since: Cell::new(None),
         }
     }
 }
@@ -920,9 +965,48 @@ impl JsTimers {
     // see step 13 of https://html.spec.whatwg.org/multipage/#timer-initialisation-steps
     fn user_agent_pad(&self, current_duration: Duration) -> Duration {
         match self.min_duration.get() {
-            Some(min_duration) => min_duration.max(current_duration),
+            Some(min_duration) => {
+                // sec-spec-comp-5: intensive throttling — after 5 minutes
+                // hidden, escalate the clamp from 1 Hz to 1 wakeup/minute,
+                // matching Chrome's background budget. The threshold is
+                // env-tunable purely so verification can compress the wait.
+                let intensive_after = std::env::var("FEATHER_INTENSIVE_AFTER_SECS")
+                    .ok()
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(300);
+                let intensive = self
+                    .throttled_since
+                    .get()
+                    .is_some_and(|since| since.elapsed() >= Duration::from_secs(intensive_after));
+                let effective = if intensive {
+                    min_duration.max(Duration::from_secs(60))
+                } else {
+                    min_duration
+                };
+                effective.max(current_duration)
+            },
             None => current_duration,
         }
+    }
+
+    /// sec-spec-comp-5: the grid a background timer aligns to — 1 s during
+    /// the first 5 hidden minutes, 60 s once intensive. All hidden tabs share
+    /// the grid so their wakeups land on the exact same OS tick.
+    pub(crate) fn throttle_grid(&self) -> Option<Duration> {
+        self.min_duration.get()?;
+        let intensive_after = std::env::var("FEATHER_INTENSIVE_AFTER_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(300);
+        let intensive = self
+            .throttled_since
+            .get()
+            .is_some_and(|since| since.elapsed() >= Duration::from_secs(intensive_after));
+        Some(if intensive {
+            Duration::from_secs(60)
+        } else {
+            Duration::from_secs(1)
+        })
     }
 
     /// <https://html.spec.whatwg.org/multipage/#timer-initialisation-steps>
