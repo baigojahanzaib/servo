@@ -13022,6 +13022,52 @@ Measured after all four smoothness levers (#122, #123, #124, #126) and both inpu
 
 ---
 
+## Media Playback Pipeline & 8–10 Min Recurring Twitch Pause Audit `sec-audit-media-pipeline`
+- **Audited revision:** `baigojahanzaib/servo@36c2664dc28` (`feather-engine`).
+- **Pipeline topology:** `SourceBuffer::AppendBuffer` (`MAX_RETAINED_BYTES = 48 MiB`, `sourcebuffer.rs:99, 897`) -> `MseSource` worker (`MAX_SRC_QUEUE_SIZE = 50 MiB` per track, `mse_source.rs:19, 502`) -> `appsrc` -> `decodebin3` (`qtdemux`/`tsdemux` + `multiqueue` + HW/SW decoders) ->
+  - **Video:** `video_sink` (`appsink`) -> `render_sample` (`frame_stash` cap **4 frames**, 10 ms sleep backpressure, `player.rs:2195, 2220`) -> 125 Hz presenter thread (`sleep(8 ms)`, `player.rs:2256`) -> `MediaClock` pacing -> `VideoFrameRenderer::render`.
+  - **Audio:** `audio_sink` (`appsink`, `sync=false`, 10 ms sleep-hold up to 30 s when `pts - shift - now > 0.5`, `player.rs:1509, 1577-1592`) -> `AudioOutputPipeline` (`.block(true).max_bytes(192 KiB)`, `player.rs:173-176`) -> `audioconvert -> audioresample -> autoaudiosink`.
+
+### Ranked Hypotheses for the 8–10 Minute Recurring Twitch Pause
+
+1. **[Rank #1 — P0, HIGHEST PROBABILITY] `MediaClock` Wall-Clock Drift vs Live Encoder + Conflicting Dual `PositionChanged` Emitters Triggering Twitch's Live-Edge Stall Recovery**
+   - **Where:** `components/media/backends/gstreamer/player.rs:317-390` (`MediaClock::now()`), `player.rs:1841-1864` (250 ms timer thread unconditionally emitting `timer_clock.now()`), `player.rs:1951-1976` (`connect_position_updated` emitting `mse_present_pos`), `player.rs:2340-2345` (`+-0.5 s` drift clamp).
+   - **What:** Two independent `PositionChanged` emitters race for MSE: the 250 ms timer (`player.rs:1841-1864`) emits `MediaClock::now()` (CPU wall clock — **keeps advancing even when `presenter_stash` is empty/starved!**), while `connect_position_updated` (`player.rs:1951-1976`) emits `mse_present_pos`. Over **8–10 minutes (480–600 s)**, normal live-encoder clock skew (±50–250 ppm) plus accumulated 2 s HLS segment jitter pushes `MediaClock::now()` 1–3 s ahead of the live buffer edge. The 4-frame presenter stash drains and starves while the 250 ms timer walks `video.currentTime` straight past `buffered.end(0)` (oscillating against `mse_present_pos`). Twitch's Amazon IVS player sees `currentTime >= buffered.end(0)` and triggers its live-edge stall recovery (`pause()` -> `remove()` -> live-edge `seek()` -> `play()`), causing a visible multi-second pause — then `MediaClock` re-anchors to the new live edge and the **exact 8–10 minute drift cycle repeats**!
+   - **Chrome:** Drives media time from the actual audio device sample clock (or a single `WallClockTimeSource` that freezes immediately on buffer underflow, never advancing past `buffered.end`) with gentle PLL rate adjustment (`0.995..1.005`).
+   - **Fix shape:** (1) Unify `PositionChanged` to ONE source of truth (`mse_present_pos` when frames have presented, never alternating with wall-clock `timer_clock.now()`); (2) freeze `MediaClock` whenever `presenter_stash` is empty for `> 100 ms` so `currentTime` can never outrun the live buffer; (3) add a gentle PLL rate factor (`0.995..1.005`) based on buffer fullness.
+   - **Quick verification on Mac soak:** Check if `[mse] presenter tick ... stash=0 now=<X>` shows `now` advancing while `presented` is flat right before each 8–10 min pause.
+
+2. **[Rank #2 — P0, VERY HIGH PROBABILITY] Twitch Mid-Roll Ad / SCTE-35 Discontinuity (`SourceBuffer.abort()` + Skipped `servo-mse-gen` Drain Marker + `+-0.5 s/frame` Clock Slew)**
+   - **Where:** `components/script/dom/media/sourcebuffer.rs:930-949` (`Abort()` clears `retained` + `init_cache`, sets `pending_resequence = true`), `components/media/backends/gstreamer/mse_source.rs:449-489` (500 ms `appsrc` drain wait; skips `servo-mse-gen` marker if `appsrc` is non-empty), `player.rs:2340-2345` (`delta.clamp(-0.5, 0.5)`).
+   - **What:** Twitch fires periodic mid-roll ad / SCTE-35 continuity breaks (or representation switches) on live streams every ~8–15 minutes, calling `SourceBuffer.abort()` or seeking across the break. When `resequence_track` runs while `appsrc` still holds >500 ms of queued bytes, `mse_source.rs:480-489` **skips** the `servo-mse-gen` drain marker and releases sink drain early; pre- and post-discontinuity PTS then collide, and the `+-0.5 s/frame` clock slew clamp (`player.rs:2344`) takes multiple seconds to catch up across the timestamp jump, visibly pausing video!
+   - **Fix shape:** Tag post-resequence frames with a bumped `mse_reset_gen` so the presenter explicitly re-anchors `MediaClock` on the first post-resequence frame even when the drain marker was skipped.
+
+3. **[Rank #3 — P1, HIGH PROBABILITY] `SourceBuffer.remove()` Never Frees GStreamer `appsrc` Bytes -> `MAX_SRC_QUEUE_SIZE` (50 MiB) `QuotaExceededError` Stall**
+   - **Where:** `components/media/backends/gstreamer/mse_source.rs:19, 502-504` (`MAX_SRC_QUEUE_SIZE = 50 MiB`), `components/script/dom/media/sourcebuffer.rs:790-795` (`QuotaExceededError`), `sourcebuffer.rs:952-990` (`Remove()` only updates `self.buffered`/`self.retained`).
+   - **What:** At Twitch 1080p60 (~6–8 Mbps = 45–60 MB/min), if `appsrc` builds up to 50 MiB under backpressure, `push_appended_data` returns `false` -> `QuotaExceededError`. Twitch's player calls `SourceBuffer.remove(0, t)` and retries `appendBuffer`, **but `Remove()` frees 0 bytes from GStreamer's `appsrc`**, so retries keep failing until GStreamer drains — stalling new segments into a visible pause.
+   - **Fix shape:** Log `[mse] QuotaExceeded` with `appsrc.current_level_bytes()` to confirm/rule out on Mac soak; on `remove()` covering past/future ranges, flush or drop superseded buffers from `appsrc`.
+
+4. **[Rank #4 — P1, MEDIUM PROBABILITY] `AudioOutputPipeline` 192 KiB Blocking `appsrc` + 10 ms Sleep-Hold in `audio_sink` Starving Interleaved `multiqueue`**
+   - **Where:** `components/media/backends/gstreamer/player.rs:173-176` (`.block(true).max_bytes(1024 * 192)` = ~0.5 s PCM), `player.rs:249-251` (`out = self.last_out_pts + 1_000_000`), `player.rs:1577-1592` (10 ms sleep-hold loop up to 30 s inside `audio_sink` `new_sample`).
+   - **What:** Sleeping/blocking inside GStreamer's `audio_sink` streaming thread backs up `multiqueue` on interleaved fMP4/TS streams, starving the video demux/decode branch whenever audio jitter hits the 192 KiB ceiling.
+   - **Fix shape:** Raise `AudioOutputPipeline::appsrc` `max_bytes` to 2 MiB (~5 s PCM) and move audio pacing off the `audio_sink` streaming thread (dedicated audio stash/Condvar mirroring video).
+
+### General Media Pipeline Efficiency Findings
+
+5. **[P1] Unconditional Busy-Sleep Polling Loops (~130+ Wakeups/sec Per `<video>` Even When Paused)**
+   - **Where:** `player.rs:2256` (`sleep(8 ms)` = **125 Hz** presenter loop even when paused!), `player.rs:2220` (10 ms sleep spin when `stash.len() == 4`), `player.rs:1590` (10 ms sleep spin in `audio_sink`), `player.rs:1842` (250 ms timer thread even when paused), `player.rs:1731` (1 s pause-watchdog thread).
+   - **Fix shape:** Replace sleep loops with `Condvar::wait_timeout` on the next frame's exact due time (`pts - shift - now`) and park completely when paused or empty (0 Hz idle wakeups).
+
+6. **[P1] Triple-Copy MSE Append Path & Per-Buffer `copy_deep()` in Audio Output**
+   - **Where:** `sourcebuffer.rs:790, 895` (`bytes.clone()` ×2), `mse_source.rs:505` (`Buffer::from_slice(data.to_vec())`), `player.rs:214` (`buffer.copy_deep()` on every decoded PCM audio buffer).
+   - **Fix shape:** Share `Arc<[u8]>` / `Bytes` across `SourceBuffer -> MseSource -> GstBuffer::from_slice`, and use shallow `buffer.copy()` instead of `copy_deep()` for audio PTS restamping (~60% less MSE/audio memory bandwidth).
+
+7. **[P2] Unconditional Hot-Path `eprintln!` Logging**
+   - **Where:** `mse_source.rs:507` (every push), `sourcebuffer.rs:837` (every append), `player.rs:256, 1550, 2266, 2391`.
+   - **Fix shape:** Gate behind `FEATHER_MEDIA_DBG` env var or `log::debug!`.
+
+---
+
 ## Competitive Analysis Part 1: Rendering & Compositing Architecture vs Chrome cc/Viz `sec-comp-01-rendering-compositing`
 - **Audited revisions:** `baigojahanzaib/servo@36c2664dc28` (`feather-engine`), `baigojahanzaib/feather@4acd88c` (`main`).
 - **Architectural Comparison Table:**
@@ -13047,3 +13093,4 @@ Measured after all four smoothness levers (#122, #123, #124, #126) and both inpu
 5. **[P1-5] Retained / Per-Subtree Display List + Stable `SpatialTreeItemKey`s (`display_list/mod.rs:430`, `layout_impl.rs:1863`):** Stop O(visible page) flat display-list rebuilds on 1-element repaints and scroll-cull boundaries.
 6. **[P1-6] Multi-Rect Partial Present + `notify_memory_pressure()` on Tab Hide:** Wire `eglSwapBuffersWithDamageKHR` / `DXGI_PRESENT_PARAMETERS` dirty rects and WebRender cache purge on background tabs.
 
+||||||| 36c2664dc28
