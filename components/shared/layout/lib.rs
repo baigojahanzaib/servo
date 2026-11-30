@@ -760,6 +760,11 @@ pub struct ReflowRequestRestyle {
     pub dirty_root: Option<TrustedNodeAddress>,
     /// Whether the document's stylesheets have changed since the last script reflow.
     pub stylesheets_changed: bool,
+    /// Whether the stylesheet changes include opaque edits (CSSOM rule mutations,
+    /// media attribute changes) that require full stylesheet invalidation. When
+    /// false, sheet-level additions/removals can use Stylo's fine-grained
+    /// incremental invalidation instead of restyling the entire document.
+    pub stylesheets_force_invalidated: bool,
     /// Restyle snapshot map.
     pub pending_restyles: Vec<(TrustedNodeAddress, PendingRestyle)>,
 }
@@ -826,6 +831,12 @@ pub struct ReflowRequest {
 }
 
 impl ReflowRequest {
+    pub fn stylesheets_force_invalidated(&self) -> bool {
+        self.restyle
+            .as_ref()
+            .is_some_and(|restyle| restyle.stylesheets_force_invalidated)
+    }
+
     pub fn stylesheets_changed(&self) -> bool {
         self.restyle
             .as_ref()
