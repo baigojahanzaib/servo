@@ -1253,6 +1253,14 @@ impl BoxFragmentWithStyle<'_> {
                         return false;
                     }
                 },
+                Fragment::Positioning(positioning_fragment) => {
+                    if !Self::has_simple_non_sticky_subtree(
+                        &positioning_fragment.children,
+                        budget,
+                    ) {
+                        return false;
+                    }
+                },
                 _ => return false,
             }
         }
