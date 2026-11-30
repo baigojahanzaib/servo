@@ -641,8 +641,10 @@ impl LineItemLayout<'_, '_> {
             // parent offsets must be added to get the position in the line.
             let inline_start = self.current_state.inline_advance +
                 self.current_state.parent_offset.inline;
+            let ellipsis_active = matches!(text_overflow.second, TextOverflowSide::Ellipsis) ||
+                self.layout.clamp_force_ellipsis_on_current_line;
             if overflow_is_clipped &&
-                matches!(text_overflow.second, TextOverflowSide::Ellipsis) &&
+                ellipsis_active &&
                 inline_start + inline_advance > line_box_inline_size
             {
                 if inline_start >= line_box_inline_size {
