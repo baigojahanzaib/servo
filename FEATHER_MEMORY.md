@@ -12454,3 +12454,12 @@ suspect locations for future boot-path freezes:
 - verification methodology: nondeterministic boot races need MULTIPLE
   35min runs — a single pass proves nothing (v3 passed, v4 froze, same
   binary family).
+
+## sec-win20b — live-boot endgame holes closed (branch devin/mse-forward-catchup, #170)
+
+symptom: boot freeze with clock stuck low while front pts huge (gaptest2: now=9.2 front=192 presented frozen at 168)
+root cause chain (each verified against live logs):
+1. pre-calibration frame window — frames flowing between the 1.5s drain-timeout and the late video marker (~2.7s re-plumbing) bake the uncalibrated shift into their capture permanently; 4 fill the stash and deadlock presentation before calibration fires. fix: timeout extends the drop while calibration pending.
+2. blind reanchor — first forward leap reanchored 0->184 with frontier zero (pure player.js speculation); clock never rejoined reality. fix: discontinuity reanchors no-op until frontier > 0.
+suspect locations (for future regressions): mse_drain frontier_bits mirror, is_video_draining timeout branch, forward discontinuity reanchor clamp in player.rs, gap-signature suppression in htmlmediaelement.rs, continuation-rebase rewrite in sourcebuffer.rs
+negative results: reanchors following player.js speculative targets inflate position -> continuation-rebase shift compounding -> append starvation (fixed by frontier clamp); cancel_drain zeroing calibration_gen killed the late marker (fixed: calibration survives cancel).
