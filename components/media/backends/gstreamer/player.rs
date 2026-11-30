@@ -789,7 +789,16 @@ impl PlayerInner {
     }
 
     pub fn set_playback_rate(&mut self, playback_rate: f64) -> Result<(), PlayerError> {
-        if self.stream_type != StreamType::Seekable {
+        // MSE streams are non-seekable in the byte-stream sense but the
+        // presentation clock fully supports rate control — and live players
+        // (twitch low-latency mode) depend on small rate adjustments to close
+        // live-edge latency gaps. Rejecting the rate forces their fallback
+        // path: latency grows until the playback monitor fires a hard
+        // jump-and-pause recovery cycle (measured live: 24 rate rejections
+        // against 25 pause episodes in a 3h xqc soak).
+        if self.stream_type != StreamType::Seekable &&
+            self.stream_type != StreamType::MediaSource
+        {
             return Err(PlayerError::NonSeekableStream);
         }
 
@@ -804,7 +813,11 @@ impl PlayerInner {
         // current GstPlay state is less than GST_STATE_PAUSED, which will be
         // set immediately before the initial gstreamer_play_MESSAGE_MEDIA_INFO_UPDATED
         // message is posted to bus.
-        if self.last_metadata.is_some() {
+        // MSE excluded: push-mode pipelines cannot execute gst seeks, so
+        // set_rate is meaningless there — the media clock above is what
+        // paces MSE presentation. Audio-rate at small catch-up
+        // magnitudes is a documented tradeoff.
+        if self.last_metadata.is_some() && self.stream_type == StreamType::Seekable {
             self.player.set_rate(playback_rate);
         }
         Ok(())
