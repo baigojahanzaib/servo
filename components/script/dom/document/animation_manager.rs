@@ -84,7 +84,7 @@ pub(crate) struct AnimationManager {
     /// Web-Animations API (script-driven) animations currently registered for
     /// ticking and sampling. Each entry is the `Animation` playing it and the
     /// effect supplying keyframes and timing.
-    script_animations: DomRefCell<Vec<(Dom<crate::dom::types::Animation>, Dom<crate::dom::types::AnimationEffect>)>>,
+    pub(crate) script_animations: DomRefCell<Vec<(Dom<crate::dom::types::Animation>, Dom<crate::dom::types::AnimationEffect>)>>,
 
     /// Script `Animation` objects whose stylo entries finished since the last
     /// event flush; drained in `send_pending_events` where a JSContext exists.
