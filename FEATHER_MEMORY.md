@@ -13682,3 +13682,9 @@ Symptom: YouTube icons/images load much later than content or never ÃƒÆ’Ã�
 - navigator.webdriver now defined-false (undefined is itself a signal), pdfViewerEnabled true, vendor "Google Inc." — all live-verified. Remaining known gaps vs Chrome-158 claim: window.chrome object, plugins/mimeTypes population (5 PDF plugins in real Chrome), TLS ClientHello (decisive per agy).
 - Pattern note: navigatorinfo.rs statics are where vendor/appName/product live — one-line consistency edits.
 - TIME: 2026-12-01 ~02:50 UTC
+
+## sec1zt665 — Google signin retest with COMPLETE DOM surface: still rejected (option c empirically dead)
+- Retested accounts.google.com signin post-#225/#227 (userAgentData+webdriver+pdfViewer+vendor all Chrome-consistent). Verdict unchanged: `/v3/signin/rejected` after email entry. **DOM surface is not the deciding factor — cheap path dead.** Remaining suspects in rank order: (1) TLS ClientHello fingerprint (rustls zero-GREASE, decisive per agy), (2) botguard behavioral JS (no JS exceptions visible in console; can't confirm execution completeness). Sign-in is now purely a fork decision: TLS-alignment project vs accept-signed-out.
+- Harness: material-design inputs don't focus reliably via xdotool click — JS-focus + xdotool type works (i.focus() then type). windowfocus id must match CURRENT instance.
+- Watchdog fired "tab may be unresponsive" during the signin flow — botguard-class heavy JS churns the script thread; worth a look if sign-in ever becomes viable.
+- TIME: 2026-12-01 ~03:10 UTC
