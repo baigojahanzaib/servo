@@ -2733,7 +2733,20 @@ offset + elapsed
                         let now = c.now();
                         let delta = media_time - now;
                         if delta.abs() > 0.02 {
-                            c.reanchor(now + delta.clamp(-0.5, 0.5));
+                            // Clock monotonicity (sec-win25): backward
+                            // corrections are clamped to noise level. Time does
+                            // not run backward during playback — frames already
+                            // presented at a position are done, and a sustained
+                            // stream of behind-clock frames means namespace
+                            // incoherence, not drift: dragging the clock back
+                            // 0.5s per frame at 30fps teleported it 508->451 in
+                            // seconds (measured, twitch round-7 boot 1),
+                            // collapsing reported positions into the priming
+                            // namespace and triggering the terminal pause-fight.
+                            // Legitimate backward jumps are seeks, and those
+                            // re-anchor explicitly in the reset path. Forward
+                            // catch-up keeps the +-0.5 bound.
+                            c.reanchor(now + delta.clamp(-0.02, 0.5));
                         }
                         let presented_wall = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
