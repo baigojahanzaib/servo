@@ -762,7 +762,8 @@ impl Layout for LayoutThread {
         {
             static REFLOW_N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let n = REFLOW_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-            if std::env::var("FEATHER_IMGPROF").is_ok() && n % 20 == 0 {
+            static IMGPROF_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if *IMGPROF_ENABLED.get_or_init(|| std::env::var("FEATHER_IMGPROF").is_ok()) && n % 20 == 0 {
                 eprintln!("IMGPROF reflow#{}", n);
             }
         }
@@ -1280,7 +1281,8 @@ impl LayoutThread {
                 Option<std::time::Instant>,
             )> = std::cell::RefCell::new((std::collections::HashMap::new(), 0, None));
         }
-        let prof_enabled = std::env::var("SERVO_SCRIPTPROF").is_ok();
+        static SCRIPTPROF_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let prof_enabled = *SCRIPTPROF_ENABLED.get_or_init(|| std::env::var("SERVO_SCRIPTPROF").is_ok());
         let query_variant = match &reflow_request.reflow_goal {
             ReflowGoal::LayoutQuery(query) => Some(match query {
                 QueryMsg::BoxArea => "BoxArea",
@@ -1878,6 +1880,44 @@ impl LayoutThread {
 
     #[servo_tracing::instrument(name = "Stacking Context Tree Construction", skip_all)]
     fn build_stacking_context_tree(&self, viewport_details: ViewportDetails) -> bool {
+        let sct_build_start = std::time::Instant::now();
+        let result = self.build_stacking_context_tree_inner(viewport_details);
+        // Rebuild-cost telemetry for the rank-2 saturation measurement: count +
+        // cumulative ms per 10s window, gated on SERVO_SCRIPTPROF. This is the
+        // before/after instrument deciding whether geometry-query decoupling
+        // is worth its multi-day rewrite cost.
+        static SCT_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *SCT_ENABLED.get_or_init(|| std::env::var("SERVO_SCRIPTPROF").is_ok()) {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static SCT_COUNT: AtomicU64 = AtomicU64::new(0);
+            static SCT_NS: AtomicU64 = AtomicU64::new(0);
+            static SCT_WINDOW_START: AtomicU64 = AtomicU64::new(0);
+            let elapsed_ns = sct_build_start.elapsed().as_nanos() as u64;
+            let count = SCT_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+            let total = SCT_NS.fetch_add(elapsed_ns, Ordering::Relaxed) + elapsed_ns;
+            let now_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let window_start = SCT_WINDOW_START.load(Ordering::Relaxed);
+            if window_start == 0 {
+                SCT_WINDOW_START.store(now_secs, Ordering::Relaxed);
+            } else if now_secs - window_start >= 10 {
+                eprintln!(
+                    "[scriptprof] stacking-context-tree rebuilds: count={} total={}ms avg={:.1}ms in last window",
+                    count,
+                    total / 1_000_000,
+                    (total as f64 / 1_000_000.0) / count as f64
+                );
+                SCT_COUNT.store(0, Ordering::Relaxed);
+                SCT_NS.store(0, Ordering::Relaxed);
+                SCT_WINDOW_START.store(now_secs, Ordering::Relaxed);
+            }
+        }
+        result
+    }
+
+    fn build_stacking_context_tree_inner(&self, viewport_details: ViewportDetails) -> bool {
         let Some(fragment_tree) = &*self.fragment_tree.borrow() else {
             return false;
         };
