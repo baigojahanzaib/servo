@@ -99,7 +99,7 @@ use style::global_style_data::StyleThreadPool;
 #[cfg(feature = "webxr")]
 use webxr::WebXrRegistry;
 
-use crate::clipboard_delegate::StringRequest;
+use crate::clipboard_delegate::{ClipboardItemsRequest, StringRequest};
 #[cfg(feature = "gamepad")]
 use crate::gamepad_delegate::{GamepadHapticEffectRequest, GamepadHapticEffectRequestType};
 use crate::geolocation_delegate::{PositionRequest, PositionWatch};
@@ -636,6 +636,18 @@ impl ServoInner {
             EmbedderMsg::SetClipboardText(webview_id, string) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     webview.clipboard_delegate().set_text(webview, string);
+                }
+            },
+            EmbedderMsg::GetClipboardItems(webview_id, result_sender) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview
+                        .clipboard_delegate()
+                        .get_items(webview, ClipboardItemsRequest::from(result_sender));
+                }
+            },
+            EmbedderMsg::SetClipboardItems(webview_id, items) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview.clipboard_delegate().set_items(webview, items);
                 }
             },
             EmbedderMsg::SetCursor(webview_id, cursor) => {
