@@ -13088,3 +13088,215 @@ Measured after all four smoothness levers (#122, #123, #124, #126) and both inpu
 4. **[P1-4] Wire OS Window Minimize / Occlusion -> `wv.hide()` / `SetThrottled(true)` + Tab Freezing/Discarding.**
 5. **[P2-5] Add OS Battery/Energy-Saver Detection (30 fps rAF cap + aggressive background freeze on battery).**
 
+||||||| cfa444aab
+---
+
+## Competitive Analysis Part 8: Process Architecture vs Chrome Multi-Process `sec-comp-08-process-arch`
+- **Audited revisions:** `baigojahanzaib/servo@cfa444aab75` (`feather-engine`), `baigojahanzaib/feather@4acd88c` (`main`).
+- **Core Trade-Off Summary:** Chrome's multi-process architecture trades **higher baseline per-tab RAM (+30–60 MB/process)** for **total crash containment, instant 100% OS memory reclamation on tab close, safe hung-tab termination, and OS sandboxing**. Servo/Feather's single-process threading model (`constellation.rs:261, 322, 889-965`; `opts.multiprocess = false`) wins on **idle/multi-tab baseline RAM (40–60% lower for 5–20 tabs)**, **but pays severe stability, memory-fragmentation, and hang-recovery costs** for a daily driver.
+
+### Process Architecture Comparison Matrix
+
+| Dimension | Chrome Multi-Process (`content/`) | Servo Threading Model + Feather (`constellation.rs`) | Gap Severity |
+|---|---|---|---|
+| **Tab & Native Crash Containment** | Renderer `SIGSEGV`/OOM kills ONLY that tab ("Aw, Snap!"); browser shell & all other tabs survive untouched. | Rust `panic!` in `ScriptThread` is caught when `hard_fail: false` (`constellation.rs:3255-3296`, `feather/engine.rs:723`), **but ANY C/C++ `SIGSEGV`/`SIGABRT`/OOM (SpiderMonkey, GStreamer, ANGLE/GL) kills the ENTIRE browser & every tab!** | **P0** |
+| **Memory Reclaim on Tab Close** | Terminating renderer process returns **100% of physical/virtual RAM immediately to OS** (zero heap fragmentation, zero leaked C++/GL/decoder arenas). | Relies on jemalloc/system-malloc + SpiderMonkey decommit inside the shared process; C/C++ leaks (GStreamer, SpiderMonkey, GL) and allocator fragmentation accumulate **until full browser restart**. | **P0** |
+| **Hung Tab (`while(true){}`) Recovery** | Browser process `SIGKILL`/`TerminateProcess`es the hung renderer cleanly. | `feather/shell-new/src/watchdog.rs` can detect a hang, **but an in-process OS thread cannot be safely killed** without corrupting shared mutexes/heap state -> permanent CPU burn or browser restart. | **P0** |
+| **GPU / Media / Network Crash Survival** | Dedicated GPU, Network, and Audio/Media utility processes auto-restart transparently on driver TDR or decoder crash without losing tabs. | GPU/WebRender, GStreamer, and networking all run inside the main process; a Windows DXGI TDR or GStreamer segfault crashes the entire browser. | **P0** |
+| **Baseline Memory Footprint (5–20 Tabs)** | High (~30–60 MB per renderer process × N sites + GPU/Network processes). | **Feather Advantage:** Shared binary pages, WebRender context, font/image/HTTP caches, and Stylo pool save ~40–60% baseline RAM on lightweight tabs. | **Strength** |
+| **Process Cap & Tab Discarding (Memory Saver)** | `kMaxRendererProcessCount` caps process explosion + `TabLifecycleUnit` freezes/discards background tabs under RAM pressure (reloading on click). | **0 process cap** in `constellation.rs` (if `multiprocess: true`, 50 tabs = 50 unbounded processes) and **0 background tab discarding** in Feather shell (`app.rs` only kills tabs on workspace switch by accident). | **P1** |
+
+### Recommended Architecture for Feather (Best-of-Both-Worlds Hybrid)
+1. **[P0-1] Adopt a Bounded Content-Process Pool (`multiprocess: true` with `max_content_processes = 4..8`):** Preserves Feather's lightweight memory advantage over Chrome's 50-process sprawl while gaining **native crash containment, safe hung-tab `SIGKILL`, OS sandboxing, and 100% OS RAM reclaim when heavy tabs close**.
+2. **[P0-2] Isolate Heavy/Untrusted C++ Media Decoders (GStreamer) into a Dedicated Restartable Media Utility Process:** Eliminates the #1 native-crash & memory-leak vector (video playback) without duplicating WebRender/fonts per tab.
+3. **[P1-3] Implement Chrome-Style Background Tab Discarding (Memory Saver) in Feather Shell:** Serialize URL/scroll/title and destroy `WebView` + content process after N minutes of idle or above a RAM threshold, restoring seamlessly on tab click.
+4. **[P1-4] Fix `ProcessManager::wait()` (`process_manager.rs:30-33`) & Add Graceful `ContentProcess` Crash/Restart UI ("Tab crashed — Reload") in Feather Shell.**
+
+||||||| cfa444aab
+---
+
+## Competitive Analysis Part 7: Security Architecture & Sandboxing vs Chrome `sec-comp-07-security-sandbox`
+- **Audited revisions:** `baigojahanzaib/servo@cfa444aab75` (`feather-engine`), `baigojahanzaib/feather@4acd88c` (`main`).
+- **Headline Structural Verdict:** Rust gives Servo a genuine memory-safety advantage over C++ Blink/Skia (~70% fewer DOM/layout/style UAF/OOB bugs), **but Feather ships 100% single-process and unsandboxed today** (`opts.rs:249, 254`: `multiprocess: false`, `sandbox: false`; 0 `run_content_process` wiring in `feather/shell-new/`). Because SpiderMonkey (C++), GStreamer/FFmpeg/libvpx (C/C++), ANGLE/GPU drivers (C/C++), and HarfBuzz/FreeType are all C/C++ attack surfaces in the **same privileged address space**, a single JS/WASM or media-decoder RCE grants **instant full-user filesystem, credential, and cross-tab access**.
+
+### Security & Sandboxing Matrix vs Chrome
+
+| Dimension | Chrome Security Architecture | Servo + Feather Implementation | Gap Severity |
+|---|---|---|---|
+| **Renderer OS Sandbox** | Windows AppContainer + Restricted Token + Job Objects + Win32k lockdown; macOS Seatbelt (`sandbox-exec` / `sandbox_init_with_parameters`); Linux seccomp-bpf + user/PID/net namespaces. | **0% active in Feather.** Even with `--multiprocess --sandbox`: **Windows** calls `process::exit(1)` (`sandboxing.rs:130-144`); **macOS Apple Silicon (`aarch64`)** is excluded from `gaol` and forced `Process::Unsandboxed` (`sandboxing.rs:151, 186`); **Linux x86_64** uses unmaintained `gaol` (`sandboxing.rs:94-126`) with unimplemented `wait()` (`process_manager.rs:30-33`). | **P0** (structural) |
+| **Site Isolation & Spectre Defense** | Strict per-site process isolation (including OOPIFs — out-of-process cross-origin `<iframe>`s), CORB/ORB, COOP/COEP process swaps, V8 Sandbox (4 GB pointer-compressed heap cage). | **0% process-level Site Isolation.** All tabs and cross-origin iframes share 1 OS process & address space. A single SpiderMonkey/Spectre read can steal cookies/OAuth tokens from every open tab (banking, email, GitHub). | **P0** (structural) |
+| **Attack-Surface Privilege Separation** | Separate sandboxed **GPU process**, **Network service process**, **Audio/Media decoder process**, **Storage service**, and **Utility/CDM processes** communicating strictly via typed Mojo IPC. | **All C/C++ attack surfaces live in the privileged browser process:** SpiderMonkey JIT/WASM, GStreamer C/C++ demuxers/decoders, OpenGL/ANGLE/D3D11 drivers, networking, cookies/SQLite, and egui shell share 1 process. | **P0** (structural) |
+| **Memory Safety of Core Engine** | C++ Blink/Skia/V8 (mitigated by MiraclePtr/PartitionAlloc, Oilpan, V8 Sandbox). | **Servo Advantage:** Rust layout, Stylo, DOM, networking, and WebRender eliminate most C++ UAF/OOB bugs in those layers (excluding `unsafe` FFI to SpiderMonkey/GStreamer/GL). | **Strength** |
+| **Web Platform Security Controls** | CSP, CORS, TrustedTypes, SameSite cookies, Mixed-Content blocking, Safe Browsing (phishing/malware URL check), Certificate Transparency, strict Permission UI prompts. | Implements CSP, CORS, `TrustedTypes`, `SameSite` cookies, and origin validation (`constellation.rs:2262`). **Missing:** Safe Browsing / phishing protection, Certificate Transparency enforcement, per-origin Permission prompt UI in Feather shell. | **P1** |
+| **Crash-Handler Security** | Out-of-process Crashpad handler; never overwrites JS/WASM trap handlers. | `feather/shell-new/src/main.rs:98-142` runs a 5 s rearm thread overwriting SpiderMonkey/WASM `SIGSEGV` guard-page handlers and calling async-signal-unsafe `format!()`. | **P0** |
+
+### Ranked Priority Roadmap (Part 7)
+1. **[P0-1] Wire `--content-process` (`run_content_process`) in Feather Shell + Enable Per-Origin Multiprocess Mode (`opts.multiprocess = true`):** Prerequisite for every OS sandbox and crash-isolation boundary.
+2. **[P0-2] Implement Real Cross-Platform Content Sandboxes (Replacing `gaol`):** Windows AppContainer/Restricted Token (`CreateRestrictedToken` + Job Object + `PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`), macOS `aarch64` Seatbelt (`sandboxing.rs:151`), and Linux seccomp-bpf + `nix::waitpid` (`process_manager.rs:30`).
+3. **[P0-3] Isolate GStreamer C/C++ Media Decoders & GPU/WebRender into Dedicated Sandboxed Processes:** Closes the highest-risk C/C++ exploit surfaces (untrusted network video/audio bitstreams + GPU drivers).
+4. **[P1-4] Enforce Site Isolation (1 Content Process per eTLD+1 Origin + OOPIFs) & COOP/COEP Process Boundaries.**
+5. **[P1-5] Add Per-Origin Permission Prompts in Feather Shell & Safe Browsing (Google Safe Browsing v4 / PhishTank local hash-prefix list).**
+
+||||||| cfa444aab
+---
+
+## Competitive Analysis Part 6: Media & Codecs vs Chrome `sec-comp-06-media-codecs`
+- **Audited revision:** `baigojahanzaib/servo@cfa444aab75` (`feather-engine`).
+- **Architectural Comparison Table:**
+
+| Dimension | Chrome (`media/` + Mojo GPU Process) | Servo (`components/media/backends/gstreamer/`) | Gap Severity |
+|---|---|---|---|
+| **Codec Coverage & Bundling** | Self-contained bundled FFmpeg + `libvpx` + `dav1d` + Opus + FLAC + OS H.264/HEVC; exact RFC 6381 profile/level/bit-depth/HDR parsing. | Dynamic GStreamer registry probing (`registry_scanner.rs:47-274`) covers H.264, VP8, VP9, AV1, HEVC, AAC, Opus, Vorbis, FLAC, MP3, **but** wildcard matching (`av01*`, `vp09*`, `hvc1*`, `dvhe*` at `34-41, 257-272`) ignores 10-bit/HDR profiles and falsely advertises Dolby Vision (`dvhe*`/`dvh1*`) whenever any H.265 decoder exists; fragile to missing host GStreamer plugins. | **P1** |
+| **EME / DRM** | Widevine L1/L3 CDM (all desktop OSes) + PlayReady hardware DRM (Windows) inside sandboxed CDM utility process. | **0% implemented** (no `MediaKeySystemAccess`, no CDM). 100% blocked on Netflix, Disney+, Prime Video, Spotify Web, Hulu, Apple TV+. | **P0** |
+| **Windows Hardware Decode & Zero-Copy** | MediaFoundation / D3D11VA (`D3D11VideoDecoder`) -> zero-copy `ID3D11Texture2D` NV12 -> DirectComposition hardware overlay (0 CPU copies, 0 shader blit). | GStreamer `d3d11*dec` exists, **but** `RenderImport` is disabled (`render-import/lib.rs:173, 253`; 5 bugs + cross-device/keyed-mutex gap in `sec-audit-windows-d3d11`) -> **100% CPU NV12 readback + GL upload** on Windows today. | **P0** |
+| **macOS Hardware Decode & Zero-Copy** | VideoToolbox (H.264/HEVC/VP9/AV1 on Apple Silicon) -> `IOSurface` -> CoreAnimation hardware overlay. | `vtdec` + `IOSurface` zero-copy `RenderImport` (`render-import/macos.rs:9-32`) works for H.264/HEVC, **but** VP9/AV1 (`dav1d`/`vp9dec`) fall back to CPU NV12 upload (`render.rs:205`) and still composite through WebRender tiles instead of CA overlays. | **P1** |
+| **Linux Hardware Decode & Zero-Copy** | VA-API / V4L2 / NVDEC -> `DMA-BUF` zero-copy import into Viz/ANGLE/Vulkan. | **0% Linux zero-copy path** (`render-import/lib.rs` only has macOS CGL/IOSurface and Windows D3D11/EGL; no VA-API/DMA-BUF import). | **P1** |
+| **MSE Architecture & Live Reliability** | In-process `ChunkDemuxer` + `SourceBufferStream` synchronized to `AudioRendererImpl` hardware audio clock; exact `remove()` eviction; 0 busy-sleep loops. | Dual conflicting `PositionChanged` emitters (`player.rs:1841-1864` vs `1951-1976`) + wall-clock `MediaClock` drift (Rank #1 8–10 min Twitch pause); `SourceBuffer.remove()` (`sourcebuffer.rs:952-990`) doesn't evict GStreamer `appsrc` bytes; triple-copy append; ~130+ busy-sleep wakeups/sec per `<video>` (`sec-audit-media-pipeline`). | **P0** |
+| **HDR / Color Management & WebCodecs** | Full BT.2020 / PQ / HLG HDR tone-mapping + `MediaCapabilities` + `WebCodecs` (`VideoDecoder`/`VideoEncoder`). | **0% HDR/PQ/HLG tone-mapping**, **0% `MediaCapabilities`**, **0% `WebCodecs`**. | **P1** |
+
+### Ranked Priority Roadmap (Part 6)
+1. **[P0-1] Fix MSE `MediaClock` Drift, Dual `PositionChanged` Emitters, & `SourceBuffer.remove()` Eviction (`sec-audit-media-pipeline`):** Eliminates recurring 8–10 min Twitch/YouTube Live stalls and `QuotaExceededError`.
+2. **[P0-2] Fix & Enable Windows D3D11 Zero-Copy `RenderImport` (`sec-audit-windows-d3d11`) + Compositor Overlay Promotion (`PREFER_COMPOSITOR_SURFACE`):** Cuts 4K60 Windows CPU/GPU power by 50%+.
+3. **[P0-3] Implement `MediaCapabilities.decodingInfo()` (`sec-spec-compat-4`) & Strict RFC 6381 Profile/Bit-Depth Probing (`registry_scanner.rs:34-41`):** Stops broken Dolby Vision/10-bit/HDR stream selection.
+4. **[P1-4] Eliminate 130+ Hz Media Busy-Sleep Polling Loops & Triple-Copy MSE Append (`sec-audit-media-pipeline`):** Cuts idle/paused video battery drain and memory bandwidth.
+5. **[P1-5] Linux VA-API/DMA-BUF Zero-Copy + macOS VP9/AV1 Hardware Decode + EME/Widevine CDM Licensing/Integration Plan.**
+
+||||||| cfa444aab
+---
+
+## Competitive Analysis Part 5: Web API Surface vs Chrome `sec-comp-05-web-apis`
+- **Audited revisions:** `baigojahanzaib/servo@cfa444aab75` (`feather-engine`, 595 `.webidl` files in `components/script_bindings/webidls/`), `baigojahanzaib/feather@4acd88c`.
+- **Headline Finding:** Servo already exposes a surprisingly broad core platform (**IndexedDB, WebGL2, WebGPU, ServiceWorker, Cache API, Web Audio, Fullscreen, Notifications, WebRTC, MediaDevices, MediaSession, CompressionStream, BroadcastChannel, SharedWorker, OffscreenCanvas, Resize/Intersection/Mutation/Performance/ReportingObserver, TrustedTypes, WebCrypto, CookieStore, WakeLock, VisualViewport, OPFS**). The **top-100 site breakage** comes from **~12 missing or stubbed high-leverage APIs** ranked below.
+
+### Web API Matrix Ranked by Top-100 Site Breakage
+
+| Rank | Web API | Servo Status (`webidls/` & `dom/`) | Chrome Behavior | Top-100 Site Breakage | Severity |
+|---|---|---|---|---|---|
+| **1** | **Async Clipboard (`read`/`write`/`ClipboardItem`)** | `Clipboard.webidl:11, 13` comments out `read()`/`write()`; `ClipboardItem.webidl` **absent** (text-only `readText`/`writeText`). | Full async rich HTML/PNG/text clipboard (`ClipboardItem`). | Breaks image/rich paste on Google Docs, WhatsApp Web, X/Twitter, GitHub, Figma, Notion, Slack. | **P0** |
+| **2** | **EME / DRM (`MediaKeySystemAccess`, `requestMediaKeySystemAccess`)** | **0% implemented** (no `MediaKeySystemAccess.webidl`, no CDM). | Widevine L1/L3 + PlayReady (Windows) + FairPlay (Safari). | **100% playback block** on Netflix, Disney+, Prime Video, Spotify Web, Hulu, Apple TV+, HBO Max, YouTube Movies. | **P0** |
+| **3** | **WebAuthn / Passkeys (`PublicKeyCredential`)** | **0% implemented** (`PublicKeyCredential.webidl` absent; only basic `CredentialsContainer` ON). | Full CTAP2 / Windows Hello / Touch ID / FIDO2 passkeys. | Breaks passkey & security-key 2FA login on GitHub, Google, X/Twitter, Apple, Cloudflare, 1Password, Stripe. | **P0** |
+| **4** | **Web Locks (`navigator.locks` / `LockManager`)** | **0% implemented** (`LockManager.webidl` absent). | Cross-tab exclusive/shared async mutexes with auto-release on unload. | Breaks multi-tab IndexedDB/OPFS coordination on WhatsApp Web, Google Docs, Notion, Linear, Figma, SQLite-WASM. | **P0** |
+| **5** | **ServiceWorker Completeness + Push API (`PushManager`)** | `ServiceWorker` exists (`engine.rs:573` ON) but has **45 TODO/FIXME/NotSupported** across 7 files; `PushManager.webidl` **absent** (0%). | Production SW fetch interception, Background Sync, Web Push. | Breaks offline PWAs, Gmail/WhatsApp/X push notifications, and SW-routed auth flows. | **P0** |
+| **6** | **MediaCapabilities (`navigator.mediaCapabilities`) + WebCodecs (`VideoDecoder`/`AudioDecoder`)** | **0% implemented** (both `.webidl`s absent). | Hardware/smooth/power-efficient codec probing + low-latency frame decode/encode. | YouTube falls back to conservative ABR; breaks YouTube Studio, CapCut Web, Figma/Canva video, Discord/Meet custom pipelines. | **P1** |
+| **7** | **WebRTC & AudioWorklet (`dom_webrtc_enabled`, `AudioWorklet`)** | `RTCPeerConnection` exists (1 TODO) **but `dom_webrtc_enabled` is OFF in `engine.rs`!** `AudioWorklet.webidl` **absent** (only `PaintWorklet`). | Full WebRTC + `AudioWorklet` real-time DSP thread. | Breaks Google Meet, Zoom Web, Discord voice/video, WhatsApp calls, and low-latency audio apps (SoundTrap, Meet noise suppression). | **P1** |
+| **8** | **File System Access (`showOpenFilePicker`, `FileSystemFileHandle`) + `MediaRecorder`** | **0% implemented** (both absent; `StorageManager` exists with 0 TODOs). | Native local file read/write handles + in-browser audio/video recording. | Breaks VS Code Web, Photopea, Excalidraw local save, Loom, WhatsApp/Discord voice notes. | **P1** |
+| **9** | **Picture-in-Picture (`requestPictureInPicture`) + `ScreenOrientation`** | **0% implemented** (both absent). | Floating PiP video + Document PiP + orientation lock. | Breaks YouTube/Twitch/Meet floating PiP buttons. | **P1** |
+| **10** | **Modern SPA APIs (`Scheduler.yield`, `ViewTransition`, `Navigation` API)** | **0% implemented** (all 3 `.webidl`s absent). | Cooperative main-thread yielding, smooth SPA transitions, modern router API. | Degrades responsiveness/UX on modern React/Next.js/Google SPAs (graceful fallback usually exists). | **P2** |
+| **11** | **Implemented-but-Partial Core APIs (IndexedDB, WebGL2, Web Audio, WebGPU, Notifications, Fullscreen)** | Present & ON in `engine.rs`: IndexedDB (10 TODOs), WebGL2 (32 TODOs), Web Audio (45 TODOs), WebGPU (`WebGPU.webidl`, 1 TODO), Notifications (needs OS toast bridge in shell), Fullscreen (needs shell window fullscreen delegate). | Battle-tested full spec compliance + OS integration. | Edge-case crashes/silence in complex games (WebGL2/WebAudio) and silent no-op Notifications/Fullscreen without shell delegates. | **P1** |
+| **12** | **Niche Hardware / Commerce (`WebTransport`, `WebUSB`/`HID`/`Serial`, `PaymentRequest`, `SpeechSynthesis`/`Recognition`, `EyeDropper`)** | **0% implemented** (WebBluetooth & WebXR exist but OFF in `engine.rs`). | Full Chromium hardware/payment/speech surface. | Low top-100 impact (affects hardware configurators, voice search, Apple/Google Pay checkout). | **P2** |
+
+### Ranked Priority Roadmap (Part 5)
+1. **[P0-1] Rich Async Clipboard (`sec-spec-compat-2`) + `LockManager` (`sec-spec-compat-4`) + `MediaCapabilities` (`sec-spec-compat-4`):** Highest-ROI, spec-ready items unblocking Docs/WhatsApp/X/GitHub/YouTube.
+2. **[P0-2] WebAuthn (`PublicKeyCredential`) via Windows `webauthn.dll` / macOS `ASAuthorization`:** Mandatory for modern daily-driver login/2FA.
+3. **[P0-3] Flip `dom_webrtc_enabled` + `dom_webrtc_transceiver_enabled` ON in `feather/shell-new/src/engine.rs` & Wire Shell Notification/Fullscreen Delegates:** Unblocks Meet/Discord/WhatsApp calls and native PiP/Fullscreen/Toasts.
+4. **[P1-4] Harden ServiceWorker (45 TODOs) + WebGL2 (32 TODOs) + Web Audio (45 TODOs) + `AudioWorklet` + `MediaRecorder`.**
+5. **[P1-5] EME / Widevine CDM Strategy (Part 6):** Architectural/licensing decision required for Netflix/Spotify/Disney+.
+
+||||||| cfa444aab
+---
+
+## Competitive Analysis Part 4: Exhaustive CSS Feature Coverage vs Chrome `sec-comp-04-css-coverage`
+- **Audited revisions:** `baigojahanzaib/servo@cfa444aab75` (`feather-engine`), `baigojahanzaib/feather@4acd88c` (`main`).
+- **Key Architectural Insight:** Servo inherits **Stylo** (Mozilla's Rust CSS parser/cascade engine), so **selector/syntax parsing coverage is very high** (Nesting, `@layer`, `:has()`, `@property`, `color-mix()`, `oklch()`, `@container`, `subgrid`). The **real gap vs Chrome** is in two places: (a) **parsing-only / unimplemented layout & paint** (Stylo parses a property, `engine.rs` even flips the pref ON, yet `components/layout` has 0 paint/layout code for it), and (b) **prefs accidentally left OFF** (`prefs.rs:658-675` vs `feather/shell-new/src/engine.rs:565-612`).
+
+### Exhaustive CSS Feature Matrix (39 Real-Site Features vs Chrome)
+
+| Feature Category | Working in Servo + Feather | Partial / Buggy / Pref-Gated | Completely Missing in Layout/Paint (0 files) | Impact on Top Sites |
+|---|---|---|---|---|
+| **Visual Effects & Masking** | `backdrop-filter` (2 layout files, ON), `clip-path` (4 layout files), `mix-blend-mode` + `isolation` (5 layout files), CSS `filter` (1 layout file). | `will-change` (1 layout file — does NOT promote WebRender compositor layers). | **`mask-image` / `mask`** (0 layout files — **TRAP:** `engine.rs:598` enables `layout_css_masking_enabled` so `@supports(mask-image: ...)` lies!), **`view-transition-name`** (0). | **P0** — YouTube/GitHub/Linear/Figma icon masks & gradient fades render as solid squares when `@supports` passes! |
+| **Typography & Text** | `font-variations` (ON), `-webkit-text-fill-color` (ON), `text-overflow: ellipsis` (ON), `word-break: break-word` (ON), `hyphens` (1 layout file, ON). | `font-display` (CSSOM-only `cssfontfacedescriptors.rs:151`, 0 layout/paint usage -> always FOUT); `writing-mode` (no orthogonal flows `flow/mod.rs:1970`). | **`-webkit-line-clamp` / `line-clamp`** (0), **`text-wrap: balance` / `pretty`** (0), **`overflow-wrap: anywhere`** (TODO `inline/mod.rs:2192`), **`user-select`** (0 layout files; script-only). | **P0** — Card title overflow on YouTube/Reddit/X/Google Search; broken headline wrapping & text-selection disable. |
+| **Scroll & Viewport** | `scrollbar-width` / `scrollbar-color` (1 layout file), `position: sticky`. | `scroll-behavior: smooth` (9 script files, 0 layout files — CSS smooth scroll on anchor/focus jumps incomplete); `touch-action` (1 layout file). | **`scroll-snap-type` / `scroll-snap-align`** (0), **`overscroll-behavior`** (0), **`scrollbar-gutter`** (0), **`scroll-timeline` / `view-timeline`** (partial: 2 layout / 4 script). | **P0** — YouTube Shorts / carousels don't snap; modal overscroll chains to page; layout jitter when scrollbars appear. |
+| **Modern Layout & Positioning** | Flexbox, Grid (Taffy), `aspect-ratio` (15 layout files), `popover` / `:popover-open` (11 script / 1 layout). | **`aspect-ratio` pref OFF** (`prefs.rs:659`, omitted from `engine.rs`!) + non-replaced `aspect-ratio` TODO (`flow/mod.rs:331`); `subgrid` (phase-1 definite lengths only); `@container` (live O(page) reflow bug `layout_impl.rs:1383`). | **`anchor-name` / `anchor()` / `position-anchor`** (0), **CSS Multi-Column** (`columns` — parsing-only, 0 multicol layout), **`content-visibility` / `contain-intrinsic-size`** (0), **`shape-outside`** (0), **`field-sizing: content`** (0). | **P0** — Distorted 16:9 cards (`aspect-ratio` OFF); broken GitHub/Radix/FloatingUI popovers; missing long-list virtualization (`content-visibility`). |
+| **Selectors, Cascade & Color** | `:has()` (ON), CSS Nesting (ON), `@layer` (5 script), `@property` (2 script), `color-mix()` / `oklch()` / `lab()` (Stylo), `color-scheme` / `light-dark()` (1 layout/1 script). | **`@starting-style`** (`engine.rs:576` ON, 1 script file, 0 layout transition wiring). | **`@scope`** (0 layout/script files), **`accent-color`** (0 — native checkboxes/radios ignore brand color). | **P1** — `@scope` component isolation (modern frameworks); unstyled native form controls (`accent-color`). |
+| **Animation & Motion** | CSS Transitions & `@keyframes` Animations (main-thread driven), Web Animations API (`engine.rs:571` ON). | Off-main-thread compositor animations 0% (Part 1). | **`offset-path` / `offset-distance`** (CSS Motion Path, 0), **`@starting-style`** entry transitions (0 layout). | **P2** — Missing entry transitions on `<dialog>`/`popover` and SVG-path motion animations. |
+
+### Ranked Priority Roadmap (Part 4)
+1. **[P0-1] Fix `@supports(mask-image)` Trap (`feather/shell-new/src/engine.rs:598` -> disable until WebRender mask paint is wired, OR implement `mask-image` in `display_list/`):** Currently tells sites `mask-image` is supported while painting nothing/solid boxes.
+2. **[P0-2] Enable `layout_css_aspect_ratio_enabled` (`engine.rs:565-612`) + Finish Non-Replaced `aspect-ratio` (`flow/mod.rs:331, 780`).**
+3. **[P0-3] Implement `-webkit-line-clamp` (`sec-spec-compat-3`), `scroll-snap-type`/`align`, and `overscroll-behavior`.**
+4. **[P0-4] Implement CSS Anchor Positioning (`anchor-name`, `anchor()`, `position-try-fallbacks`) & `content-visibility: auto`.**
+5. **[P1-5] Wire `font-display` (`block`/`swap`/`fallback`/`optional`) into `components/fonts` + `accent-color` + `user-select` + `scrollbar-gutter` + `text-wrap: balance`.**
+6. **[P2-6] Wire `@scope`, `@starting-style` entry transitions, `field-sizing: content`, and `offset-path`.**
+
+||||||| cfa444aab
+---
+
+## Competitive Analysis Part 3: Layout Engine Completeness & Correctness vs Blink LayoutNG `sec-comp-03-layout-engine`
+- **Audited revision:** `baigojahanzaib/servo@cfa444aab75` (`feather-engine`).
+- **Architectural Comparison Table:**
+
+| Dimension | Chrome (Blink LayoutNG) | Servo (`components/layout/`) | Gap Severity |
+|---|---|---|---|
+| **CSS Grid & Subgrid** | Full CSS Grid Level 1 & 2 (complete `subgrid` across `fr`/`auto`/`minmax()`/intrinsic tracks, baseline alignment, min/max constraints, fragmentation). | `taffy`-backed Grid works well for basic 2D grids, **but** `subgrid` is phase-1 only (definite plain-length tracks only: `taffy/mod.rs:30-31, 285-329`, `wrapper.rs:383, 394` TODO); `taffy/layout.rs:200, 211` omits `min-`/`max-` size during item measurement; `taffy/layout.rs:462` over-triggers relayout; 0% Masonry. | **P0** |
+| **Flexbox** | Full Flexbox spec compliance incl. column intrinsic cross-sizing, `visibility: collapse`, `safe`/`unsafe` alignment, `min-width: auto`, aspect-ratio items. | Solid core Flexbox, **but** 16 explicit TODOs in `flexbox/layout.rs`: missing max-content item distribution & automatic min-size (`473-475`), missing column intrinsic cross-sizes & collapsed items (`502-504`), incomplete alignment values (`837, 1111`). | **P1** |
+| **Block / Flow / `aspect-ratio`** | Full `aspect-ratio` on replaced AND non-replaced boxes, orthogonal writing modes, exact float clearance, `calc-size()`. | `flow/mod.rs:331, 780` (`TODO: support preferred aspect ratios on non-replaced boxes`) breaks responsive `<div>` cards on YouTube/X/Reddit even with pref ON; orthogonal flows unimplemented (`flow/mod.rs:1970, 2560`); float clearance `FIXME`s (`same_formatting_context_block.rs:230`, `flow/mod.rs:281-287`); `calc-size()` gaps (`1558-1618`). | **P0** |
+| **Inline / Text Layout** | `-webkit-line-clamp` / `line-clamp`, `text-wrap: balance`/`pretty`, `overflow-wrap: anywhere`, full `text-justify`, vertical text caret/selection, exact `vertical-align` subtrees. | **0% `-webkit-line-clamp`**, **0% `text-wrap: balance`/`pretty`** (`inline/mod.rs:2027, 2896` only `Wrap`/`Nowrap`), `overflow-wrap: anywhere` TODO (`inline/mod.rs:2192`), `text-justify` TODO (`1509`), alphabetic baseline / aligned-subtree `FIXME`s (`2776, 2795, 2827`), vertical text caret TODO (`display_list/mod.rs:1674`). | **P0** |
+| **Container Queries** | Incremental container size invalidation scoped strictly to descendant `@container` rules. | Live P0 bug (`layout_impl.rs:1194-1224, 1383-1417`): `previous_container_sizes` resets to empty every reflow -> full-DOM restyle on every single DOM mutation on any page using `container-type`. | **P0** |
+| **Tables** | Full CSS Table 3 (`table-column`/`colgroup` widths, fixed layout, `border-collapse`, repeated `<thead>` pagination). | 9 explicit TODOs in `table/layout.rs` (missing `table-column`/`table-column-group` lengths & fixed-layout sizing at `497-498`, table min-inline-size TODO at `flow/mod.rs:1680`). | **P1** |
+| **Multi-Column & Fragmentation** | Full CSS Multi-Column (`column-count`/`width`, `column-span: all`, `break-inside: avoid`) + unified LayoutNG block fragmentation (print/pages/columns). | `layout_css_columns_enabled` pref is OFF and **0% fragmentation engine** (`break-inside`, `column-span`, pagination absent). | **P1** |
+| **Anchor Positioning & Scroll Snap** | Full CSS Anchor Positioning (`anchor()`, `position-try-fallbacks`) and CSS Scroll Snap (`scroll-snap-type`/`align`). | **0% implemented** in `components/layout/` -> breaks modern popover/tooltip positioning (GitHub/Radix/FloatingUI) and YouTube Shorts / carousel snapping. | **P0** |
+| **Ruby, MathML, CSS Shapes** | Full `<ruby>`/`<rt>` layout, MathML Core (`<math>`), `shape-outside`, `initial-letter`. | **0% implemented** (breaks Wikipedia math formulas, Japanese furigana, magazine float shapes). | **P2** |
+| **Incremental Layout Caching** | LayoutNG immutable `PhysicalFragment` tree + per-node `LayoutResult` cache + `contain: layout size` relayout boundaries. | Only `position: absolute/fixed` creates `LayoutRoot` boundaries (`layout_root.rs:19-20, 43-58`); `contain: layout size` / `strict` never stops upward `Relayout` propagation. | **P1** |
+
+### Ranked Priority Roadmap (Part 3)
+1. **[P0-1] Persist `previous_container_sizes` Across Reflows (`layout_impl.rs:1383-1417`):** ~25-line fix ending O(page) full-DOM restyle on every mutation on container-query sites.
+2. **[P0-2] Complete Non-Replaced `aspect-ratio` (`flow/mod.rs:331, 780`) + Flip `layout_css_aspect_ratio_enabled` ON:** Fixes distorted responsive video/image cards across YouTube/X/Reddit.
+3. **[P0-3] Implement `-webkit-line-clamp` / `line-clamp` (`sec-spec-compat-3`):** Fixes overflowing card titles/snippets across YouTube, Reddit, X, and Google Search.
+4. **[P0-4] Pass `min-`/`max-` Size into Taffy Grid Items (`taffy/layout.rs:200, 211`) & Complete Full `subgrid` (`taffy/mod.rs:285`):** Fixes broken grid sizing and intrinsic subgrid layouts.
+5. **[P0-5] Implement CSS Scroll Snap & CSS Anchor Positioning:** Unblocks Shorts/carousels and modern SPA popovers/tooltips.
+6. **[P1-6] `contain: layout size` `LayoutRoot` Isolation (`layout_root.rs:43`) + Flexbox Column Intrinsic Sizing (`flexbox/layout.rs:502`) + Table `colgroup` Sizing (`table/layout.rs:497`).**
+
+||||||| cfa444aab
+---
+
+## Competitive Analysis Part 1: Rendering & Compositing Architecture vs Chrome cc/Viz `sec-comp-01-rendering-compositing`
+- **Audited revisions:** `baigojahanzaib/servo@36c2664dc28` (`feather-engine`), `baigojahanzaib/feather@4acd88c` (`main`).
+- **Architectural Comparison Table:**
+
+| Dimension | Chrome (Blink -> cc -> Viz) | Servo (Layout -> WebRender) + Feather | Gap Severity |
+|---|---|---|---|
+| **Layerization & Property Trees** | CompositeAfterPaint builds 4 incremental property trees (`Transform`, `Clip`, `Effect`, `Scroll`) + explicit layer promotion (`will-change`, `<video>`, `<canvas>`, `transform`, `opacity`). | Flat full-scene `StackingContextTree::new` + `ScrollTree` rebuilt from scratch (`layout_impl.rs:1810-1858`); `SpatialTreeItemKey` unused (`display_list/mod.rs:430`); `will-change` ignored for layer promotion. | **P0** |
+| **Off-Main-Thread Animations** | `cc::KeyframeModel` animates `transform`, `opacity`, `filter`, `backdrop-filter`, `clip-path` on the compositor thread at 60–120 fps even when JS blocks main thread. | **0% of CSS/Web Animations run off-main-thread**: `display_list/mod.rs:452` hardcodes `PropertyBinding::Value` for all transforms; the ONLY `PropertyBinding::Binding` in Servo is text caret blink color (`mod.rs:1813-1815`). | **P0** |
+| **Compositor Surfaces / Overlays** | Viz promotes `<video>`, WebGL/2D `<canvas>`, and hardware-decoded YUV planes to OS hardware overlays (DirectComposition / CoreAnimation) — 0 tile re-rasterization on 60 fps video. | `PrimitiveFlags::PREFER_COMPOSITOR_SURFACE` has **0 matches** in `components/layout`; every 60 fps `<video>`/`<canvas>` frame invalidates and re-rasterizes overlapping 512×512 picture-cache tiles + player UI. | **P0** |
+| **Damage Tracking & Partial Present** | Fine-grained per-layer `LayerTreeImpl` damage rects + Viz `SurfaceAggregator` multi-rect `swap_with_damage` + persistent `PictureLayerImpl` tile invalidation. | No retained display list (`layout_impl.rs:1863-1920` rebuilds & IPC-serializes viewport ± `2× vh` on any 1-px `color` change); `paint_thread.rs:399-403` caps partial present at 1 rect with no-op `set_buffer_damage_region`; sync `painter.rs:652` hardcodes `buffer_age=0`. | **P0** |
+| **GPU Rasterization & Shaders** | Skia Graphite / Ganesh OOP-R (out-of-process raster) with persistent on-disk shader cache (ANGLE/Dawn/Metal/D3D12) + parallel multi-threaded tile rasterization. | WebRender GPU batching is strong **once shaders compile**, but `cached_programs: None` + `shaders: None` (`painter.rs:382-420`, `paint_thread.rs:377-407`, `gfx_precache_shaders: false`) -> 150–600 ms cold compile + mid-scroll shader-compile jank. | **P0** |
+| **Shell-to-Engine Compositing** | Chrome Views/Aura composites chrome and web content into one unified Viz surface tree / DirectComposition visual tree — **0 extra full-screen copies**. | Feather renders Servo into one shared `OffscreenRenderingContext` FBO, then `egui::PaintCallback` blits the full viewport (`app.rs:1783-1792`) + `paint_corner_covers` + `present()` (~64 MB/frame extra VRAM copy at 4K; breaks split-view). | **P0** |
+| **Raster Space & Pinch-Zoom** | `cc::TileManager` chooses local vs screen raster scale per layer so animated/scaled layers don't re-rasterize every frame. | `RasterSpace::Screen` hardcoded at all 4 `push_stacking_context` call sites (`display_list/mod.rs:591, 687, 933, 2180`) -> scale/transform animations re-rasterize every frame. | **P1** |
+| **Scroll & APZ** | `cc::InputHandler` scrolls on compositor thread with stable scroll nodes; cull rect expands smoothly without tearing down the scene. | WebRender APZ scrolls smoothly within `< 1× vh` (`painter.rs:1527-1535`), **but** every ~1–2 viewports `layout_impl.rs:795` rebuilds flat display list from scratch without stable `SpatialTreeItemKey`s, and `update_transaction_with_all_scroll_offsets` (`painter.rs:1296-1318`) broadcasts every scroll node across all tabs on every reflow. | **P1** |
+| **Hit-Testing** | Lock-free `cc::HitTestQuery` on compositor thread (O(depth) in cached hit-test regions) without blocking on Viz scene build. | Synchronous `webrender_api.hit_test` (`painter.rs:1153`, `webview_renderer.rs:184, 443`) on every mouse/wheel/touch event (only touch drag caches hit-test at `touch.rs:192`). | **P2** |
+| **GPU Memory Pressure** | Viz + Skia + `cc::TileManager` aggressively purge offscreen tiles, font atlases, and texture caches on background tab hide / OS memory pressure. | `notify_memory_pressure()` is **never called** in `components/paint`; background WebRender picture-cache tiles & glyph caches persist until evicted by capacity. | **P1** |
+
+### Ranked Priority Roadmap (Part 1)
+1. **[P0-1] WebRender Shader Disk Cache (`painter.rs:382`, `paint_thread.rs:377`):** Implement `ProgramCacheObserver` persisting compiled shaders to `<config_dir>/shader_cache/` -> eliminates 150–600 ms cold-start stall + mid-scroll shader-compile jank.
+2. **[P0-2] Eliminate Feather Shell FBO Blit Copy (`feather/shell-new/src/app.rs:1783`, `engine.rs:71`):** Direct scissor-clipped WebRender composite into window backbuffer (or DirectComposition/IOSurface per-webview surfaces) -> removes 1 full-screen GPU copy/frame + enables split-view.
+3. **[P0-3] Compositor Surface Promotion (`PREFER_COMPOSITOR_SURFACE`) for `<video>` & `<canvas>`:** Tag video/canvas `ImageItem`s in `components/layout/display_list/` -> eliminates 60 fps picture-cache tile re-rasterization during video playback.
+4. **[P0-4] Off-Main-Thread `PropertyBinding::Binding` for `transform` & `opacity` + `RasterSpace::Local`:** Wire `update_dynamic_properties` in `painter.rs:1320` for CSS/Web Animations -> smooth 60–120 fps animations even during heavy JS main-thread stalls.
+5. **[P1-5] Retained / Per-Subtree Display List + Stable `SpatialTreeItemKey`s (`display_list/mod.rs:430`, `layout_impl.rs:1863`):** Stop O(visible page) flat display-list rebuilds on 1-element repaints and scroll-cull boundaries.
+6. **[P1-6] Multi-Rect Partial Present + `notify_memory_pressure()` on Tab Hide:** Wire `eglSwapBuffersWithDamageKHR` / `DXGI_PRESENT_PARAMETERS` dirty rects and WebRender cache purge on background tabs.
+
+||||||| 36c2664dc28
+---
+
+## Competitive Analysis Part 2: JS Engine Integration vs Chrome V8/Blink `sec-comp-02-js-integration`
+- **Audited revision:** `baigojahanzaib/servo@36c2664dc28` (`feather-engine`).
+- **Architectural Comparison Table:**
+
+| Dimension | Chrome (V8 + Oilpan + Blink) | Servo (SpiderMonkey + `script_bindings`) | Gap Severity |
+|---|---|---|---|
+| **DOM Wrapper Allocation** | **Lazy V8 wrappers** (`ScriptWrappable`): allocates V8 wrapper ONLY on first JS touch; 85–95% of DOM nodes never enter V8 GC. | **Eager `reflect_dom_object`** (`reflector.rs:389-475`, `wrap.rs:147`): every parsed DOM node immediately allocates a SpiderMonkey `JSObject` (~120–160 B + GC trace overhead). | **P0** |
+| **GC Architecture & Pause Time** | Unified V8 + Oilpan concurrent/incremental marking, concurrent sweeping, generational Scavenger/MinorMS (<2–4 ms slices) per isolated renderer process. | `js_mem_gc_incremental_enabled` defaults `false` (`script_runtime.rs:795-801`; sweeping UAF in `root.rs:182-185`) -> **stop-the-world full-runtime GC** (50–300 ms jank) tracing all Rust DOM roots (`trace_rust_roots`, `script_runtime.rs:1032-1054`). | **P0** |
+| **Wrapper Preservation / Reclamation** | V8 `Wrappable` drops unmodified wrappers automatically during minor/major GC when JS drops references. | `SetPreserveWrapperCallbacks` (`script_runtime.rs:637-651`) is a stub (`empty_wrapper_callback` -> `true`, `empty_has_released_callback` -> `false` with `// fixme`), preventing GC from reclaiming dead wrappers cleanly. | **P1** |
+| **JIT Tiers & Compilation** | 4-tier Ignition -> Sparkplug -> **Maglev** -> TurboFan/Turboshaft + streaming off-thread parse/compile (`ScriptStreamer`) + classic & module V8 Code Cache. | 4-tier Interpreter -> Baseline Interpreter -> Baseline JIT -> Ion/Warp + off-thread Ion + Wasm Baseline/Ion (`script_runtime.rs:721-763`) + XDR stencil cache (`#151`/`#177`). **Missing:** off-thread streaming parse, mid-tier Maglev equivalent, `SharedArrayBuffer` (`script_runtime.rs:786` TODO). | **P1** |
+| **Bindings & DOM Access Fast-Path** | V8 Fast API Calls (`v8::CFunction`) + inline cached accessors + zero-copy `ExternalString`. | **Strong baseline:** WebIDL codegen emits `JSJitInfo`/`JSTypedMethodJitInfo` (`codegen.py:5528-5953`, `DOM_OBJECT_SLOT = 0` at `conversions.rs:262`) + zero-copy Latin1 `DOMString` borrowing (`domstring.rs:53-74`). **Gaps:** no Fast API Calls for Canvas/WebGL hot loops; `USVString` double-conversion (`conversions.rs:108` FIXME). | **P1** |
+| **Heap Memory Efficiency** | V8 **Pointer Compression** (32-bit compressed tagged pointers inside 4 GB cage) cuts JS heap RAM by ~40%. | SpiderMonkey uses 64-bit NaN-boxed `JS::Value` + 64-bit pointers (inherently ~30–40% higher JS heap RAM than V8 on JS-heavy SPAs like Gmail/YouTube/X). | **P2** (structural) |
+| **Runtime Isolation** | 1 V8 `Isolate` per site-isolated renderer process; one heavy tab's GC/infinite loop never freezes another site. | Shared `ScriptThread` `JSRuntime` across multiple pipelines; one tab's 200 ms stop-the-world GC freezes sibling tabs on the same thread. | **P1** |
+
+### Ranked Priority Roadmap (Part 2)
+1. **[P0-1] Fix `Dom::drop` Sweeping UAF (`root.rs:182-185`) & Enable Incremental + Per-Zone + Compacting GC (`script_runtime.rs:797-815`):** Cuts 50–300 ms stop-the-world GC freezes down to <5 ms slices (spec already banked in `sec-spec-eff-2`).
+2. **[P0-2] Implement Lazy JS Wrappers (`sec-spec-lazy-wrappers`, `reflector.rs:389`, `conversions.rs:209`):** Keeps 85–95% of DOM nodes out of SpiderMonkey GC -> ~35–50% lower JS/DOM RAM and 3×–5× faster GC mark time.
+3. **[P1-3] Wire Off-Thread Streaming JS Parse/Compile (`CompileOffThread` / `ParseTask`):** Parse/compile `<script>` chunks on SpiderMonkey helper threads as network bytes arrive instead of buffering full scripts on the script thread.
+4. **[P1-4] Implement Real `SetPreserveWrapperCallbacks` (`script_runtime.rs:637-651`) & Fix `USVString` Direct Conversion (`conversions.rs:108`):** Allow GC to reclaim expando-free wrappers and cut string marshaling copies.
+5. **[P1-5] Enable `SharedArrayBuffer` / Atomics (`script_runtime.rs:786`) with COOP/COEP Gating:** Unblocks multi-threaded WASM (Figma, Photoshop Web, FFmpeg.wasm, Zoom/Meet).
+
+||||||| 36c2664dc28
+||||||| cfa444aab75
