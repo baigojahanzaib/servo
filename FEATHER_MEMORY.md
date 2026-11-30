@@ -11487,3 +11487,92 @@ Scope: `servo@fbf5390da2f` (`components/constellation/`, `components/net/`, `com
    - **What Chrome does differently:** `MemoryPressureListener` broadcasts `MODERATE`/`CRITICAL` signals to V8 GC, Blink `MemoryCache`, `FontCache`, and Viz GPU caches simultaneously.
    - **Fix shape:** Add `Servo::notify_memory_pressure(level)` (driven by Feather RSS polling + OS pressure notifications) fanning out to `JS_GC(MEM_PRESSURE)` on all script/worker threads, `webrender_api.notify_memory_pressure()`, `ImageCache` trim, and `constellation.trim_history`.
    - **Daily-driver impact:** Medium-High — provides an active relief valve during RAM spikes before the OS starts swapping.
+
+---
+
+# Big Efficiency Audits (`sec-eff-1` .. `sec-eff-6`, 2026-11-30)
+
+Baseline: `servo@09a2fa43b43` (`feather-engine`), `feather@f2fe10f`. Structural analysis of the 6 core efficiency gaps vs Chrome: idle RAM, startup time, heavy-site time-to-content, heavy-site structural memory ceiling, cache architecture, and idle CPU/energy.
+
+## Efficiency (1): Idle RAM Breakdown — What Feather+Servo Burns Sitting Still (`sec-eff-1`)
+
+### Measured Baseline (from prior Feather Linux/Windows runs)
+- **Feather+Servo 1 active blank/simple tab (Linux):** ~312–322 MB RSS (down from 387 MB initial; ~215–280 MB with lazy-restored multi-tab sessions; stripped binary ~89 MB; Feather README target: `<150 MB` idle).
+- **Chrome 1 idle tab (Linux/Windows):** ~120–180 MB total across browser + GPU + 1 renderer process (much of binary text shared COW; renderer idle tab ~25–45 MB).
+
+### Structural Buckets (Where Every MB Goes & Exact `file:line`)
+1. **WebRender + Dual GL Contexts + Triple Full-Viewport Surfaces (~60–110 MB HW GL; +80–120 MB extra on llvmpipe/swgl):**
+   - `feather/shell-new/src/engine.rs:512-529`: creates `WindowRenderingContext` (egui + swapchain) **and** `OffscreenRenderingContext` (full-window RGBA FBO).
+   - `servo/components/paint/painter.rs:359-395` & `paint_thread.rs:374-401`: WebRender preallocates RGBA8/R8/BGRA8 texture-cache slabs, glyph atlases, picture-cache tiles, and async `PaintThread` surfaces (3 full-viewport RGBA buffers).
+   - **Chrome:** Single Viz compositor owns the swapchain directly (no extra offscreen FBO copy for browser UI), shrinks tile/texture caches on idle via `PurgeUnlockedResources`.
+   - **Gap closure:** Eliminate the redundant offscreen FBO blit where possible (composite directly or share surfman surface), tune WebRender texture-cache slab sizes down for idle/single-tab, and call `webrender_api.notify_memory_pressure()` on idle/tab-hide.
+
+2. **Monolithic Binary Text/Data + Bundled Static Assets (~50–70 MB resident):**
+   - ~89 MB stripped binary packs Servo + SpiderMonkey + Stylo + WebRender + GStreamer glue + egui + 4 bundled TTF fonts (`feather/shell-new/src/theme.rs:186-189`: `Inter-Regular.ttf`, `Inter-SemiBold.ttf`, `Borel-Regular.ttf`, `lucide.ttf` loaded via `include_bytes!` and decoded into egui `FontDefinitions` + GPU font atlas).
+   - **Chrome:** Splits optional features into lazy-loaded components/utility processes; OS demand-pages only executed code; browser UI uses system fonts (zero bundled TTF duplication).
+   - **Gap closure:** Use system UI font stack (keep only icon font subset), lazy-load optional crates (media/WebGPU/WebXR/DevTools), and strip unused features (`bluetooth`, `webxr` when unused).
+
+3. **Eager GStreamer Runtime + Plugin Registry Loaded on Launch (~30–50 MB RSS, even with zero `<video>`/`<audio>`):**
+   - `servo/components/servo/servo.rs:1076-1078, 140-156`: `media_platform::init()` runs `GStreamerBackend::init_with_plugins(...)` unconditionally in `Servo::new()`, mapping `libgstreamer`, `libgstbase`, `libgstvideo`, `libgstaudio`, `libgstgl`, `glib`, `gobject` and scanning plugins into RAM on every launch.
+   - **Chrome:** Media decoding runs in lazy GPU/utility processes; zero media codec RAM on a text/idle tab.
+   - **Gap closure:** Lazy-initialize `ServoMedia` (`OnceLock`) on first `HTMLMediaElement` / `AudioContext` / `MediaDevices` construction instead of in `Servo::new()`.
+
+4. **Duplicate Public + Private Network & Storage Stacks Spawned Unconditionally (~25–40 MB):**
+   - `servo/components/servo/servo.rs:1137-1153`: `new_resource_threads(...)` and `new_storage_threads(...)` eagerly spawn **both** `public_*` AND `private_*` stacks (2× `CoreResourceManager`, 2× `FileManager`, 2× `HttpCache`, 2× `CookieStorage`, 2× `ServoClient` TLS/H2 pools, 2× IndexedDB/LocalStorage threads) even when zero private tabs exist.
+   - **Chrome:** Incognito `Profile` / `NetworkContext` is created **only** when the user opens an Incognito window and torn down immediately when the last Incognito window closes.
+   - **Gap closure:** Lazy-spawn `private_resource_threads` and `private_storage_threads` on first private `WebView` creation and tear them down when the last private `WebView` closes.
+
+5. **Thread Explosion (~30–38 Idle OS Threads -> Stack + TLS + Jemalloc Arena Overhead, ~25–45 MB):**
+   - Eager pools at startup: `tokio-runtime-0..5` (6 threads, `components/net/async_runtime.rs:48-53`, `prefs.rs:692`), `WRWorker#0..3` (4 threads, `painter.rs:341-356`, `prefs.rs:697`), `WRSceneBuilder` + `WRSceneBuilderLP` + `WRRenderBackend` + `PaintThread` (4 threads), `StyleThreadPool` (up to 4 threads, `prefs.rs:691`), `Canvas` workers (3 threads, `prefs.rs:696`), `Constellation`, `SystemFontService` (`servo.rs:1463`), `BluetoothThread` (`servo.rs:1458`), `WebGLThread` (`servo.rs:1488`), `TimeProfiler`, `MemProfiler` (`servo.rs:1095-1099`), `Public/Private CoreResource + FileManager + Storage` (~6 threads), `ScriptThread` + `BHM`, `net-state-persist` (`resource_thread.rs:279`), Feather `UI watchdog` (`main.rs:398`).
+   - **Chrome:** Shares a single `ThreadPool` (scaled dynamically on demand, threads retire after 30 s idle) and configures PartitionAlloc with aggressive dirty-page purging.
+   - **Gap closure:** Lazy-spawn `BluetoothThread`, `WebGLThread`, `Canvas` workers, and `StyleThreadPool`; reduce idle `tokio` workers from 6 to 2 (scale on demand); enable jemalloc `dirty_decay_ms:1000,muzzy_decay_ms:0,narenas:2` so idle threads don't hoard dirty arenas.
+
+6. **SpiderMonkey JS Runtime + Non-Compacting GC + High Thresholds (~25–45 MB for 1 `ScriptThread`):**
+   - `servo/components/config/prefs.rs:622, 629, 632, 633` & `script_runtime.rs:789-855`: `js_mem_gc_compacting_enabled: false`, `js_mem_gc_incremental_enabled: false`, `js_mem_gc_per_zone_enabled: false`, `js_mem_gc_malloc_threshold_base_mb: 38`.
+   - **Chrome (V8):** Pointer compression (32-bit compressed pointers inside 4 GB cage = ~40% smaller JS objects), compacting GC, and idle `MemoryReducer` that compacts & uncommits unused heap pages after 1–8 s idle.
+   - **Gap closure:** Audit and enable `js_mem_gc_compacting_enabled` + `js_mem_gc_per_zone_enabled` (once pre-barriers/rooting are verified), lower `js_mem_gc_malloc_threshold_base_mb` (38 -> 16 MB), and trigger idle-GC + `JS::PrepareForFullGC` / `JS_GC(IDLE)` after 5 s of tab inactivity.
+
+**Estimated achievable idle RAM (HW GL, 1 tab) if all 6 buckets are addressed:** ~315 MB -> **~135–165 MB** (within striking distance of Feather's `<150 MB` target).
+
+---
+
+## Efficiency (2): Startup Time — Process Launch to First Content Paint (`sec-eff-2`)
+
+### Target vs Reality
+- **Feather README target:** Cold start -> first paint `<300 ms`.
+- **Chrome (warm profile, SSD):** ~150–300 ms to browser chrome visible, ~350–600 ms to first content paint on cached/local page (overlaps UI init, GPU init, and speculative network/disk-cache fetch in parallel).
+- **Feather+Servo today:** Strictly serialized synchronous chain in `main.rs::resumed()` -> `Engine::new()` -> `Servo::new()` -> `EguiGlow::new()` -> `FeatherApp::new()` -> first `WebView::load()`, easily **600–1500+ ms** cold (and +500–2000 ms for first content paint due to disabled HTTP disk cache).
+
+### Exact Synchronous Critical Path (`file:line` & Estimated Cost)
+1. **Synchronous GStreamer Init + Plugin Registry Scan (~80–400 ms, worst on cold Windows/macOS):**
+   - `servo/components/servo/servo.rs:1076-1078` -> `GStreamerBackend::init_with_plugins` (`servo.rs:140-156`) runs synchronously on the main thread inside `Servo::new()` *before* `Paint`, `Constellation`, or any network request exists.
+   - **Chrome:** Zero media init on startup; lazy on first `<video>`/`<audio>`.
+   - **Fix:** Defer `media_platform::init()` behind a `OnceLock` triggered only when a media player/context is requested.
+
+2. **WebRender Creation + Uncached Runtime GLSL Shader Compilation (~100–350 ms):**
+   - `servo/components/paint/painter.rs:359-395` & `paint_thread.rs:374-401`: `create_webrender_instance(..., None /* cached_programs */)` compiles GLSL shaders from scratch on every launch (no disk shader cache; see `sec-audit2` #4).
+   - **Chrome:** Disk-persisted ANGLE/Skia/Dawn shader binary cache (`GrShaderCache`); warm shader load is <5 ms.
+   - **Fix:** Persist WebRender `ProgramCache` binaries to `data_dir()/shader_cache` keyed by GL renderer/version.
+
+3. **Synchronous `SystemFontService::refresh_local_families()` OS Font Enumeration (~50–250 ms):**
+   - `servo/components/servo/servo.rs:1463` -> `components/fonts/system_font_service.rs:106, 228-235`: enumerates every installed OS font family immediately on startup; first layout font lookup blocks until enumeration completes.
+   - **Chrome:** Caches font family/DirectWrite/CoreText index on disk or resolves common families (`sans-serif`, `Arial`, `Segoe UI`, `SF Pro`) lazily without blocking first paint on full system font scan.
+   - **Fix:** Cache family list on disk (invalidated by font-dir mtime) or lazily resolve requested families before scanning the entire system font catalog.
+
+4. **Synchronous GL Context + `gl_media` + Offscreen FBO + Disk Write Before First Window Frame (~50–150 ms):**
+   - `feather/shell-new/src/main.rs:378-383` -> `engine.rs:512-550`: creates `WindowRenderingContext`, `make_current`, `setup_gl_accelerated_media`, `offscreen_context`, queries GL strings, and synchronously writes `logs/gpu-info.txt` before `EguiGlow::new` (`main.rs:450`) can paint the window chrome.
+   - **Chrome:** Presents the native window frame immediately while GPU process & compositor initialize asynchronously in parallel with initial navigation.
+   - **Fix:** Paint initial chrome frame immediately (or defer `gl_media` + `gpu-info.txt` off the critical path), and kick off the startup URL's DNS/TCP/TLS fetch *before* `EguiGlow` / `FeatherApp` finish initializing.
+
+5. **Synchronous `script::init()` + Dual Public/Private Stacks + Ad-Block `filters.txt` Parse + Bundled Font Decode (~70–200 ms):**
+   - `servo/components/servo/servo.rs:1113` (`script::init()` single-threaded before `Constellation`), `servo.rs:1137-1153` (spawning both public & private resource/storage stacks), `servo.rs:1173` (`prewarm_tls()` runs *after* `create_constellation` instead of at process start).
+   - `feather/shell-new/src/engine.rs:745-756`: synchronously reads & parses `filters.txt` and builds cosmetic CSS user stylesheet before `Engine::new` returns.
+   - `feather/shell-new/src/app.rs:52-56` -> `theme.rs:181-194`: decodes 4 bundled TTF fonts synchronously before creating the first `WebView`.
+   - **Fix:** Run `prewarm_tls()` on a background thread at `main()` entry; lazy-spawn private stacks; compile/cache `filters.txt` as a binary snapshot or load on a background thread; start initial `WebView` navigation before non-essential UI state finishes loading.
+
+6. **Disabled HTTP Disk Cache (+500–2000 ms on Repeat Launch Content Paint):**
+   - `feather/shell-new/src/engine.rs:552` never sets `network_http_disk_cache` (see `sec-spec-p0-3`), so repeat launches re-download all HTML/CSS/JS/fonts cold.
+   - **Chrome:** Overlaps speculative HTTP disk-cache lookup + network fetch with window creation.
+   - **Fix:** Land `sec-spec-p0-3` (non-blocking SQLite disk cache enabled in `engine.rs`).
+
+**Estimated achievable cold-start -> first content paint:** Removing synchronous GStreamer (80–400 ms) + caching WebRender shaders (100–350 ms) + caching font list (50–250 ms) + parallelizing `filters.txt`/TLS/navigation + enabling HTTP disk cache brings cold start into the **200–350 ms** range on hardware GL.
