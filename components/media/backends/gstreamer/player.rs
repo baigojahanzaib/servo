@@ -592,7 +592,21 @@ impl PlayerInner {
         // machinery (passthrough, refeed, or real gst seek) carries the byte
         // stream there — position semantics are defined by the element, not
         // by the pipeline's transport state.
-        self.media_clock.lock().unwrap().reanchor(time);
+        // EXCEPT MSE (sec-win18): the reanchor was a competing position truth
+        // — player.js seek targets are computed in its own model namespace,
+        // and reanchoring the clock to them moved presentation timing away
+        // from the stream's actual pts namespace, which the inverted
+        // position then honestly reported as lagging — driving further
+        // correction seeks and inflating the divergence spiral (measured:
+        // clock at 2537 while content pts ran 1265). For MSE the clock
+        // anchors to presented frames only; seeks change WHAT presents
+        // (backward reset+refeed) or nothing at all (forward passthrough),
+        // and the clock follows the content either way. Progressive streams
+        // keep the reanchor — they execute real gst seeks that genuinely
+        // reposition the byte stream.
+        if self.stream_type != StreamType::MediaSource {
+            self.media_clock.lock().unwrap().reanchor(time);
+        }
         if self.stream_type == StreamType::MediaSource {
             // Microseek passthrough (sec1zt556): low-latency live players
             // (twitch) fire tiny forward catch-up corrections (+0.1s) every
@@ -1919,14 +1933,26 @@ impl GStreamerPlayer {
                             // shift) so position reporting can derive from
                             // what presented instead of what the seek
                             // machinery hoped would present.
+                            let media_time = frame_pts - shift;
                             if let Some(inner) = weak_inner_shift
                                 .as_ref()
                                 .and_then(|w| w.upgrade())
                             {
                                 if let Ok(i) = inner.try_lock() {
-                                    i.mse_present_pos.set(frame_pts - shift);
+                                    i.mse_present_pos.set(media_time);
                                 }
                             }
+                            // sec-win18: the clock anchors to presented
+                            // frames, never to seeks. Between frames it
+                            // advances at wall rate — that IS the pacing —
+                            // but every presentation re-establishes the
+                            // stream namespace as the only truth. Seek
+                            // reanchors are gone for MSE: they were a
+                            // competing position truth player.js could
+                            // mutate, and the mutation feedback loop was
+                            // the divergence spiral (clock targets 2x the
+                            // content pts namespace within seconds).
+                            clock.lock().unwrap().reanchor(media_time);
                             let _ = notify!(presenter_observer, PlayerEvent::VideoFrameUpdated);
                             n_presented += 1;
                         } else {
