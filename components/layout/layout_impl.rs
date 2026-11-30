@@ -1972,15 +1972,14 @@ impl LayoutThread {
             return;
         };
         let exceeded = origins.iter().any(|(node_id, origin)| {
-            node_id.index < paint_info.scroll_tree.nodes.len() &&
-                paint_info
-                    .scroll_tree
-                    .get_node(*node_id)
-                    .offset()
-                    .is_some_and(|current| {
-                        (current.x - origin.x).abs() >= *thresh_x ||
-                            (current.y - origin.y).abs() >= *thresh_y
-                    })
+            if node_id.index >= paint_info.scroll_tree.nodes.len() {
+                return true;
+            }
+            let current = DisplayListBuilder::cumulative_scroll_offset(
+                &paint_info.scroll_tree,
+                *node_id,
+            );
+            (current.x - origin.x).abs() >= *thresh_x || (current.y - origin.y).abs() >= *thresh_y
         });
         if exceeded {
             *culled = None;

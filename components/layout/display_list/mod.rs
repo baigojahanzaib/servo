@@ -358,12 +358,8 @@ impl DisplayListBuilder<'_> {
                         return None;
                     }
                     let node_id = ScrollTreeNodeId { index };
-                    let offset = builder
-                        .paint_info
-                        .scroll_tree
-                        .get_node(node_id)
-                        .offset()
-                        .unwrap_or_default();
+                    let offset =
+                        Self::cumulative_scroll_offset(&builder.paint_info.scroll_tree, node_id);
                     Some((node_id, offset))
                 })
                 .collect();
@@ -375,6 +371,28 @@ impl DisplayListBuilder<'_> {
         });
 
         (webrender_display_list_builder.end().1, culled_origins)
+    }
+
+    /// Sum of scroll offsets along the ancestor chain from `node_id` up to the root
+    /// of `scroll_tree`. Used by Lever C culling invalidation so that scrolling any
+    /// ancestor (e.g. the root page) or combining outer + inner scroll deltas triggers
+    /// a display-list rebuild before culled content can enter the viewport.
+    pub(crate) fn cumulative_scroll_offset(
+        scroll_tree: &paint_api::display_list::ScrollTree,
+        mut node_id: ScrollTreeNodeId,
+    ) -> LayoutVector2D {
+        let mut total = LayoutVector2D::zero();
+        while node_id.index < scroll_tree.nodes.len() {
+            let node = scroll_tree.get_node(node_id);
+            if let Some(offset) = node.offset() {
+                total += offset;
+            }
+            match node.parent {
+                Some(parent_id) if parent_id != node_id => node_id = parent_id,
+                _ => break,
+            }
+        }
+        total
     }
 
     fn wr(&mut self) -> &mut wr::DisplayListBuilder {
