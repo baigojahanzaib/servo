@@ -599,11 +599,20 @@ pub struct Animation {
     /// Whether or not this animation is new and or has already been tracked
     /// by the script thread.
     pub is_new: bool,
+
+    /// Whether this animation originates from the Web Animations API (script)
+    /// rather than CSS `animation-name`. Script-driven animations are not
+    /// cancelled by style changes (their lifecycle is owned by the script
+    /// `Animation` object).
+    pub is_script: bool,
 }
 
 impl Animation {
     /// Whether or not this animation is cancelled by changes from a new style.
     fn is_cancelled_in_new_style(&self, new_style: &Arc<ComputedValues>) -> bool {
+        if self.is_script {
+            return false;
+        }
         let new_ui = new_style.get_ui();
         let index = new_ui
             .animation_name_iter()
@@ -1175,11 +1184,58 @@ impl Transition {
     }
 }
 
+/// The input needed to compile a script-driven (Web Animations API) animation
+/// into a real [`Animation`] during the cascade. Carried across the script/style
+/// boundary inside [`ElementAnimationSet`]; compiled keyframes require the
+/// element's style resolver, which only exists during restyle.
+#[derive(Clone, Debug, MallocSizeOf)]
+pub struct ScriptAnimationInput {
+    /// A unique identity for this script animation within its document, used
+    /// to match lifecycle updates (pause/cancel) to the compiled entry.
+    pub id: u64,
+
+    /// The keyframe steps: (offset 0..=1, declarations, timing function override).
+    #[cfg_attr(feature = "servo", ignore_malloc_size_of = "Arc")]
+    pub steps: Vec<(
+        f64,
+        Arc<Locked<PropertyDeclarationBlock>>,
+        Option<TimingFunction>,
+    )>,
+
+    /// Iteration duration in seconds.
+    pub duration: f64,
+
+    /// Delay in seconds.
+    pub delay: f64,
+
+    /// Iteration state: finite count or infinite.
+    pub iteration_state: KeyframesIterationState,
+
+    /// The fill mode.
+    pub fill_mode: AnimationFillMode,
+
+    /// The playback direction.
+    pub direction: AnimationDirection,
+
+    /// The default easing for steps without their own timing function.
+    pub timing_function: TimingFunction,
+
+    /// Timeline time (seconds) at which this animation started.
+    pub started_at: f64,
+
+    /// Whether the script side has cancelled this animation before compilation.
+    pub cancelled: bool,
+}
+
 /// Holds the animation state for a particular element.
 #[derive(Debug, Default, MallocSizeOf)]
 pub struct ElementAnimationSet {
     /// The animations for this element.
     pub animations: Vec<Animation>,
+
+    /// Pending script-driven animation inputs awaiting compilation into
+    /// [`Animation`] entries during the next restyle of this element.
+    pub script_inputs: Vec<ScriptAnimationInput>,
 
     /// The transitions for this element.
     pub transitions: Vec<Transition>,
@@ -1241,12 +1297,15 @@ impl ElementAnimationSet {
     /// Whether this `ElementAnimationSet` is empty, which means it doesn't
     /// hold any animations in any state.
     pub fn is_empty(&self) -> bool {
-        self.animations.is_empty() && self.transitions.is_empty()
+        self.animations.is_empty() &&
+        self.transitions.is_empty() &&
+        self.script_inputs.is_empty()
     }
 
     /// Whether or not this state needs animation ticks for its transitions
     /// or animations.
     pub fn needs_animation_ticks(&self) -> bool {
+        !self.script_inputs.is_empty() ||
         self.animations
             .iter()
             .any(|animation| animation.state.needs_to_be_ticked())
@@ -1285,6 +1344,132 @@ impl ElementAnimationSet {
 
     /// Update our animations given a new style, canceling or starting new animations
     /// when appropriate.
+    /// Compile any pending script-driven animation inputs into real
+    /// [`Animation`] entries using the element's style resolver. Called from
+    /// `process_animations_for_style` where a resolver is available.
+    pub fn compile_script_inputs<E>(
+        &mut self,
+        element: E,
+        context: &SharedStyleContext,
+        new_style: &Arc<ComputedValues>,
+        resolver: &mut StyleResolverForElement<E>,
+    ) where
+        E: TElement,
+    {
+        use crate::stylesheets::keyframes_rule::{
+            KeyframePercentage, KeyframeSelector, KeyframesAnimation, KeyframesStep,
+            KeyframesStepValue,
+        };
+        use crate::values::specified::animation::TimelineRangeName;
+
+        if self.script_inputs.is_empty() {
+            return;
+        }
+        let inputs = std::mem::take(&mut self.script_inputs);
+        for input in inputs {
+            if input.cancelled {
+                continue;
+            }
+            // Skip double-compilation if this animation is already present.
+            let script_name = Atom::from(format!("__script_animation_{}", input.id));
+            if self
+                .animations
+                .iter()
+                .any(|animation| animation.name == script_name)
+            {
+                continue;
+            }
+
+            let mut animating_properties = PropertyDeclarationIdSet::default();
+            let mut number_of_animating_properties = 0;
+            let guard = &context.guards.author;
+            let mut steps = Vec::with_capacity(input.steps.len());
+            for (offset, block, timing_function) in input.steps.iter() {
+                {
+                    let block = block.read_with(guard);
+                    for declaration in block.normal_declaration_iter() {
+                        let id = declaration.id();
+                        if !id.is_animatable() {
+                            continue;
+                        }
+                        if animating_properties.insert(id.to_physical(new_style.writing_mode)) {
+                            number_of_animating_properties += 1;
+                        }
+                    }
+                }
+                let percentage = KeyframePercentage::new(*offset as f32);
+                steps.push(KeyframesStep {
+                    start_offset: KeyframeSelector {
+                        range_name: TimelineRangeName::None,
+                        percentage,
+                    },
+                    value: KeyframesStepValue::Declarations {
+                        block: block.clone(),
+                    },
+                    declared_timing_function: timing_function.is_some(),
+                    declared_composition: false,
+                });
+            }
+
+            if steps.is_empty() || number_of_animating_properties == 0 {
+                continue;
+            }
+
+            let keyframe_animation = KeyframesAnimation {
+                steps,
+                steps_with_range_name: Vec::new(),
+                properties_changed: animating_properties.clone(),
+                vendor_prefix: None,
+            };
+
+            let computed_steps = ComputedKeyframe::generate_for_keyframes(
+                element,
+                &keyframe_animation,
+                context,
+                new_style,
+                input.timing_function.clone(),
+                AnimationComposition::Replace,
+                resolver,
+                animating_properties,
+                number_of_animating_properties,
+            );
+
+            let initial_direction = match input.direction {
+                AnimationDirection::Normal | AnimationDirection::Alternate => {
+                    AnimationDirection::Normal
+                },
+                AnimationDirection::Reverse | AnimationDirection::AlternateReverse => {
+                    AnimationDirection::Reverse
+                },
+                _ => AnimationDirection::Normal,
+            };
+
+            let now = context.current_time_for_animations;
+            let starting_progress = (now - input.started_at) / input.duration.max(f64::EPSILON);
+            let mut animation = Animation {
+                name: script_name,
+                properties_changed: keyframe_animation.properties_changed.clone(),
+                computed_steps,
+                started_at: input.started_at,
+                duration: input.duration,
+                delay: input.delay,
+                fill_mode: input.fill_mode,
+                iteration_state: input.iteration_state,
+                state: AnimationState::Pending,
+                direction: input.direction,
+                current_direction: initial_direction,
+                number_of_animating_properties,
+                is_new: true,
+                is_script: true,
+            };
+            animation.iterate_by(starting_progress.max(0.));
+            self.dirty = true;
+            self.animations.push(animation);
+        }
+    }
+
+    /// Update the animation state for a new style, cancelling any animations
+    /// that no longer apply and starting newly-applicable ones.
     pub fn update_animations_for_new_style<E>(
         &mut self,
         element: E,
@@ -1907,6 +2092,7 @@ pub fn maybe_start_animations<E>(
             current_direction: initial_direction,
             number_of_animating_properties,
             is_new: true,
+            is_script: false,
         };
 
         // If we started with a negative delay, make sure we iterate the animation if

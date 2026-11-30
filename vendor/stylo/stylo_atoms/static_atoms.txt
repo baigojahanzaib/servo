@@ -61,6 +61,7 @@ device-height
 device-pixel-ratio
 device-width
 dir
+display-mode
 durationchange
 email
 embed
@@ -75,6 +76,7 @@ fetch
 file
 fill
 fill-opacity
+finish
 foreignObject
 formdata
 frame
@@ -111,7 +113,6 @@ loadstart
 ltr
 match-element
 message
-message
 messageerror
 meter
 monospace
@@ -138,7 +139,6 @@ pause
 play
 playing
 pointer
-display-mode
 popstate
 postershown
 prefers-color-scheme

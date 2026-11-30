@@ -2,16 +2,24 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::cell::Cell;
+
 use dom_struct::dom_struct;
 use js::context::JSContext;
 use js::rust::HandleObject;
 use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
+use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
 use script_bindings::inheritance::Castable;
+use script_bindings::num::Finite;
 use script_bindings::reflector::reflect_dom_object_with_proto;
 use script_bindings::root::DomRoot;
+use script_bindings::root::Dom;
+use script_bindings::str::DOMString;
 
 use crate::dom::animationeffect::AnimationEffect;
-use crate::dom::bindings::codegen::Bindings::AnimationBinding::AnimationMethods;
+use crate::dom::bindings::codegen::Bindings::AnimationBinding::{
+    AnimationMethods, AnimationPlayState,
+};
 use crate::dom::bindings::root::MutNullableDom;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
@@ -28,6 +36,30 @@ pub(crate) struct Animation {
 
     /// <https://drafts.csswg.org/web-animations-1/#animation-associated-effect>
     associated_effect: MutNullableDom<AnimationEffect>,
+
+    /// The id of this animation, from `KeyframeAnimationOptions`.
+    id: std::cell::RefCell<DOMString>,
+
+    /// <https://drafts.csswg.org/web-animations-1/#start-time>
+    /// In milliseconds on the timeline's time scale.
+    start_time: Cell<Option<f64>>,
+
+    /// <https://drafts.csswg.org/web-animations-1/#hold-time>
+    /// In milliseconds. When `Some`, the animation is paused/held at this local time.
+    hold_time: Cell<Option<f64>>,
+
+    /// <https://drafts.csswg.org/web-animations-1/#playback-rate>
+    playback_rate: Cell<f64>,
+
+    /// Whether a play or pause task is pending resolution at the next animation tick.
+    pending: Cell<bool>,
+
+    /// Whether the finished state has been reached and latched.
+    finished: Cell<bool>,
+
+    /// The identity of this animation's compiled stylo entry, assigned at
+    /// registration time. Zero when unregistered.
+    script_animation_id: Cell<u64>,
 }
 
 impl Animation {
@@ -36,6 +68,13 @@ impl Animation {
             event_target: EventTarget::new_inherited(),
             timeline: Default::default(),
             associated_effect: Default::default(),
+            id: Default::default(),
+            start_time: Cell::new(None),
+            hold_time: Cell::new(None),
+            playback_rate: Cell::new(1.0),
+            pending: Cell::new(false),
+            finished: Cell::new(false),
+            script_animation_id: Cell::new(0),
         }
     }
 
@@ -61,6 +100,194 @@ impl Animation {
     fn set_the_associated_effect(&self, effect: Option<&AnimationEffect>) {
         // FIXME: Implement this fully
         self.associated_effect.set(effect);
+    }
+
+    /// The timeline's current time in milliseconds, or `None` when the timeline is
+    /// inactive (no document timeline clock). Servo's document timeline is always active,
+    /// so this only yields `None` when no timeline is associated.
+    fn timeline_current_time_ms(&self) -> Option<f64> {
+        self.timeline
+            .get()
+            .map(|timeline| timeline.current_time_in_seconds() * 1000.0)
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#current-time>
+    fn compute_current_time(&self) -> Option<f64> {
+        // The current time is calculated from the first matching condition below:
+        // 1. If the animation has a hold time, it is the hold time.
+        if let Some(hold_time) = self.hold_time.get() {
+            return Some(hold_time);
+        }
+        // 2. Otherwise, it is (timeline time - start time) * playback rate, or zero if
+        // either is unresolved.
+        let start_time = self.start_time.get()?;
+        let timeline_time = self.timeline_current_time_ms()?;
+        Some((timeline_time - start_time) * self.playback_rate.get())
+    }
+
+    /// The end time of the associated effect in milliseconds: start delay + active
+    /// duration + end delay. Zero when there is no effect.
+    fn effect_end_time_ms(&self) -> f64 {
+        self.associated_effect
+            .get()
+            .map(|effect| effect.end_time_ms())
+            .unwrap_or(0.0)
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#play-state>
+    fn compute_play_state(&self) -> AnimationPlayState {
+        // 1. If the animation does not have a pending task and its current time is
+        //    unresolved, the play state is idle.
+        let current_time = self.compute_current_time();
+        if !self.pending.get() && current_time.is_none() {
+            return AnimationPlayState::Idle;
+        }
+        // 2. running if there's a pending play task or the current time is before the end time.
+        // 3. paused if there's a pending pause task or a hold time.
+        // 4. finished if the current time has reached the end time in the direction of playback.
+        if self.finished.get() {
+            return AnimationPlayState::Finished;
+        }
+        if self.hold_time.get().is_some() && !self.pending.get() {
+            return AnimationPlayState::Paused;
+        }
+        if let Some(current_time) = current_time {
+            if self.playback_rate.get() >= 0.0 && current_time >= self.effect_end_time_ms() {
+                return AnimationPlayState::Finished;
+            }
+        }
+        AnimationPlayState::Running
+    }
+
+    /// Called by the animation manager when the compiled stylo entry for this
+    /// animation reaches its end: latch the finished state. The finish event
+    /// itself is fired from `send_pending_events` where a JSContext is available.
+    pub(crate) fn latch_finished_state(&self) {
+        if self.finished.get() {
+            return;
+        }
+        let end_time = self.effect_end_time_ms();
+        if self.playback_rate.get() >= 0.0 {
+            self.hold_time.set(Some(end_time));
+        } else {
+            self.hold_time.set(Some(0.0));
+        }
+        self.start_time.set(None);
+        self.finished.set(true);
+        self.pending.set(false);
+    }
+
+    pub(crate) fn script_animation_id(&self) -> u64 {
+        self.script_animation_id.get()
+    }
+
+    pub(crate) fn set_script_animation_id(&self, id: u64) {
+        self.script_animation_id.set(id);
+    }
+
+    /// Find the compiled stylo entry for this animation across all animation
+    /// sets and mutate it. Returns true when found.
+    fn mutate_stylo_entry(
+        &self,
+        mutate: impl Fn(&mut style::animation::Animation),
+    ) -> bool {
+        let Some(effect) = self.associated_effect.get() else {
+            return false;
+        };
+        let window = effect.window();
+        let document = window.Document();
+        document
+            .animation_manager()
+            .mutate_script_stylo_entry(self.script_animation_id.get(), mutate)
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#playing-an-animation>
+    /// Implements the core of `play()` with the auto-rewind flag.
+    pub(crate) fn play_animation(&self, auto_rewind: bool) {
+        let end_time = self.effect_end_time_ms();
+        // Step (auto-rewind): if the current time is unresolved or past the end in the
+        // direction of playback, seek back to zero.
+        let current_time = self.compute_current_time();
+        let needs_rewind = match current_time {
+            None => true,
+            Some(time) => auto_rewind && self.playback_rate.get() >= 0.0 && time >= end_time,
+        };
+        if needs_rewind {
+            self.hold_time.set(Some(0.0));
+        }
+        // Resolve the start time from the hold time against the timeline clock.
+        if let (Some(hold_time), Some(timeline_time)) =
+            (self.hold_time.get(), self.timeline_current_time_ms())
+        {
+            self.start_time
+                .set(Some(timeline_time - hold_time / self.playback_rate.get()));
+            self.hold_time.set(None);
+        }
+        self.finished.set(false);
+        self.pending.set(false);
+
+        // Register with the document's animation machinery so that ticks advance the
+        // timeline, the effect is sampled, and restyle is scheduled.
+        if let Some(effect) = self.associated_effect.get() {
+            effect.register_with_animation_manager(&self);
+        }
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#pausing-an-animation>
+    fn pause_animation(&self) {
+        // Pause: snapshot the current time into the hold time.
+        if self.hold_time.get().is_none() {
+            self.hold_time.set(self.compute_current_time());
+        }
+        self.start_time.set(None);
+        self.pending.set(false);
+        // Freeze the compiled stylo entry at its current progress.
+        let now_ms = self.timeline_current_time_ms().unwrap_or(0.0);
+        self.mutate_stylo_entry(|entry| {
+            let now_seconds = now_ms / 1000.0;
+            let progress = if entry.duration > 0.0 {
+                ((now_seconds - entry.started_at) / entry.duration).max(0.0)
+            } else {
+                0.0
+            };
+            entry.state = style::animation::AnimationState::Paused(progress);
+        });
+        if let Some(effect) = self.associated_effect.get() {
+            effect.update_animation_manager_registration(&self);
+        }
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#canceling-an-animation>
+    fn cancel_animation(&self) {
+        self.start_time.set(None);
+        self.hold_time.set(None);
+        self.finished.set(false);
+        self.pending.set(false);
+        self.mutate_stylo_entry(|entry| {
+            entry.state = style::animation::AnimationState::Canceled;
+        });
+        if let Some(effect) = self.associated_effect.get() {
+            effect.unregister_from_animation_manager(&self);
+        }
+        // TODO: fire cancel event
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#finishing-an-animation>
+    fn finish_animation(&self) {
+        let end_time = self.effect_end_time_ms();
+        // Finish: hold at the end time (for forwards playback).
+        self.hold_time.set(Some(if self.playback_rate.get() >= 0.0 {
+            end_time
+        } else {
+            0.0
+        }));
+        self.start_time.set(None);
+        self.finished.set(true);
+        self.pending.set(false);
+        if let Some(effect) = self.associated_effect.get() {
+            effect.update_animation_manager_registration(&self);
+        }
+        // TODO: fire finish event / resolve finished promise
     }
 }
 
@@ -94,6 +321,16 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
         animation
     }
 
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-id>
+    fn Id(&self) -> DOMString {
+        self.id.borrow().clone()
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-id>
+    fn SetId(&self, id: DOMString) {
+        *self.id.borrow_mut() = id;
+    }
+
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-effect>
     fn GetEffect(&self) -> Option<DomRoot<AnimationEffect>> {
         self.associated_effect.get()
@@ -117,4 +354,87 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
         // > to set the timeline of an animation.
         self.set_the_timeline(timeline);
     }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-starttime>
+    fn GetStartTime(&self) -> Option<Finite<f64>> {
+        self.start_time.get().and_then(Finite::new)
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-starttime>
+    fn SetStartTime(&self, start_time: Option<Finite<f64>>) {
+        self.start_time.set(start_time.map(|t| *t));
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-currenttime>
+    fn GetCurrentTime(&self) -> script_bindings::error::Fallible<Option<Finite<f64>>> {
+        Ok(self.compute_current_time().and_then(Finite::new))
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-currenttime>
+    fn SetCurrentTime(&self, current_time: Option<Finite<f64>>) -> script_bindings::error::Fallible<()> {
+        // Seek: set the hold time to the given time and recompute the start time.
+        match current_time {
+            Some(time) => {
+                self.hold_time.set(Some(*time));
+                if let Some(timeline_time) = self.timeline_current_time_ms() {
+                    self.start_time
+                        .set(Some(timeline_time - *time / self.playback_rate.get()));
+                    self.hold_time.set(None);
+                }
+            },
+            None => {
+                self.start_time.set(None);
+                self.hold_time.set(None);
+            },
+        }
+        self.finished.set(false);
+        Ok(())
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-playbackrate>
+    fn PlaybackRate(&self) -> Finite<f64> {
+        Finite::new(self.playback_rate.get()).unwrap()
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-playbackrate>
+    fn SetPlaybackRate(&self, playback_rate: Finite<f64>) {
+        self.playback_rate.set(*playback_rate);
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-playstate>
+    fn PlayState(&self) -> AnimationPlayState {
+        self.compute_play_state()
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-pending>
+    fn Pending(&self) -> bool {
+        self.pending.get()
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-play>
+    fn Play(&self) {
+        // > Run the procedure to play an animation with the auto-rewind flag set to true.
+        self.play_animation(true);
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-pause>
+    fn Pause(&self) {
+        self.pause_animation();
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-cancel>
+    fn Cancel(&self) {
+        self.cancel_animation();
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-finish>
+    fn Finish(&self) {
+        self.finish_animation();
+    }
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-onfinish>
+    event_handler!(finish, GetOnfinish, SetOnfinish);
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-oncancel>
+    event_handler!(cancel, GetOncancel, SetOncancel);
+
 }
