@@ -77,7 +77,7 @@ impl AnimationEffect {
                 start_delay: Default::default(),
                 end_delay: Default::default(),
                 fill_mode: FillMode::None,
-                iteration_count: Default::default(),
+                iteration_count: 1.0,
                 iteration_start: Default::default(),
                 iteration_duration: IterationDurationOrAuto::Auto,
                 playback_direction: PlaybackDirection::Normal,

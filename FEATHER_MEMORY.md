@@ -13552,3 +13552,8 @@ GitHub SSR ships `<react-app app-name="landing-pages">` — the entire hero/cont
 - feather instances need fresh /tmp/feather-1000.sock removal before every launch or they exit silently.
 - GitHub repro instance evidence: /tmp/gh-test.log, /tmp/gh-test2.log. SSR html fetch probe: react-app mount confirmed client-side.
 - agy scroll-snap consult output: /tmp/agy_consult2.txt (check before re-running).
+
+## sec1zt641 — WA-API implementation IN PROGRESS on branch devin/waapi-play (off feather-engine c04e6de0734)
+DONE so far (uncommitted at time of writing): (1) keyframeeffect.rs Constructor now parses options → OptionalEffectTiming and calls update_the_timing_properties (was ignored entirely), constructor marked [Throws] in webidl, returns Fallible; (2) animationeffect.rs iteration_count default fixed 0.0→1.0; (3) element.rs Animate propagates construction errors, marked [Throws] in Animatable.webidl; (4) Animation.webidl uncommented: id/startTime/currentTime/playbackRate/playState/pending/onfinish/oncancel/cancel/finish/play/pause + AnimationPlayState enum.
+NEXT per agy blueprint (docs/agy/waapi-implementation-path.md on agy-audit-1 branch): implement play state machine in animations/animation.rs (start_time/hold_time/playback_rate, current_time formula, play_state, play/pause/cancel/finish procedures); keyframe offset computation in keyframeeffect.rs; THEN the hard part — stylo ScriptAnimation channel in vendor/stylo/style/servo/animation.rs + AnimationManager wiring. element.rs:5318 TODO Step 6 still needs animation.play() call once play exists.
+VERIFY with: localhost:8836/waprobe (must reach opacity 1, playState defined) then github.com hero visibility.

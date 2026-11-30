@@ -25,7 +25,10 @@ use script_bindings::codegen::GenericBindings::KeyframeEffectBinding::{
     BaseKeyframe, CompositeOperationOrAuto,
 };
 use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
-use script_bindings::codegen::GenericUnionTypes::UnrestrictedDoubleOrKeyframeEffectOptions;
+use script_bindings::codegen::GenericBindings::AnimationEffectBinding::OptionalEffectTiming;
+use script_bindings::codegen::GenericUnionTypes::{
+    UnrestrictedDoubleOrKeyframeEffectOptions, UnrestrictedDoubleOrString,
+};
 use script_bindings::conversions::StringificationBehavior;
 use script_bindings::error::{Error, Fallible};
 use script_bindings::inheritance::Castable;
@@ -102,8 +105,8 @@ impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
         _: Option<HandleObject>,
         target: Option<&Element>,
         keyframes: *mut JSObject,
-        _options: UnrestrictedDoubleOrKeyframeEffectOptions,
-    ) -> DomRoot<KeyframeEffect> {
+        options: UnrestrictedDoubleOrKeyframeEffectOptions,
+    ) -> Fallible<DomRoot<KeyframeEffect>> {
         // Step 1. Create a new KeyframeEffect object, effect.
         let effect = KeyframeEffect::new(cx, window);
 
@@ -113,12 +116,37 @@ impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
         // TODO: Step 3. Set the target pseudo-selector to the result corresponding to
         // the first matching condition below:
 
-        // TODO: Step 4. Let timing input be the result corresponding to the first matching
-        // condition below:
+        // Step 4. Let timing input be the result corresponding to the first matching
+        // condition below: if options is a KeyframeEffectOptions object, the timing
+        // members of options; otherwise the duration given by options.
+        let timing_input = match &options {
+            UnrestrictedDoubleOrKeyframeEffectOptions::UnrestrictedDouble(duration) => {
+                let mut timing = OptionalEffectTiming::empty();
+                timing.duration =
+                    Some(UnrestrictedDoubleOrString::UnrestrictedDouble(*duration));
+                timing
+            },
+            UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(options) => {
+                let timing = &options.parent;
+                let mut input = OptionalEffectTiming::empty();
+                input.delay = Some(timing.delay);
+                input.endDelay = Some(timing.endDelay);
+                input.fill = Some(timing.fill);
+                input.iterationStart = Some(timing.iterationStart);
+                input.iterations = Some(timing.iterations);
+                input.duration = Some(timing.duration.clone());
+                input.direction = Some(timing.direction);
+                input.easing = Some(timing.easing.clone());
+                input
+            },
+        };
 
         // Step 5. Call the procedure to update the timing properties of an animation effect of
         // effect from timing input.
         // If that procedure causes an exception to be thrown, propagate the exception and abort this procedure.
+        effect
+            .upcast::<AnimationEffect>()
+            .update_the_timing_properties(&timing_input)?;
 
         // TODO: Step 6. If options is a KeyframeEffectOptions object, assign the composite property of effect
         // to the corresponding value from options.
@@ -131,7 +159,7 @@ impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
         // passing keyframes as the input.
         effect.SetKeyframes(cx, keyframes);
 
-        effect
+        Ok(effect)
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-getkeyframes>
