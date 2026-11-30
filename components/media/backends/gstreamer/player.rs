@@ -207,7 +207,7 @@ impl AudioOutputPipeline {
         })
     }
 
-    fn push(&mut self, buffer: &gstreamer::BufferRef) {
+    fn push(&mut self, buffer: &gstreamer::BufferRef, stream_shift: f64) {
         if self.broken {
             return;
         }
@@ -235,7 +235,7 @@ impl AudioOutputPipeline {
                 .unwrap_or(0);
             if let (Some(pts), Some(ref clock_arc)) = (in_pts, self.clock.as_ref()) {
                 let media_now = clock_arc.lock().unwrap().now();
-                let pts_sec = pts as f64 / 1_000_000_000.0;
+                let pts_sec = pts as f64 / 1_000_000_000.0 - stream_shift;
                 // Late frames play immediately, never in the output's past:
                 // stamping a frame behind the running time hands the sink a
                 // timestamp it drops as too-late — measured on live twitch
@@ -412,6 +412,10 @@ struct MseDrainState {
     /// `pts = 6.001` for `seek_target = 0.0`) present immediately without
     /// waiting for `media_clock` to catch up to the continuation offset.
     stream_shift_bits: AtomicU64,
+    /// Generation for which script explicitly supplied `set_mse_stream_shift`
+    /// (e.g. fMP4 retained-fragment backward seek). Auto-calibration will not
+    /// overwrite an explicit script shift for the active seek generation.
+    script_shift_gen: AtomicU64,
     reanchor_shift_on_next_frame: AtomicBool,
     started_at: Mutex<Option<std::time::Instant>>,
     video_dropped: AtomicU64,
@@ -428,6 +432,7 @@ impl MseDrainState {
             audio_seen_gen: AtomicU64::new(0),
             seek_target_bits: AtomicU64::new(0.0f64.to_bits()),
             stream_shift_bits: AtomicU64::new(0.0f64.to_bits()),
+            script_shift_gen: AtomicU64::new(0),
             reanchor_shift_on_next_frame: AtomicBool::new(false),
             started_at: Mutex::new(None),
             video_dropped: AtomicU64::new(0),
@@ -442,6 +447,19 @@ impl MseDrainState {
     fn set_stream_shift(&self, shift: f64) {
         self.stream_shift_bits
             .store(shift.to_bits(), Ordering::Relaxed);
+        let current_target = self.target_gen.load(Ordering::SeqCst);
+        if current_target > 0 {
+            self.script_shift_gen.store(current_target, Ordering::SeqCst);
+        }
+    }
+
+    fn cancel_drain(&self, supersede_gen: u64) {
+        self.reanchor_shift_on_next_frame
+            .store(false, Ordering::SeqCst);
+        self.target_gen.fetch_max(supersede_gen, Ordering::SeqCst);
+        let effective = self.target_gen.load(Ordering::SeqCst);
+        self.video_seen_gen.fetch_max(effective, Ordering::SeqCst);
+        self.audio_seen_gen.fetch_max(effective, Ordering::SeqCst);
     }
 
     fn maybe_calibrate_post_drain_shift(&self, frame_pts: f64, clock: &Arc<Mutex<MediaClock>>) {
@@ -449,14 +467,30 @@ impl MseDrainState {
             .reanchor_shift_on_next_frame
             .swap(false, Ordering::SeqCst)
         {
+            let target = self.target_gen.load(Ordering::SeqCst);
+            if self.script_shift_gen.load(Ordering::SeqCst) == target && target > 0 {
+                // Script already provided the authoritative shift for this seek
+                // (e.g. fMP4 retained-fragment refeed starting at an earlier
+                // keyframe boundary); do not overwrite it.
+                return;
+            }
             let seek_target = f64::from_bits(self.seek_target_bits.load(Ordering::SeqCst));
-            let shift = frame_pts - seek_target;
-            self.set_stream_shift(shift);
-            clock.lock().unwrap().reanchor(seek_target);
-            eprintln!(
-                "[mse] drain-calibrate first_pts={:.3} seek_target={:.3} shift={:.3}",
-                frame_pts, seek_target, shift
-            );
+            let current_shift = self.stream_shift();
+            // Only auto-calibrate when the first post-marker frame is
+            // continuation-rebased substantially ahead of `seek_target`
+            // (e.g. WebM ad-skip where content_b starts at pts=6.001 for
+            // seek_target=0.0). Never overwrite for a keyframe slightly before
+            // or at `seek_target`.
+            if frame_pts - current_shift - seek_target > 0.5 {
+                let shift = frame_pts - seek_target;
+                self.stream_shift_bits
+                    .store(shift.to_bits(), Ordering::Relaxed);
+                clock.lock().unwrap().reanchor(seek_target);
+                eprintln!(
+                    "[mse] drain-calibrate first_pts={:.3} seek_target={:.3} shift={:.3}",
+                    frame_pts, seek_target, shift
+                );
+            }
         }
     }
 
@@ -796,10 +830,17 @@ impl PlayerInner {
             // most fragile moment. Backward seeks keep the refeed path:
             // re-presenting discarded frames genuinely requires it.
             if fwd_delta >= 0.0 {
-                // Supersede any in-flight backward-seek worker so a delayed
-                // seek_reset from an earlier backward seek cannot fire after
-                // this forward seek and drop live-edge buffers.
+                // Supersede any in-flight backward-seek worker AND cancel any
+                // active drain so a delayed seek_reset or late drain marker
+                // from an earlier backward seek cannot drop live-edge buffers
+                // or restore the superseded target.
                 self.mse_seek_gen.fetch_add(1, Ordering::SeqCst);
+                if let Some(PlayerSource::Mse(ref source)) = self.source {
+                    let next_gen = source.advance_push_generation();
+                    self.mse_drain.cancel_drain(next_gen);
+                } else {
+                    self.mse_drain.cancel_drain(0);
+                }
                 eprintln!(
                     "[mse] forward-seek passthrough target={} delta={:.3} — no reset",
                     time, fwd_delta
@@ -1473,7 +1514,7 @@ impl GStreamerPlayer {
                                 if let Some(ref mut output) = *output &&
                                     let Some(buffer) = sample.buffer()
                                 {
-                                    output.push(buffer);
+                                    output.push(buffer, audio_drain.stream_shift());
                                 }
                             }
                             return Ok(gstreamer::FlowSuccess::Ok);

@@ -445,27 +445,35 @@ mod imp {
                 // any pre-seek bytes still inside `appsrc`'s internal queue to
                 // drain into the demuxer (fast while sinks drop pre-seek samples),
                 // then push a serialized `CustomDownstream` marker in-band before
-                // the first post-seek buffer. Unlike FlushStart/StreamStart, this
-                // never perturbs `decodebin3` stream selection or state.
+                // the first post-seek buffer. Only push the marker once `appsrc`'s
+                // queue is empty so the event can never overtake queued pre-seek
+                // bytes; if `appsrc` is still non-empty at the deadline (e.g.
+                // paused pipeline), skip out-of-order emission and let the sink
+                // safety deadline release drain cleanly.
                 let drain_deadline =
-                    std::time::Instant::now() + std::time::Duration::from_millis(250);
+                    std::time::Instant::now() + std::time::Duration::from_millis(500);
                 while appsrc.current_level_bytes() > 0 &&
                     std::time::Instant::now() < drain_deadline
                 {
                     std::thread::sleep(std::time::Duration::from_millis(2));
                 }
-                if let Some(srcpad) = appsrc.static_pad("src") {
-                    let structure = gstreamer::Structure::builder("servo-mse-gen")
-                        .field("gen", marker_gen)
-                        .build();
-                    let ev = gstreamer::event::CustomDownstream::new(structure);
-                    let pushed = srcpad.push_event(ev);
+                let rem = appsrc.current_level_bytes();
+                if rem == 0 {
+                    if let Some(srcpad) = appsrc.static_pad("src") {
+                        let structure = gstreamer::Structure::builder("servo-mse-gen")
+                            .field("gen", marker_gen)
+                            .build();
+                        let ev = gstreamer::event::CustomDownstream::new(structure);
+                        let pushed = srcpad.push_event(ev);
+                        eprintln!(
+                            "[mse] pushed drain marker track={} gen={} appsrc_rem=0 ok={}",
+                            track, marker_gen, pushed
+                        );
+                    }
+                } else {
                     eprintln!(
-                        "[mse] pushed drain marker track={} gen={} appsrc_rem={} ok={}",
-                        track,
-                        marker_gen,
-                        appsrc.current_level_bytes(),
-                        pushed
+                        "[mse] skipped drain marker track={} gen={} appsrc_rem={} (queue not empty)",
+                        track, marker_gen, rem
                     );
                 }
             }
