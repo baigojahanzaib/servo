@@ -485,6 +485,17 @@ pub struct PipelineRect {
     pub pipeline_id: PipelineId,
 }
 
+/// A rich clipboard item representation transferred between script and the embedder.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum ClipboardPayload {
+    Text(String),
+    Html {
+        html: String,
+        alt_text: Option<String>,
+    },
+    ImagePng(Vec<u8>),
+}
+
 /// Messages towards the embedder.
 #[derive(Deserialize, IntoStaticStr, Serialize)]
 pub enum EmbedderMsg {
@@ -514,6 +525,13 @@ pub enum EmbedderMsg {
     GetClipboardText(WebViewId, GenericCallback<Result<String, String>>),
     /// Sets system clipboard contents
     SetClipboardText(WebViewId, String),
+    /// Gets rich system clipboard items (text/plain, text/html, image/png)
+    GetClipboardItems(
+        WebViewId,
+        GenericCallback<Result<Vec<ClipboardPayload>, String>>,
+    ),
+    /// Sets rich system clipboard items (text/plain, text/html, image/png)
+    SetClipboardItems(WebViewId, Vec<ClipboardPayload>),
     /// Changes the cursor.
     SetCursor(WebViewId, Cursor),
     /// Inform the embedder that a new favicon was set for the current top-level frame. In the case

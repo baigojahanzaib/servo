@@ -518,7 +518,7 @@ impl Preferences {
             dom_adoptedstylesheet_enabled: true,
             dom_allow_preloading_module_descendants: false,
             dom_allow_scripts_to_close_windows: false,
-            dom_async_clipboard_enabled: false,
+            dom_async_clipboard_enabled: true,
             dom_bluetooth_enabled: false,
             dom_bluetooth_testing_enabled: false,
             dom_canvas_capture_enabled: false,

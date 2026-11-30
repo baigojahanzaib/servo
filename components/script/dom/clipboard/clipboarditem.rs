@@ -126,12 +126,47 @@ impl ClipboardItem {
         }
     }
 
-    fn new(
+    pub(super) fn new(
         cx: &mut JSContext,
         window: &Window,
         proto: Option<HandleObject>,
     ) -> DomRoot<ClipboardItem> {
         reflect_dom_object_with_proto(cx, Box::new(ClipboardItem::new_inherited()), window, proto)
+    }
+
+    pub(super) fn is_supported_mime_type(mime_type: &Mime) -> bool {
+        matches!(
+            (mime_type.type_.as_str(), mime_type.subtype.as_str()),
+            ("text", "plain") | ("text", "html") | ("image", "png")
+        )
+    }
+
+    pub(super) fn push_representation(
+        &self,
+        cx: &mut JSContext,
+        mime_type: Mime,
+        is_custom: bool,
+        data: TracedPromise,
+    ) {
+        rooted!(&in(cx) let mut representation = Some(Representation {
+            mime_type,
+            is_custom,
+            data,
+        }));
+        self.representations
+            .safe_borrow_mut(cx.no_gc())
+            .push(representation.take().unwrap());
+    }
+
+    pub(super) fn representation_entries(
+        &self,
+        realm: &mut CurrentRealm,
+    ) -> Vec<(Mime, bool, RootedPromise)> {
+        self.representations
+            .borrow()
+            .iter()
+            .map(|r| (r.mime_type.clone(), r.is_custom, r.data.root(realm)))
+            .collect()
     }
 }
 
@@ -318,9 +353,11 @@ impl ClipboardItemMethods<crate::DomTypeHolder> for ClipboardItem {
 
     /// <https://w3c.github.io/clipboard-apis/#dom-clipboarditem-supports>
     fn Supports(_: &Window, type_: DOMString) -> bool {
-        // TODO Step 1 If type is in mandatory data types or optional data types, then return true.
-        // Step 2 If not, then return false.
-        // NOTE: We only supports text/plain
-        type_ == "text/plain"
+        let type_str = type_.str();
+        if type_str.starts_with(CUSTOM_FORMAT_PREFIX) {
+            return false;
+        }
+        Mime::from_str(&type_str)
+            .is_ok_and(|mime| Self::is_supported_mime_type(&mime))
     }
 }
