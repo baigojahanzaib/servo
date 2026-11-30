@@ -489,9 +489,20 @@ impl HTMLVideoElement {
         };
         let width = self.video_width.get().unwrap_or(0);
         let height = self.video_height.get().unwrap_or(0);
-        // The next frame is expected one frame-interval after this one;
-        // without exact per-frame duration, approximate with the live-edge
-        // reality of 0 — players use it for scheduling, not measurement.
+        // expectedDisplayTime approximates when the next frame should
+        // appear: one adaptive frame interval out from this one. Computed
+        // once per frame — every callback for the same frame must see the
+        // same metadata. The interval is clamped to 100ms: anything longer
+        // is a playback gap (pause, stall, registration gap), not a frame
+        // interval, and treating it as one would throw the estimate seconds
+        // into the future. Falls back to 16.7ms before the second frame.
+        let last = self.last_presentation_ms.get();
+        let interval = if last > 0.0 && presentation_ms > last {
+            (presentation_ms - last).min(100.0)
+        } else {
+            16.7
+        };
+        self.last_presentation_ms.set(presentation_ms);
         for handle in pending_handles {
             let callback = {
                 let mut queue = self.video_frame_callbacks.borrow_mut();
@@ -502,20 +513,6 @@ impl HTMLVideoElement {
                 // Cancelled by an earlier callback for this same frame.
                 continue;
             };
-            // expectedDisplayTime approximates when the next frame should
-            // appear: one adaptive frame interval out from this one (the
-            // render call only queues paint work, so the presentation
-            // instant itself is always slightly in the past of actual
-            // screen appearance — the interval-ahead estimate is the least
-            // wrong cheap answer and matches how players use it for
-            // scheduling). Falls back to 16.7ms before the second frame.
-            let last = self.last_presentation_ms.get();
-            let interval = if last > 0.0 && presentation_ms > last {
-                presentation_ms - last
-            } else {
-                16.7
-            };
-            self.last_presentation_ms.set(presentation_ms);
             let metadata = VideoFrameCallbackMetadata {
                 presentationTime: script_bindings::num::Finite::wrap(presentation_ms),
                 expectedDisplayTime: script_bindings::num::Finite::wrap(
