@@ -90,6 +90,12 @@ mod platform {
         }
     }
 
+    /// Live bytes allocated in the jemalloc heap (stats.allocated). Refreshes
+    /// the jemalloc epoch — callers should throttle to coarse granularity.
+    pub fn heap_allocated() -> usize {
+        jemalloc_stat(c"stats.allocated").unwrap_or(0)
+    }
+
     pub fn heap_reports() -> Vec<crate::HeapReport> {
         vec![
             crate::HeapReport {
@@ -172,6 +178,12 @@ mod platform {
 #[cfg(all(not(windows), not(jemalloc_enabled)))]
 mod platform {
     pub use std::alloc::System as Allocator;
+
+    /// Non-jemalloc builds have no cheap live-heap introspection; report zero
+    /// so pressure valves silently never trigger rather than mis-fire.
+    pub fn heap_allocated() -> usize {
+        0
+    }
     use std::os::raw::c_void;
 
     /// Get the size of a heap block.

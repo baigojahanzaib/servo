@@ -276,8 +276,52 @@ impl Drop for MediaFrameRenderer {
     }
 }
 
+/// Heap-pressure valve: video frame updates are ephemeral — when the paint
+/// pipeline falls behind production, the payloads back up live in unbounded
+/// queues (measured: ~1GB/min growth on a software-GL macOS VM, draining only
+/// when playback paused — the backup, not a leak, is what jetsam-kills long
+/// sessions). When the jemalloc heap crosses the high-water mark the only
+/// correct degradation is dropping frames until pressure drains; the alter-
+/// native is process death. Tune with SERVO_MEM_VALVE_MB (0 disables).
+fn mem_valve_high_water() -> usize {
+    static VAL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *VAL.get_or_init(|| {
+        std::env::var("SERVO_MEM_VALVE_MB")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(3072)
+            .saturating_mul(1024 * 1024)
+    })
+}
+
+fn heap_pressure_high() -> bool {
+    let high_water = mem_valve_high_water();
+    if high_water == 0 {
+        return false;
+    }
+    // Throttle the epoch-refreshing stat read to coarse granularity — it is
+    // a global jemalloc operation.
+    static LAST_CHECK: std::sync::OnceLock<std::sync::Mutex<(std::time::Instant, bool)>> =
+        std::sync::OnceLock::new();
+    let mut guard = LAST_CHECK
+        .get_or_init(|| std::sync::Mutex::new((std::time::Instant::now(), false)))
+        .lock()
+        .unwrap();
+    if guard.0.elapsed() > std::time::Duration::from_millis(500) {
+        guard.1 = servo_allocator::heap_allocated() > high_water;
+        guard.0 = std::time::Instant::now();
+        if guard.1 {
+            eprintln!("[memvalve] heap over high-water — dropping video frames until pressure drains");
+        }
+    }
+    guard.1
+}
+
 impl VideoFrameRenderer for MediaFrameRenderer {
     fn render(&mut self, frame: VideoFrame) {
+        if heap_pressure_high() {
+            return;
+        }
         // FEATHER_VPROF: sparse delivery-chain instrumentation — counts decoder
         // frames reaching the renderer and image updates sent to webrender.
         if std::env::var("FEATHER_VPROF").is_ok() {

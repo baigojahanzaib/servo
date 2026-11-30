@@ -127,6 +127,9 @@ fn metadata_from_media_info(media_info: &gstreamer_play::PlayMediaInfo) -> Resul
     })
 }
 
+
+static NEXT_PLAYER_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub struct GStreamerAudioChunk(gstreamer::buffer::MappedBuffer<gstreamer::buffer::Readable>);
 impl AsRef<[f32]> for GStreamerAudioChunk {
     fn as_ref(&self) -> &[f32] {
@@ -1836,6 +1839,9 @@ impl GStreamerPlayer {
                     .borrow()
                     .as_ref()
                     .map(|i| Arc::downgrade(i));
+                let player_gen = NEXT_PLAYER_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let player_id = self.inner.borrow().as_ref().map(|i| Arc::as_ptr(i) as usize).unwrap_or(0);
+                eprintln!("[mse] presenter SPAWN gen={} player={:#x}", player_gen, player_id);
                 std::thread::spawn(move || {
                     let mut n_presented = 0u64;
                     let mut n_ticks = 0u64;
@@ -1843,13 +1849,14 @@ impl GStreamerPlayer {
                     std::thread::sleep(std::time::Duration::from_millis(8));
                     n_ticks += 1;
                     if weak_video_renderer.upgrade().is_none() {
+                        eprintln!("[mse] presenter EXIT gen={}", player_gen);
                         break;
                     }
                     if n_ticks % 250 == 0 {
                         let stash_len = stash.lock().unwrap().len();
                         let now = clock.lock().unwrap().now();
                         let front = stash.lock().unwrap().front().map(|(p, _)| *p);
-                        eprintln!("[mse] presenter tick stash={} now={:.2} front={:?} presented={}", stash_len, now, front, n_presented);
+                        eprintln!("[mse] presenter tick gen={} stash={} now={:.2} front={:?} presented={} liveframes={} liveframeMB={}", player_gen, stash_len, now, front, n_presented, servo_media_player::video::LIVE_FRAMES.load(std::sync::atomic::Ordering::Relaxed), servo_media_player::video::LIVE_FRAME_BYTES.load(std::sync::atomic::Ordering::Relaxed) / 1048576);
                     }
                     let mut latest_frame = None;
                     loop {
