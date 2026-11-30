@@ -13677,3 +13677,8 @@ Symptom: YouTube icons/images load much later than content or never ÃƒÆ’Ã�
 - NEGATIVE results (ruled out): image decode starvation (decode is fast), network queueing (zero wait, fast fetch), load-event dispatch as primary gate, HTTP/2 absence (hyper-rustls enable_http1+enable_http2 auto-sets ALPN — infra complete), the http/1.1-only ALPN at http_loader.rs:2540 (websocket-only path, not images).
 - Symptom-index entry: images-late-or-never ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ script thread saturation from reflow storms; the fix target is layout-invalidation/query volume during scroll, not anything in net/image_cache.
 - Harness note: FEATHER_EVAL results are unreliable on heavy pages (evaluate_javascript result closure never fires); console.log streaming reaches stderr as [console.Log] lines and is the reliable extraction channel. Timestamped stderr capture via python pipe-reader converts IMGPROF into a full pipeline timeline with zero builds.
+
+## sec1zt664 — fingerprint-consistency surface (PR #227) + UA-CH merged
+- navigator.webdriver now defined-false (undefined is itself a signal), pdfViewerEnabled true, vendor "Google Inc." — all live-verified. Remaining known gaps vs Chrome-158 claim: window.chrome object, plugins/mimeTypes population (5 PDF plugins in real Chrome), TLS ClientHello (decisive per agy).
+- Pattern note: navigatorinfo.rs statics are where vendor/appName/product live — one-line consistency edits.
+- TIME: 2026-12-01 ~02:50 UTC

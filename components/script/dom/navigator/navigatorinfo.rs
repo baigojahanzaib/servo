@@ -16,7 +16,9 @@ pub(crate) fn ProductSub() -> DOMString {
 
 #[expect(non_snake_case)]
 pub(crate) fn Vendor() -> DOMString {
-    DOMString::new()
+    // The shell spoofs a Chrome UA; real Chrome reports "Google Inc." and an
+    // empty vendor contradicts the UA claim on any fingerprint probe.
+    DOMString::from_static("Google Inc.")
 }
 
 #[expect(non_snake_case)]
