@@ -13603,3 +13603,6 @@ GMAIL: still blocked on sign-in — user can sign into Gmail INSIDE feather via 
 ## sec1zt649 — cluely.com RESOLVED as WA-API casualty; gmail landing restart-clean
 - cluely.com renders PERFECTLY on post-#220 build (hero "#1 Undetectable AI for Meetings" fully visible, nav, images). The hero is a JS-reveal-animation page — the user report "doesn't work at all" was almost certainly the same element.animate-never-plays defect as GitHub-blank. RESOLVED by servo#220.
 - Gmail workspace landing + google sign-in pages render PERFECTLY in feather debug, AND restart-deterministic (run2 warm-cache identical quality) — cache-poisoning hypothesis NOT reproducible at landing/signin layer. Inbox repro still needs sign-in (2FA).
+
+## sec1zt650 — youtube icon dependency probe results
+PRESENT in servo: adoptedStyleSheets, constructable CSSStyleSheet, ResizeObserver, trustedTypes, customElements. MISSING: SVG2 `<use href>` without xlink: prefix (href in use-element = False) — modern YouTube icons reference SVG via plain href; candidate mechanism for icons-never-load. Also unverified: whether yt-icon registration actually fails — needs live youtube probe with console error capture.
