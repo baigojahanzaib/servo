@@ -175,6 +175,7 @@ use crate::dom::medialist::MediaList;
 use crate::dom::mediaquerylist::{MediaQueryList, MediaQueryListMatchState};
 use crate::dom::mediaquerylistevent::MediaQueryListEvent;
 use crate::dom::messageevent::MessageEvent;
+use crate::dom::chrome::Chrome;
 use crate::dom::navigator::Navigator;
 use crate::dom::node::focus::FocusTrigger;
 use crate::dom::node::{Node, NodeDamage, NodeTraits, from_untrusted_node_address};
@@ -324,6 +325,7 @@ pub(crate) struct Window {
     #[ignore_malloc_size_of = "TODO: Add MallocSizeOf support to layout"]
     layout: RefCell<Box<dyn Layout>>,
     navigator: MutNullableDom<Navigator>,
+    chrome_object: MutNullableDom<Chrome>,
     crypto: MutNullableDom<crate::dom::crypto::Crypto>,
     #[no_trace]
     image_cache_sender: Sender<ImageCacheResponseMessage>,
@@ -1789,6 +1791,12 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
     /// <https://html.spec.whatwg.org/multipage/#dom-clientinformation>
     fn ClientInformation(&self, cx: &mut JSContext) -> DomRoot<Navigator> {
         self.Navigator(cx)
+    }
+
+    // Non-standard: Chrome exposes window.chrome on every window — surface
+    // parity for the UA the shell presents (sign-in/anti-fraud probes).
+    fn Chrome(&self, cx: &mut JSContext) -> DomRoot<Chrome> {
+        self.chrome_object.or_init(|| Chrome::new(cx, &self.global()))
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-settimeout>
@@ -4458,6 +4466,7 @@ impl Window {
             layout: RefCell::new(layout),
             image_cache_sender,
             navigator: Default::default(),
+            chrome_object: Default::default(),
             crypto: Default::default(),
             location: Default::default(),
             window_proxy: Default::default(),
