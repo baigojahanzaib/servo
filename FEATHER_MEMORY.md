@@ -11418,3 +11418,10 @@ VERIFIED (real but zeal-weaker): incremental GC slicing genuinely active during 
 - **pgrep self-match variant**: `while pgrep -f "cargo build"` loops forever because the loop's own bash cmdline contains the pattern. Use explicit pids or pgrep -x.
 - **Warm-tier bytecode gap confirmed live**: SEEN_SMALL_SCRIPTS is per-process — 1-16KiB scripts never reach disk across restarts no matter how often loaded (audit-documented, still unfixed).
 - **Bytecode hit evidence pattern**: cached_present=true in MODULE PLAN + HIT decode + identical console execution. cached_present=false with correct validator means the row was never written (warm tier), not a lookup failure.
+
+## sec1zt623 — quick_cache weight stability contract + effectiveness-fixwave review round (2026-11-30)
+
+- **quick_cache re-weighs at removal**: shard.rs `old_weight = self.weighter.weight(&resident.key, &resident.value)` runs at eviction/removal time and subtracts from totals that had INSERT-time weight added. Any entry whose weight-relevant state mutates behind the cache's back underflows shard accounting (panic debug / corruption release). Mutations through quick_cache's own get_mut/peek_mut are safe (WeightGuard re-weighs on drop) — but servo mutates through a shared Arc outside the cache's awareness, so frozen-at-first-weigh weights are the correct pattern. Implemented as CacheEntryInner{lock, frozen_weight} in http_cache.rs.
+- **Local script override consistency**: classic scripts exclude caching when `window.local_script_source()` is active (substituted_local flag) — any new script-cache consumer must mirror this or it fingerprints the HTTP body while executing substituted source.
+- **`<picture>` source selection is first-match**: real selection stops at the FIRST source whose media matches AND type is supported (srcset.rs is_supported_image_mime_type). Preload scanners queuing every overlapping match download bytes the picture never uses.
+- **Validator mod-bit already prevents cross-type stencil confusion**: classic/module share the URL key but validator embeds mod:0/1, so worst case is recompile churn, never wrong-type decode.
