@@ -1240,6 +1240,27 @@ impl LayoutThread {
         }
     }
 
+    /// Mark the given container elements (by OpaqueNode) with restyle_subtree,
+    /// so container-query convergence restyles only the affected subtrees
+    /// instead of the whole document.
+    fn mark_containers_for_restyle(node: ServoLayoutNode, targets: &[OpaqueNode]) {
+        if targets.is_empty() {
+            return;
+        }
+        if let Some(element) = node.as_element() {
+            if targets.contains(&node.opaque()) {
+                // Safety: same exclusive-access window as collect_container_sizes.
+                let dangerous = unsafe { element.dangerous_style_element() };
+                if let Some(mut data) = dangerous.mutate_data() {
+                    data.hint.insert(RestyleHint::restyle_subtree());
+                }
+            }
+        }
+        for child in node.flat_tree_children() {
+            Self::mark_containers_for_restyle(child, targets);
+        }
+    }
+
     fn handle_reflow(&mut self, mut reflow_request: ReflowRequest) -> Option<ReflowResult> {
         self.maybe_print_reflow_event(&reflow_request);
 
@@ -1418,6 +1439,24 @@ impl LayoutThread {
                             container_sizes.clone();
                         break;
                     }
+                    // Diff per-container: restyle ONLY the subtrees of the
+                    // containers whose size actually changed. The previous
+                    // implementation marked the ROOT element with
+                    // restyle_subtree — turning every container-query
+                    // convergence step into a full-document restyle (up to 4x
+                    // per reflow), a major scroll-wave saturation amplifier
+                    // on container-using pages.
+                    let changed: Vec<OpaqueNode> = container_sizes
+                        .iter()
+                        .filter(|(opaque, size)| {
+                            !previous_container_sizes
+                                .iter()
+                                .any(|(prev_opaque, prev_size)| {
+                                    prev_opaque == opaque && prev_size == size
+                                })
+                        })
+                        .map(|(opaque, _)| *opaque)
+                        .collect();
                     previous_container_sizes = container_sizes;
                     iteration += 1;
                     if iteration > 1 {
@@ -1428,10 +1467,7 @@ impl LayoutThread {
                             iteration
                         );
                     }
-                    let dangerous_root_element = unsafe { root_element.dangerous_style_element() };
-                    if let Some(mut data) = dangerous_root_element.mutate_data() {
-                        data.hint.insert(RestyleHint::restyle_subtree());
-                    }
+                    Self::mark_containers_for_restyle(root_element.as_node(), &changed);
                     self.need_new_display_list.set(true);
                     result = self.restyle_and_build_trees(
                         &mut reflow_request,

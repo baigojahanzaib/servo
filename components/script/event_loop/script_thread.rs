@@ -1458,6 +1458,55 @@ impl ScriptThread {
                 MixedMessage::FromConstellation(ScriptThreadMessage::SendInputEvent(..)) => {
                     priority_input.push(event);
                 },
+                // Scroll-state updates are latest-wins per pipeline: during a
+                // scroll wave they arrive far faster than the deferred queue
+                // drains (6ms slice per turn vs 30-150ms renders), so without
+                // coalescing the queue fills with stale scroll updates and
+                // every other task class (timers, IntersectionObserver-driven
+                // lazy loading) starves behind them — measured multi-second
+                // event-loop lag on YouTube scroll waves. Replace any queued
+                // entry for the same pipeline in place.
+                MixedMessage::FromConstellation(ScriptThreadMessage::SetScrollStates(
+                    pipeline_id,
+                    _,
+                )) => {
+                    let mut deferred = self.deferred_messages.borrow_mut();
+                    let existing = deferred.iter().position(|queued| {
+                        matches!(
+                            queued,
+                            MixedMessage::FromConstellation(
+                                ScriptThreadMessage::SetScrollStates(queued_pid, _)
+                            ) if *queued_pid == pipeline_id
+                        )
+                    });
+                    if let Some(index) = existing {
+                        deferred[index] = event;
+                    } else {
+                        deferred.push_back(event);
+                    }
+                },
+                // TickAllAnimations is a bare needs-rendering-update signal
+                // (the handler ignores its payload); queueing duplicates buys
+                // nothing. Refresh-driver ticks arrive per frame and would
+                // otherwise flood the deferred queue during slow renders.
+                MixedMessage::FromConstellation(ScriptThreadMessage::TickAllAnimations(_)) => {
+                    self.set_needs_rendering_update();
+                    let already_queued = self
+                        .deferred_messages
+                        .borrow()
+                        .iter()
+                        .any(|queued| {
+                            matches!(
+                                queued,
+                                MixedMessage::FromConstellation(
+                                    ScriptThreadMessage::TickAllAnimations(_)
+                                )
+                            )
+                        });
+                    if !already_queued {
+                        self.deferred_messages.borrow_mut().push_back(event);
+                    }
+                },
                 _ => {
                     self.deferred_messages.borrow_mut().push_back(event);
                 },
