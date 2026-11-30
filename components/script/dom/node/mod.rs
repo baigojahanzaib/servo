@@ -10,6 +10,7 @@ pub(crate) mod customelementregistry;
 pub(crate) mod focus;
 pub(crate) mod iterators;
 pub(crate) mod layout_dom;
+pub(crate) mod lazy_wrapper;
 #[allow(clippy::module_inception, reason = "The interface name is node")]
 pub(crate) mod node;
 pub(crate) mod nodeiterator;

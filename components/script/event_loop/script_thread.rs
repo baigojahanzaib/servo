@@ -58,9 +58,7 @@ use js::glue::GetWindowProxyClass;
 use js::jsapi::{GCReason, JSContext as UnsafeJSContext, JSGCParamKey};
 use js::jsval::UndefinedValue;
 use js::rust::ParentRuntime;
-use js::rust::wrappers2::{
-    JS_AddInterruptCallback, JS_GC, JS_SetGCParameter, SetWindowProxyClass,
-};
+use js::rust::wrappers2::{JS_AddInterruptCallback, JS_GC, JS_SetGCParameter, SetWindowProxyClass};
 use layout_api::{LayoutConfig, LayoutFactory, RestyleReason, ScriptThreadFactory};
 use media::WindowGLContext;
 use metrics::MAX_TASK_NS;
@@ -127,7 +125,9 @@ use url::Position;
 #[cfg(feature = "webgpu")]
 use webgpu_traits::{WebGPUDevice, WebGPUMsg};
 
-use crate::dom::bindings::codegen::Bindings::DocumentBinding::{DocumentMethods, DocumentVisibilityState};
+use crate::dom::bindings::codegen::Bindings::DocumentBinding::{
+    DocumentMethods, DocumentVisibilityState,
+};
 use crate::dom::bindings::codegen::Bindings::NavigatorBinding::NavigatorMethods;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::conversions::{
@@ -517,6 +517,7 @@ impl ScriptThreadFactory for ScriptThread {
                     script_thread_id = script_thread_id.to_string()
                 );
                 thread_state::initialize(ThreadState::SCRIPT);
+                crate::dom::node::lazy_wrapper::install_lazy_wrapper_hooks();
                 PipelineNamespace::install(state.pipeline_namespace_id);
                 ScriptEventLoopId::install(state.id);
                 let memory_profiler_sender = state.memory_profiler_sender.clone();
@@ -1180,7 +1181,6 @@ impl ScriptThread {
             document.is_render_blocked()
             // doc's visibility state is "hidden";
             || document.VisibilityState() == DocumentVisibilityState::Hidden
-
             // doc's rendering is suppressed for view transitions; or
             // TODO
 
@@ -1316,10 +1316,10 @@ impl ScriptThread {
             .iter()
             .any(|(_, document)| document.needs_rendering_update(no_gc));
         let running_animations = self.documents.borrow().iter().any(|(_, document)| {
-            document.is_fully_active() &&
-                !document.window().throttled() &&
-                (document.animation_manager().running_animation_count() != 0 ||
-                    document.has_active_request_animation_frame_callbacks())
+            document.is_fully_active()
+                && !document.window().throttled()
+                && (document.animation_manager().running_animation_count() != 0
+                    || document.has_active_request_animation_frame_callbacks())
         });
 
         // If we are not running animations and no rendering update is
@@ -1765,13 +1765,14 @@ impl ScriptThread {
                     // class JS on media pages). Without metadata the rows
                     // aggregate as N/A and attribution is impossible.
                     let meta = pipeline_id.and_then(|id| {
-                        self.documents.borrow().find_document(id).map(|doc| {
-                            TimerMetadata {
+                        self.documents
+                            .borrow()
+                            .find_document(id)
+                            .map(|doc| TimerMetadata {
                                 url: doc.url().as_str().to_owned(),
                                 iframe: TimerMetadataFrameType::RootWindow,
                                 incremental: TimerMetadataReflowType::FirstReflow,
-                            }
-                        })
+                            })
                     });
                     time_profile!(ProfilerCategory::ScriptNetworkEvent, meta, profiler_chan, f)
                 },
@@ -1857,9 +1858,9 @@ impl ScriptThread {
         };
         let task_duration = start.elapsed();
         for (doc_id, doc) in self.documents.borrow().iter() {
-            if let Some(pipeline_id) = pipeline_id &&
-                pipeline_id == doc_id &&
-                task_duration.as_nanos() > MAX_TASK_NS
+            if let Some(pipeline_id) = pipeline_id
+                && pipeline_id == doc_id
+                && task_duration.as_nanos() > MAX_TASK_NS
             {
                 if opts::get()
                     .debug
@@ -2077,8 +2078,8 @@ impl ScriptThread {
                     document.handle_no_longer_waiting_on_asynchronous_image_updates();
                 }
             },
-            msg @ ScriptThreadMessage::SpawnPipeline(..) |
-            msg @ ScriptThreadMessage::ExitScriptThread => {
+            msg @ ScriptThreadMessage::SpawnPipeline(..)
+            | msg @ ScriptThreadMessage::ExitScriptThread => {
                 panic!("should have handled {:?} already", msg)
             },
             ScriptThreadMessage::SetScrollStates(pipeline_id, scroll_states) => {
@@ -3466,7 +3467,6 @@ impl ScriptThread {
                 debug!("{pipeline_id}: Clearing JavaScript runtime");
                 window.clear_js_runtime(cx.no_gc());
             }
-
         }
 
         // Prevent any further work for this Pipeline.
@@ -3793,8 +3793,8 @@ impl ScriptThread {
             },
         };
         #[cfg(feature = "devtools")]
-        if self.senders.devtools_server_sender.is_some() &&
-            let Some(debugger_global) = &self.debugger_global
+        if self.senders.devtools_server_sender.is_some()
+            && let Some(debugger_global) = &self.debugger_global
         {
             debugger_global.fire_add_debuggee(cx, window.upcast(), incomplete.pipeline_id, None);
         }
@@ -3926,8 +3926,8 @@ impl ScriptThread {
         // hence we filter it out here.
         let iframe_in_this_script_thread = iframe.is_some();
         let parent_info = incomplete.parent_info.filter(|parent_id| {
-            iframe_in_this_script_thread ||
-                self.documents.borrow().find_document(*parent_id).is_none()
+            iframe_in_this_script_thread
+                || self.documents.borrow().find_document(*parent_id).is_none()
         });
 
         // Initialize the browsing context for the window.
@@ -4128,10 +4128,10 @@ impl ScriptThread {
         };
         let is_discrete = matches!(
             event.event.event,
-            embedder_traits::InputEvent::Keyboard(..) |
-                embedder_traits::InputEvent::MouseButton(..) |
-                embedder_traits::InputEvent::Ime(..) |
-                embedder_traits::InputEvent::EditingAction(..)
+            embedder_traits::InputEvent::Keyboard(..)
+                | embedder_traits::InputEvent::MouseButton(..)
+                | embedder_traits::InputEvent::Ime(..)
+                | embedder_traits::InputEvent::EditingAction(..)
         );
         document.event_handler().note_pending_input_event(event);
         if is_discrete {
@@ -4490,8 +4490,8 @@ impl ScriptThread {
             // we need to register an iframe entry to the performance timeline if present
             if let Some(window_proxy) = context
                 .get_document()
-                .and_then(|document| document.browsing_context()) &&
-                let Some(frame_element) = window_proxy.frame_element()
+                .and_then(|document| document.browsing_context())
+                && let Some(frame_element) = window_proxy.frame_element()
             {
                 let iframe_ctx = IframeContext::new(
                     frame_element
@@ -4701,8 +4701,8 @@ impl ScriptThread {
             return;
         };
 
-        if let Some(window) = self.documents.borrow().find_window(pipeline_id) &&
-            window.live_devtools_updates()
+        if let Some(window) = self.documents.borrow().find_window(pipeline_id)
+            && window.live_devtools_updates()
         {
             let css_error = CSSError {
                 filename,

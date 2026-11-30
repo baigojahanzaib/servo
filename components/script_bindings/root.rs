@@ -271,7 +271,10 @@ unsafe impl<T: DomObject> JSTraceable for Dom<T> {
             "DOM object on heap"
         };
         unsafe {
-            trace_reflector(tracer, trace_info, (*self.ptr.as_ptr()).reflector());
+            let reflector = (*self.ptr.as_ptr()).reflector();
+            if !reflector.get_jsobject().is_null() {
+                trace_reflector(tracer, trace_info, reflector);
+            }
         }
     }
 }
@@ -459,7 +462,9 @@ impl RootCollection {
             let roots = &mut *self.roots.get();
             let idx = roots.len();
             roots.push(object);
-            let entry = (*self.indices.get()).entry(object as *const () as usize).or_insert((0, 0));
+            let entry = (*self.indices.get())
+                .entry(object as *const () as usize)
+                .or_insert((0, 0));
             entry.0 += 1;
             entry.1 = idx;
         }
@@ -481,9 +486,9 @@ impl RootCollection {
         // we fall back to the linear scan.
         let fast_idx = match indices.get(&key) {
             Some(&(_, pos))
-                if pos != usize::MAX &&
-                    pos < roots.len() &&
-                    std::ptr::addr_eq(roots[pos] as *const (), object as *const ()) =>
+                if pos != usize::MAX
+                    && pos < roots.len()
+                    && std::ptr::addr_eq(roots[pos] as *const (), object as *const ()) =>
             {
                 Some(pos)
             },
@@ -531,9 +536,9 @@ impl RootCollection {
                         // object (it may have been updated by the swap fixup
                         // above); otherwise invalidate to the scan sentinel.
                         let pos = entry.1;
-                        let valid = pos != usize::MAX &&
-                            pos < roots.len() &&
-                            std::ptr::addr_eq(roots[pos] as *const (), object as *const ());
+                        let valid = pos != usize::MAX
+                            && pos < roots.len()
+                            && std::ptr::addr_eq(roots[pos] as *const (), object as *const ());
                         if !valid {
                             entry.1 = usize::MAX;
                         }
@@ -546,6 +551,15 @@ impl RootCollection {
 }
 
 thread_local!(static STACK_ROOTS: RootCollection =  RootCollection::new());
+
+/// Returns true if `ptr` is currently rooted in this thread's `STACK_ROOTS` (O(1) lookup).
+pub fn is_stack_rooted(ptr: *const std::ffi::c_void) -> bool {
+    let key = ptr as usize;
+    STACK_ROOTS.with(|collection| {
+        let indices = unsafe { &*collection.indices.get() };
+        indices.contains_key(&key)
+    })
+}
 
 /// SM Callback that traces the rooted reflectors
 ///

@@ -58,6 +58,30 @@ pub(crate) unsafe fn wrap<T: MutDomObject, D: DomTypes>(
     }
 }
 
+/// Materialize a JSObject reflector for an already-allocated DOM object whose
+/// `Reflector::object` is currently null (lazy wrapper materialization).
+#[cfg_attr(crown, allow(crown::unrooted_must_root))]
+pub(crate) unsafe fn wrap_existing<T: MutDomObject, D: DomTypes>(
+    cx: &mut JSContext,
+    scope: &D::GlobalScope,
+    raw: *const T,
+    config: WrapConfig,
+) -> *mut JSObject {
+    unsafe {
+        rooted!(&in(cx) let mut obj = ptr::null_mut::<JSObject>());
+        wrap_object(
+            cx,
+            &scope.reflector().get_jsobject(),
+            None,
+            raw as *const c_void,
+            &config,
+            obj.handle_mut(),
+        );
+        (*raw).init_reflector::<T>(obj.get());
+        obj.get()
+    }
+}
+
 // `wrap` is instantiated many times, so we move most of the code into this non-generic helper.
 unsafe fn wrap_object(
     cx: &mut JSContext,

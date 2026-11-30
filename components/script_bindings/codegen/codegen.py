@@ -3482,6 +3482,60 @@ class CGWrapMethod(CGAbstractMethod):
         """)
 
 
+class CGWrapExistingMethod(CGAbstractMethod):
+    """
+    Class that generates the Foo_Binding::WrapExisting function for non-global
+    interfaces (used for lazy wrapper materialization).
+    """
+
+    def __init__(self, descriptor: Descriptor) -> None:
+        assert not descriptor.interface.isCallback()
+        assert not descriptor.isGlobal()
+        args = [
+            Argument("&mut JSContext", "cx"),
+            Argument("&D::GlobalScope", "scope"),
+            Argument(f"*const {descriptor.concreteType}", "object"),
+        ]
+        retval = "*mut JSObject"
+        CGAbstractMethod.__init__(
+            self,
+            descriptor,
+            "WrapExisting",
+            retval,
+            args,
+            pub=True,
+            unsafe=True,
+            extra_decorators=["#[cfg_attr(crown, allow(crown::unrooted_must_root))]"],
+            templateArgs=["D: DomTypes"],
+        )
+
+    def definition_body(self) -> CGThing:
+        def python_bool_to_rust(b: bool) -> str:
+            return "true" if b else "false"
+
+        is_proxy = python_bool_to_rust(self.descriptor.proxy)
+        cross_origin = python_bool_to_rust(self.descriptor.proxy and self.descriptor.isMaybeCrossOriginObject())
+        if self.descriptor.proxy:
+            proxy_handler = f"Some(RegisterBindings::proxy_handlers::{self.descriptor.interface.identifier.name}.load(std::sync::atomic::Ordering::Acquire))"
+        else:
+            proxy_handler = "None"
+        proto_object_fn = "GetProtoObject::<D>"
+        c = "None" if self.descriptor.proxy else "Some(&Class.get().base)"
+
+        return CGGeneric(f"""
+                let init = crate::wrap::WrapConfig {{
+                    is_maybe_cross_origin_object: {cross_origin},
+                    is_proxy: {is_proxy},
+                    proxy_handler: {proxy_handler},
+                    class: {c},
+                    proto_object_fn: {proto_object_fn},
+                    has_legacy_unforgeable_members: {python_bool_to_rust(self.descriptor.hasLegacyUnforgeableMembers)},
+                }};
+
+                crate::wrap::wrap_existing::<_, D>(cx, scope, object, init)
+        """)
+
+
 class CGWrapGlobalMethod(CGAbstractMethod):
     """
     Class that generates the Foo_Binding::Wrap function for global interfaces.
@@ -3667,6 +3721,11 @@ class CGDomObjectWrap(CGThing):
             Option<HandleObject>,
             Box<Self>,
         ) -> Root<Dom<Self>> = {bindingModule}::Wrap::<D>;
+        const WRAP_EXISTING: unsafe fn(
+            &mut JSContext,
+            &D::GlobalScope,
+            *const Self,
+        ) -> *mut js::jsapi::JSObject = {bindingModule}::WrapExisting::<D>;
     }}
     """
         else:
@@ -3678,6 +3737,11 @@ impl DomObjectWrap<crate::DomTypeHolder> for {firstCap(ifaceName)} {{
         Option<HandleObject>,
         Box<Self>,
     ) -> Root<Dom<Self>> = {bindingModule}::Wrap::<crate::DomTypeHolder>;
+    const WRAP_EXISTING: unsafe fn(
+        &mut JSContext,
+        &GlobalScope,
+        *const Self,
+    ) -> *mut js::jsapi::JSObject = {bindingModule}::WrapExisting::<crate::DomTypeHolder>;
 }}
 """
 
@@ -3705,6 +3769,11 @@ impl<D: DomTypes> WeakReferenceableDomObjectWrap<D> for {firstCap(ifaceName)}<D>
         Option<HandleObject>,
         Rc<Self>,
     ) -> Root<Dom<Self>> = {bindingModule}::Wrap::<crate::DomTypeHolder>;
+    const WRAP_EXISTING: unsafe fn(
+        &mut JSContext,
+        &GlobalScope,
+        *const Self,
+    ) -> *mut js::jsapi::JSObject = {bindingModule}::WrapExisting::<crate::DomTypeHolder>;
 }}
 """
         else:
@@ -3716,6 +3785,11 @@ impl WeakReferenceableDomObjectWrap<crate::DomTypeHolder> for {firstCap(ifaceNam
         Option<HandleObject>,
         Rc<Self>,
     ) -> Root<Dom<Self>> = {bindingModule}::Wrap::<crate::DomTypeHolder>;
+    const WRAP_EXISTING: unsafe fn(
+        &mut JSContext,
+        &GlobalScope,
+        *const Self,
+    ) -> *mut js::jsapi::JSObject = {bindingModule}::WrapExisting::<crate::DomTypeHolder>;
 }}
 """
 
@@ -8125,6 +8199,8 @@ class CGDescriptor(CGThing):
                 cgThings.append(CGWrapGlobalMethod(descriptor, properties))
             else:
                 cgThings.append(CGWrapMethod(descriptor))
+                cgThings.append(CGWrapExistingMethod(descriptor))
+                reexports.append("WrapExisting")
             reexports.append("Wrap")
 
         haveUnscopables = False
@@ -10145,7 +10221,7 @@ class GlobalGenRoots:
         imports = [
             CGGeneric("use crate::dom::types::*;\n"),
             CGGeneric("use script_bindings::codegen::InheritTypes::*;\n"),
-            CGGeneric("use crate::dom::bindings::conversions::{DerivedFrom, get_dom_class};\n"),
+            CGGeneric("use crate::dom::bindings::conversions::DerivedFrom;\n"),
             CGGeneric("use crate::dom::bindings::inheritance::Castable;\n"),
             CGGeneric("use script_bindings::reflector::DomObject;\n\n"),
         ]
@@ -10198,9 +10274,7 @@ class GlobalGenRoots:
         #[allow(dead_code)]
         pub(crate) fn type_id(&self) -> &'static {base}TypeId {{
             unsafe {{
-                &get_dom_class(self.reflector().get_jsobject().get())
-                    .unwrap()
-                    .type_id
+                &PROTO_TOP_TYPE_IDS[self.reflector().proto_id() as usize]
                     .{base.lower()}
             }}
         }}
@@ -10288,6 +10362,49 @@ impl Clone for TopTypeId {
                     post="\n}\n\n",
                 )
             )
+
+        # Emit a static TopTypeId table indexed by PrototypeList::ID so `type_id()`
+        # works in O(1) without dereferencing a JSObject (required for lazy wrappers).
+        all_ifaces = config.getDescriptors(isCallback=False, isNamespace=False)
+        iface_by_name = {d.name: d for d in all_ifaces}
+        proto_children: dict[str | None, list[str]] = {}
+        for d in all_ifaces:
+            parent_name = d.prototypeChain[-2] if len(d.prototypeChain) >= 2 else None
+            proto_children.setdefault(parent_name, []).append(d.name)
+        for key in proto_children:
+            proto_children[key].sort()
+        proto_order: list[str] = []
+        visited_protos: set[str] = set()
+
+        def proto_dfs(name: str) -> None:
+            visited_protos.add(name)
+            proto_order.append(name)
+            for child in proto_children.get(name, []):
+                proto_dfs(child)
+
+        for root in sorted(proto_children.get(None, [])):
+            proto_dfs(root)
+        for d in all_ifaces:
+            if d.name not in visited_protos:
+                proto_order.append(d.name)
+
+        proto_type_id_entries = []
+        for pname in proto_order:
+            d = iface_by_name[pname]
+            if d.concrete:
+                proto_type_id_entries.append(CGGeneric(DOMClassTypeId(d)))
+            else:
+                proto_type_id_entries.append(
+                    CGGeneric("crate::codegen::InheritTypes::TopTypeId { abstract_: () }")
+                )
+
+        typeIdCode.append(
+            CGWrapper(
+                CGIndenter(CGList(proto_type_id_entries, ",\n"), 4),
+                pre=f"pub static PROTO_TOP_TYPE_IDS: [TopTypeId; {len(proto_order)}] = [\n",
+                post="\n];\n\n",
+            )
+        )
 
         curr = CGList(typeIdCode)
         curr = CGWrapper(curr, pre=AUTOGENERATED_WARNING_COMMENT)

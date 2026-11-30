@@ -101,7 +101,6 @@ use crate::dom::attr::Attr;
 use crate::dom::beforeunloadevent::BeforeUnloadEvent;
 use crate::dom::bindings::callback::{ExceptionHandling, TracedCallback};
 use crate::dom::bindings::codegen::Bindings::AnimationFrameProviderBinding::FrameRequestCallback;
-use crate::dom::bindings::codegen::Bindings::IdleDeadlineBinding::IdleRequestCallback;
 use crate::dom::bindings::codegen::Bindings::BeforeUnloadEventBinding::BeforeUnloadEvent_Binding::BeforeUnloadEventMethods;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::{
     DocumentMethods, DocumentReadyState, DocumentVisibilityState, ElementCreationOptions,
@@ -109,9 +108,10 @@ use crate::dom::bindings::codegen::Bindings::DocumentBinding::{
 };
 use crate::dom::bindings::codegen::Bindings::ElementBinding::ScrollLogicalPosition;
 use crate::dom::bindings::codegen::Bindings::EventBinding::Event_Binding::EventMethods;
-use crate::dom::bindings::codegen::Bindings::HTMLOrSVGOrMathMLElementBinding::FocusOptions;
 use crate::dom::bindings::codegen::Bindings::HTMLElementBinding::HTMLElementMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLIFrameElementBinding::HTMLIFrameElement_Binding::HTMLIFrameElementMethods;
+use crate::dom::bindings::codegen::Bindings::HTMLOrSVGOrMathMLElementBinding::FocusOptions;
+use crate::dom::bindings::codegen::Bindings::IdleDeadlineBinding::IdleRequestCallback;
 use crate::dom::bindings::codegen::Bindings::IntersectionObserverBinding::IntersectionObserverMethods;
 #[cfg(any(feature = "webxr", feature = "gamepad"))]
 use crate::dom::bindings::codegen::Bindings::NavigatorBinding::Navigator_Binding::NavigatorMethods;
@@ -178,11 +178,10 @@ use crate::dom::focusevent::FocusEvent;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::hashchangeevent::HashChangeEvent;
 use crate::dom::history::History;
-use crate::dom::idledeadline::IdleDeadline;
+use crate::dom::html::htmlallcollection::HTMLAllCollection;
 use crate::dom::html::htmlanchorelement::HTMLAnchorElement;
 use crate::dom::html::htmlareaelement::HTMLAreaElement;
 use crate::dom::html::htmlbaseelement::HTMLBaseElement;
-use crate::dom::html::htmlallcollection::HTMLAllCollection;
 use crate::dom::html::htmlcollection::{CollectionFilter, HTMLCollection};
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::html::htmlembedelement::HTMLEmbedElement;
@@ -195,6 +194,7 @@ use crate::dom::html::htmlmediaelement::HTMLMediaElement;
 use crate::dom::html::htmlscriptelement::{HTMLScriptElement, ScriptResult, TracedScriptResult};
 use crate::dom::html::htmltitleelement::HTMLTitleElement;
 use crate::dom::htmldetailselement::DetailsNameGroups;
+use crate::dom::idledeadline::IdleDeadline;
 use crate::dom::intersectionobserver::IntersectionObserver;
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::keyboardevent::KeyboardEvent;
@@ -343,8 +343,8 @@ impl RefreshRedirectDue {
         // automatic features browsing context flag set,
         // then navigate document's node navigable to urlRecord using document,
         // with historyHandling set to "replace".
-        if self.from_meta_element &&
-            window.Document().has_active_sandboxing_flag(
+        if self.from_meta_element
+            && window.Document().has_active_sandboxing_flag(
                 SandboxingFlagSet::SANDBOXED_AUTOMATIC_FEATURES_BROWSING_CONTEXT_FLAG,
             )
         {
@@ -830,6 +830,10 @@ pub(crate) struct Document {
     #[conditional_malloc_size_of]
     task_manager: Rc<TaskManager>,
 
+    /// Parser-created DOM nodes that have not yet been touched by JS and therefore
+    /// have no SpiderMonkey `JSObject` reflector (`sec-spec-lazy-wrappers`).
+    unwrapped_nodes: DomRefCell<crate::dom::node::lazy_wrapper::UnwrappedNodeTable>,
+
     #[ignore_malloc_size_of = "ImageCache"]
     #[no_trace]
     image_cache: StdArc<dyn ImageCache>,
@@ -1164,8 +1168,8 @@ impl Document {
         // > A Document d is said to be fully active when d is the active document of a
         // > navigable navigable, and either navigable is a top-level traversable or
         // > navigable's container document is fully active.
-        self.is_active() &&
-            (self.window.is_top_level() || self.activity.get() == DocumentActivity::FullyActive)
+        self.is_active()
+            && (self.window.is_top_level() || self.activity.get() == DocumentActivity::FullyActive)
     }
 
     /// <https://html.spec.whatwg.org/multipage/#nav-document>
@@ -1175,9 +1179,9 @@ impl Document {
         // The first two checks stand in for when the document is not the active session history
         // entry's document, as when that happens they will be false. The session history entry
         // is not really implemented in script in the same way the specification says.
-        self.browsing_context().is_some() &&
-            !self.window_detached() &&
-            self.activity.get() != DocumentActivity::Inactive
+        self.browsing_context().is_some()
+            && !self.window_detached()
+            && self.activity.get() != DocumentActivity::Inactive
     }
 
     #[inline]
@@ -1330,8 +1334,8 @@ impl Document {
         // Step 1. If document's URL matches about:blank or matches about:srcdoc,
         // and document's about base URL is non-null, then return document's about base URL.
         let document_url = self.url();
-        if (document_url.matches_about_blank() || document_url.matches_about_srcdoc()) &&
-            let Some(about_base_url) = self.about_base_url()
+        if (document_url.matches_about_blank() || document_url.matches_about_srcdoc())
+            && let Some(about_base_url) = self.about_base_url()
         {
             return about_base_url;
         }
@@ -1401,8 +1405,8 @@ impl Document {
         // FIXME: This should check the dirty bit on the document,
         // not the document element. Needs some layout changes to make
         // that workable.
-        if let Some(root) = self.get_document_element_unrooted(no_gc) &&
-            root.has_dirty_descendants()
+        if let Some(root) = self.get_document_element_unrooted(no_gc)
+            && root.has_dirty_descendants()
         {
             condition.insert(RestyleReason::DOMChanged);
         }
@@ -1732,13 +1736,14 @@ impl Document {
         // is treated as cross-origin here.
         let window = self.window();
         if !window.is_top_level() {
-            let same_origin_with_container = window
-                .window_proxy()
-                .frame_element()
-                .is_some_and(|container| {
-                    self.origin()
-                        .same_origin_domain(&container.owner_document().origin())
-                });
+            let same_origin_with_container =
+                window
+                    .window_proxy()
+                    .frame_element()
+                    .is_some_and(|container| {
+                        self.origin()
+                            .same_origin_domain(&container.owner_document().origin())
+                    });
             if !same_origin_with_container {
                 self.autofocus_candidates.borrow_mut().clear();
                 return;
@@ -2315,12 +2320,9 @@ impl Document {
             let entry = self.idle_callback_list.borrow_mut().pop_front();
             let Some((_, entry)) = entry else { break };
             rooted!(&in(cx) let callback = entry.callback);
-            let did_timeout = entry
-                .timeout
-                .is_some_and(|t| {
-                    (CrossProcessInstant::now() - entry.registered_at).whole_milliseconds() >=
-                        t as i128
-                });
+            let did_timeout = entry.timeout.is_some_and(|t| {
+                (CrossProcessInstant::now() - entry.registered_at).whole_milliseconds() >= t as i128
+            });
             let idle_deadline = IdleDeadline::new(cx, &self.global(), deadline, did_timeout);
             let _ = callback.Call__(cx, &idle_deadline, ExceptionHandling::Report);
             if CrossProcessInstant::now() >= deadline {
@@ -2332,7 +2334,9 @@ impl Document {
             self.request_animation_frame(AnimationFrameCallback::IdleCallbackTick);
             self.window()
                 .script_thread()
-                .schedule_update_the_rendering_timer_if_necessary(std::time::Duration::from_millis(16));
+                .schedule_update_the_rendering_timer_if_necessary(
+                    std::time::Duration::from_millis(16),
+                );
         }
     }
 
@@ -2362,8 +2366,8 @@ impl Document {
     fn update_upgrade_insecure_navigations_set(&self) {
         if let Some(csp_list) = self.get_csp_list().as_ref() {
             for policy in &csp_list.0 {
-                if policy.contains_a_directive_whose_name_is("upgrade-insecure-requests") &&
-                    policy.disposition == PolicyDisposition::Enforce
+                if policy.contains_a_directive_whose_name_is("upgrade-insecure-requests")
+                    && policy.disposition == PolicyDisposition::Enforce
                 {
                     if let ImmutableOrigin::Tuple(_, host, port) = self.url.borrow().origin() {
                         let tuple = UpgradeInsecureNavigations {
@@ -2572,8 +2576,8 @@ impl Document {
         // to fire an event named hashchange at document's relevant global object, using HashChangeEvent,
         // with the oldURL attribute initialized to the serialization of oldURL
         // and the newURL attribute initialized to the serialization of entry's URL.
-        if old_url.as_url()[Position::BeforeFragment..] !=
-            new_url.as_url()[Position::BeforeFragment..]
+        if old_url.as_url()[Position::BeforeFragment..]
+            != new_url.as_url()[Position::BeforeFragment..]
         {
             let window = Trusted::new(self.owner_window().deref());
             let old_url = old_url.to_string();
@@ -2610,6 +2614,76 @@ impl Document {
 
     /// Step 8 of <https://html.spec.whatwg.org/multipage/#the-end>
     /// <https://html.spec.whatwg.org/multipage/#delay-the-load-event>
+    pub(crate) fn insert_unwrapped_node(
+        &self,
+        ptr: *const std::ffi::c_void,
+        vtable: &'static crate::dom::node::lazy_wrapper::LazyNodeVTable,
+    ) {
+        self.unwrapped_nodes.borrow_mut().insert(ptr, vtable);
+    }
+
+    pub(crate) fn get_unwrapped_node_vtable(
+        &self,
+        ptr: *const std::ffi::c_void,
+    ) -> Option<&'static crate::dom::node::lazy_wrapper::LazyNodeVTable> {
+        self.unwrapped_nodes.borrow().get(ptr)
+    }
+
+    pub(crate) fn take_unwrapped_node(
+        &self,
+        ptr: *const std::ffi::c_void,
+    ) -> Option<&'static crate::dom::node::lazy_wrapper::LazyNodeVTable> {
+        self.unwrapped_nodes.borrow_mut().remove(ptr)
+    }
+
+    pub(crate) fn note_detached_unwrapped(&self, ptr: *const std::ffi::c_void) {
+        self.unwrapped_nodes.borrow_mut().note_detached(ptr);
+    }
+
+    pub(crate) fn sweep_detached_unwrapped_nodes(&self) -> usize {
+        let Ok(mut pending_restyles) = self.pending_restyles.try_borrow_mut() else {
+            return 0;
+        };
+        let Ok(autofocus_candidates) = self.autofocus_candidates.try_borrow() else {
+            return 0;
+        };
+        let dirty_root_ptr = self.dirty_root.get().map_or(std::ptr::null(), |e| {
+            &*e as *const Element as *const std::ffi::c_void
+        });
+        let target_ptr = self.target_element.get().map_or(std::ptr::null(), |e| {
+            &*e as *const Element as *const std::ffi::c_void
+        });
+        let highlighted_ptr = self
+            .highlighted_dom_node
+            .get()
+            .map_or(std::ptr::null(), |n| {
+                &*n as *const Node as *const std::ffi::c_void
+            });
+        let focused_ptr = match &*self.focus_handler.focused_area() {
+            FocusableArea::Node { node, .. } => &**node as *const Node as *const std::ffi::c_void,
+            _ => std::ptr::null(),
+        };
+
+        self.unwrapped_nodes.borrow_mut().sweep_detached(
+            |raw| {
+                raw == dirty_root_ptr
+                    || raw == target_ptr
+                    || raw == highlighted_ptr
+                    || raw == focused_ptr
+                    || autofocus_candidates
+                        .iter()
+                        .any(|e| &**e as *const Element as *const std::ffi::c_void == raw)
+            },
+            |node| {
+                if !pending_restyles.is_empty() {
+                    if let Some(elem) = node.downcast::<Element>() {
+                        pending_restyles.remove(&Dom::from_ref(elem));
+                    }
+                }
+            },
+        )
+    }
+
     pub(crate) fn finish_load(&self, load: LoadType, cx: &mut JSContext) {
         // This does not delay the load event anymore.
         debug!("Document {:?} got finish_load: {:?}", self.url(), load);
@@ -2641,6 +2715,9 @@ impl Document {
         }
 
         // Step 8. Spin the event loop until there is nothing that delays the load event in the Document.
+        if matches!(load, LoadType::PageSource(_)) {
+            crate::dom::node::lazy_wrapper::maybe_log_wrapper_stats("finish_load");
+        }
         let document = Trusted::new(self);
         self.owner_global()
             .task_manager()
@@ -3212,15 +3289,14 @@ impl Document {
         self.asap_scripts_set
             .borrow()
             .iter()
-            .all(|script| !script.is_parser_inserted()) &&
-        self.asap_in_order_scripts_list
-            .all_non_parser_inserted()
+            .all(|script| !script.is_parser_inserted())
+            && self.asap_in_order_scripts_list.all_non_parser_inserted()
     }
 
     /// Step 7 of <https://html.spec.whatwg.org/multipage/#the-end>
     fn wait_until_asap_scripts_have_executed(&self) {
-        if self.current_the_end_loading_phase.get() !=
-            TheEndLoadingPhase::ProcessingAsSoonAsPossibleScripts
+        if self.current_the_end_loading_phase.get()
+            != TheEndLoadingPhase::ProcessingAsSoonAsPossibleScripts
         {
             return;
         }
@@ -3253,8 +3329,8 @@ impl Document {
 
     /// Step 8 of <https://html.spec.whatwg.org/multipage/#the-end>
     pub(crate) fn wait_until_load_blockers_have_resolved(&self, cx: &mut JSContext) {
-        if self.current_the_end_loading_phase.get() !=
-            TheEndLoadingPhase::WaitingForLoadEventBlockers
+        if self.current_the_end_loading_phase.get()
+            != TheEndLoadingPhase::WaitingForLoadEventBlockers
         {
             return;
         }
@@ -3267,8 +3343,8 @@ impl Document {
                 .navigation_timing
                 .top_level_dom_complete
                 .get()
-                .is_none() &&
-                loader.is_only_blocked_by_iframes()
+                .is_none()
+                && loader.is_only_blocked_by_iframes()
             {
                 update_with_current_instant(&self.navigation_timing.top_level_dom_complete);
             }
@@ -3697,10 +3773,10 @@ impl Document {
         if self.visibility_state.get() == DocumentVisibilityState::Hidden {
             return false;
         }
-        if !self.window().layout_blocked() &&
-            (!self.restyle_reason(no_gc).is_empty() ||
-                self.window().layout().needs_new_display_list() ||
-                self.window().layout().needs_accessibility_update())
+        if !self.window().layout_blocked()
+            && (!self.restyle_reason(no_gc).is_empty()
+                || self.window().layout().needs_new_display_list()
+                || self.window().layout().needs_accessibility_update())
         {
             return true;
         }
@@ -4400,8 +4476,8 @@ impl Document {
             _ => {
                 // Step 9.1: If document's unload counter is greater than 0 or
                 // document's ignore-destructive-writes counter is greater than 0, then return.
-                if self.is_prompting_or_unloading() ||
-                    self.ignore_destructive_writes_counter.get() > 0
+                if self.is_prompting_or_unloading()
+                    || self.ignore_destructive_writes_counter.get() > 0
                 {
                     return Ok(());
                 }
@@ -4852,6 +4928,7 @@ impl Document {
             rendering_update_reasons: Default::default(),
             waiting_on_canvas_image_updates: Cell::new(false),
             root_removal_noted: Cell::new(true),
+            unwrapped_nodes: DomRefCell::new(Default::default()),
             current_rendering_epoch: Default::default(),
             custom_element_reaction_stack,
             active_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
@@ -4908,8 +4985,8 @@ impl Document {
     pub(crate) fn insecure_requests_policy(&self) -> InsecureRequestsPolicy {
         if let Some(csp_list) = self.get_csp_list().as_ref() {
             for policy in &csp_list.0 {
-                if policy.contains_a_directive_whose_name_is("upgrade-insecure-requests") &&
-                    policy.disposition == PolicyDisposition::Enforce
+                if policy.contains_a_directive_whose_name_is("upgrade-insecure-requests")
+                    && policy.disposition == PolicyDisposition::Enforce
                 {
                     return InsecureRequestsPolicy::Upgrade;
                 }
@@ -5344,8 +5421,8 @@ impl Document {
         if affects_presentational_hints {
             el.dirty_presentational_hints();
         }
-        if affects_presentational_hints ||
-            el.check_style_on_self_or_eager_pseudos(|style| {
+        if affects_presentational_hints
+            || el.check_style_on_self_or_eager_pseudos(|style| {
                 if let Some(ref attribute_references) = style.attribute_references {
                     return attribute_references.contains_key(attr.local_name());
                 }
@@ -5857,10 +5934,7 @@ impl Document {
                 .node_to_state_map
                 .clear();
         }
-        for node in self
-            .upcast::<Node>()
-            .traverse_preorder(ShadowIncluding::No)
-        {
+        for node in self.upcast::<Node>().traverse_preorder(ShadowIncluding::No) {
             if visibility_state == DocumentVisibilityState::Hidden {
                 // Each node's `layout_data` keeps its `LayoutBox` (and for
                 // replaced elements its `ReplacedContents`, which pins the
@@ -5944,8 +6018,8 @@ impl Document {
     }
 
     pub(crate) fn has_trustworthy_ancestor_or_current_origin(&self) -> bool {
-        self.has_trustworthy_ancestor_origin.get() ||
-            self.origin().immutable().is_potentially_trustworthy()
+        self.has_trustworthy_ancestor_origin.get()
+            || self.origin().immutable().is_potentially_trustworthy()
     }
 
     /// <https://html.spec.whatwg.org/multipage/#concept-environment-top-level-origin>
@@ -6019,8 +6093,9 @@ impl Document {
             return true;
         }
         self.GetDocumentElement()
-            .is_some_and(|n| n.upcast::<EventTarget>() == target) ||
-            self.GetBody()
+            .is_some_and(|n| n.upcast::<EventTarget>() == target)
+            || self
+                .GetBody()
                 .is_some_and(|n| n.upcast::<EventTarget>() == target)
     }
 
@@ -6039,11 +6114,7 @@ impl Document {
         }
     }
 
-    pub(crate) fn record_non_passive_wheel_listener(
-        &self,
-        target: &EventTarget,
-        delta: i32,
-    ) {
+    pub(crate) fn record_non_passive_wheel_listener(&self, target: &EventTarget, delta: i32) {
         if delta == 0 {
             return;
         }
@@ -7299,8 +7370,8 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
 
         let node = new_body.upcast::<Node>();
         match node.type_id() {
-            NodeTypeId::Element(ElementTypeId::HTMLElement(HTMLElementTypeId::HTMLBodyElement)) |
-            NodeTypeId::Element(ElementTypeId::HTMLElement(
+            NodeTypeId::Element(ElementTypeId::HTMLElement(HTMLElementTypeId::HTMLBodyElement))
+            | NodeTypeId::Element(ElementTypeId::HTMLElement(
                 HTMLElementTypeId::HTMLFrameSetElement,
             )) => {},
             _ => {
@@ -7377,8 +7448,8 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
     fn Links(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
         self.links.or_init(|| {
             HTMLCollection::new_with_filter_fn(cx, &self.window, self.upcast(), |element, _| {
-                (element.is::<HTMLAnchorElement>() || element.is::<HTMLAreaElement>()) &&
-                    element.has_attribute(&local_name!("href"))
+                (element.is::<HTMLAnchorElement>() || element.is::<HTMLAreaElement>())
+                    && element.has_attribute(&local_name!("href"))
             })
         })
     }
@@ -7625,8 +7696,8 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
                         elem.get_name().as_ref() == Some(&self.name)
                     },
                     HTMLElementTypeId::HTMLImageElement => elem.get_name().is_some_and(|name| {
-                        name == *self.name ||
-                            !name.is_empty() && elem.get_id().as_ref() == Some(&self.name)
+                        name == *self.name
+                            || !name.is_empty() && elem.get_id().as_ref() == Some(&self.name)
                     }),
                     // TODO handle <embed> and <object>; these depend on whether the element is
                     // “exposed”, a concept that doesn’t fully make sense until embed/object
@@ -8063,8 +8134,8 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
     fn FullscreenEnabled(&self) -> bool {
         // > The fullscreenEnabled getter steps are to return true if this is allowed to use the
         // > "fullscreen" feature and fullscreen is supported, and false otherwise.
-        self.overlay_handler().is_allowed_to_use_fullscreen() &&
-            self.overlay_handler().fullscreen_is_supported()
+        self.overlay_handler().is_allowed_to_use_fullscreen()
+            && self.overlay_handler().fullscreen_is_supported()
     }
 
     /// <https://fullscreen.spec.whatwg.org/#dom-document-fullscreen>
@@ -8352,9 +8423,9 @@ fn is_named_element_with_name_attribute(elem: &Element) -> bool {
         _ => return false,
     };
     match type_ {
-        HTMLElementTypeId::HTMLFormElement |
-        HTMLElementTypeId::HTMLIFrameElement |
-        HTMLElementTypeId::HTMLImageElement => true,
+        HTMLElementTypeId::HTMLFormElement
+        | HTMLElementTypeId::HTMLIFrameElement
+        | HTMLElementTypeId::HTMLImageElement => true,
         // TODO handle <embed> and <object>; these depend on whether the element is
         // “exposed”, a concept that doesn’t fully make sense until embed/object
         // behaviour is actually implemented

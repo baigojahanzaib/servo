@@ -143,9 +143,22 @@ pub unsafe fn trace_live_domreferences(tracer: *mut JSTracer) {
         remove_nulls(&mut table);
         for obj in table.keys() {
             unsafe {
-                trace_reflector(tracer, "refcounted", &*(*obj as *const Reflector));
+                let reflector = &*(*obj as *const Reflector);
+                if reflector.get_jsobject().is_null() {
+                    crate::reflector::trace_unwrapped_owner_doc(tracer, *obj, reflector.proto_id());
+                } else {
+                    trace_reflector(tracer, "refcounted", reflector);
+                }
             }
         }
+    })
+}
+
+/// Returns true if `ptr` is currently referenced by any live `Trusted<T>` on this thread.
+pub fn is_trusted_referenced(ptr: *const libc::c_void) -> bool {
+    LIVE_DOM_REFERENCES.with(|live_references| {
+        let table = live_references.reflectable_table.borrow();
+        table.get(&ptr).is_some_and(|weak| weak.strong_count() > 0)
     })
 }
 
