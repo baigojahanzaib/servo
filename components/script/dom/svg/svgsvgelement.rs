@@ -41,6 +41,18 @@ use crate::dom::node::{
 };
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
 
+thread_local! {
+    /// Reentrancy guard for the cross-document use re-resolution pass in
+    /// `bind_to_tree`: re-resolution inserts use-instance clones
+    /// synchronously, and when cloned sprite content itself contains svg
+    /// roots that bind outside UA shadow trees, the nested bind re-enters
+    /// the same pass — unbounded mutual recursion that blows the script
+    /// thread stack (EXC_BAD_ACCESS, the chatgpt.com/netlify.com crash
+    /// class). The nested pass is redundant anyway: the outer traversal
+    /// already covers the whole document.
+    static RE_RESOLUTION_IN_PROGRESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[dom_struct]
 pub(crate) struct SVGSVGElement {
     svggraphicselement: SVGGraphicsElement,
@@ -484,7 +496,10 @@ impl VirtualMethods for SVGSVGElement {
         // and friends) must NOT be skipped: sprites injected inside an author
         // shadow root need the same cross-invalidation as main-document ones,
         // which is exactly where video-player control icons live.
-        if context.tree_connected && !self.upcast::<Node>().is_in_ua_widget() {
+        if context.tree_connected &&
+            !self.upcast::<Node>().is_in_ua_widget() &&
+            !RE_RESOLUTION_IN_PROGRESS.with(|flag| flag.replace(true))
+        {
             let document = self.upcast::<Node>().owner_doc();
             let this_node = self.upcast::<Node>();
             // Two-pass: collect first, act after. Re-resolution inserts
@@ -526,6 +541,7 @@ impl VirtualMethods for SVGSVGElement {
                     cx.no_gc(),
                 );
             }
+            RE_RESOLUTION_IN_PROGRESS.with(|flag| flag.set(false));
         }
     }
 
