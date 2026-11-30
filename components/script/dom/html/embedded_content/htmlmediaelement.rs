@@ -4213,13 +4213,25 @@ impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
     fn CurrentTime(&self) -> Finite<f64> {
         Finite::wrap(if self.default_playback_start_position.get() != 0. {
             self.default_playback_start_position.get()
-        } else if self.seeking.get() {
+        } else if self.seeking.get() && !self.is_mse_backed() {
             // Note that the other browsers do the similar (by checking `seeking` value or clamp the
             // `official` position to the earliest possible position, the duration, and the seekable
             // ranges.
             // <https://github.com/whatwg/html/issues/11773>
             self.current_seek_position.get()
         } else {
+            // MSE exception (sec-win21c): the frozen-seek-position readback
+            // exists for seekable-file semantics where the engine position
+            // is indeterminate mid-seek. Servo MSE never performs pipeline
+            // seeks — position truth is presented frames, continuous across
+            // every seek variant — so the official position is always the
+            // honest value, and reading back the frozen seek target is pure
+            // corruption: player.js dances latch the seeking flag (each new
+            // seek cancels the previous completion task), currentTime then
+            // froze at the exact last target forever (measured live: vt
+            // pinned at 17.1 == the boot target while the pipeline presented
+            // thousands of frames 100 seconds ahead), stall detection fired,
+            // and the pause spiral wedged the stream.
             self.official_playback_position.get()
         })
     }
