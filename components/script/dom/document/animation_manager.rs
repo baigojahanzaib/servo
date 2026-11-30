@@ -86,6 +86,10 @@ pub(crate) struct AnimationManager {
     /// effect supplying keyframes and timing.
     script_animations: DomRefCell<Vec<(Dom<crate::dom::types::Animation>, Dom<crate::dom::types::AnimationEffect>)>>,
 
+    /// Script `Animation` objects whose stylo entries finished since the last
+    /// event flush; drained in `send_pending_events` where a JSContext exists.
+    pending_script_finishes: DomRefCell<Vec<Dom<crate::dom::types::Animation>>>,
+
     /// The timeline value at the last time all animations were marked dirty.
     /// This is used to prevent marking animations dirty when the timeline
     /// has not changed.
@@ -106,6 +110,7 @@ impl AnimationManager {
             rooted_image_nodes: Default::default(),
             pending_events: Default::default(),
             script_animations: Default::default(),
+            pending_script_finishes: Default::default(),
             timeline_value_at_last_dirty: Cell::new(0.0),
             image_callback_timer_id: Default::default(),
         }
@@ -205,6 +210,29 @@ impl AnimationManager {
         }
 
         self.unroot_unused_nodes(&sets);
+    }
+
+    /// Notify the script-side `Animation` object owning the stylo entry with
+    /// the given name that it has finished, so it can latch state and fire the
+    /// finish event per the Web Animations specification.
+    fn notify_script_animation_finished(&self, name: &Atom) {
+        let name_str = AsRef::<str>::as_ref(name);
+        let Some(id) = name_str
+            .strip_prefix("__script_animation_")
+            .and_then(|suffix| suffix.parse::<u64>().ok())
+        else {
+            return;
+        };
+        let animations = self.script_animations.borrow();
+        for (animation, _effect) in animations.iter() {
+            if animation.script_animation_id() == id {
+                animation.latch_finished_state();
+                let mut pending = self.pending_script_finishes.borrow_mut();
+                if !pending.iter().any(|a| std::ptr::eq(&**a, &**animation)) {
+                    pending.push(Dom::from_ref(&**animation));
+                }
+            }
+        }
     }
 
     /// Cancel animations for the given node, if any exist.
@@ -445,6 +473,13 @@ impl AnimationManager {
         for animation in set.animations.iter_mut() {
             if animation.state == AnimationState::Running && animation.has_ended(now) {
                 animation.state = AnimationState::Finished;
+                if animation.is_script {
+                    // Web-Animations API entries do not fire CSS animation events;
+                    // notify the owning script Animation object so it can latch
+                    // the finished state and fire its own finish event.
+                    self.notify_script_animation_finished(&animation.name);
+                    continue;
+                }
                 self.add_animation_event(
                     key,
                     animation,
@@ -677,6 +712,15 @@ impl AnimationManager {
 
         // 7. Dispatch each of the events in events to dispatch at their corresponding
         // target using the order established in the previous step.
+        // Fire queued Web-Animations API finish events on their Animation objects.
+        let script_finishes = std::mem::take(&mut *self.pending_script_finishes.safe_borrow_mut(cx.no_gc()));
+        for animation in script_finishes {
+            use crate::dom::bindings::inheritance::Castable;
+            animation
+                .upcast::<crate::dom::eventtarget::EventTarget>()
+                .fire_event(cx, stylo_atoms::atom!("finish"));
+        }
+
         for event in events.into_iter() {
             // We root the node here to ensure that sending this event doesn't
             // unroot it as a side-effect.

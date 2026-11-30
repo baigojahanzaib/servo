@@ -159,6 +159,24 @@ impl Animation {
         AnimationPlayState::Running
     }
 
+    /// Called by the animation manager when the compiled stylo entry for this
+    /// animation reaches its end: latch the finished state. The finish event
+    /// itself is fired from `send_pending_events` where a JSContext is available.
+    pub(crate) fn latch_finished_state(&self) {
+        if self.finished.get() {
+            return;
+        }
+        let end_time = self.effect_end_time_ms();
+        if self.playback_rate.get() >= 0.0 {
+            self.hold_time.set(Some(end_time));
+        } else {
+            self.hold_time.set(Some(0.0));
+        }
+        self.start_time.set(None);
+        self.finished.set(true);
+        self.pending.set(false);
+    }
+
     pub(crate) fn script_animation_id(&self) -> u64 {
         self.script_animation_id.get()
     }
