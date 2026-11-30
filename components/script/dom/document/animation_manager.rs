@@ -115,6 +115,14 @@ impl AnimationManager {
         self.animating_images.clone()
     }
 
+    /// Access to the shared animation sets for script-animation lifecycle
+    /// mutation (pause/cancel propagation to compiled stylo entries).
+    pub(crate) fn sets_for_script_animation(
+        &self,
+    ) -> &RwLock<rustc_hash::FxHashMap<AnimationSetKey, ElementAnimationSet>> {
+        &self.sets.sets
+    }
+
     pub(crate) fn sets(&self) -> DocumentAnimationSet {
         self.sets.clone()
     }
@@ -936,6 +944,7 @@ pub(crate) fn register_script_animation(
     };
 
     let id = SCRIPT_ANIMATION_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    animation.set_script_animation_id(id);
     let started_at = document.current_animation_timeline_value() + start_delay_ms / 1000.0;
     let input = ScriptAnimationInput {
         id,

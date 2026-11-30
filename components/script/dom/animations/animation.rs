@@ -54,6 +54,10 @@ pub(crate) struct Animation {
 
     /// Whether the finished state has been reached and latched.
     finished: Cell<bool>,
+
+    /// The identity of this animation's compiled stylo entry, assigned at
+    /// registration time. Zero when unregistered.
+    script_animation_id: Cell<u64>,
 }
 
 impl Animation {
@@ -68,6 +72,7 @@ impl Animation {
             playback_rate: Cell::new(1.0),
             pending: Cell::new(false),
             finished: Cell::new(false),
+            script_animation_id: Cell::new(0),
         }
     }
 
@@ -152,6 +157,44 @@ impl Animation {
         AnimationPlayState::Running
     }
 
+    pub(crate) fn script_animation_id(&self) -> u64 {
+        self.script_animation_id.get()
+    }
+
+    pub(crate) fn set_script_animation_id(&self, id: u64) {
+        self.script_animation_id.set(id);
+    }
+
+    /// Find the compiled stylo entry for this animation across all animation
+    /// sets and mutate it. Returns true when found.
+    fn mutate_stylo_entry(
+        &self,
+        mutate: impl Fn(&mut style::animation::Animation),
+    ) -> bool {
+        let Some(effect) = self.associated_effect.get() else {
+            return false;
+        };
+        let window = effect.window();
+        let document = window.Document();
+        let manager = document.animation_manager();
+        if self.script_animation_id.get() == 0 {
+            return false;
+        }
+        let name = format!("__script_animation_{}", self.script_animation_id.get());
+        let mut sets = manager.sets_for_script_animation().write();
+        let mut found = false;
+        for set in sets.values_mut() {
+            for entry in set.animations.iter_mut() {
+                if entry.name.as_ref() == name {
+                    mutate(entry);
+                    set.dirty = true;
+                    found = true;
+                }
+            }
+        }
+        found
+    }
+
     /// <https://drafts.csswg.org/web-animations-1/#playing-an-animation>
     /// Implements the core of `play()` with the auto-rewind flag.
     pub(crate) fn play_animation(&self, auto_rewind: bool) {
@@ -192,6 +235,17 @@ impl Animation {
         }
         self.start_time.set(None);
         self.pending.set(false);
+        // Freeze the compiled stylo entry at its current progress.
+        let now_ms = self.timeline_current_time_ms().unwrap_or(0.0);
+        self.mutate_stylo_entry(|entry| {
+            let now_seconds = now_ms / 1000.0;
+            let progress = if entry.duration > 0.0 {
+                ((now_seconds - entry.started_at) / entry.duration).max(0.0)
+            } else {
+                0.0
+            };
+            entry.state = style::animation::AnimationState::Paused(progress);
+        });
         if let Some(effect) = self.associated_effect.get() {
             effect.update_animation_manager_registration(&self);
         }
@@ -203,6 +257,9 @@ impl Animation {
         self.hold_time.set(None);
         self.finished.set(false);
         self.pending.set(false);
+        self.mutate_stylo_entry(|entry| {
+            entry.state = style::animation::AnimationState::Canceled;
+        });
         if let Some(effect) = self.associated_effect.get() {
             effect.unregister_from_animation_manager(&self);
         }
