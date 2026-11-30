@@ -523,9 +523,13 @@ impl BlockFormattingContext {
         lazy_block_size: &LazySize,
         base: Option<&LayoutBoxBase>,
     ) -> IndependentFormattingContextLayoutResult {
+        let line_clamp = containing_block.style.effective_line_clamp();
         let mut sequential_layout_state =
-            if self.contains_floats || !layout_context.allow_parallel_layout {
-                Some(SequentialLayoutState::new(containing_block.inline_size()))
+            if self.contains_floats || !layout_context.allow_parallel_layout || line_clamp.is_some()
+            {
+                let mut state = SequentialLayoutState::new(containing_block.inline_size());
+                state.line_clamp = line_clamp.map(crate::flow::float::LineClampState::new);
+                Some(state)
             } else {
                 None
             };
@@ -1106,23 +1110,46 @@ fn layout_block_level_children_sequentially(
     placement_state: &mut PlacementState,
     ignore_block_margins_for_stretch: LogicalSides1D<bool>,
 ) -> FragmentChildren {
-    // Because floats are involved, we do layout for this block formatting context in tree
-    // order without parallelism. This enables mutable access to a `SequentialLayoutState` that
-    // tracks every float encountered so far (again in tree order).
-    let fragments = child_boxes
-        .iter()
-        .map(|child_box| {
-            layout_block_level_child(
-                layout_context,
-                positioning_context,
-                &child_box.borrow(),
-                Some(sequential_layout_state),
-                placement_state,
-                ignore_block_margins_for_stretch,
-                false, /* has_inline_parent */
-            )
-        })
-        .collect();
+    // Because floats or line-clamp are involved, we do layout for this block formatting context
+    // in tree order without parallelism. This enables mutable access to a `SequentialLayoutState`
+    // that tracks every float and line-clamp budget encountered so far (again in tree order).
+    let outer_has_following_siblings = sequential_layout_state
+        .line_clamp
+        .as_ref()
+        .is_some_and(|c| c.has_following_siblings);
+    let mut fragments = Vec::with_capacity(child_boxes.len());
+    for (idx, child_box) in child_boxes.iter().enumerate() {
+        let child_borrow = child_box.borrow();
+        let is_out_of_flow_abspos = matches!(
+            &*child_borrow,
+            BlockLevelBox::OutOfFlowAbsolutelyPositionedBox(_)
+        );
+        if let Some(ref mut clamp) = sequential_layout_state.line_clamp {
+            if clamp.remaining_lines == 0 && !is_out_of_flow_abspos {
+                clamp.did_clamp = true;
+                break;
+            }
+            let has_following_in_flow = child_boxes[idx + 1..].iter().any(|next_box| {
+                !matches!(
+                    &*next_box.borrow(),
+                    BlockLevelBox::OutOfFlowAbsolutelyPositionedBox(_)
+                )
+            });
+            clamp.has_following_siblings = outer_has_following_siblings || has_following_in_flow;
+        }
+        fragments.push(layout_block_level_child(
+            layout_context,
+            positioning_context,
+            &child_borrow,
+            Some(sequential_layout_state),
+            placement_state,
+            ignore_block_margins_for_stretch,
+            false, /* has_inline_parent */
+        ));
+    }
+    if let Some(ref mut clamp) = sequential_layout_state.line_clamp {
+        clamp.has_following_siblings = outer_has_following_siblings;
+    }
     FragmentChildren::Logical(fragments)
 }
 

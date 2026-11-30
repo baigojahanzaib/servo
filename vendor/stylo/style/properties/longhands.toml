@@ -4290,6 +4290,15 @@ aliases = ["-webkit-box-orient"]
 type = "BoxOrient"
 initial = "computed::BoxOrient::Horizontal"
 
+[-webkit-box-orient]
+struct = "box"
+engine = "servo"
+spec = "Nonstandard (https://developer.mozilla.org/en-US/docs/Web/CSS/box-orient)"
+animation_type = "discrete"
+affects = "layout"
+type = "BoxOrient"
+initial = "computed::BoxOrient::Horizontal"
+
 [-moz-box-pack]
 struct = "xul"
 engine = "gecko"

@@ -1058,6 +1058,9 @@ struct InlineFormattingContextLayout<'layout_data> {
     /// of its container for the purposes of flexbox layout.
     depends_on_block_constraints: bool,
 
+    /// Whether there are remaining inline items in this IFC after the item currently being laid out.
+    has_more_inline_items: bool,
+
     /// The currently white-space-collapse setting of this line. This is stored on the
     /// [`InlineFormattingContextLayout`] because when a soft wrap opportunity is defined
     /// by the boundary between two characters, the white-space-collapse property of their
@@ -1235,6 +1238,7 @@ impl InlineFormattingContextLayout<'_> {
         self.finish_current_line_and_reset(
             true,  /* last_line_or_forced_line_break */
             false, /* for_block_level */
+            true,  /* is_last_line_of_ifc */
         );
     }
 
@@ -1245,6 +1249,7 @@ impl InlineFormattingContextLayout<'_> {
         &mut self,
         last_line_or_forced_line_break: bool,
         for_block_level: bool,
+        is_last_line_of_ifc: bool,
     ) {
         let hanging_white_space = self
             .current_line
@@ -1277,6 +1282,37 @@ impl InlineFormattingContextLayout<'_> {
         // > line box and its in-flow content must be treated as not existing for any other layout or
         // > rendering purpose.
         let is_phantom_line = self.current_line.is_phantom();
+        let mut is_clamped_line = false;
+        if !is_phantom_line && !self.current_line.for_block_level {
+            if let Some(clamp) = self
+                .sequential_layout_state
+                .as_mut()
+                .and_then(|s| s.line_clamp.as_mut())
+            {
+                if clamp.remaining_lines == 0 {
+                    clamp.did_clamp = true;
+                    let line_to_discard = std::mem::replace(
+                        &mut self.current_line,
+                        LineUnderConstruction::new(LogicalVec2 {
+                            inline: Au::zero(),
+                            block: self.placement_state.current_block_direction_position,
+                        }),
+                    );
+                    self.current_line.for_block_level = for_block_level;
+                    self.current_line.cloneable_inline_box_pbm_size =
+                        line_to_discard.cloneable_inline_box_pbm_size;
+                    return;
+                }
+                clamp.remaining_lines -= 1;
+                if clamp.remaining_lines == 0 {
+                    let overflows = !is_last_line_of_ifc || clamp.has_following_siblings;
+                    if overflows {
+                        clamp.did_clamp = true;
+                        is_clamped_line = true;
+                    }
+                }
+            }
+        }
         if !is_phantom_line {
             self.current_line.start_position.block += self.placement_state.current_margin.solve();
             self.placement_state.current_margin = CollapsedMargin::zero();
@@ -1362,6 +1398,7 @@ impl InlineFormattingContextLayout<'_> {
             justification_adjustment,
             is_phantom_line,
             line_to_layout.for_block_level,
+            is_clamped_line,
         );
 
         if !is_phantom_line {
@@ -1953,7 +1990,7 @@ impl InlineFormattingContextLayout<'_> {
 
     fn process_line_break(&mut self, forced_line_break: bool, for_block_level: bool) {
         self.current_line_segment.trim_leading_whitespace();
-        self.finish_current_line_and_reset(forced_line_break, for_block_level);
+        self.finish_current_line_and_reset(forced_line_break, for_block_level, false);
     }
 
     fn hypothetical_line_size(&self) -> LogicalVec2<Au> {
@@ -2348,12 +2385,29 @@ impl InlineFormattingContext {
             deferred_br_clear: Clear::None,
             have_deferred_soft_wrap_opportunity: false,
             depends_on_block_constraints: false,
+            has_more_inline_items: false,
             white_space_collapse: style_text.white_space_collapse,
             text_wrap_mode: style_text.text_wrap_mode,
             ignore_block_margins_for_stretch,
         };
 
-        for item in self.inline_items.iter() {
+        for (idx, item) in self.inline_items.iter().enumerate() {
+            if layout
+                .sequential_layout_state
+                .as_ref()
+                .and_then(|s| s.line_clamp.as_ref())
+                .is_some_and(|c| c.remaining_lines == 0 && c.did_clamp)
+            {
+                break;
+            }
+            layout.has_more_inline_items = self.inline_items[idx + 1..].iter().any(|next| {
+                !matches!(
+                    next,
+                    InlineItem::EndInlineBox(..) |
+                        InlineItem::OutOfFlowAbsolutelyPositionedBox(..)
+                )
+            });
+
             // Any new box should flush a pending hard line break.
             if !matches!(item, InlineItem::EndInlineBox(..)) {
                 layout.possibly_flush_deferred_forced_line_break();
@@ -2393,7 +2447,15 @@ impl InlineFormattingContext {
             }
         }
 
-        layout.finish_last_line();
+        layout.has_more_inline_items = false;
+        if !layout
+            .sequential_layout_state
+            .as_ref()
+            .and_then(|s| s.line_clamp.as_ref())
+            .is_some_and(|c| c.remaining_lines == 0 && c.did_clamp)
+        {
+            layout.finish_last_line();
+        }
         let (content_block_size, collapsible_margins_in_children, baselines) =
             layout.placement_state.finish();
 

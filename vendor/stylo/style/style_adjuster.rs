@@ -186,6 +186,37 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
             .set_adjusted_display(new_display, false);
     }
 
+    #[cfg(feature = "servo")]
+    fn adjust_for_webkit_line_clamp(&mut self) {
+        use crate::properties::longhands::_webkit_box_orient::computed_value::T as BoxOrient;
+        use crate::values::specified::box_::{DisplayInside, DisplayOutside};
+        let box_style = self.style.get_box();
+        let line_clamp = box_style.get_line_clamp();
+        if line_clamp.is_none() {
+            return;
+        }
+
+        let disp = *box_style.get_display();
+        let should_convert = if line_clamp.webkit_legacy {
+            disp.inside() == DisplayInside::WebkitBox
+                && *box_style.get__webkit_box_orient() == BoxOrient::Vertical
+        } else {
+            disp.outside() == DisplayOutside::Block && disp.inside() == DisplayInside::Flow
+        };
+        if !should_convert {
+            return;
+        }
+        let new_display = if disp.outside() == DisplayOutside::Block {
+            Display::FlowRoot
+        } else {
+            debug_assert_eq!(disp.outside(), DisplayOutside::Inline);
+            Display::InlineBlock
+        };
+        self.style
+            .mutate_box()
+            .set_adjusted_display(new_display, false);
+    }
+
     /// CSS 2.1 section 9.7:
     ///
     ///    If 'position' has the value 'absolute' or 'fixed', [...] the computed
@@ -1073,7 +1104,6 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         }
         self.adjust_for_top_layer();
         self.blockify_if_necessary(layout_parent_style, element);
-        #[cfg(feature = "gecko")]
         self.adjust_for_webkit_line_clamp();
         self.adjust_for_position();
         self.adjust_for_overflow();

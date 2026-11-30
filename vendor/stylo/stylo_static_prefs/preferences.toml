@@ -25,7 +25,7 @@
 "layout.css.display-animations.enabled" = false
 "layout.css.display-grid-lanes.enabled" = false
 "layout.css.display-ruby.enabled" = false
-"layout.css.display-webkit-box.enabled" = false
+"layout.css.display-webkit-box.enabled" = true
 "layout.css.ellipse-corners.enabled" = false
 "layout.css.filter-urls.enabled" = false
 "layout.css.first-line.enabled" = false
@@ -44,7 +44,7 @@
 "layout.css.hyphens.enabled" = false
 "layout.css.initial-letter.enabled" = false
 "layout.css.light-dark.images.enabled" = false
-"layout.css.line-clamp.enabled" = false
+"layout.css.line-clamp.enabled" = true
 "layout.css.margin-rules.enabled" = false
 "layout.css.marker.restricted" = true
 "layout.css.masking.enabled" = false

@@ -342,6 +342,7 @@ pub(crate) trait ComputedValuesExt {
         &self,
         containing_block_writing_mode: WritingMode,
     ) -> LogicalSides<BorderStyleColor>;
+    fn effective_line_clamp(&self) -> Option<usize>;
     fn physical_margin(&self) -> PhysicalSides<LengthPercentageOrAuto<'_>>;
     fn margin(
         &self,
@@ -447,6 +448,31 @@ impl ComputedValuesExt for ComputedValues {
             ),
             containing_block_writing_mode,
         )
+    }
+
+    fn effective_line_clamp(&self) -> Option<usize> {
+        let box_style = self.get_box();
+        let line_clamp = &box_style.line_clamp;
+        let max_lines = line_clamp.max_lines.lines_value()?.0;
+        if max_lines <= 0 {
+            return None;
+        }
+        if line_clamp.webkit_legacy {
+            use style::properties::longhands::_webkit_box_orient::computed_value::T as BoxOrient;
+            if box_style.original_display.inside() == stylo::DisplayInside::WebkitBox &&
+                box_style._webkit_box_orient == BoxOrient::Vertical
+            {
+                return Some(max_lines as usize);
+            }
+            return None;
+        }
+        if matches!(
+            box_style.display.inside(),
+            stylo::DisplayInside::Flow | stylo::DisplayInside::FlowRoot
+        ) {
+            return Some(max_lines as usize);
+        }
+        None
     }
 
     fn max_box_size(
@@ -1434,7 +1460,7 @@ impl From<stylo::Display> for Display {
             stylo::DisplayInside::FlowRoot => DisplayInside::FlowRoot {
                 is_list_item: packed.is_list_item(),
             },
-            stylo::DisplayInside::Flex => DisplayInside::Flex,
+            stylo::DisplayInside::Flex | stylo::DisplayInside::WebkitBox => DisplayInside::Flex,
             stylo::DisplayInside::Grid => DisplayInside::Grid,
             stylo::DisplayInside::Table => DisplayInside::Table,
 
@@ -1455,8 +1481,7 @@ impl From<stylo::Display> for Display {
             stylo::DisplayInside::RubyBase |
             stylo::DisplayInside::RubyBaseContainer |
             stylo::DisplayInside::RubyText |
-            stylo::DisplayInside::RubyTextContainer |
-            stylo::DisplayInside::WebkitBox => {
+            stylo::DisplayInside::RubyTextContainer => {
                 unreachable!("Should be disabled behind a pref")
             },
         };

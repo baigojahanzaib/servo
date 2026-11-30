@@ -943,6 +943,23 @@ impl FloatBox {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct LineClampState {
+    pub(crate) remaining_lines: usize,
+    pub(crate) did_clamp: bool,
+    pub(crate) has_following_siblings: bool,
+}
+
+impl LineClampState {
+    pub(crate) fn new(max_lines: usize) -> Self {
+        Self {
+            remaining_lines: max_lines,
+            did_clamp: false,
+            has_following_siblings: false,
+        }
+    }
+}
+
 /// Layout state that we maintain when doing sequential traversals of the box tree in document
 /// order.
 ///
@@ -966,6 +983,8 @@ pub(crate) struct SequentialLayoutState {
     pub(crate) bfc_relative_block_position: Au,
     /// Any collapsible margins that we've encountered after `bfc_relative_block_position`.
     pub(crate) current_margin: CollapsedMargin,
+    /// Active CSS `line-clamp` / `-webkit-line-clamp` budget for this block formatting context.
+    pub(crate) line_clamp: Option<LineClampState>,
 }
 
 impl SequentialLayoutState {
@@ -975,6 +994,7 @@ impl SequentialLayoutState {
             floats: FloatContext::new(max_inline_size),
             current_margin: CollapsedMargin::zero(),
             bfc_relative_block_position: Au::zero(),
+            line_clamp: None,
         }
     }
 

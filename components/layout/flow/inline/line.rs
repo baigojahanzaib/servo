@@ -165,11 +165,15 @@ pub(super) struct LineItemLayout<'layout_data, 'layout> {
     /// Whether this line contains only a block-level box.
     for_block_level: bool,
 
+    /// Whether this is the final visible line of an overflowing `line-clamp` container.
+    is_clamped_line: bool,
+
     /// The cumulative relative offset of all the current inline boxes due to relative positioning.
     cumulative_relative_offset: LogicalVec2<Au>,
 }
 
 impl LineItemLayout<'_, '_> {
+    #[expect(clippy::too_many_arguments)]
     pub(super) fn layout_line_items(
         layout: &mut InlineFormattingContextLayout,
         line_items: Vec<LineItem>,
@@ -178,6 +182,7 @@ impl LineItemLayout<'_, '_> {
         justification_adjustment: Au,
         is_phantom_line: bool,
         for_block_level: bool,
+        is_clamped_line: bool,
     ) -> Vec<FragmentAndLogicalRect> {
         let baseline_offset = effective_block_advance.find_baseline_offset();
         LineItemLayout {
@@ -195,6 +200,7 @@ impl LineItemLayout<'_, '_> {
             justification_adjustment,
             is_phantom_line,
             for_block_level,
+            is_clamped_line,
             cumulative_relative_offset: LogicalVec2::zero(),
         }
         .layout(line_items)
@@ -287,8 +293,15 @@ impl LineItemLayout<'_, '_> {
     }
 
     pub(super) fn layout(&mut self, line_items: Vec<LineItem>) -> Vec<FragmentAndLogicalRect> {
-        let line_item_iterator = self.reorder_line_items_for_bidi(line_items);
-        for item in line_item_iterator.into_iter().by_ref() {
+        let ordered_items: Vec<LineItem> = self.reorder_line_items_for_bidi(line_items).collect();
+        let last_text_run_idx = if self.is_clamped_line {
+            ordered_items
+                .iter()
+                .rposition(|item| matches!(item, LineItem::TextRun(_, run) if !run.text.is_empty()))
+        } else {
+            None
+        };
+        for (idx, item) in ordered_items.into_iter().enumerate() {
             // When preparing to lay out a new line item, start and end inline boxes, so that the current
             // inline box state reflects the item's parent. Items in the line are not necessarily in tree
             // order due to BiDi and other reordering so the inline box of the item could potentially be
@@ -310,7 +323,9 @@ impl LineItemLayout<'_, '_> {
                             .insert(LineLayoutInlineContainerFlags::HAD_INLINE_END_PBM);
                     }
                 },
-                LineItem::TextRun(_, text_run) => self.layout_text_run(text_run),
+                LineItem::TextRun(_, text_run) => {
+                    self.layout_text_run(text_run, last_text_run_idx == Some(idx));
+                },
                 LineItem::Atomic(_, atomic) => self.layout_atomic(atomic),
                 LineItem::AbsolutelyPositioned(_, absolute) => self.layout_absolute(absolute),
                 LineItem::Float(_, float) => self.layout_float(float),
@@ -556,6 +571,7 @@ impl LineItemLayout<'_, '_> {
         font: &FontRef,
         slices: &[Arc<ShapedTextSlice>],
         available_advance: Au,
+        is_rtl: bool,
     ) -> Option<(Vec<Arc<ShapedTextSlice>>, Au, Utf32CodeUnits)> {
         let ellipsis_glyph_id = font.glyph_index('\u{2026}')?;
         let ellipsis_advance = Au::from_f64_px(font.glyph_h_advance(ellipsis_glyph_id));
@@ -563,7 +579,7 @@ impl LineItemLayout<'_, '_> {
             '\u{2026}',
             ellipsis_glyph_id,
             ellipsis_advance,
-            false, /* is_rtl */
+            is_rtl,
         )));
 
         let mut remaining_budget = (available_advance - ellipsis_advance).max(Au::zero());
@@ -592,11 +608,15 @@ impl LineItemLayout<'_, '_> {
             .map(|slice| slice.total_advance())
             .sum();
         total_advance += ellipsis_advance;
-        truncated_slices.push(ellipsis_slice);
+        if is_rtl {
+            truncated_slices.insert(0, ellipsis_slice);
+        } else {
+            truncated_slices.push(ellipsis_slice);
+        }
         Some((truncated_slices, total_advance, retained_characters))
     }
 
-    fn layout_text_run(&mut self, text_item: TextRunLineItem) {
+    fn layout_text_run(&mut self, text_item: TextRunLineItem, force_line_clamp_ellipsis: bool) {
         if text_item.text.is_empty() && !text_item.is_empty_for_text_cursor {
             return;
         }
@@ -641,7 +661,23 @@ impl LineItemLayout<'_, '_> {
             // parent offsets must be added to get the position in the line.
             let inline_start = self.current_state.inline_advance +
                 self.current_state.parent_offset.inline;
-            if overflow_is_clipped &&
+            let is_rtl = !containing_block_style.writing_mode.is_bidi_ltr();
+            if force_line_clamp_ellipsis {
+                let available_advance = (line_box_inline_size - inline_start).max(Au::zero());
+                if let Some((truncated_glyphs, truncated_advance, retained_characters)) = self
+                    .truncate_glyphs_for_text_overflow(
+                        &text_item.info.font_info.font,
+                        &glyphs,
+                        available_advance,
+                        is_rtl,
+                    )
+                {
+                    glyphs = truncated_glyphs;
+                    inline_advance = truncated_advance;
+                    character_range_in_dom_node.end =
+                        character_range_in_dom_node.start + retained_characters;
+                }
+            } else if overflow_is_clipped &&
                 matches!(text_overflow.second, TextOverflowSide::Ellipsis) &&
                 inline_start + inline_advance > line_box_inline_size
             {
@@ -662,6 +698,7 @@ impl LineItemLayout<'_, '_> {
                         &text_item.info.font_info.font,
                         &glyphs,
                         line_box_inline_size - inline_start,
+                        is_rtl,
                     )
                 {
                     glyphs = truncated_glyphs;
