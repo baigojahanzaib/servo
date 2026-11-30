@@ -323,6 +323,9 @@ pub(crate) struct WorkerGlobalScope {
 
     #[no_trace]
     worker_id: WorkerId,
+    #[cfg(feature = "webgl")]
+    #[no_trace]
+    webgl_chan: Option<WebGLChan>,
     #[no_trace]
     worker_url: DomRefCell<ServoUrl>,
     #[conditional_malloc_size_of]
@@ -452,6 +455,8 @@ impl WorkerGlobalScope {
             ),
             caches: Default::default(),
             worker_id: init.worker_id,
+            #[cfg(feature = "webgl")]
+            webgl_chan: init.webgl_chan,
             worker_name: worker_name.traced(),
             worker_type,
             worker_url: DomRefCell::new(worker_url),
@@ -576,6 +581,11 @@ impl WorkerGlobalScope {
 
     pub(crate) fn worker_id(&self) -> WorkerId {
         self.worker_id
+    }
+
+    #[cfg(feature = "webgl")]
+    pub(crate) fn webgl_chan(&self) -> Option<WebGLChan> {
+        self.webgl_chan.clone()
     }
 
     /// The debugger global for this worker, if devtools created one.

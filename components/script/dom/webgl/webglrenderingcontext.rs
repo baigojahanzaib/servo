@@ -62,8 +62,7 @@ use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{DomOnceCell, DomRoot, MutNullableDom};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::event::{Event, EventBubbles, EventCancelable};
-#[cfg(feature = "webgl_backtrace")]
-use crate::dom::globalscope::GlobalScope;
+use crate::dom::GlobalScope;
 use crate::dom::node::NodeTraits;
 #[cfg(feature = "webxr")]
 use crate::dom::promise::Promise;
@@ -186,6 +185,8 @@ pub(crate) struct WebGLRenderingContext {
     #[ignore_malloc_size_of = "Defined in servo_canvas_traits"]
     #[no_trace]
     last_error: Cell<Option<WebGLError>>,
+    /// Throttle state for worker-context frame presentation — see `mark_as_dirty`.
+    last_present: Cell<Option<std::time::Instant>>,
     texture_packing_alignment: Cell<u8>,
     texture_unpacking_settings: Cell<TextureUnpacking>,
     // TODO(nox): Should be Cell<u8>.
@@ -218,7 +219,7 @@ pub(crate) struct WebGLRenderingContext {
 impl WebGLRenderingContext {
     #[cfg_attr(crown, expect(crown::unrooted_must_root))]
     pub(crate) fn new_inherited(
-        window: &Window,
+        global: &GlobalScope,
         canvas: HTMLCanvasElementOrOffscreenCanvas,
         webgl_version: WebGLVersion,
         size: Size2D<u32>,
@@ -228,7 +229,7 @@ impl WebGLRenderingContext {
             return Err("WebGL context creation error forced by pref `webgl.testing.context_creation_error`".into());
         }
 
-        let webgl_chan = match window.webgl_chan() {
+        let webgl_chan = match global.webgl_chan() {
             Some(chan) => chan,
             None => return Err("WebGL initialization failed early on".into()),
         };
@@ -236,7 +237,10 @@ impl WebGLRenderingContext {
         let (sender, receiver) = webgl_channel().unwrap();
         webgl_chan
             .send(WebGLMsg::CreateContext(
-                window.webview_id().into(),
+                global
+                    .webview_id()
+                    .expect("webgl context creation requires a webview")
+                    .into(),
                 webgl_version,
                 size,
                 attrs,
@@ -255,6 +259,7 @@ impl WebGLRenderingContext {
                 limits: ctx_data.limits,
                 canvas,
                 last_error: Cell::new(None),
+            last_present: Cell::new(None),
                 texture_packing_alignment: Cell::new(4),
                 texture_unpacking_settings: Cell::new(TextureUnpacking::CONVERT_COLORSPACE),
                 texture_unpacking_alignment: Cell::new(4),
@@ -294,14 +299,14 @@ impl WebGLRenderingContext {
     #[cfg_attr(crown, expect(crown::unrooted_must_root))]
     pub(crate) fn new(
         cx: &mut JSContext,
-        window: &Window,
+        global: &GlobalScope,
         canvas: &RootedHTMLCanvasElementOrOffscreenCanvas,
         webgl_version: WebGLVersion,
         size: Size2D<u32>,
         attrs: GLContextAttributes,
     ) -> Option<DomRoot<WebGLRenderingContext>> {
         match WebGLRenderingContext::new_inherited(
-            window,
+            global,
             HTMLCanvasElementOrOffscreenCanvas::from(canvas),
             webgl_version,
             size,
@@ -310,13 +315,13 @@ impl WebGLRenderingContext {
             Ok(ctx) => Some(reflect_weak_referenceable_dom_object(
                 cx,
                 Rc::new(ctx),
-                window,
+                global,
             )),
             Err(msg) => {
                 error!("Couldn't create WebGLRenderingContext: {}", msg);
                 let event = WebGLContextEvent::new(
                     cx,
-                    window,
+                    global,
                     atom!("webglcontextcreationerror"),
                     EventBubbles::DoesNotBubble,
                     EventCancelable::Cancelable,
@@ -345,13 +350,11 @@ impl WebGLRenderingContext {
         }
 
         let global = self.global();
-        let Some(window) = global.downcast::<Window>() else {
+        let Some(webgl_chan) = global.webgl_chan() else {
             return false;
         };
 
-        window
-            .webgl_chan()
-            .expect("Where's the WebGL channel?")
+        webgl_chan
             .send(WebGLMsg::SwapBuffers(
                 vec![self.context_id()],
                 Some(canvas_epoch),
@@ -2272,11 +2275,27 @@ impl CanvasContext for WebGLRenderingContext {
 
         // Dirtying the canvas is unnecessary if we're actively displaying immersive
         // XR content right now.
-        if self.global().as_window().in_immersive_xr_session() {
-            return;
+        if let Some(window) = self.global().downcast::<Window>() {
+            if window.in_immersive_xr_session() {
+                return;
+            }
         }
 
         self.canvas.mark_as_dirty();
+
+        // Worker-driven canvases have no document to drive frame presentation;
+        // flush to the compositor on a throttle instead.
+        if self.global().downcast::<Window>().is_none() {
+            let now = std::time::Instant::now();
+            let due = self
+                .last_present
+                .get()
+                .is_none_or(|last| now.duration_since(last) >= std::time::Duration::from_millis(16));
+            if due {
+                self.last_present.set(Some(now));
+                self.update_rendering(servo_base::Epoch(0));
+            }
+        }
     }
 }
 
@@ -3896,7 +3915,7 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
         let (range_min, range_max, precision) = receiver.recv().unwrap();
         Some(WebGLShaderPrecisionFormat::new(
             cx,
-            self.global().as_window(),
+            &self.global(),
             range_min,
             range_max,
             precision,

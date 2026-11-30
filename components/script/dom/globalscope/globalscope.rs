@@ -401,6 +401,21 @@ impl GlobalScope {
         Some(key)
     }
 
+    #[cfg(feature = "webgl")]
+    pub(crate) fn webgl_chan(&self) -> Option<servo_canvas_traits::webgl::WebGLChan> {
+        if let Some(window) = self.downcast::<crate::dom::window::Window>() {
+            return window.webgl_chan();
+        }
+        if let Some(worker) =
+            self.downcast::<crate::dom::workers::dedicatedworkerglobalscope::DedicatedWorkerGlobalScope>()
+        {
+            return worker
+                .upcast::<crate::dom::workers::workerglobalscope::WorkerGlobalScope>()
+                .webgl_chan();
+        }
+        None
+    }
+
     pub(crate) fn webview_id(&self) -> Option<WebViewId> {
         if let Some(window) = self.downcast::<Window>() {
             return Some(window.webview_id());
