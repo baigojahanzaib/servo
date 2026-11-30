@@ -2405,7 +2405,33 @@ impl GStreamerPlayer {
                         // global value (sec-win18: frames spanning a rebase
                         // otherwise map into negative/future traps).
                         if pts - shift - now > 0.01 {
-                            break;
+                            // Presenter-side discontinuity reanchor (sec-win21b):
+                            // the seek-path reanchor fires only when player.js
+                            // seeks AFTER frames exist — but boot live-edge
+                            // leaps land while the pipeline is still empty
+                            // (frontier zero, reanchor correctly refused),
+                            // and player.js then never seeks again because
+                            // its position reporting is sane. Nothing else
+                            // can move the clock to the content: the frames
+                            // sit uniformly ahead, unpresentable, in a
+                            // future-trap deadlock (measured live: clock 309
+                            // vs media-time-720 content, presented frozen at
+                            // 291). When the whole stash is ahead by far more
+                            // than catch-up magnitude, the honest reading is
+                            // that the clock — not the frames — is wrong:
+                            // reanchor to the front frame and let presentation
+                            // flow. Per-frame +-0.5 drift correction still
+                            // governs the steady state underneath.
+                            if pts - shift - now > 10.0 {
+                                eprintln!(
+                                    "[mse] presenter discontinuity reanchor {:.2} -> {:.2}",
+                                    now,
+                                    pts - shift
+                                );
+                                clock.lock().unwrap().reanchor(pts - shift);
+                            } else {
+                                break;
+                            }
                         }
                         // Coalescing composition (#147 + sec-win18): pop all
                         // due frames but carry each frame's captured pts/shift
