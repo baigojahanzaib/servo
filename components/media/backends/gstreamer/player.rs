@@ -592,7 +592,15 @@ impl MseDrainState {
                 self.calibration_gen.load(Ordering::SeqCst) >
                     self.video_seen_gen.load(Ordering::SeqCst);
             if calibration_pending {
-                self.video_dropped.fetch_add(1, Ordering::Relaxed);
+                let n = self.video_dropped.fetch_add(1, Ordering::Relaxed) + 1;
+                if n % 30 == 1 {
+                    eprintln!(
+                        "[mse] calibration-pending drop n={} calgen={} seengen={}",
+                        n,
+                        self.calibration_gen.load(Ordering::SeqCst),
+                        self.video_seen_gen.load(Ordering::SeqCst)
+                    );
+                }
                 return true;
             }
             self.video_seen_gen.fetch_max(target, Ordering::SeqCst);
