@@ -13066,3 +13066,26 @@ Measured after all four smoothness levers (#122, #123, #124, #126) and both inpu
    - **Where:** `mse_source.rs:507` (every push), `sourcebuffer.rs:837` (every append), `player.rs:256, 1550, 2266, 2391`.
    - **Fix shape:** Gate behind `FEATHER_MEDIA_DBG` env var or `log::debug!`.
 
+---
+
+## Competitive Analysis Part 8: Process Architecture vs Chrome Multi-Process `sec-comp-08-process-arch`
+- **Audited revisions:** `baigojahanzaib/servo@cfa444aab75` (`feather-engine`), `baigojahanzaib/feather@4acd88c` (`main`).
+- **Core Trade-Off Summary:** Chrome's multi-process architecture trades **higher baseline per-tab RAM (+30–60 MB/process)** for **total crash containment, instant 100% OS memory reclamation on tab close, safe hung-tab termination, and OS sandboxing**. Servo/Feather's single-process threading model (`constellation.rs:261, 322, 889-965`; `opts.multiprocess = false`) wins on **idle/multi-tab baseline RAM (40–60% lower for 5–20 tabs)**, **but pays severe stability, memory-fragmentation, and hang-recovery costs** for a daily driver.
+
+### Process Architecture Comparison Matrix
+
+| Dimension | Chrome Multi-Process (`content/`) | Servo Threading Model + Feather (`constellation.rs`) | Gap Severity |
+|---|---|---|---|
+| **Tab & Native Crash Containment** | Renderer `SIGSEGV`/OOM kills ONLY that tab ("Aw, Snap!"); browser shell & all other tabs survive untouched. | Rust `panic!` in `ScriptThread` is caught when `hard_fail: false` (`constellation.rs:3255-3296`, `feather/engine.rs:723`), **but ANY C/C++ `SIGSEGV`/`SIGABRT`/OOM (SpiderMonkey, GStreamer, ANGLE/GL) kills the ENTIRE browser & every tab!** | **P0** |
+| **Memory Reclaim on Tab Close** | Terminating renderer process returns **100% of physical/virtual RAM immediately to OS** (zero heap fragmentation, zero leaked C++/GL/decoder arenas). | Relies on jemalloc/system-malloc + SpiderMonkey decommit inside the shared process; C/C++ leaks (GStreamer, SpiderMonkey, GL) and allocator fragmentation accumulate **until full browser restart**. | **P0** |
+| **Hung Tab (`while(true){}`) Recovery** | Browser process `SIGKILL`/`TerminateProcess`es the hung renderer cleanly. | `feather/shell-new/src/watchdog.rs` can detect a hang, **but an in-process OS thread cannot be safely killed** without corrupting shared mutexes/heap state -> permanent CPU burn or browser restart. | **P0** |
+| **GPU / Media / Network Crash Survival** | Dedicated GPU, Network, and Audio/Media utility processes auto-restart transparently on driver TDR or decoder crash without losing tabs. | GPU/WebRender, GStreamer, and networking all run inside the main process; a Windows DXGI TDR or GStreamer segfault crashes the entire browser. | **P0** |
+| **Baseline Memory Footprint (5–20 Tabs)** | High (~30–60 MB per renderer process × N sites + GPU/Network processes). | **Feather Advantage:** Shared binary pages, WebRender context, font/image/HTTP caches, and Stylo pool save ~40–60% baseline RAM on lightweight tabs. | **Strength** |
+| **Process Cap & Tab Discarding (Memory Saver)** | `kMaxRendererProcessCount` caps process explosion + `TabLifecycleUnit` freezes/discards background tabs under RAM pressure (reloading on click). | **0 process cap** in `constellation.rs` (if `multiprocess: true`, 50 tabs = 50 unbounded processes) and **0 background tab discarding** in Feather shell (`app.rs` only kills tabs on workspace switch by accident). | **P1** |
+
+### Recommended Architecture for Feather (Best-of-Both-Worlds Hybrid)
+1. **[P0-1] Adopt a Bounded Content-Process Pool (`multiprocess: true` with `max_content_processes = 4..8`):** Preserves Feather's lightweight memory advantage over Chrome's 50-process sprawl while gaining **native crash containment, safe hung-tab `SIGKILL`, OS sandboxing, and 100% OS RAM reclaim when heavy tabs close**.
+2. **[P0-2] Isolate Heavy/Untrusted C++ Media Decoders (GStreamer) into a Dedicated Restartable Media Utility Process:** Eliminates the #1 native-crash & memory-leak vector (video playback) without duplicating WebRender/fonts per tab.
+3. **[P1-3] Implement Chrome-Style Background Tab Discarding (Memory Saver) in Feather Shell:** Serialize URL/scroll/title and destroy `WebView` + content process after N minutes of idle or above a RAM threshold, restoring seamlessly on tab click.
+4. **[P1-4] Fix `ProcessManager::wait()` (`process_manager.rs:30-33`) & Add Graceful `ContentProcess` Crash/Restart UI ("Tab crashed — Reload") in Feather Shell.**
+
