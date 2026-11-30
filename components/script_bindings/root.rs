@@ -150,20 +150,54 @@ impl<T: fmt::Debug + DomObject> fmt::Debug for Dom<T> {
 /// This should only be used as a field in other DOM objects.
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 #[repr(transparent)]
-pub struct Dom<T> {
+pub struct Dom<T: DomObject> {
     ptr: ptr::NonNull<T>,
+}
+
+thread_local! {
+    /// Whether SpiderMonkey incremental GC marking is potentially active on
+    /// this thread. Set from the GC slice callback in script; while false
+    /// (nearly all of execution) dropping a [`Dom`] costs one TLS branch.
+    static IN_INCREMENTAL_MARKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Called from the script runtime's GC slice callback when incremental
+/// marking begins or ends on this thread.
+pub fn set_in_incremental_marking(value: bool) {
+    IN_INCREMENTAL_MARKING.with(|flag| flag.set(value));
+}
+
+impl<T: DomObject> Drop for Dom<T> {
+    fn drop(&mut self) {
+        if !IN_INCREMENTAL_MARKING.with(|flag| flag.get()) {
+            return;
+        }
+        // SATB pre-write barrier: removing a DOM edge during incremental
+        // marking must shade the target grey or a black parent's removed
+        // white child could be swept while still live. SpiderMonkey's
+        // barrier internally no-ops unless marking is actually in progress,
+        // so drops during sweeping/finalization are safe; the TLS flag is
+        // purely a fast path. Over-marking from bitwise-copied Dom values
+        // (ptr::read in MutDom::get) is conservative and correct.
+        unsafe {
+            let object = (*self.ptr.as_ptr()).reflector().get_jsobject().get();
+            if !object.is_null() {
+                js::jsapi::JS::IncrementalPreWriteBarrier(object);
+            }
+        }
+    }
 }
 
 // Dom<T> is similar to Rc<T>, in that it's not always clear how to avoid double-counting.
 // For now, we choose not to follow any such pointers.
-impl<T> MallocSizeOf for Dom<T> {
+impl<T: DomObject> MallocSizeOf for Dom<T> {
     fn size_of(&self, _ops: &mut MallocSizeOfOps) -> usize {
         0
     }
 }
 
 /// Compare by pointer address
-impl<T> PartialEq for Dom<T> {
+impl<T: DomObject> PartialEq for Dom<T> {
     fn eq(&self, other: &Dom<T>) -> bool {
         self.ptr.as_ptr() == other.ptr.as_ptr()
     }
@@ -176,16 +210,16 @@ impl<'a, T: DomObject> PartialEq<&'a T> for Dom<T> {
     }
 }
 
-impl<T> Eq for Dom<T> {}
+impl<T: DomObject> Eq for Dom<T> {}
 
 /// Hashes the pointer address
-impl<T> Hash for Dom<T> {
+impl<T: DomObject> Hash for Dom<T> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.ptr.as_ptr().hash(state)
     }
 }
 
-impl<T> Clone for Dom<T> {
+impl<T: DomObject> Clone for Dom<T> {
     #[inline]
     fn clone(&self) -> Self {
         assert_in_script();
