@@ -1441,6 +1441,14 @@ fn ensure_download_directory() -> bool {
 
 static LEAKED_PLAYERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Live-player census for real-hardware diagnostics: incremented at creation,
+/// decremented when the drop path runs. If live keeps climbing across page
+/// navigations on a long session, zombie players are accumulating — the
+/// GPU/CPU starvation class behind the interaction-death reports. Logged as
+/// plaintext so a user drive produces direct evidence.
+static LIVE_PLAYERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static TOTAL_PLAYERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Dragons-hit players awaiting disposal: the refs that blocked safe dispose
 /// at drop time are transient (in-flight bus messages / signal emissions) and
 /// drain within milliseconds-to-seconds. Instead of leaking permanently, the
@@ -1509,6 +1517,10 @@ impl GStreamerPlayer {
             gstreamer::DebugColorFlags::empty(),
             Some("Servo player"),
         );
+
+        let live = LIVE_PLAYERS.fetch_add(1, Ordering::Relaxed) + 1;
+        let total = TOTAL_PLAYERS.fetch_add(1, Ordering::Relaxed) + 1;
+        eprintln!("[playercensus] + id={id} live={live} total={total}");
 
         Self {
             id,
@@ -3060,6 +3072,8 @@ impl MediaInstance for GStreamerPlayer {
 
 impl Drop for GStreamerPlayer {
     fn drop(&mut self) {
+        let live = LIVE_PLAYERS.fetch_sub(1, Ordering::Relaxed) - 1;
+        eprintln!("[playercensus] - id={} live={live}", self.id);
         let _ = self.stop();
         let (tx_ack, rx_ack) = mpsc::channel();
         let _ = self
