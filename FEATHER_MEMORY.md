@@ -13655,3 +13655,12 @@ sec1zt659's cascade theory was WRONG — all its evidence was vacuous because ev
 
 ## sec1zt661 — #224 live-site verification GREEN
 cluely.com real-site end-to-end: op0 h2 scrolled into view reaches computed opacity 1 — full chain (IO → framer object-format keyframes → stylo compile → cascade override of inline) confirmed working on production site. PR open awaiting coordinator merge.
+
+## sec1zt662 — NavigatorUAData implemented + codegen cx/realm discovery (PR #225)
+- `navigator.userAgentData` implemented (brands/mobile/platform/getHighEntropyValues), values parsed from `pref!(user_agent)` so JS surface cannot contradict wire UA. Live-verified: brands frozen+cached-identity, Chrome-158-consistent, HEV resolves with honest-empty unknowns.
+- KEY CODEGEN MECHANISM: JSContext/CurrentRealm injection into attribute getters and methods is NOT derived from webidl — it's explicit per-interface `'cx'`/`'realm'` arrays in `components/script_bindings/codegen/Bindings.conf`. If trait signature lacks cx you need, add the method name there.
+- `[SameObject]` is rejected on `any`-typed attributes ("must have interface type") — but `CachedFrozenArray` (components/script/dom/bindings/frozenarray.rs) gives spec-FrozenArray semantics manually: frozen + identity-stable cached array via `to_frozen_array` in script_bindings/utils.rs.
+- MutNullableDom::new takes `None` arg (initial value), not zero-arg.
+- DOMString `.str()` returns StringView — match with `&*hint.str()`, not `.as_str()`.
+- mixin+includes vs partial interface: proven pattern for Navigator additions is `partial interface Navigator` in the feature's own webidl (LockManager shape) — mixin route untested, avoided.
+- TIME: 2026-12-01 ~01:40 UTC
