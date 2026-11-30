@@ -101,6 +101,10 @@ pub fn set(preferences: Preferences) {
         preferences.layout_css_text_overflow_enabled
     );
     stylo_static_prefs::set_pref!(
+        "layout.css.line-clamp.enabled",
+        preferences.layout_css_line_clamp_enabled
+    );
+    stylo_static_prefs::set_pref!(
         "layout.css.webkit-text-fill-color.enabled",
         preferences.layout_css_webkit_text_fill_color_enabled
     );
@@ -386,6 +390,7 @@ pub struct Preferences {
     // feature: Variable fonts | #38800 | Web/CSS/Guides/Fonts/Variable_fonts
     pub layout_css_font_variations_enabled: bool,
     pub layout_css_text_overflow_enabled: bool,
+    pub layout_css_line_clamp_enabled: bool,
     pub layout_css_webkit_text_fill_color_enabled: bool,
     // feature: CSS writing modes | #2560 | Web/CSS/Guides/Writing_modes
     pub layout_css_writing_mode_enabled: bool,
@@ -669,6 +674,7 @@ impl Preferences {
             layout_css_ellipse_corners_enabled: false,
             layout_css_font_variations_enabled: false,
             layout_css_text_overflow_enabled: true,
+            layout_css_line_clamp_enabled: true,
             layout_css_webkit_text_fill_color_enabled: false,
             layout_css_writing_mode_enabled: false,
             layout_css_writing_mode_text_orientation_enabled: false,

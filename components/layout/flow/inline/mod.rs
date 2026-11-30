@@ -1012,6 +1012,23 @@ struct InlineFormattingContextLayout<'layout_data> {
     /// are currently laid out at the top-level of each [`InlineFormattingContext`].
     fragments: Vec<WithLogicalRect<Fragment>>,
 
+    /// The number of line boxes finished so far in this layout — the line
+    /// index input for `line-clamp` clamping.
+    lines_emitted: usize,
+
+    /// The `line-clamp` maximum line count of the inline formatting context
+    /// root's block container, if clamping is active.
+    line_clamp_max_lines: Option<usize>,
+
+    /// Whether the `line-clamp` line budget is already exhausted — further
+    /// lines neither emit fragments nor advance layout placement.
+    clamp_exhausted: bool,
+
+    /// Whether the line currently being finished is the last line allowed by
+    /// `line-clamp`, in which case content overflowing its inline end is
+    /// truncated with an ellipsis as if `text-overflow: ellipsis` applied.
+    clamp_force_ellipsis_on_current_line: bool,
+
     /// Information about the line currently being laid out into [`LineItem`]s.
     current_line: LineUnderConstruction,
 
@@ -1246,6 +1263,24 @@ impl InlineFormattingContextLayout<'_> {
         last_line_or_forced_line_break: bool,
         for_block_level: bool,
     ) {
+        // `line-clamp` budget accounting: once the maximum number of lines
+        // has been emitted, further lines produce no fragments and do not
+        // advance placement — the container's block size then stops at the
+        // bottom of the last allowed line. The last allowed line itself is
+        // flagged so that content overflowing its inline end is truncated
+        // with an ellipsis.
+        if let Some(max_lines) = self.line_clamp_max_lines {
+            if self.lines_emitted >= max_lines {
+                self.clamp_exhausted = true;
+                self.current_line = LineUnderConstruction::new(LogicalVec2 {
+                    inline: Au::zero(),
+                    block: self.placement_state.current_block_direction_position,
+                });
+                self.current_line_segment = UnbreakableSegmentUnderConstruction::new();
+                return;
+            }
+        }
+
         let hanging_white_space = self
             .current_line
             .trim_trailing_white_space_and_calculate_hanging(
@@ -1354,6 +1389,9 @@ impl InlineFormattingContextLayout<'_> {
 
         let baseline_offset = effective_block_advance.find_baseline_offset();
         let start_positioning_context_length = self.positioning_context.len();
+        self.clamp_force_ellipsis_on_current_line = self
+            .line_clamp_max_lines
+            .is_some_and(|max_lines| self.lines_emitted + 1 == max_lines);
         let fragments = LineItemLayout::layout_line_items(
             self,
             line_to_layout.line_items,
@@ -1363,6 +1401,8 @@ impl InlineFormattingContextLayout<'_> {
             is_phantom_line,
             line_to_layout.for_block_level,
         );
+        self.lines_emitted += 1;
+        self.clamp_force_ellipsis_on_current_line = false;
 
         if !is_phantom_line {
             let baseline = baseline_offset + block_start_position;
@@ -2322,6 +2362,17 @@ impl InlineFormattingContext {
         let placement_state =
             PlacementState::new(collapsible_with_parent_start_margin, containing_block);
 
+        // `line-clamp` on the block container limits the number of line boxes
+        // its inline content may occupy. Only a positive integer maximum
+        // enables clamping here; the `none` and keyword-only forms do not.
+        let line_clamp_max_lines = {
+            let line_clamp = &style.get_box().line_clamp;
+            match line_clamp.max_lines.lines {
+                style::values::generics::Optional::Some(lines) => Some(lines.0 as usize),
+                style::values::generics::Optional::None => None,
+            }
+        };
+
         let mut layout = InlineFormattingContextLayout {
             positioning_context,
             placement_state,
@@ -2329,6 +2380,10 @@ impl InlineFormattingContext {
             layout_context,
             ifc: self,
             fragments: Vec::new(),
+            lines_emitted: 0,
+            line_clamp_max_lines,
+            clamp_exhausted: false,
+            clamp_force_ellipsis_on_current_line: false,
             current_line: LineUnderConstruction::new(LogicalVec2 {
                 inline: self.inline_start_for_first_line(containing_block.into()),
                 block: Au::zero(),
@@ -2354,6 +2409,9 @@ impl InlineFormattingContext {
         };
 
         for item in self.inline_items.iter() {
+            if layout.clamp_exhausted {
+                break;
+            }
             // Any new box should flush a pending hard line break.
             if !matches!(item, InlineItem::EndInlineBox(..)) {
                 layout.possibly_flush_deferred_forced_line_break();
