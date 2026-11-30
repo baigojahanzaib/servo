@@ -2640,7 +2640,11 @@ impl Document {
         self.unwrapped_nodes.borrow_mut().note_detached(ptr);
     }
 
-    pub(crate) fn sweep_detached_unwrapped_nodes(&self) -> usize {
+    pub(crate) fn has_unwrapped_nodes(&self) -> bool {
+        !self.unwrapped_nodes.borrow().is_empty()
+    }
+
+    pub(crate) fn sweep_detached_unwrapped_nodes(&self, cx: &mut JSContext) -> usize {
         let Ok(mut pending_restyles) = self.pending_restyles.try_borrow_mut() else {
             return 0;
         };
@@ -2664,7 +2668,7 @@ impl Document {
             _ => std::ptr::null(),
         };
 
-        self.unwrapped_nodes.borrow_mut().sweep_detached(
+        let (freed, to_materialize) = self.unwrapped_nodes.borrow_mut().sweep_detached(
             |raw| {
                 raw == dirty_root_ptr
                     || raw == target_ptr
@@ -2681,7 +2685,19 @@ impl Document {
                     }
                 }
             },
-        )
+        );
+        drop(autofocus_candidates);
+        drop(pending_restyles);
+
+        // Materialize unwrapped nodes in detached subtrees that also contain a wrapped
+        // descendant/shadow-root so `UnwrappedNodeTable` does not keep those detached
+        // subtrees alive across GC.
+        for node in to_materialize {
+            if !script_bindings::reflector::DomObject::reflector(&*node).is_wrapped() {
+                crate::dom::node::lazy_wrapper::ensure_node_wrapped(cx, &node);
+            }
+        }
+        freed
     }
 
     pub(crate) fn finish_load(&self, load: LoadType, cx: &mut JSContext) {

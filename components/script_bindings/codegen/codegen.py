@@ -10069,29 +10069,23 @@ class GlobalGenRoots:
         return CGWrapper(CGList(mappings, ",\n"), pre="{\n", post="\n}\n")
 
     @staticmethod
-    def PrototypeList(config: Configuration) -> CGThing:
-        # Prototype ID enum.
-        # Assign IDs in DFS preorder of the inheritance tree so that
-        # all descendants of a type occupy a contiguous ID range.
-        # This enables O(1) is::<T>() checks via range comparison.
+    def _compute_prototype_order(
+        config: Configuration,
+    ) -> tuple[list[str], dict[str, tuple[int, int]]]:
+        """Compute DFS-preorder PrototypeList::ID ordering and inclusive subtree ranges.
+
+        Shared by PrototypeList and PROTO_TOP_TYPE_IDS so both tables always agree.
+        """
         interfaces = config.getDescriptors(isCallback=False, isNamespace=False)
-
-        # Build a tree: parent_name -> sorted list of child names
         children: dict[str | None, list[str]] = {}
-        name_set = set()
         for d in interfaces:
-            name = d.name
-            name_set.add(name)
             parent_name = d.prototypeChain[-2] if len(d.prototypeChain) >= 2 else None
-            children.setdefault(parent_name, []).append(name)
+            children.setdefault(parent_name, []).append(d.name)
 
-        # Sort children alphabetically for determinism within each level
         for key in children:
             children[key].sort()
 
-        # DFS preorder traversal
         protos: list[str] = []
-        # Track range for each prototype: (first_id, last_id)
         proto_ranges: dict[str, tuple[int, int]] = {}
 
         def dfs(name: str) -> None:
@@ -10101,17 +10095,24 @@ class GlobalGenRoots:
                 dfs(child)
             proto_ranges[name] = (first_id, len(protos) - 1)
 
-        # Start from roots (interfaces with no parent in our set)
-        roots = sorted(children.get(None, []))
-        for root in roots:
+        for root in sorted(children.get(None, [])):
             dfs(root)
 
-        # Any interfaces not in the tree (shouldn't happen, but be safe)
         for d in interfaces:
             if d.name not in proto_ranges:
                 first_id = len(protos)
                 protos.append(d.name)
                 proto_ranges[d.name] = (first_id, first_id)
+
+        return protos, proto_ranges
+
+    @staticmethod
+    def PrototypeList(config: Configuration) -> CGThing:
+        # Prototype ID enum.
+        # Assign IDs in DFS preorder of the inheritance tree so that
+        # all descendants of a type occupy a contiguous ID range.
+        # This enables O(1) is::<T>() checks via range comparison.
+        protos, proto_ranges = GlobalGenRoots._compute_prototype_order(config)
 
         # Store ranges at module level for use by CGIDLInterface.
         global _proto_ranges
@@ -10367,26 +10368,7 @@ impl Clone for TopTypeId {
         # works in O(1) without dereferencing a JSObject (required for lazy wrappers).
         all_ifaces = config.getDescriptors(isCallback=False, isNamespace=False)
         iface_by_name = {d.name: d for d in all_ifaces}
-        proto_children: dict[str | None, list[str]] = {}
-        for d in all_ifaces:
-            parent_name = d.prototypeChain[-2] if len(d.prototypeChain) >= 2 else None
-            proto_children.setdefault(parent_name, []).append(d.name)
-        for key in proto_children:
-            proto_children[key].sort()
-        proto_order: list[str] = []
-        visited_protos: set[str] = set()
-
-        def proto_dfs(name: str) -> None:
-            visited_protos.add(name)
-            proto_order.append(name)
-            for child in proto_children.get(name, []):
-                proto_dfs(child)
-
-        for root in sorted(proto_children.get(None, [])):
-            proto_dfs(root)
-        for d in all_ifaces:
-            if d.name not in visited_protos:
-                proto_order.append(d.name)
+        proto_order, _ = GlobalGenRoots._compute_prototype_order(config)
 
         proto_type_id_entries = []
         for pname in proto_order:

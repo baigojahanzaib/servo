@@ -272,7 +272,13 @@ unsafe impl<T: DomObject> JSTraceable for Dom<T> {
         };
         unsafe {
             let reflector = (*self.ptr.as_ptr()).reflector();
-            if !reflector.get_jsobject().is_null() {
+            if reflector.get_jsobject().is_null() {
+                crate::reflector::trace_unwrapped_owner_doc(
+                    tracer,
+                    self.ptr.as_ptr() as *const std::ffi::c_void,
+                    reflector.proto_id(),
+                );
+            } else {
                 trace_reflector(tracer, trace_info, reflector);
             }
         }

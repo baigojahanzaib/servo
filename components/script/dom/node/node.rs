@@ -698,10 +698,17 @@ impl Node {
         self.children_count.set(self.children_count.get() - 1);
 
         Self::complete_remove_subtree(cx, child, &context);
+        let owner_doc = child.owner_doc();
         if !child.reflector().is_wrapped() {
-            child
-                .owner_doc()
-                .note_detached_unwrapped(child as *const Node as *const std::ffi::c_void);
+            owner_doc.note_detached_unwrapped(child as *const Node as *const std::ffi::c_void);
+        } else if owner_doc.has_unwrapped_nodes() && child.first_child_raw().is_some() {
+            // Materialize any unwrapped descendants of a detached wrapped node so
+            // `UnwrappedNodeTable` does not keep tracing back to `child` and preventing GC.
+            for desc in child.traverse_preorder(ShadowIncluding::No).skip(1) {
+                if !desc.reflector().is_wrapped() {
+                    crate::dom::node::lazy_wrapper::ensure_node_wrapped(cx, &desc);
+                }
+            }
         }
     }
 
@@ -3391,7 +3398,7 @@ impl Node {
             }
         }
         // Deterministically free detached unwrapped subtrees now that `removed_nodes` is unrooted.
-        document.sweep_detached_unwrapped_nodes();
+        document.sweep_detached_unwrapped_nodes(cx);
         document.remove_script_and_layout_blocker(cx);
     }
 

@@ -140,7 +140,9 @@ impl LazyNodeVTable {
     #[expect(unsafe_code)]
     pub(crate) fn for_type<N>() -> &'static Self
     where
-        N: DomObject + DomObjectWrap<DomTypeHolder>,
+        N: DomObject
+            + DomObjectWrap<DomTypeHolder>
+            + crate::dom::bindings::conversions::DerivedFrom<Node>,
     {
         unsafe fn drop_impl<N>(ptr: *mut c_void) {
             unsafe {
@@ -154,12 +156,18 @@ impl LazyNodeVTable {
             }
         }
 
-        unsafe fn wrap_impl<N: DomObject + DomObjectWrap<DomTypeHolder>>(
+        unsafe fn wrap_impl<
+            N: DomObject
+                + DomObjectWrap<DomTypeHolder>
+                + crate::dom::bindings::conversions::DerivedFrom<Node>,
+        >(
             cx: &mut JSContext,
             scope: &GlobalScope,
             ptr: *const c_void,
         ) -> *mut JSObject {
-            unsafe { N::WRAP_EXISTING(cx, scope, ptr as *const N) }
+            let obj = unsafe { N::WRAP_EXISTING(cx, scope, ptr as *const N) };
+            Node::report_external_memory(unsafe { &*(ptr as *const N) });
+            obj
         }
 
         // Const promotion produces a single static vtable per concrete node type `N`.
@@ -175,7 +183,9 @@ impl LazyNodeVTable {
     #[expect(unsafe_code)]
     pub(crate) fn for_rc_type<N>() -> &'static Self
     where
-        N: DomObject + WeakReferenceableDomObjectWrap<DomTypeHolder>,
+        N: DomObject
+            + WeakReferenceableDomObjectWrap<DomTypeHolder>
+            + crate::dom::bindings::conversions::DerivedFrom<Node>,
     {
         unsafe fn drop_rc_impl<N>(ptr: *mut c_void) {
             unsafe {
@@ -189,12 +199,18 @@ impl LazyNodeVTable {
             }
         }
 
-        unsafe fn wrap_rc_impl<N: DomObject + WeakReferenceableDomObjectWrap<DomTypeHolder>>(
+        unsafe fn wrap_rc_impl<
+            N: DomObject
+                + WeakReferenceableDomObjectWrap<DomTypeHolder>
+                + crate::dom::bindings::conversions::DerivedFrom<Node>,
+        >(
             cx: &mut JSContext,
             scope: &GlobalScope,
             ptr: *const c_void,
         ) -> *mut JSObject {
-            unsafe { N::WRAP_EXISTING(cx, scope, ptr as *const N) }
+            let obj = unsafe { N::WRAP_EXISTING(cx, scope, ptr as *const N) };
+            Node::report_external_memory(unsafe { &*(ptr as *const N) });
+            obj
         }
 
         const {
@@ -279,6 +295,10 @@ impl Drop for UnwrappedNodeTable {
 }
 
 impl UnwrappedNodeTable {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     pub(crate) fn insert(&mut self, ptr: *const c_void, vtable: &'static LazyNodeVTable) {
         let prev = self.entries.insert(ptr, vtable);
         debug_assert!(prev.is_none(), "Duplicate unwrapped node registration");
@@ -300,18 +320,24 @@ impl UnwrappedNodeTable {
 
     /// Deterministically free detached unwrapped subtrees that have no wrapped
     /// descendants, no stack roots, no `Trusted<T>` references, no shadow roots,
-    /// no `MutationRecord` references, and no external document-level pins.
+    /// no `MutationRecord`/`NodeList` references, and no external document-level pins.
+    ///
+    /// Returns `(freed_count, nodes_to_materialize)` where `nodes_to_materialize`
+    /// contains unwrapped nodes belonging to detached subtrees that also hold a
+    /// wrapped descendant or shadow root (so SpiderMonkey GC can reclaim them once
+    /// JS drops the wrapped reference).
     #[expect(unsafe_code)]
     pub(crate) fn sweep_detached(
         &mut self,
         is_pinned: impl Fn(*const c_void) -> bool,
         mut on_before_free: impl FnMut(&Node),
-    ) -> usize {
+    ) -> (usize, Vec<DomRoot<Node>>) {
         if self.detached_candidates.is_empty() {
-            return 0;
+            return (0, Vec::new());
         }
         let candidates = std::mem::take(&mut self.detached_candidates);
         let mut to_free: Vec<*const c_void> = Vec::new();
+        let mut to_materialize: Vec<DomRoot<Node>> = Vec::new();
         let mut stack: Vec<*const Node> = Vec::new();
         let mut subtree: Vec<*const c_void> = Vec::new();
 
@@ -329,32 +355,34 @@ impl UnwrappedNodeTable {
             subtree.clear();
             stack.push(root_node as *const Node);
             let mut safe = true;
+            let mut has_wrapped_link = false;
 
             while let Some(node_ptr) = stack.pop() {
                 let raw = node_ptr as *const c_void;
                 let node = unsafe { &*node_ptr };
 
-                if node.reflector().is_wrapped()
-                    || !self.entries.contains_key(&raw)
-                    || node.get_flag(NodeFlags::NO_EAGER_DETACH_FREE)
-                    || is_stack_rooted(raw)
-                    || is_trusted_referenced(raw)
-                    || is_pinned(raw)
-                {
+                let is_wrapped_or_external =
+                    node.reflector().is_wrapped() || !self.entries.contains_key(&raw);
+                let has_shadow = node
+                    .downcast::<Element>()
+                    .is_some_and(|e| e.has_shadow_root_raw());
+
+                if is_wrapped_or_external || has_shadow {
                     safe = false;
-                    break;
-                }
-
-                // If an element has a shadow root (which is wrapped), JS could reach
-                // back to the host via `shadowRoot.host`.
-                if let Some(elem) = node.downcast::<Element>() {
-                    if elem.has_shadow_root_raw() {
-                        safe = false;
-                        break;
+                    has_wrapped_link = true;
+                    if !is_wrapped_or_external {
+                        subtree.push(raw);
                     }
+                } else {
+                    if node.get_flag(NodeFlags::NO_EAGER_DETACH_FREE)
+                        || is_stack_rooted(raw)
+                        || is_trusted_referenced(raw)
+                        || is_pinned(raw)
+                    {
+                        safe = false;
+                    }
+                    subtree.push(raw);
                 }
-
-                subtree.push(raw);
 
                 let mut child = node.first_child_raw();
                 while let Some(c) = child {
@@ -372,6 +400,12 @@ impl UnwrappedNodeTable {
                     }
                 }
                 to_free.extend_from_slice(&subtree);
+            } else if has_wrapped_link {
+                for &ptr in &subtree {
+                    if self.entries.contains_key(&ptr) {
+                        to_materialize.push(DomRoot::from_ref(unsafe { &*(ptr as *const Node) }));
+                    }
+                }
             }
         }
 
@@ -388,7 +422,7 @@ impl UnwrappedNodeTable {
         if freed > 0 && wrapper_stats_enabled() {
             LAZY_DETACHED_FREED.fetch_add(freed as u64, Ordering::Relaxed);
         }
-        freed
+        (freed, to_materialize)
     }
 }
 
@@ -396,7 +430,11 @@ impl UnwrappedNodeTable {
 #[expect(unsafe_code)]
 pub(crate) fn register_lazy_node<N>(mut node: Box<N>, document: &Document) -> DomRoot<N>
 where
-    N: DomObject + DomObjectWrap<DomTypeHolder> + PrototypeInitializer + HasPrototype,
+    N: DomObject
+        + DomObjectWrap<DomTypeHolder>
+        + PrototypeInitializer
+        + HasPrototype
+        + crate::dom::bindings::conversions::DerivedFrom<Node>,
 {
     node.set_proto_id(N::PROTOTYPE_ID);
     let raw_ptr = Box::into_raw(node);
@@ -416,7 +454,8 @@ where
     N: DomObject
         + WeakReferenceableDomObjectWrap<DomTypeHolder>
         + PrototypeInitializer
-        + HasPrototype,
+        + HasPrototype
+        + crate::dom::bindings::conversions::DerivedFrom<Node>,
 {
     Rc::get_mut(&mut node)
         .expect("freshly allocated Rc node must have strong count 1")
@@ -464,12 +503,12 @@ unsafe fn materialize_lazy_node(cx: &mut JSContext, ptr: *const c_void) -> *mut 
     };
     assert!(!obj.is_null());
 
-    // Now that SpiderMonkey owns `Box<N>` via `finalize_common`, remove it from
+    // Now that SpiderMonkey owns `Box<N>` / `Rc<N>` via its finalizer, remove it from
     // Document's unwrapped table so it will never be double-freed.
+    // (External memory accounting was already applied with concrete type `N` inside `wrap_fn`.)
     let removed = doc.take_unwrapped_node(ptr);
     debug_assert!(removed.is_some());
 
-    Node::report_external_memory(node);
     if wrapper_stats_enabled() {
         LAZY_MATERIALIZED.fetch_add(1, Ordering::Relaxed);
     }
