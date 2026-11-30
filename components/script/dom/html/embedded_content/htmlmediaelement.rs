@@ -2576,9 +2576,19 @@ impl HTMLMediaElement {
                         // ever boots with that layout, and no legitimate rewind
                         // target lives in a segment whose entire extent is
                         // under two seconds — there is nothing to watch there.
+                        // Bootstrap refinement: disjointness cannot be
+                        // required — player.js targets the live edge
+                        // speculatively from playlist timing BEFORE any
+                        // live-edge content exists in the index, so the
+                        // fatal backward seek lands when priming is the
+                        // ONLY segment (measured: target 0.333 executed the
+                        // refeed with frontier == the priming end itself).
+                        // The sub-2s start-segment shape alone is safe: in
+                        // VOD the segment containing the first seconds is
+                        // part of a large contiguous buffered range whose
+                        // end is far beyond 2s, so it never matches.
                         let priming_shape = target_segment_start < 1.0 &&
-                            target_segment_end < 2.0 &&
-                            frontier > target_segment_end + 1.0;
+                            target_segment_end < 2.0;
                         frontier - target_segment_end > 300.0 || priming_shape
                     })
                     .unwrap_or(false);
