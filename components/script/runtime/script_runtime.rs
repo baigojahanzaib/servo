@@ -968,6 +968,15 @@ unsafe extern "C" fn gc_slice_callback(
         GCProgress::GC_SLICE_BEGIN => GC_SLICE_START.with(|start| {
             start.set(Some(Instant::now()));
             println!("GC slice began");
+            // Incremental GC is slice-driven: a slice only exists when an
+            // incremental collection is active, so marking may be in progress
+            // from here until the cycle ends. Dom<T>'s drop-side SATB
+            // pre-barrier fast-path reads this flag; the barrier itself
+            // internally no-ops outside actual marking, so staying set
+            // across the mutator gaps between slices is both required
+            // (mutations between slices are exactly what SATB protects)
+            // and sufficient.
+            script_bindings::root::set_in_incremental_marking(true);
         }),
         GCProgress::GC_SLICE_END => GC_SLICE_START.with(|start| {
             let duration = start.get().unwrap().elapsed();
@@ -978,6 +987,7 @@ unsafe extern "C" fn gc_slice_callback(
             let duration = start.get().unwrap().elapsed();
             start.set(None);
             println!("GC cycle ended: duration={:?}", duration);
+            script_bindings::root::set_in_incremental_marking(false);
         }),
     };
     if !desc.is_null() {
