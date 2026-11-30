@@ -1197,7 +1197,13 @@ impl HttpCache {
         // dedup upsert inside spawn_blocking, so repeat completions of the
         // same key cost one small WAL write each and nothing blocks the
         // network threads.
-        if let Some(disk_cache) = &self.disk_cache {
+        // Pure cache hits are skipped: their data is durable already (either
+        // written at the original fill's completion or loaded from disk), so
+        // rewriting would serialize and upsert the identical blob on every
+        // hit for no benefit.
+        if !matches!(actual_response.cache_state, net_traits::response::CacheState::Local) &&
+            let Some(disk_cache) = &self.disk_cache
+        {
             let disk_cache = disk_cache.clone();
             let key = entry_key.clone();
             let entry = cached_resources.clone();
@@ -1277,6 +1283,13 @@ impl HttpCache {
         if let Some(entry) = self.entries.get(key) {
             let mut guarded_resources = entry.lock.write().await;
             invalidate_cached_resources(guarded_resources.as_mut_slice());
+        }
+        // The invalidation must reach the disk row too: memory-only expiry
+        // is lost on crash before eviction rewrites it, and a disk-only copy
+        // (memory entry evicted or post-restart) would otherwise keep
+        // serving the pre-update response as fresh.
+        if let Some(disk_cache) = &self.disk_cache {
+            disk_cache.delete(key).await;
         }
     }
 

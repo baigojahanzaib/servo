@@ -120,6 +120,18 @@ fn schedule_seen_flush(seen: &mut SeenSmallScripts) {
             urls.sort_unstable();
             urls
         };
+        // Union-merge with whatever is already on disk: in multiprocess
+        // configurations each content process snapshots independently, and a
+        // plain overwrite would drop siblings' sightings. Single-process
+        // embedders are unaffected (the file is our own previous snapshot).
+        let mut merged: FxHashSet<String> = urls.into_iter().collect();
+        if let Ok(contents) = std::fs::read_to_string(&path) &&
+            let Ok(existing) = serde_json::from_str::<Vec<String>>(&contents)
+        {
+            merged.extend(existing);
+        }
+        let mut urls: Vec<String> = merged.into_iter().collect();
+        urls.sort_unstable();
         let Ok(serialized) = serde_json::to_string(&urls) else {
             return;
         };
