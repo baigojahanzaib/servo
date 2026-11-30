@@ -2477,9 +2477,27 @@ impl HTMLMediaElement {
                 self.current_playback_position.get()
             );
         }
+        let prev_position = self.current_playback_position.get();
+
+        // Step 10. Queue a media element task given the media element to fire an event named
+        // seeking at the element.
+        self.queue_media_element_task_to_fire_event(atom!("seeking"));
+
+        // Step 11. Set the current playback position to the new playback position.
+        self.current_playback_position.set(time);
+
+        // Seek the player BEFORE notifying MediaSource / SourceBuffer refeed so
+        // `advance_push_generation()` increments the MSE push generation first
+        // and the initial replay chunk is never invalidated as pre-seek data.
+        if let Some(ref player) = *self.player.borrow() &&
+            let Err(error) = player.lock().unwrap().seek(time)
+        {
+            error!("Could not seek player: {error:?}");
+        }
+
         if !microseek_passthrough {
             if let Some(ref ms) = *self.media_source.borrow() {
-                ms.notify_seek_from(time, self.current_playback_position.get());
+                ms.notify_seek_from(time, prev_position);
             }
         }
         if let Some(ref core) = *self.mse_core.borrow() &&
@@ -2499,19 +2517,6 @@ impl HTMLMediaElement {
                     }
                 }));
             }
-        }
-
-        // Step 10. Queue a media element task given the media element to fire an event named
-        // seeking at the element.
-        self.queue_media_element_task_to_fire_event(atom!("seeking"));
-
-        // Step 11. Set the current playback position to the new playback position.
-        self.current_playback_position.set(time);
-
-        if let Some(ref player) = *self.player.borrow() &&
-            let Err(error) = player.lock().unwrap().seek(time)
-        {
-            error!("Could not seek player: {error:?}");
         }
 
         if is_mse {
