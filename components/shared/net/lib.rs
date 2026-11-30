@@ -878,6 +878,15 @@ pub enum CoreResourceMsg {
     RevokeTokenForFile(BlobTokenRevocationRequest),
     RefreshTokenForFile(BlobTokenRefreshRequest),
     StoreCacheToDisk(GenericSender<()>),
+    /// Store serialized SpiderMonkey Stencil XDR bytecode for a script URL in the disk code cache.
+    StoreCachedMetadata {
+        url: ServoUrl,
+        validator: String,
+        build_id: Vec<u8>,
+        data: Vec<u8>,
+    },
+    /// Delete stale or corrupt cached bytecode for a script URL from the disk code cache.
+    DeleteCachedMetadata { url: ServoUrl },
 }
 
 #[derive(Debug, Deserialize, MallocSizeOf, Serialize)]
@@ -1138,6 +1147,39 @@ pub struct ResourceCorsData {
     pub origin: ServoUrl,
 }
 
+/// Serialized JS bytecode (`JS::Stencil` XDR) attached to a script response from the disk cache.
+#[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
+pub struct CachedCodeMetadata {
+    /// Validator binding HTTP entity tag / last-modified / content hash and script compile options.
+    pub validator: String,
+    /// SpiderMonkey build ID recorded when the stencil was encoded.
+    pub build_id: Vec<u8>,
+    /// Raw SpiderMonkey XDR stencil bytes.
+    pub data: Vec<u8>,
+}
+
+/// Compute the HTTP-header validator prefix (`etag:...` or `lm:...;len:...`) shared between
+/// `net` (disk-cache lookup pre-filter) and `script` (full validator check + store).
+pub fn http_code_cache_validator_prefix(headers: &HeaderMap) -> Option<String> {
+    if let Some(etag) = headers
+        .get(http::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+    {
+        return Some(format!("etag:{etag}|"));
+    }
+    if let Some(lm) = headers
+        .get(http::header::LAST_MODIFIED)
+        .and_then(|v| v.to_str().ok())
+    {
+        let len = headers
+            .get(http::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        return Some(format!("lm:{lm};len:{len}|"));
+    }
+    None
+}
+
 /// Metadata about a loaded resource, such as is obtained from HTTP headers.
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
 pub struct Metadata {
@@ -1172,6 +1214,9 @@ pub struct Metadata {
     pub tls_security_info: Option<TlsSecurityInfo>,
     /// Redirect taint of response
     pub redirect_taint: RedirectTaint,
+    /// Optional cached JS bytecode (`JS::Stencil` XDR) from the disk code cache.
+    #[serde(default)]
+    pub cached_code_metadata: Option<CachedCodeMetadata>,
 }
 
 impl Metadata {
@@ -1190,6 +1235,7 @@ impl Metadata {
             redirected: false,
             tls_security_info: None,
             redirect_taint: Default::default(),
+            cached_code_metadata: None,
         }
     }
 

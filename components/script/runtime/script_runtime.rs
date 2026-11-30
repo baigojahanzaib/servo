@@ -741,12 +741,9 @@ impl Runtime {
         };
         let wasm_enabled = pref!(js_wasm_enabled);
         cx_opts.set_wasm_(wasm_enabled);
-        if wasm_enabled {
-            // If WASM is enabled without setting the buildIdOp,
-            // initializing a module will report an out of memory error.
-            // https://dxr.mozilla.org/mozilla-central/source/js/src/wasm/WasmTypes.cpp#458
-            unsafe { SetProcessBuildIdOp(Some(servo_build_id)) };
-        }
+        // Both WebAssembly module initialization and XDR stencil bytecode caching
+        // require the process build-ID callback to be installed.
+        unsafe { SetProcessBuildIdOp(Some(servo_build_id)) };
         cx_opts.set_wasmBaseline_(pref!(js_wasm_baseline_enabled));
         cx_opts.set_wasmIon_(pref!(js_wasm_ion_enabled));
         // Only capture async stacks for debuggee realms.
@@ -1040,10 +1037,30 @@ unsafe extern "C" fn trace_rust_roots(tr: *mut JSTracer, data: *mut os::raw::c_v
     trace!("done custom root handler");
 }
 
+/// Process-wide SpiderMonkey build identifier embedded into XDR bytecode stencils
+/// and checked against `code_cache.build_id` on disk. Derived dynamically from
+/// SpiderMonkey's `JS_GetImplementationVersion()` plus Servo's package version so
+/// any SpiderMonkey or Servo upgrade invalidates cached stencils automatically.
+#[expect(unsafe_code)]
+pub(crate) fn servo_js_build_id() -> &'static [u8] {
+    static BUILD_ID: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+        let sm_ver = unsafe {
+            let ptr = js::jsapi::JS_GetImplementationVersion();
+            if ptr.is_null() {
+                "unknown"
+            } else {
+                std::ffi::CStr::from_ptr(ptr).to_str().unwrap_or("unknown")
+            }
+        };
+        format!("Servo-{}-{sm_ver}", env!("CARGO_PKG_VERSION")).into_bytes()
+    });
+    BUILD_ID.as_slice()
+}
+
 #[expect(unsafe_code)]
 unsafe extern "C" fn servo_build_id(build_id: *mut BuildIdCharVector) -> bool {
-    let servo_id = b"Servo\0";
-    unsafe { SetBuildId(build_id, servo_id[0] as *const c_char, servo_id.len()) }
+    let id = servo_js_build_id();
+    unsafe { SetBuildId(build_id, id.as_ptr() as *const c_char, id.len()) }
 }
 
 #[expect(unsafe_code)]

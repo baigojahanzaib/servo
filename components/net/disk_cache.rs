@@ -9,7 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use log::error;
 use malloc_size_of_derive::MallocSizeOf;
-use rusqlite::Row;
+use net_traits::CachedCodeMetadata;
+use rusqlite::{Row, params};
 use sea_query::{ColumnDef, Expr, ExprTrait, Iden, OnConflict, Query, SqliteQueryBuilder, Table};
 use sea_query_rusqlite::RusqliteBinder;
 use servo_config::pref;
@@ -60,6 +61,9 @@ pub(crate) struct DiskCache {
     #[ignore_malloc_size_of = "Arc<Mutex> has no MallocSizeOf; inner is small metadata"]
     inner: std::sync::Arc<std::sync::Mutex<DiskCacheInner>>,
 }
+
+/// Maximum byte budget for the persistent JS bytecode (`code_cache`) companion table (64 MiB).
+const CODE_CACHE_MAX_SIZE: usize = 64 * 1024 * 1024;
 
 /// Identifications for sea_query of the cache table.
 enum DiskCacheTable {
@@ -153,6 +157,19 @@ impl DiskCache {
             if let Err(e) = db.execute(query.as_str(), ()) {
                 error!("Could not create table. DB Error {:?}", e);
                 return (None, MemoryCacheLifecycle::empty());
+            }
+            if let Err(e) = db.execute(
+                "CREATE TABLE IF NOT EXISTS code_cache (
+                    key TEXT PRIMARY KEY,
+                    validator TEXT NOT NULL,
+                    build_id BLOB NOT NULL,
+                    stencil_xdr BLOB NOT NULL,
+                    size INTEGER NOT NULL,
+                    last_accessed INTEGER NOT NULL
+                );",
+                (),
+            ) {
+                error!("Could not create code_cache table. DB Error {:?}", e);
             }
 
             let (query, values) = Query::select()
@@ -324,6 +341,156 @@ impl DiskCache {
         .ok();
     }
 
+    /// Look up cached JS bytecode (`JS::Stencil` XDR) for `key` (normalized URL).
+    /// Non-destructive on read; updates `last_accessed` for LRU eviction.
+    /// If `http_validator_prefix` is `Some(prefix)` and the stored validator does not
+    /// start with it (e.g. `ETag` changed), returns `None` immediately without transferring
+    /// stale XDR bytes over IPC.
+    pub(crate) async fn get_code_cache(
+        &self,
+        key: &str,
+        http_validator_prefix: Option<&str>,
+    ) -> Option<CachedCodeMetadata> {
+        // Never persist or read script bytecode in ephemeral `--temporary-storage` mode.
+        if servo_config::opts::get().temporary_storage {
+            return None;
+        }
+        let inner = self.inner.clone();
+        let key = key.to_owned();
+        let prefix = http_validator_prefix.map(str::to_owned);
+        tokio::task::spawn_blocking(move || {
+            let inner = inner.lock().unwrap();
+            if inner.cache_assignment != HttpCacheAssignment::Public {
+                return None;
+            }
+            // Filter by `http_validator_prefix` inside SQLite so a stale ETag never
+            // reads/copies a multi-MB `stencil_xdr` BLOB while holding the cache mutex.
+            let (validator, build_id, data): (String, Vec<u8>, Vec<u8>) = {
+                let mut st = inner
+                    .db
+                    .prepare(
+                        "SELECT validator, build_id, stencil_xdr FROM code_cache
+                         WHERE key = ?1 AND (?2 IS NULL OR SUBSTR(validator, 1, LENGTH(?2)) = ?2)",
+                    )
+                    .ok()?;
+                st.query_row(params![&key, prefix.as_deref()], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
+                .ok()?
+            };
+
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let _ = inner.db.execute(
+                "UPDATE code_cache SET last_accessed = ?1 WHERE key = ?2",
+                params![now, &key],
+            );
+
+            Some(CachedCodeMetadata {
+                validator,
+                build_id,
+                data,
+            })
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    /// Store serialized JS bytecode (`JS::Stencil` XDR) for `key` (normalized URL),
+    /// enforcing the dedicated 64 MiB LRU cap on `code_cache`.
+    pub(crate) async fn put_code_cache(
+        &self,
+        key: &str,
+        validator: String,
+        build_id: Vec<u8>,
+        data: Vec<u8>,
+    ) {
+        if servo_config::opts::get().temporary_storage ||
+            data.is_empty() ||
+            data.len() > CODE_CACHE_MAX_SIZE
+        {
+            return;
+        }
+        let inner = self.inner.clone();
+        let key = key.to_owned();
+        let _ = tokio::task::spawn_blocking(move || {
+            let inner = inner.lock().unwrap();
+            if inner.cache_assignment != HttpCacheAssignment::Public {
+                return;
+            }
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let size = data.len() as i64;
+            if let Err(e) = inner.db.execute(
+                "INSERT OR REPLACE INTO code_cache (key, validator, build_id, stencil_xdr, size, last_accessed)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![&key, validator, build_id, data, size, now],
+            ) {
+                error!("Could not insert code_cache entry: {:?}", e);
+                return;
+            }
+
+            // Enforce dedicated LRU cap on code_cache.
+            let total: i64 = inner
+                .db
+                .query_row("SELECT COALESCE(SUM(size), 0) FROM code_cache", [], |row| {
+                    row.get(0)
+                })
+                .unwrap_or(0);
+            if total as usize > CODE_CACHE_MAX_SIZE {
+                let mut remaining = total as usize;
+                let mut to_delete: Vec<String> = Vec::new();
+                if let Ok(mut st) = inner
+                    .db
+                    .prepare("SELECT key, size FROM code_cache ORDER BY last_accessed ASC")
+                {
+                    if let Ok(rows) = st.query_map([], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                    }) {
+                        for row in rows.flatten() {
+                            if remaining <= CODE_CACHE_MAX_SIZE {
+                                break;
+                            }
+                            if row.0 == key {
+                                continue;
+                            }
+                            remaining =
+                                remaining.saturating_sub(usize::try_from(row.1).unwrap_or(0));
+                            to_delete.push(row.0);
+                        }
+                    }
+                }
+                for old_key in to_delete {
+                    let _ = inner
+                        .db
+                        .execute("DELETE FROM code_cache WHERE key = ?1", params![old_key]);
+                }
+            }
+        })
+        .await;
+    }
+
+    /// Delete cached JS bytecode for `key` (e.g. after corrupt XDR decode or mismatch).
+    pub(crate) async fn delete_code_cache(&self, key: &str) {
+        let inner = self.inner.clone();
+        let key = key.to_owned();
+        let _ = tokio::task::spawn_blocking(move || {
+            let inner = inner.lock().unwrap();
+            if inner.cache_assignment != HttpCacheAssignment::Public {
+                return;
+            }
+            let _ = inner
+                .db
+                .execute("DELETE FROM code_cache WHERE key = ?1", params![&key]);
+        })
+        .await;
+    }
+
     /// Queries the current disk cache size from the sql database.
     #[servo_tracing::instrument(skip(self))]
     fn get_disk_cache_total_size(&self, conn: &rusqlite::Connection) -> Option<usize> {
@@ -361,6 +528,7 @@ impl DiskCache {
         {
             error!("Could not clear disk cache");
         }
+        let _ = inner.db.execute("DELETE FROM code_cache", ());
         inner.entries.clear();
         inner.size = 0;
     }
@@ -392,5 +560,11 @@ fn evict_to_budget(inner: &mut DiskCacheInner, max_size: usize) {
         .is_err()
     {
         error!("Could not delete old disk cache entries");
+    }
+    // Keep code_cache clean of evicted disk_cache keys.
+    for key in &keys_to_delete {
+        let _ = inner
+            .db
+            .execute("DELETE FROM code_cache WHERE key = ?1", params![key.as_ref()]);
     }
 }

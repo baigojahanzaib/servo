@@ -383,6 +383,36 @@ impl HttpCache {
             }
         }
     }
+
+    /// Look up persisted JS bytecode (`JS::Stencil` XDR) for `key` (no-op in private mode).
+    pub(crate) async fn get_code_cache(
+        &self,
+        key: &str,
+        http_validator_prefix: Option<&str>,
+    ) -> Option<net_traits::CachedCodeMetadata> {
+        let disk_cache = self.disk_cache.as_ref()?;
+        disk_cache.get_code_cache(key, http_validator_prefix).await
+    }
+
+    /// Persist JS bytecode (`JS::Stencil` XDR) for `key` (no-op in private mode).
+    pub(crate) async fn put_code_cache(
+        &self,
+        key: &str,
+        validator: String,
+        build_id: Vec<u8>,
+        data: Vec<u8>,
+    ) {
+        if let Some(disk_cache) = &self.disk_cache {
+            disk_cache.put_code_cache(key, validator, build_id, data).await;
+        }
+    }
+
+    /// Delete persisted JS bytecode for `key` (no-op in private mode).
+    pub(crate) async fn delete_code_cache(&self, key: &str) {
+        if let Some(disk_cache) = &self.disk_cache {
+            disk_cache.delete_code_cache(key).await;
+        }
+    }
 }
 
 #[derive(Clone)]
