@@ -703,6 +703,14 @@ impl DocumentFocusHandler {
                 focus_event_target,
                 related_focus_target,
             );
+
+            if let Some(html_element) = entry
+                .element()
+                .and_then(|element| element.downcast::<HTMLElement>())
+                && html_element.is_editing_host()
+            {
+                html_element.show_ime_for_contenteditable(cx);
+            }
         }
     }
 

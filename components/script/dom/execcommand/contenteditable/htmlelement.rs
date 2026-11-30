@@ -176,23 +176,31 @@ impl HTMLElement {
     /// There is no specification for this implementation. Instead, it is
     /// reverse-engineered based on the WPT test
     /// /selection/contenteditable/initial-selection-on-focus.tentative.html
+    pub(crate) fn show_ime_for_contenteditable(&self, cx: &mut JSContext) {
+        if !self.is_editing_host() {
+            return;
+        }
+        self.owner_document()
+            .embedder_controls()
+            .show_embedder_control(
+                cx,
+                ControlElement::Ime(Dom::from_ref(self)),
+                EmbedderControlRequest::InputMethod(InputMethodRequest {
+                    input_method_type: InputMethodType::Text,
+                    text: String::new(),
+                    insertion_point: None,
+                    multiline: true,
+                    allow_virtual_keyboard: self.owner_window().has_sticky_activation(),
+                }),
+                None,
+            );
+    }
+
     pub(crate) fn handle_focus_state_for_contenteditable(&self, cx: &mut JSContext) {
         if !self.is_editing_host() {
             return;
         }
         let document = self.owner_document();
-        document.embedder_controls().show_embedder_control(
-            cx,
-            ControlElement::Ime(Dom::from_ref(self)),
-            EmbedderControlRequest::InputMethod(InputMethodRequest {
-                input_method_type: InputMethodType::Text,
-                text: String::new(),
-                insertion_point: None,
-                multiline: true,
-                allow_virtual_keyboard: self.owner_window().has_sticky_activation(),
-            }),
-            None,
-        );
         let Some(selection) = document.GetSelection(cx) else {
             return;
         };
@@ -204,10 +212,13 @@ impl HTMLElement {
         // is lost and regained, but selection was changed beforehand. In that
         // case, we should maintain the selection as it were, by not creating
         // a new range.
-        if selection
-            .active_range(cx)
-            .is_some_and(|active| active == range)
-        {
+        if selection.active_range(cx).is_some_and(|active| {
+            active == range ||
+                (active.start_container().editing_host_of().as_deref() ==
+                    Some(self.upcast::<Node>()) &&
+                    active.end_container().editing_host_of().as_deref() ==
+                        Some(self.upcast::<Node>()))
+        }) {
             return;
         }
         let node = self.upcast::<Node>();

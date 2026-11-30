@@ -1479,8 +1479,10 @@ impl SelectionMethods<crate::DomTypeHolder> for Selection {
         let mut user_select_cache = Default::default();
         let mut string = DOMString::new();
         for node in visible_selection.traversal() {
-            if node.is::<HTMLBRElement>() {
-                if node.used_user_select(cx.no_gc(), &mut user_select_cache) != UsedUserSelect::None
+            if let Some(br) = node.downcast::<HTMLBRElement>() {
+                if !br.upcast::<Element>().is_display_none() &&
+                    node.used_user_select(cx.no_gc(), &mut user_select_cache) !=
+                        UsedUserSelect::None
                 {
                     string.push_str("\n");
                 }
