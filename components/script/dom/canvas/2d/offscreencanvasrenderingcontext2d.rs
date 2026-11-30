@@ -28,6 +28,8 @@ use crate::dom::bindings::root::{Dom, DomRoot};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::canvasgradient::CanvasGradient;
 use crate::dom::canvaspattern::CanvasPattern;
+use crate::dom::bindings::reflector::DomGlobal;
+use script_bindings::inheritance::Castable;
 use crate::dom::canvasrenderingcontext2d::CanvasRenderingContext2D;
 use crate::dom::dommatrix::DOMMatrix;
 use crate::dom::globalscope::GlobalScope;
@@ -39,6 +41,12 @@ use crate::dom::textmetrics::TextMetrics;
 #[dom_struct]
 pub(crate) struct OffscreenCanvasRenderingContext2D {
     context: CanvasRenderingContext2D,
+    /// Throttle state for the worker-context display flush — see
+    /// `send_canvas_command_immediate`.
+    last_flush: std::cell::Cell<Option<std::time::Instant>>,
+    /// Whether this context lives outside a window (worker/worklet) — captured
+    /// at construction, where the plain `&GlobalScope` is available.
+    in_worker: bool,
 }
 
 impl OffscreenCanvasRenderingContext2D {
@@ -51,6 +59,8 @@ impl OffscreenCanvasRenderingContext2D {
     ) -> Option<OffscreenCanvasRenderingContext2D> {
         Some(OffscreenCanvasRenderingContext2D {
             context: CanvasRenderingContext2D::new_inherited(global, canvas, size, settings)?,
+            last_flush: std::cell::Cell::new(None),
+            in_worker: global.downcast::<crate::dom::window::Window>().is_none(),
         })
     }
 
@@ -75,7 +85,40 @@ impl OffscreenCanvasRenderingContext2D {
     }
 
     pub(crate) fn send_canvas_command_immediate(&self, msg: CanvasCommand) {
-        self.context.send_canvas_command_immediate(msg)
+        self.context.send_canvas_command_immediate(msg);
+        // Worker-context display flush: an offscreen canvas rendering in a worker
+        // has no document to dirty, so nothing would ever flush its paint queue
+        // to the compositor. Flush opportunistically here — throttled to once per
+        // frame interval so multi-op scenes upload one snapshot per frame rather
+        // than one per operation. This is the practical approximation of the
+        // spec's implicit end-of-task commit for offscreen canvases; an explicit
+        // `commit()`-driven flush also lands here through the same path.
+        if self.canvas_is_worker_offscreen() {
+            let now = std::time::Instant::now();
+            let due = self
+                .last_flush
+                .get()
+                .is_none_or(|last| now.duration_since(last) >= std::time::Duration::from_millis(16));
+            if due {
+                self.last_flush.set(Some(now));
+                self.context.update_rendering(servo_base::Epoch(0));
+            }
+        }
+    }
+
+    fn canvas_is_worker_offscreen(&self) -> bool {
+        // The flush only matters when nothing else drives rendering updates:
+        // workers have no document rendering cycle. On the main thread the
+        // document dirty path already handles it.
+        self.in_worker
+    }
+
+    pub(crate) fn set_image_key(&self, image_key: webrender_api::ImageKey) {
+        self.context.set_image_key(image_key);
+    }
+
+    pub(crate) fn update_rendering(&self, canvas_epoch: servo_base::Epoch) -> bool {
+        self.context.update_rendering(canvas_epoch)
     }
 }
 

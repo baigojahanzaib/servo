@@ -424,7 +424,14 @@ impl HTMLCanvasElement {
         let context = self.context()?;
         let image_key = self.image_key.get()?;
         let pending = match &*context {
-            RenderingContext::Placeholder(..) => false,
+            RenderingContext::Placeholder(offscreen_canvas) => {
+                // Forward the rendering update to the offscreen canvas's context:
+                // the frames it flushes composite into this element through the
+                // shared image key allocated at transfer time.
+                offscreen_canvas
+                    .context()
+                    .is_some_and(|context| context.update_rendering(epoch))
+            },
             RenderingContext::Context2d(context) => context.update_rendering(epoch),
             RenderingContext::BitmapRenderer(context) => context.update_rendering(epoch),
             #[cfg(feature = "webgl")]
@@ -669,6 +676,11 @@ impl HTMLCanvasElementMethods<crate::DomTypeHolder> for HTMLCanvasElement {
         // the width and height content attributes of this canvas element.
         // Step 3.
         // Set the placeholder canvas element of offscreenCanvas to a weak reference to this canvas element.
+        // Allocate the shared WebRender image key up front: frames rendered
+        // into the offscreen canvas — on this thread or, after a transfer, on
+        // a worker — composite into this element through this key. The key
+        // travels with the offscreen canvas through any later transfer.
+        let image_key = self.owner_window().image_cache().get_image_key();
         let offscreen_canvas = OffscreenCanvas::new(
             cx,
             &self.global(),
@@ -676,12 +688,17 @@ impl HTMLCanvasElementMethods<crate::DomTypeHolder> for HTMLCanvasElement {
             self.Width().into(),
             self.Height().into(),
             Some(WeakRef::new(self)),
+            image_key,
         );
 
         // Step 4. Set this canvas element's context mode to placeholder.
         self.set_rendering_context(cx.no_gc(), || {
             RenderingContext::Placeholder(offscreen_canvas.as_traced())
         });
+
+        // `set_rendering_context` leaves the element keyless for placeholders;
+        // override with the shared key so layout paints the offscreen frames.
+        self.image_key.set(image_key);
 
         // Step 5. Return offscreenCanvas.
         Ok(offscreen_canvas)
