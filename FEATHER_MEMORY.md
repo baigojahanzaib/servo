@@ -11812,3 +11812,80 @@ Scope: Every periodic wakeup, polling thread, and background timer that prevents
    - `main.rs` correctly uses `ControlFlow::Wait` at idle, with `WaitUntil` only when `DEFERRED_REDRAW` or `egui` requests a repaint (`lines 840, 893`). Watch for any `egui` widget calling `ctx.request_repaint()` / `request_repaint_after(...)` on hover/spinner/cursor blink — a single blinking text cursor in the URL bar wakes the entire `egui` + Servo present loop at 2 Hz forever when focused!
    - **Chrome:** Blinking caret uses a minimal damaged-rect compositor update (or OS native input), never repainting the full window surface.
    - **Fix:** Ensure `FeatherApp` only requests repaints on actual state transitions and pauses caret blink when the window loses focus (`WindowEvent::Focused(false)`).
+
+## Spec Eff-5: Idle CPU — Eliminating 10 Hz `BackgroundHangMonitor` & Unconditional Watchdog/Persist Loops (`sec-spec-eff-5`, 2026-11-30)
+
+**Target:** Reduce Feather+Servo idle OS thread wakeups from **~11+ wakeups/sec** (~39,600 wakeups/hour) to **0 wakeups/sec** when tabs are quiescent, enabling true `0%` idle CPU and deep laptop C-states matching Chrome's event-driven idle behavior.
+
+### 1. Exact Files & Functions to Change
+1. **`servo/components/background_hang_monitor/background_hang_monitor.rs:205-251` (PRIMARY — Eliminate 10 Hz Unconditional Wake):**
+   - **Current bug (`lines 206-210`):**
+     ```rust
+     let tick = if self.monitoring_enabled {
+         after(Duration::from_millis(100))
+     } else {
+         never()
+     };
+     ```
+     Even when every `MonitoredComponent` in `self.monitored_components` has `is_waiting == true` (`line 169`, maintained by `NotifyWait` at `line 370` and `NotifyActivity` at `line 360`), `select!` wakes every `100 ms` forever!
+   - **Exact fix:** Add `fn next_hang_deadline(&self) -> Option<Duration>` on `BackgroundHangMonitorWorker`:
+     ```rust
+     fn next_hang_deadline(&self) -> Option<Duration> {
+         let now = Instant::now();
+         let mut min_wait: Option<Duration> = None;
+         for monitored in self.monitored_components.values() {
+             if monitored.is_waiting || monitored.sent_permanent_alert {
+                 continue;
+             }
+             let next_timeout = if !monitored.sent_transient_alert {
+                 monitored.transient_hang_timeout
+             } else {
+                 monitored.permanent_hang_timeout
+             };
+             let remaining = next_timeout.saturating_sub(now.saturating_duration_since(monitored.last_activity));
+             min_wait = Some(match min_wait {
+                 Some(cur) => cur.min(remaining),
+                 None => remaining,
+             });
+         }
+         min_wait
+     }
+     ```
+   - In `run(&mut self)` (`line 206`):
+     ```rust
+     let tick = match self.monitoring_enabled.then(|| self.next_hang_deadline()).flatten() {
+         Some(dur) => after(dur),
+         None => never(),
+     };
+     ```
+   - **Result:** When all components are waiting (or already reported permanently hung), `tick` is `crossbeam_channel::never()` — the BHM thread blocks in the OS kernel (`futex`/`epoll`/`kqueue`) with **0 wakeups/sec** until a component sends `NotifyActivity` on `self.port`, which immediately wakes `select!` and computes the exact next deadline!
+2. **`feather/shell-new/src/main.rs:398-447` (Eliminate 1 Hz UI Watchdog Sleep Loop):**
+   - Replace `loop { thread::sleep(Duration::from_millis(1000)); ... }` with a `(Mutex<WatchdogState>, Condvar)` (or `AtomicU32` + `Condvar` notified only when `UI_PUMP_STATE` transitions `0 -> 1`).
+   - While `UI_PUMP_STATE == 0` (main thread idle in `ControlFlow::Wait`), the watchdog blocks indefinitely in `cvar.wait(...)` (**0 wakeups/sec**). When `UI_PUMP_STATE` becomes `1`, notify the watchdog, which waits with `cvar.wait_timeout(guard, Duration::from_secs(2))` to detect a genuine UI-thread wedge and then returns to indefinite `cvar.wait` once `UI_PUMP_STATE` returns to `0`.
+   - Alternatively, gate the watchdog behind `FEATHER_WATCHDOG=1` in release builds.
+3. **`servo/components/net/resource_thread.rs:269-290` (Eliminate 30 s `net-state-persist` Sleep Loop):**
+   - Replace `loop { thread::sleep(Duration::from_secs(30)); ... }` (`line 281`) with a `crossbeam_channel::Receiver<()>` dirty-notification channel (sender fired on cookie jar / HSTS / auth cache mutation):
+     - Block indefinitely on `rx.recv()` when clean (**0 wakeups/sec**).
+     - On first dirty signal, sleep/debounce `30 s` (`rx.recv_timeout(Duration::from_secs(30))` draining coalesced signals), flush to disk once, then return to indefinite `rx.recv()`.
+   - Also flush once synchronously on `CoreResourceMsg::Exit` so shutdown never drops dirty cookies within the 30 s debounce window.
+4. **`feather/shell-new/src/main.rs` (Occlusion/Minimize -> `webview.hide()`):**
+   - On `WindowEvent::Occluded(true)` or minimized window state, call `webview.hide()` so Servo's `Paint` & `ScriptThread` immediately stop `rAF` / CSS animation ticks while minimized.
+
+### 2. Correct Behavior (Chrome Reference)
+- **Zero-wakeup idle:** Chrome's `HangWatcher`, `PersistentPrefStore` / `SQLitePersistentCookieStore`, and `MessagePump` ALL sleep indefinitely on kernel wait primitives when idle — `0` timer interrupts/sec from browser infrastructure threads.
+- **Exact-deadline hang detection:** `next_hang_deadline()` is actually *more* accurate than the old 100 ms polling loop (fires at the exact `transient_hang_timeout` / `permanent_hang_timeout` without ±100 ms jitter) AND wakes **0 times** while threads are idle or waiting.
+
+### 3. Verification Harness
+1. **Unit tests (`servo/components/background_hang_monitor/tests/hang_monitor_tests.rs`):**
+   - Run all existing BHM tests (`cargo test -p background_hang_monitor`): verify transient hang, permanent hang, `NotifyWait` suppression, and `Unregister` all pass unchanged!
+   - Add new test `test_bhm_zero_wakeups_when_idle`: register a component, call `notify_wait()`, sleep `500 ms`, assert `checkpoint_count == 0` (previously would have ticked 5 times in 500 ms!). Then call `notify_activity()`, sleep past `transient_hang_timeout` (`10 ms`), and assert `HangAlert::Transient` fires promptly!
+2. **OS wakeup profiling (Linux `strace` / `perf stat` / `powertop` on idle Feather with `about:blank`):**
+   - Measure syscalls/wakeups over a 60-second idle window:
+     - **Before:** ~600 wakeups from `BackgroundHangMonitor` (10 Hz) + 60 from Feather UI watchdog (1 Hz) + 2 from `net-state-persist` (1/30 Hz) = **~662 wakeups/min**.
+     - **After:** **0 wakeups/min** across all three threads (`< 0.1%` CPU on idle `about:blank`).
+
+### 4. Edge Cases & What Can Go Wrong
+- **Immediate deadline (`remaining == Duration::ZERO`):** If a component's `elapsed() >= next_timeout` when another message arrives on `self.port`, `remaining` saturates to `Duration::ZERO`, `after(Duration::ZERO)` fires immediately on the next `run()` iteration, `perform_a_hang_monitor_checkpoint()` sends the alert and sets `sent_transient_alert = true` / `sent_permanent_alert = true`, advancing the next deadline (never spinning!).
+- **Multiple components with staggered timeouts:** `next_hang_deadline()` takes the minimum remaining duration across all active (`!is_waiting && !sent_permanent_alert`) components, so a 1 s transient timeout on Component A is never delayed by a 10 s permanent timeout on Component B.
+- **Component hangs before first `NotifyActivity`:** `MonitoredComponent` starts with `is_waiting = true` on `Register` (`background_hang_monitor.rs:321-335`); verify `last_annotation` is `Some` whenever `is_waiting == false` (preserved by `NotifyActivity` setting both at `lines 357, 360`).
+- **Shutdown wakeup:** `BackgroundHangMonitorControlMsg::Exit` on `control_port` and `PortDisconnected` on `self.port` still wake `select!` immediately even when `tick` is `never()`.
