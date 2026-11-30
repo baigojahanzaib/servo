@@ -557,6 +557,18 @@ impl MseDrainState {
         }
     }
 
+    /// Post-seek recovery position pin (sec-win24): while the drain window is
+    /// young — the reset+refeed re-plumbing takes 3-5s measured — report the
+    /// seek target as the position truth. Returns None once the window ages
+    /// out, after which starvation honesty (the present-pos clamp) applies.
+    fn post_seek_recovery_report(&self) -> Option<f64> {
+        let started = (*self.started_at.lock().unwrap())?;
+        if started.elapsed().as_millis() < 6000 {
+            return Some(f64::from_bits(self.seek_target_bits.load(Ordering::SeqCst)));
+        }
+        None
+    }
+
     fn start_drain(&self, generation: u64, target_secs: f64) {
         self.seek_target_bits
             .store(target_secs.to_bits(), Ordering::SeqCst);
@@ -2069,6 +2081,7 @@ impl GStreamerPlayer {
             let weak_inner_timer = Arc::downgrade(inner);
             let timer_clock = media_clock.clone();
             let timer_stash = shared_presenter_stash.clone();
+            let timer_drain = mse_drain.clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_millis(250));
                 let Some(inner_strong) = weak_inner_timer.upgrade() else {
@@ -2102,7 +2115,21 @@ impl GStreamerPlayer {
                         .ok()
                         .map(|i| i.mse_present_pos.get())
                         .unwrap_or(f64::NAN);
-                    if present_pos.is_nan() {
+                    // Post-seek position pin (sec-win24): while a seek reset is
+                    // still recovering — drain armed within the last few seconds
+                    // and no frames flowing yet — report the seek TARGET, not the
+                    // stale pre-seek frame position. Chrome semantics: currentTime
+                    // adopts the target at seek time (spec step 11) and sits there
+                    // while buffering — player.js stall detection is built around
+                    // exactly that shape. Reporting the stale priming position
+                    // instead (measured: vt frozen at 0.3 through the 4s refeed
+                    // re-plumbing while the pipeline recovered cleanly to the live
+                    // edge at 470) made player.js conclude the seek never landed,
+                    // firing the terminal pause-fight before recovery could complete.
+                    let post_seek = timer_drain.post_seek_recovery_report();
+                    if let Some(target) = post_seek {
+                        target
+                    } else if present_pos.is_nan() {
                         raw
                     } else {
                         raw.min(present_pos)
