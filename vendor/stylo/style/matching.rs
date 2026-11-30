@@ -728,7 +728,25 @@ trait PrivateMatchMethods: TElement {
             pseudo_element,
         );
 
-        if !needs_animations_update && !might_need_transitions_update && !self.may_have_animations()
+        // Script-driven (Web Animations API) animation inputs arrive through the
+        // shared animation set rather than through style, so the usual gates
+        // (needs_animations_update / may_have_animations) never open for them on
+        // the first restyle. Peek at the set for this element's key to detect them.
+        let has_pending_script_inputs = {
+            let key = AnimationSetKey::new(self.as_node().opaque(), pseudo_element);
+            context
+                .shared
+                .animations
+                .sets
+                .read()
+                .get(&key)
+                .is_some_and(|set| !set.script_inputs.is_empty())
+        };
+
+        if !needs_animations_update &&
+            !might_need_transitions_update &&
+            !self.may_have_animations() &&
+            !has_pending_script_inputs
         {
             return false;
         }
