@@ -288,9 +288,23 @@ impl ModuleTree {
                         if !stencil.is_null() &&
                             PrepareForInstantiate(*fc, *stencil, storage.as_mut_ptr()) =>
                     {
+                        if std::env::var("FEATHER_BYTECODE_PROF").is_ok() {
+                            eprintln!(
+                                "[bytecode-cache] MODULE HIT decode url={} xdr_bytes={}",
+                                url,
+                                xdr.len()
+                            );
+                        }
                         decoded_stencil = Some(stencil);
                     },
-                    _ => {
+                    ref err => {
+                        if std::env::var("FEATHER_BYTECODE_PROF").is_ok() {
+                            eprintln!(
+                                "[bytecode-cache] MODULE CORRUPT url={} err={:?}",
+                                url,
+                                err.as_ref().err()
+                            );
+                        }
                         // Corrupt or unpreparable bytes: purge the entry and fall
                         // through to source compilation.
                         let _ = global.resource_threads().send(
@@ -319,11 +333,17 @@ impl ModuleTree {
                         std::ptr::null_mut()
                     } else {
                         let instantiate_options = instantiate_options_from(compile_options.ptr);
+                        // Same-thread compiled stencils have no prepared
+                        // instantiation storage — the engine allocates during
+                        // instantiation. Passing a default-constructed storage
+                        // here crashes inside InstantiateModuleStencil
+                        // (PreAllocateableGCArray::steal on unallocated arrays);
+                        // nullptr is the correct same-thread sentinel.
                         let module_obj = InstantiateModuleStencil(
                             cx,
                             &instantiate_options,
                             *stencil,
-                            storage.as_mut_ptr(),
+                            std::ptr::null_mut(),
                         );
                         if !module_obj.is_null() {
                             // Fresh compile — maybe encode to the disk cache in the
@@ -688,6 +708,14 @@ impl FetchResponseListener for ModuleContext {
                             ScriptOptions::empty(),
                             true,
                         );
+                        if std::env::var("FEATHER_BYTECODE_PROF").is_ok() {
+                            eprintln!(
+                                "[bytecode-cache] MODULE PLAN url={} cached_present={} validator={}",
+                                final_url,
+                                cached_code_metadata.is_some(),
+                                &validator[..validator.len().min(80)]
+                            );
+                        }
                         match cached_code_metadata {
                             Some(cached)
                                 if cached.build_id.as_slice() == servo_js_build_id() &&
