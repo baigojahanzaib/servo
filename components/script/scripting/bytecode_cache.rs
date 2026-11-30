@@ -176,7 +176,7 @@ unsafe extern "C" {
     ) -> TranscodeResult;
 
     #[cfg(target_env = "msvc")]
-    #[link_name = "?EncodeStencil@JS@@YA?AW4TranscodeResult@1@PEAVFrontendContext@js@@PEAUInitialStencilAndDelazifications@frontend@3@AEAV?$Vector@E$0A@VMallocAllocPolicy@mozilla@@@mozilla@@@Z"]
+    #[link_name = "?EncodeStencil@JS@@YA?AW4TranscodeResult@1@PEAVFrontendContext@js@@PEAUInitialStencilAndDelazifications@frontend@4@AEAV?$Vector@E$0A@VMallocAllocPolicy@mozilla@@@mozilla@@@Z"]
     fn js_encode_stencil_fc(
         fc: *mut RawFrontendContext,
         stencil: *mut RawStencil,
