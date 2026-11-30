@@ -13066,3 +13066,25 @@ Measured after all four smoothness levers (#122, #123, #124, #126) and both inpu
    - **Where:** `mse_source.rs:507` (every push), `sourcebuffer.rs:837` (every append), `player.rs:256, 1550, 2266, 2391`.
    - **Fix shape:** Gate behind `FEATHER_MEDIA_DBG` env var or `log::debug!`.
 
+---
+
+## Competitive Analysis Part 9: Power Efficiency vs Chrome `sec-comp-09-power-efficiency`
+- **Audited revisions:** `baigojahanzaib/servo@cfa444aab75` (`feather-engine`), `baigojahanzaib/feather@4acd88c` (`main`).
+- **Architectural Comparison Table:**
+
+| Dimension | Chrome Energy / Battery Architecture | Servo + Feather Implementation | Gap Severity |
+|---|---|---|---|
+| **Background Tab Timer Throttling** | 3-stage escalation: 1 Hz immediately -> **Intensive Throttling (1 wakeup/minute after 5 min hidden)** -> **Page Freezing (0 Hz)** + CPU-budget throttling. | 1-stage only: `SetThrottled(true)` clamps timers to `js_timers_minimum_duration = 1000 ms` (1 Hz, `timers.rs:583-585`, `prefs.rs:651`) and pauses rAF/animations (`script_thread.rs:1229-1230`). **0% intensive 1/min throttling, 0% tab freezing.** | **P0** |
+| **Cross-Tab Timer Coalescing** | Aligns all background tab timer wakeups to shared 1 s / 1 min phase ticks (1 CPU wakeup for 20 tabs). | **0% cross-tab timer alignment:** `TimerScheduler` (`script_thread.rs:343`) fires each tab's 1 Hz timer on its own phase -> 10 background tabs = ~10 CPU wakeups/sec. | **P1** |
+| **Window Occlusion / Minimize Throttling** | OS occlusion hooks (Windows `WM_SIZE`/occlusion, macOS `NSWindowOcclusionState`) throttle even the active tab when minimized or covered. | **0% window occlusion throttling** in `feather/shell-new/`; minimizing Feather keeps active tab timers/rAF/video running at 60 Hz. | **P1** |
+| **Media Playback Power (Biggest Laptop Drain)** | Hardware decode -> zero-copy YUV -> **OS hardware overlay** (DirectComposition / CoreAnimation) -> GPU/compositor mostly sleeps; event-driven audio clock (0 busy-sleep threads). | **~130+ busy-sleep wakeups/sec per `<video>` even when paused** (`player.rs:2256, 2220, 1590, 1842, 1731`); Windows/Linux do 100% CPU NV12 readback + WebRender 512×512 tile re-rasterization (`sec-audit-media-pipeline`, `sec-comp-01`). **Estimated 2×–4× Chrome's video battery drain.** | **P0** |
+| **GPU / Compositor Idle Power** | Event-driven Viz compositor; aggressive GPU surface/tile purge on hidden tabs; zero redraws on mouse hover over static web content. | Feather main loop IS event-driven (`ControlFlow::Wait`, `main.rs:230`), **but** every `CursorMoved` inside web content triggers full egui + FBO blit + `present()` (`main.rs:719-730`), 1 Hz watchdog (`main.rs:453-502`) & 500 ms download timer (`toolbar.rs:370`) wake at idle, and `notify_memory_pressure()` is never called. | **P0** |
+| **OS Battery / Energy Saver Mode** | Detects battery state / OS Low Power Mode -> drops rAF to 30 fps, tightens background throttling, prefers hardware decode over software AV1. | **0% battery / power-saver detection** in Servo or Feather. | **P2** |
+
+### Ranked Priority Roadmap (Part 9)
+1. **[P0-1] Replace 130+ Hz Media Busy-Sleep Loops with `Condvar`/Event-Driven Wait (`player.rs:2256, 2220, 1590, 1842`) + Enable Zero-Copy Overlay Video:** Biggest single laptop battery win (2×–4× lower video power + deep CPU C-states when paused).
+2. **[P0-2] Fix `CursorMoved` Full-Screen Redraw Storm (`feather/main.rs:719-730`) + Event-Driven Watchdog/Download Timers (`main.rs:453`, `toolbar.rs:370`):** Achieves true ~0% idle CPU/GPU power.
+3. **[P0-3] Implement Intensive Background Throttling (1 wakeup/min after 5 min hidden) & Cross-Tab Timer Phase Alignment (`timers.rs:583`).**
+4. **[P1-4] Wire OS Window Minimize / Occlusion -> `wv.hide()` / `SetThrottled(true)` + Tab Freezing/Discarding.**
+5. **[P2-5] Add OS Battery/Energy-Saver Detection (30 fps rAF cap + aggressive background freeze on battery).**
+
