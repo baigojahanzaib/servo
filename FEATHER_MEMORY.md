@@ -12433,3 +12433,49 @@ To make JS wrappers genuinely lazy **without** rewriting Servo's entire DOM into
 - **Status:** **Ships cleanly once P0-1 is gated OFF on Windows.**
   - `d3d11h264dec` / `d3d11vp9dec` / `d3d11av1dec` / `d3d11h265dec` outrank MediaFoundation (`mf*`) on RTX 3060; with `RenderImport` gated off, GStreamer auto-downloads decoded NV12 to system memory and feeds `GStreamerRender` (`render.rs:216-240`), which already carries the odd-width NV12 chroma packing fix (`render.rs:137-148`) and `GstVideoMeta` stride handling (`render.rs:227-229`).
   - **P2 polish (for when Windows zero-copy is re-enabled):** Port `macos.rs:166-189`'s `info.colorimetry().matrix().kr_kb()` uniform to `egl.rs:397-406` (currently hardcoded to BT.601 -> shifted colors on 1080p BT.709 video). Note: MSE seek/rewind bugs from `sec-review-sweep` (PRs #140/#145) are cross-platform and apply identically on Windows.
+
+---
+
+## Pre-Flight Integration Risk Audit (`sec-audit-preflight-integration`, 2026-11-30)
+
+**Snapshot audited:** `servo/feather-engine@182ffec48b9` (includes `#126`–`#165`) + `feather/main@4acd88c` (includes `#579`–`#599`).
+**Overall Verdict:** **GO FOR TOMORROW'S RTX 3060 BUILD** — the core video/paint/memory state machines (`#147+#159` × `#143+#156` × `#161`) compose cleanly with **zero deadlock**, and `#165` already mitigated the Windows `RenderImport` blocker. Hold `#145` (rebase/fix on `#161` first) and keep `#146` (incremental GC) OFF.
+
+### 1. Feature Gating Matrix (Current Tip)
+
+| Feature / PR | Status on Tip | Gate / Escape Hatch | Tomorrow Verdict |
+|---|---|---|---|
+| Paint coalescing + 3-state consumption gate (`#147+#159`) | **Default-ON** | Always ON (`painter.rs:83, 1722`) | **KEEP ON** |
+| Slope-gated memory valve (`#143+#156`) | **Default-ON** | `SERVO_MEM_VALVE_MB=3072` (`0` disables) | **KEEP ON** |
+| In-band MSE drain marker (`#161`) | **Default-ON** | `SERVO_MSE_NORESET` disables | **KEEP ON** |
+| HTTP disk cache + WAL SQLite + `ByteWeighter` (`#150` + `feather#598`) | **Default-ON** (Feather) | `network_http_disk_cache` (`engine.rs:660`) | **KEEP ON** (track 3 P1 bugs) |
+| SpiderMonkey Stencil XDR bytecode disk cache (`#151`) | **Default-ON** | `dom_script_bytecode_cache_enabled: true` (`prefs.rs:549`) | **KEEP ON** |
+| `FEATHER_IMGMEM` decoded-image eviction (`#144`) | **Default-ON** (128 MB) | `FEATHER_IMGMEM=0` opt-out | **KEEP ON** (escape hatch ready) |
+| Main-thread `JS_MaybeGC` (`#148`) + 0 Hz BHM (`#141`) | **Default-ON** | Always ON | **KEEP ON** |
+| Discrete input immediate dispatch (`#133`) + Hit-test prune (`#129`) | **Default-ON** | Always ON | **KEEP ON** |
+| Async paint-thread + GL fence sync + `buffer_age` (`#126` + `engine.rs:689`) | **Default-ON** (Feather) | `FEATHER_SYNC_COMPOSITE=1` opt-out | **KEEP ON** |
+| macOS `RenderImport` zero-copy (`#128`) | **Default-ON** (macOS) | `SERVO_MEDIA_IMPORT=0` opt-out | **KEEP ON** |
+| Startup critical path (`feather#599`) + crash reporter (`feather#597`) | **Default-ON** (Feather) | Always ON | **KEEP ON** |
+| Windows `RenderImport` D3D11 zero-copy (`#165`) | **Gated OFF** | `SERVO_MEDIA_IMPORT=1` opt-in | **KEEP OFF** (until `sec-audit-windows-d3d11` fixed) |
+| Incremental & per-zone GC (`#146`) | **Gated OFF** | `js_mem_gc_incremental_enabled: false` (`prefs.rs:631`) | **KEEP OFF** (sweeping UAF in `root.rs:182-185`) |
+| BFCache `session_history_max_length` (`engine.rs:651`) | **Set to `5`** (`5+5+1=11`) | `engine.rs:651` | **Optional 1-line win:** lower `5 -> 2` (`2+2+1=5`) until full `sec-spec-bfcache-cap` lands |
+
+### 2. State-Machine Interaction Analysis
+1. **Paint Coalescing (`#147+#159`) × Slope-Gated Memory Valve (`#143+#156`) — SAFE / ZERO DEADLOCK:**
+   - The valve drops frames at `MediaFrameRenderer::render` entry (`media_frame_renderer.rs:376`) BEFORE sending `UpdateImages`. `Painter::video_frame_in_flight` (`Idle -> AwaitingPublish -> AwaitingRender(target_gen) -> Idle`, `painter.rs:83-92, 666-674, 742-751, 2224-2240`) is driven strictly by WebRender publication + paint-thread generation completion, never by producer arrival. Dropping frames in the valve cannot strand `video_frame_in_flight`.
+   - Conversely, `#147+#159` bounds WebRender image queue depth to 1 in-flight transaction, eliminating the video-queue backup that `#143` was built to catch; `#156`'s 3-rise slope gate + 4 s undrained give-up (`undrained_checks >= 8`, `media_frame_renderer.rs:357`) prevents permanent freeze on legitimately large heaps.
+2. **In-Band Drain Marker (`#161`) × Paint Coalescing (`#147+#159`) — SAFE / ORDERED:**
+   - `#161` drops pre-skip samples inside GStreamer `video_sink`/`audio_sink` (`player.rs:1458, 2168`) before `MediaFrameRenderer::render`.
+   - `#159` counts in-flight ordered ops (`AddImage`, `DeleteImage`, epoch-bearing `UpdateImage`) in `CoalescingImageUpdateQueue::pending_ordered` (`shared/paint/lib.rs:123, 161-175`), so resolution switches across ad-skips cannot race ahead of key creation/deletion. Worst-case delay for the first post-skip frame if a pre-skip frame is in `AwaitingRender`: 1 paint-thread frame (~16 ms).
+3. **Pending Wedge Arc (`#145`) × In-Band Drain Marker (`#161`) — HIGH CONFLICT RISK (HOLD `#145`):**
+   - Both touch `player.rs` presentation clock shift (`mse_stream_shift`), `stash` rewind filtering, and forward/backward MSE seek handling. `#161` relies on auto-calibrating `mse_stream_shift` from the first post-marker frame (`player.rs:415-505`) and cancelling drain on forward seek without bumping `push_generation`. `#145` still carries 3 open `bug` findings from `sec-review-sweep` (`player.rs:612-614`, `1888-1895`, `1937-1942`). **Verdict:** Do NOT land `#145` before tomorrow's build; rebase onto `#161` and resolve its 3 bugs first.
+4. **Live Unfixed `sec-review-sweep` Bugs on Tip (Non-Blocking Watchlist):**
+   - **`#144` (`FEATHER_IMGMEM`, default-ON):** 3 unfixed `bug` findings (`pixels/lib.rs:411-415` iframe cross-doc eviction, `image_cache.rs:955-959` deep-scroll rebuild exposing visible images, `image_cache.rs:999-1004` offscreen shared copy unprotecting visible copy). If blanked images appear during testing, verify immediately with `FEATHER_IMGMEM=0`.
+   - **`#150` (HTTP cache, default-ON):** 3 unfixed `bug` findings (`http_cache.rs:279-295` growing response weight underflow, `disk_cache.rs:254-256` oversized reload leaving stale disk row, `http_cache.rs:351-354` `network_http_cache_size` ignored / hardcoded 64 MiB). Non-blocking for tomorrow, top P1 cleanup next.
+
+### 3. Pre-Flight Action Checklist
+- [x] Windows `RenderImport` gated OFF (`#165` merged) — **DONE**.
+- [x] Incremental GC `#146` remains gated OFF (`prefs.rs:631`) — **CONFIRMED**.
+- [ ] **HOLD `#145`** until rebased on `#161` and its 3 `bug` findings are fixed.
+- [ ] **Optional 1-line win:** Drop `session_history_max_length` from `5` -> `2` in `feather/shell-new/src/engine.rs:651` before cutting the build.
+- [ ] **Runtime escape hatches ready for RTX 3060 dogfooding:** `FEATHER_IMGMEM=0` (if blank `<img>`), `SERVO_MEM_VALVE_MB=0` (if unexpected video drops), `FEATHER_SYNC_COMPOSITE=1` (if async paint-thread glitch), `FEATHER_SOFTWARE_GL=1` (GPU isolation).
