@@ -423,6 +423,9 @@ struct MseDrainState {
     /// overwrite an explicit script shift for the active seek generation.
     script_shift_gen: AtomicU64,
     reanchor_shift_on_next_frame: AtomicBool,
+    /// False after a forward-passthrough cancel: the backward seek's
+    /// target reanchor is suppressed, but shift calibration survives.
+    reanchor_allowed: AtomicBool,
     started_at: Mutex<Option<std::time::Instant>>,
     video_dropped: AtomicU64,
     audio_dropped: AtomicU64,
@@ -441,6 +444,7 @@ impl MseDrainState {
             stream_shift_bits: AtomicU64::new(0.0f64.to_bits()),
             script_shift_gen: AtomicU64::new(0),
             reanchor_shift_on_next_frame: AtomicBool::new(false),
+            reanchor_allowed: AtomicBool::new(true),
             started_at: Mutex::new(None),
             video_dropped: AtomicU64::new(0),
             audio_dropped: AtomicU64::new(0),
@@ -461,7 +465,16 @@ impl MseDrainState {
     }
 
     fn cancel_drain(&self) {
-        self.calibration_gen.store(0, Ordering::SeqCst);
+        // Shift calibration SURVIVES the cancel: once a backward refeed
+        // has executed, the stream bytes really are continuation-rebased
+        // no matter what player.js does next — losing the calibration
+        // future-traps every decoded frame permanently (measured live:
+        // boot dance where the forward passthrough lands before the
+        // late video marker — clock frozen at 2.4, stash full of
+        // pts-1858 frames that never present). What the cancel suppresses
+        // is only the backward-target clock reanchor, which would yank
+        // the clock back to a seek player.js has since moved past.
+        self.reanchor_allowed.store(false, Ordering::SeqCst);
         self.reanchor_shift_on_next_frame
             .store(false, Ordering::SeqCst);
         let effective = self.target_gen.load(Ordering::SeqCst);
@@ -503,7 +516,9 @@ impl MseDrainState {
                 let shift = frame_pts - seek_target;
                 self.stream_shift_bits
                     .store(shift.to_bits(), Ordering::Relaxed);
-                clock.lock().unwrap().reanchor(seek_target);
+                if self.reanchor_allowed.load(Ordering::SeqCst) {
+                    clock.lock().unwrap().reanchor(seek_target);
+                }
                 eprintln!(
                     "[mse] drain-calibrate first_pts={:.3} seek_target={:.3} shift={:.3}",
                     frame_pts, seek_target, shift
@@ -522,6 +537,7 @@ impl MseDrainState {
         *self.started_at.lock().unwrap() = Some(std::time::Instant::now());
         self.calibration_gen.store(generation, Ordering::SeqCst);
         self.target_gen.store(generation, Ordering::SeqCst);
+        self.reanchor_allowed.store(true, Ordering::SeqCst);
     }
 
     fn is_video_draining(&self) -> bool {
@@ -578,8 +594,10 @@ impl MseDrainState {
         if generation > 0 && generation == self.calibration_gen.load(Ordering::SeqCst) {
             self.reanchor_shift_on_next_frame
                 .store(true, Ordering::SeqCst);
-            let seek_target = f64::from_bits(self.seek_target_bits.load(Ordering::SeqCst));
-            clock.lock().unwrap().reanchor(seek_target);
+            if self.reanchor_allowed.load(Ordering::SeqCst) {
+                let seek_target = f64::from_bits(self.seek_target_bits.load(Ordering::SeqCst));
+                clock.lock().unwrap().reanchor(seek_target);
+            }
         }
         eprintln!(
             "[mse] drain-marker video gen={} target={} dropped={} elapsed_ms={}",
