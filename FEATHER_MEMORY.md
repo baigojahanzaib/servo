@@ -13655,6 +13655,22 @@ sec1zt659's cascade theory was WRONG — all its evidence was vacuous because ev
 
 ## sec1zt661 — #224 live-site verification GREEN
 cluely.com real-site end-to-end: op0 h2 scrolled into view reaches computed opacity 1 — full chain (IO → framer object-format keyframes → stylo compile → cascade override of inline) confirmed working on production site. PR open awaiting coordinator merge.
+
+## sec1zt662 — NavigatorUAData implemented + codegen cx/realm discovery (PR #225)
+- `navigator.userAgentData` implemented (brands/mobile/platform/getHighEntropyValues), values parsed from `pref!(user_agent)` so JS surface cannot contradict wire UA. Live-verified: brands frozen+cached-identity, Chrome-158-consistent, HEV resolves with honest-empty unknowns.
+- KEY CODEGEN MECHANISM: JSContext/CurrentRealm injection into attribute getters and methods is NOT derived from webidl — it's explicit per-interface `'cx'`/`'realm'` arrays in `components/script_bindings/codegen/Bindings.conf`. If trait signature lacks cx you need, add the method name there.
+- `[SameObject]` is rejected on `any`-typed attributes ("must have interface type") — but `CachedFrozenArray` (components/script/dom/bindings/frozenarray.rs) gives spec-FrozenArray semantics manually: frozen + identity-stable cached array via `to_frozen_array` in script_bindings/utils.rs.
+- MutNullableDom::new takes `None` arg (initial value), not zero-arg.
+- DOMString `.str()` returns StringView — match with `&*hint.str()`, not `.as_str()`.
+- mixin+includes vs partial interface: proven pattern for Navigator additions is `partial interface Navigator` in the feature's own webidl (LockManager shape) — mixin route untested, avoided.
+- TIME: 2026-12-01 ~01:40 UTC
+
+## sec1zt663 — YouTube interaction-death Linux repro: NEGATIVE + Xvfb keyboard-focus trap
+- Verdict: signed-out youtube.com renders CORRECTLY (logo/search/signin/empty-feed) and interaction is ALIVE: hover/mousemove reach pages, clicks fire mousedown/up, keyboard reaches content. The user-reported death (no scroll/hover/icons) NOT reproducible on Linux signed-out — consistent with agy's state-gated hypothesis (consent modal or signed-in state; likely Windows-lane territory).
+- HARNESS TRAP (cost an hour): Xvfb has NO window manager → X input focus is unset → XTEST keyboard events are DISCARDED entirely (chrome AND page). Mouse buttons/motion deliver by pointer position so they work — masquerading as "keyboard-specific feather bug". FIX: `xdotool search --name <title>` then `xdotool windowfocus <id>` once after launch; keys then flow. Symptoms without it: clicks work, typing does nothing anywhere.
+- First-click warmups: initial clicks may land as focus-clicks; click twice when testing.
+- TIME: 2026-12-01 ~02:05 UTC
+
 ## sec-win27 — YouTube image latency root cause: script-thread saturation, NOT the image pipeline (2026-11-30)
 Symptom: YouTube icons/images load much later than content or never ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ check FIRST: event-loop lag during the scroll wave (100ms timer drift), NOT the image pipeline. MEASURED on Build-3 tip: lag 1290-3843ms during scroll-wave processing vs 0-27ms quiet. Lazy src assignment is delayed ~4s behind the scroll because YouTube's own scroll-reaction JS saturates the script thread; once srcs assign, fetch+decode+upload complete in ~1s (net pipeline healthy: 30-70ms fetches, same-ms complete_load+upload bursts). Decomposition: total perceived latency ~5s = ~4s pre-fetch queueing + ~1s pipeline.
 - Amplifier: sustained 74+ reflows/sec (counter #1480 in 20s). YouTube's scroll JS forces constant layout flushes; servo per-reflow cost is high. Same class as #111/#115 attacked, but the storm itself survives.
