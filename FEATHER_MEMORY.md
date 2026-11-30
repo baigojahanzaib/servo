@@ -13068,6 +13068,30 @@ Measured after all four smoothness levers (#122, #123, #124, #126) and both inpu
 
 ---
 
+## Competitive Analysis Part 6: Media & Codecs vs Chrome `sec-comp-06-media-codecs`
+- **Audited revision:** `baigojahanzaib/servo@cfa444aab75` (`feather-engine`).
+- **Architectural Comparison Table:**
+
+| Dimension | Chrome (`media/` + Mojo GPU Process) | Servo (`components/media/backends/gstreamer/`) | Gap Severity |
+|---|---|---|---|
+| **Codec Coverage & Bundling** | Self-contained bundled FFmpeg + `libvpx` + `dav1d` + Opus + FLAC + OS H.264/HEVC; exact RFC 6381 profile/level/bit-depth/HDR parsing. | Dynamic GStreamer registry probing (`registry_scanner.rs:47-274`) covers H.264, VP8, VP9, AV1, HEVC, AAC, Opus, Vorbis, FLAC, MP3, **but** wildcard matching (`av01*`, `vp09*`, `hvc1*`, `dvhe*` at `34-41, 257-272`) ignores 10-bit/HDR profiles and falsely advertises Dolby Vision (`dvhe*`/`dvh1*`) whenever any H.265 decoder exists; fragile to missing host GStreamer plugins. | **P1** |
+| **EME / DRM** | Widevine L1/L3 CDM (all desktop OSes) + PlayReady hardware DRM (Windows) inside sandboxed CDM utility process. | **0% implemented** (no `MediaKeySystemAccess`, no CDM). 100% blocked on Netflix, Disney+, Prime Video, Spotify Web, Hulu, Apple TV+. | **P0** |
+| **Windows Hardware Decode & Zero-Copy** | MediaFoundation / D3D11VA (`D3D11VideoDecoder`) -> zero-copy `ID3D11Texture2D` NV12 -> DirectComposition hardware overlay (0 CPU copies, 0 shader blit). | GStreamer `d3d11*dec` exists, **but** `RenderImport` is disabled (`render-import/lib.rs:173, 253`; 5 bugs + cross-device/keyed-mutex gap in `sec-audit-windows-d3d11`) -> **100% CPU NV12 readback + GL upload** on Windows today. | **P0** |
+| **macOS Hardware Decode & Zero-Copy** | VideoToolbox (H.264/HEVC/VP9/AV1 on Apple Silicon) -> `IOSurface` -> CoreAnimation hardware overlay. | `vtdec` + `IOSurface` zero-copy `RenderImport` (`render-import/macos.rs:9-32`) works for H.264/HEVC, **but** VP9/AV1 (`dav1d`/`vp9dec`) fall back to CPU NV12 upload (`render.rs:205`) and still composite through WebRender tiles instead of CA overlays. | **P1** |
+| **Linux Hardware Decode & Zero-Copy** | VA-API / V4L2 / NVDEC -> `DMA-BUF` zero-copy import into Viz/ANGLE/Vulkan. | **0% Linux zero-copy path** (`render-import/lib.rs` only has macOS CGL/IOSurface and Windows D3D11/EGL; no VA-API/DMA-BUF import). | **P1** |
+| **MSE Architecture & Live Reliability** | In-process `ChunkDemuxer` + `SourceBufferStream` synchronized to `AudioRendererImpl` hardware audio clock; exact `remove()` eviction; 0 busy-sleep loops. | Dual conflicting `PositionChanged` emitters (`player.rs:1841-1864` vs `1951-1976`) + wall-clock `MediaClock` drift (Rank #1 8–10 min Twitch pause); `SourceBuffer.remove()` (`sourcebuffer.rs:952-990`) doesn't evict GStreamer `appsrc` bytes; triple-copy append; ~130+ busy-sleep wakeups/sec per `<video>` (`sec-audit-media-pipeline`). | **P0** |
+| **HDR / Color Management & WebCodecs** | Full BT.2020 / PQ / HLG HDR tone-mapping + `MediaCapabilities` + `WebCodecs` (`VideoDecoder`/`VideoEncoder`). | **0% HDR/PQ/HLG tone-mapping**, **0% `MediaCapabilities`**, **0% `WebCodecs`**. | **P1** |
+
+### Ranked Priority Roadmap (Part 6)
+1. **[P0-1] Fix MSE `MediaClock` Drift, Dual `PositionChanged` Emitters, & `SourceBuffer.remove()` Eviction (`sec-audit-media-pipeline`):** Eliminates recurring 8–10 min Twitch/YouTube Live stalls and `QuotaExceededError`.
+2. **[P0-2] Fix & Enable Windows D3D11 Zero-Copy `RenderImport` (`sec-audit-windows-d3d11`) + Compositor Overlay Promotion (`PREFER_COMPOSITOR_SURFACE`):** Cuts 4K60 Windows CPU/GPU power by 50%+.
+3. **[P0-3] Implement `MediaCapabilities.decodingInfo()` (`sec-spec-compat-4`) & Strict RFC 6381 Profile/Bit-Depth Probing (`registry_scanner.rs:34-41`):** Stops broken Dolby Vision/10-bit/HDR stream selection.
+4. **[P1-4] Eliminate 130+ Hz Media Busy-Sleep Polling Loops & Triple-Copy MSE Append (`sec-audit-media-pipeline`):** Cuts idle/paused video battery drain and memory bandwidth.
+5. **[P1-5] Linux VA-API/DMA-BUF Zero-Copy + macOS VP9/AV1 Hardware Decode + EME/Widevine CDM Licensing/Integration Plan.**
+
+||||||| cfa444aab
+---
+
 ## Competitive Analysis Part 5: Web API Surface vs Chrome `sec-comp-05-web-apis`
 - **Audited revisions:** `baigojahanzaib/servo@cfa444aab75` (`feather-engine`, 595 `.webidl` files in `components/script_bindings/webidls/`), `baigojahanzaib/feather@4acd88c`.
 - **Headline Finding:** Servo already exposes a surprisingly broad core platform (**IndexedDB, WebGL2, WebGPU, ServiceWorker, Cache API, Web Audio, Fullscreen, Notifications, WebRTC, MediaDevices, MediaSession, CompressionStream, BroadcastChannel, SharedWorker, OffscreenCanvas, Resize/Intersection/Mutation/Performance/ReportingObserver, TrustedTypes, WebCrypto, CookieStore, WakeLock, VisualViewport, OPFS**). The **top-100 site breakage** comes from **~12 missing or stubbed high-leverage APIs** ranked below.
