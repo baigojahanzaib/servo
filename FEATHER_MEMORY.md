@@ -11856,3 +11856,111 @@ Scope: Every periodic wakeup, polling thread, and background timer that prevents
 - **Race between `DeleteImage` and in-flight WebRender display list:** If layout just built a display list referencing `upload_key` on the same frame `enforce_resident_byte_budget` sends `DeleteImage(upload_key)`, WebRender renders a missing image for 1 frame. Mitigation: `IMAGE_GEOMETRY` marks all images within `viewport + 1.5× margin` as `eviction_protected = true` BEFORE `enforce_resident_byte_budget` runs, and never evicts an image used in the last N frames (add `last_used_epoch` check!).
 - **Single-process vs multi-process IPC:** In single-process Feather, `GenericSharedMemory::from_arc_vec` shares the `Arc<Vec<u8>>` directly with WebRender; in Phase 2, verify `Arc::strong_count` actually drops to `0` after WebRender upload (otherwise CPU RAM won't actually be freed!).
 - **Software GL (`llvmpipe`) VRAM == System RAM:** On `llvmpipe`, WebRender's "GPU" textures also live in system RAM — Phase 2 still cuts memory in **half** (eliminating the duplicate CPU `Arc<Vec<u8>>` beside `llvmpipe`'s texture copy), and Phase 1's `DeleteImage` frees both copies for off-screen images.
+||||||| cb83a4d3c
+
+## Spec Eff-2: Incremental & Per-Zone GC Enablement (`sec-spec-eff-2`, 2026-11-30)
+
+**Target:** Eliminate 30–150 ms stop-the-world GC pauses during heavy SPA hydration & scrolling (YouTube, Gmail, Reddit, Twitch) by implementing sound SATB pre-write barriers for Rust-owned `Dom<T>` edges, wiring incremental GC slice continuation on the `ScriptThread` event loop, and enabling `js_mem_gc_incremental_enabled` + `js_mem_gc_per_zone_enabled`.
+
+### 1. Exact Root Cause & Files to Change
+1. **Why Incremental GC Is Currently Disabled (`servo/components/script/runtime/script_runtime.rs:797-812`, `components/config/prefs.rs:629, 633`):**
+   - `script_runtime.rs:797` explicitly notes: *"Pre-barriers aren't implemented correctly at the moment, so this preference defaults to false."*
+   - `Dom<T>` (`components/script_bindings/root.rs:153`) stores a raw `NonNull<T>` (NOT SpiderMonkey's `Heap<*mut JSObject>`). When script mutates a DOM edge between incremental GC marking slices — via `MutDom::set` (`components/script_bindings/dom.rs:40-45`), `MutNullableDom::set` (`dom.rs:276-281`), or mutating any `DomRefCell<Vec<Dom<T>>>` / `DomRefCell<HashMap<_, Dom<T>>>` (`components/script_bindings/cell.rs:22`) — the old `Dom<T>` target is overwritten/removed **without calling SpiderMonkey's Yuasa SATB pre-write barrier (`JS::IncrementalPreWriteBarrier`)**. If the parent was already marked black and the removed child was white (and moved elsewhere), incremental GC sweeps a live DOM object -> UAF crash!
+   - By contrast, `Reflector.object` (`reflector.rs:48`) and `ReflectorRootInternal.value` (`reflector_root.rs:34`) already use `js::jsapi::Heap<T>`, which invokes SpiderMonkey's pre/post write barriers on `Heap::set`.
+2. **`servo/components/script_bindings/root.rs:153-245` (`Dom<T>` universal SATB pre-barrier):**
+   - Add a fast thread-local flag `IN_INCREMENTAL_MARKING: Cell<bool>` (and `IS_GC_SWEEPING: Cell<bool>`) updated from `gc_slice_callback` (`script_runtime.rs:958`).
+   - Implement `Drop for Dom<T>`:
+     - Fast path (99.9% of execution, outside incremental marking): single TLS branch `if !IN_INCREMENTAL_MARKING.with(|f| f.get()) { return; }` — ~1 ns, zero FFI call.
+     - Slow path (only during active incremental marking, NEVER during GC finalization/sweep): call `JS::IncrementalPreWriteBarrier(self.reflector().get_jsobject().get())` if the reflector `JSObject*` is non-null!
+     - Because `MutDom::set` (`*self.val.get() = ...`), `MutNullableDom::set`, `Vec<Dom<T>>::remove/clear/pop/truncate`, `HashMap<_, Dom<T>>::remove/insert`, and `Option<Dom<T>>` replacement ALL drop the overwritten `Dom<T>` in Rust, a single `Drop for Dom<T>` guarantees **100% coverage of every DOM edge overwrite/deletion across the entire Servo codebase** with zero missed call sites.
+   - **Important check (`Dom<T>::as_traced` / `DomSlice`):** Audit `mem::forget` / `ptr::write` / `ptr::read` sites on `Dom<T>` (`dom.rs:50, 59`, `root.rs:547`) to ensure `ptr::read` without `forget` doesn't double-barrier and `ptr::write` doesn't skip dropping the old value (note: `MutDom::set` uses `*self.val.get() = ...`, which DOES drop the old `Dom<T>`!).
+3. **`servo/components/script/runtime/script_runtime.rs:632, 797-812, 958` (`gc_slice_callback` + slice driver):**
+   - In `gc_slice_callback` (`line 958`):
+     - On `GCProgress::GC_CYCLE_BEGIN` / `GCProgress::GC_SLICE_BEGIN`: set `IN_INCREMENTAL_MARKING = true` (when `JS::IsIncrementalGCInProgress(cx)` and NOT in finalization/sweeping).
+     - On `GCProgress::GC_SLICE_END`: keep `IN_INCREMENTAL_MARKING = JS::IsIncrementalGCInProgress(cx)` (stays `true` while mutator runs between slices!). If `JS::IsIncrementalGCInProgress(cx)` is still `true`, schedule a `ScriptThread` idle/timer callback (`inter_slice_gc_timer`, e.g. 16–50 ms or next frame idle slot) to call `JS::IncrementalGCSlice(cx, GCReason::INTER_SLICE_GC, SliceBudget::time_budget(10 ms))` — matching Firefox's `nsJSContext::PokeGC` / Chrome's idle-time incremental marking steps so an in-progress GC never stalls indefinitely on an idle tab.
+     - On `GCProgress::GC_CYCLE_END`: set `IN_INCREMENTAL_MARKING = false` and cancel any pending inter-slice timer.
+   - **Finalization safety:** Inside `finalize_global` / DOM destructor callbacks (`FinalizeHook` called during GC sweep), `JS::IsIncrementalGCInProgress` transitions to sweeping/finalizing — explicitly set `IN_INCREMENTAL_MARKING = false` during the sweep/finalize phase (or guard `Drop for Dom<T>` with `!is_sweeping`) so dropping dead DOM structs during finalization NEVER invokes a pre-barrier on dying objects!
+4. **`servo/components/script/event_loop/script_thread.rs` (Inter-slice continuation):**
+   - Check `JS::IsIncrementalGCInProgress(cx)` at the end of event-loop turns / idle slots and advance one bounded slice (`10 ms`, configured by `js_mem_gc_incremental_slice_ms` at `prefs.rs:630`).
+5. **`servo/components/config/prefs.rs:629-634` + `feather/shell-new/src/engine.rs:552`:**
+   - Gate rollout: first enable via pref/env in tests & Feather (`js_mem_gc_incremental_enabled: true`, `js_mem_gc_per_zone_enabled: true`, `js_mem_gc_incremental_slice_ms: 10`), then flip defaults in `prefs.rs:629, 633` once WPT + SpiderMonkey zeal-mode stress tests pass.
+
+### 2. Correct Behavior (Chrome V8 / Firefox SpiderMonkey Reference)
+- **Incremental marking (SATB):** Any live object graph mutation during an incremental GC cycle MUST preserve the tri-color invariant: before a black object's edge to a white object is overwritten/deleted, the white target is marked gray (`IncrementalPreWriteBarrier`).
+- **Slice budget:** Default `10 ms` per slice (`JSGC_SLICE_TIME_BUDGET_MS`), yielding to input/rendering between slices so frame time stays `< 16.6 ms`.
+- **Per-Zone GC:** SpiderMonkey tracks allocation pressure per `JS::Zone` (roughly per-`GlobalScope`/tab/worker). When `JSGC_PER_ZONE_GC_ENABLED = 1`, `JS_MaybeGC` and allocation triggers collect only the dirty zone(s), leaving untouched background tabs' zones un-traversed. Cross-zone wrappers (`WindowProxy`, `CrossCompartmentWrapper`) are tracked by SpiderMonkey's `CrossCompartmentKey` table automatically.
+
+### 3. Verification Harness
+1. **SpiderMonkey GC Zeal stress test (THE gold standard for barrier bugs!):**
+   - Enable SpiderMonkey `JS_SetGCZeal(cx, 10, 100)` (Mode 10 = IncrementalMultipleSlices, triggering incremental slices every 100 allocations!) and `JS_SetGCZeal(cx, 25, 100)` (Mode 25 = YieldBeforeSweeping) + `JS_SetGCZeal(cx, 14, ...)` (CheckHeapAfterGC).
+   - Run a heavy DOM-churn script (create 50,000 `<div>`s, reparent them across `DocumentFragment`s, attach/detach `MutationObserver` + `EventListener` closures, remove/re-insert into `WeakMap`s, navigate `<iframe>`s) — **any missing pre-barrier crashes deterministically within seconds under Zeal 10 + 25**.
+2. **Pause-time benchmark (YouTube / synthetic 100 MB SPA hydration):**
+   - Record max single-slice pause in `gc_slice_callback` (`script_runtime.rs:958`): assert p99 GC pause drops from **30–150 ms** (baseline) to **<= 12 ms** (`js_mem_gc_incremental_slice_ms = 10`).
+3. **Per-zone isolation test:** Open 2 tabs in one `ScriptThread` (Tab A with 50 MB static DOM, Tab B churning 10 MB/s); verify Tab B's `JS_MaybeGC` collects only Tab B's zone without scanning Tab A's 50 MB graph.
+4. **WPT regression:** Full `dom/` + `html/` WPT subset with `js_mem_gc_incremental_enabled=true` and `js_mem_gc_per_zone_enabled=true`.
+
+### 4. Edge Cases & What Can Go Wrong
+- **Barrier during DOM finalization (UAF / assertion failure):** If `Dom<T>::drop` calls `IncrementalPreWriteBarrier` while SpiderMonkey is sweeping dead DOM objects, SpiderMonkey asserts (`!isSweeping`). Guard with `IN_INCREMENTAL_MARKING` set ONLY during marking slices (cleared before `finalize` runs).
+- **Layout thread touching `Dom<T>`:** Layout never owns/drops `Dom<T>` (only borrows via `DomRefCell::borrow_for_layout`), and `assert_in_script()` guards script-thread TLS; still ensure `Dom<T>::drop` never touches TLS on non-script threads (e.g. if a `Dom<T>` were ever dropped off-thread — already impossible by `!Send`, but worth noting).
+- **`CustomTraceable` containers holding raw `*mut JSObject` or `Heap<JSVal>`:** Audit `components/script_bindings/trace.rs` and `components/script/dom/` for any raw `*mut JSObject` field NOT wrapped in `Heap<*mut JSObject>` or `Dom<T>` (e.g. `utils.rs:744`, `structuredclone.rs:35`) — raw `*mut JSObject` writes bypass barriers!
+- **Explicit `JS_GC(cx, GCReason::API)` (`script_thread.rs:2141`, `window.rs:1113`):** Full non-incremental `JS_GC` finishes any in-progress incremental GC synchronously before starting; `gc_slice_callback` must handle nested/reset transitions (`GC_CYCLE_END` without intervening `GC_SLICE_END`) cleanly.
+- **Compacting GC (`js_mem_gc_compacting_enabled`, `prefs.rs:622`):** Keep `false` in Phase 1 — moving GC requires `JS_CallObjectTracer` to update every moved `JSObject*` in place (verify `Reflector.object` and `Heap<*mut JSObject>` pointer stability before enabling compacting in Phase 2).
+||||||| cb83a4d3c
+
+---
+
+# Implementation-Ready Efficiency Specs (`sec-spec-eff-1` .. `sec-spec-eff-5`)
+
+## Spec Eff-1: JS Bytecode Disk Cache + Off-Thread Stencil Compilation (`sec-spec-eff-1`, 2026-11-30)
+
+**Target:** Skip 70–90% of CPU JS parse + bytecode-compile time on repeat loads of heavy SPAs (YouTube, Gmail, GitHub, Reddit) by (a) enabling off-thread SpiderMonkey Stencil compilation (`dom_script_asynch`) and (b) persisting serialized SpiderMonkey XDR `Stencil` bytecode alongside HTTP disk-cache entries, matching Chrome V8 `CodeCache` (`CachedMetadata`) semantics.
+
+### 1. Exact Files & Functions to Change
+1. **`servo/components/config/prefs.rs:251, 547`:**
+   - Add `pub network_http_bytecode_cache_enabled: bool` (default `true` when `network_http_disk_cache` is enabled; or `dom_script_bytecode_cache_enabled: bool`, default `true`).
+   - Flip `dom_script_asynch: false` (`line 547`) -> `true` (or enable explicitly in `feather/shell-new/src/engine.rs:552`) so `htmlscriptelement.rs:425` routes external classic scripts through `compile_to_stencil_offthread` (`line 443`) by default.
+2. **`servo/components/net/disk_cache.rs` (builds on `sec-spec-p0-3`):**
+   - Extend SQLite `disk_cache` schema (or add a companion table `code_cache(key TEXT PRIMARY KEY, validator TEXT NOT NULL, build_id BLOB NOT NULL, stencil_xdr BLOB NOT NULL, size INTEGER NOT NULL, last_accessed INTEGER NOT NULL)` with `FOREIGN KEY` or key-matched eviction):
+     - `key`: normalized `CacheKey` URL string.
+     - `validator`: response `ETag` (if present) else `Last-Modified` + `Content-Length` + SHA-256 of source bytes (fallback when origin sends neither).
+     - `build_id`: SpiderMonkey `JS::GetBuildId` / `BuildIdCharVector` (invalidates cache automatically on any `mozjs` upgrade!).
+   - Add `DiskCache::get_code_cache(key, validator, build_id) -> Option<Vec<u8>>` and `DiskCache::put_code_cache(key, validator, build_id, bytes)` running on `tokio::task::spawn_blocking` (same non-blocking SQLite worker as `sec-spec-p0-3`), with a separate size cap (e.g. 64–128 MiB) or shared budget.
+3. **`servo/components/shared/net/lib.rs:794, 1143`:**
+   - Add `cached_code_metadata: Option<Vec<u8>>` (or `Option<IpcBytes>`) to `Metadata` (`line 1143`) so `http_loader.rs` attaches cached XDR bytes directly onto the script response `Metadata` on a disk-cache hit (zero extra IPC round trip!).
+   - Add `CoreResourceMsg::StoreCachedMetadata { url: ServoUrl, validator: String, data: Vec<u8> }` to `CoreResourceMsg` (`line 794`) so `ScriptThread` fires-and-forgets newly encoded XDR bytes back to `ResourceThread` -> `DiskCache::put_code_cache`.
+4. **`servo/components/net/http_loader.rs` + `components/net/resource_thread.rs`:**
+   - When serving an HTTP response whose destination is `Destination::Script` (or `Worker`/`SharedWorker`) from disk cache (or `304 Not Modified` revalidation), look up `code_cache` by `(key, validator, build_id)` and populate `metadata.cached_code_metadata`.
+   - Handle `CoreResourceMsg::StoreCachedMetadata` by forwarding to `disk_cache.put_code_cache(...)` (no-op for private/incognito `HttpCacheAssignment::Private`!).
+5. **`mozjs` / `servo/components/script/scripting/script_execution.rs:95-165` + `components/script/dom/html/scripting/htmlscriptelement.rs:395-481`:**
+   - Expose thin FFI wrappers around SpiderMonkey's existing Stencil XDR API (`js/experimental/JSStencil.h`):
+     - `JS::EncodeStencil(cx, stencil, &mut transcode_buf) -> TranscodeResult`
+     - `JS::DecodeStencil(cx, decode_opts, transcode_range, &mut stencil) -> TranscodeResult` (or off-thread `DecodeStencilOffThread` on the Stencil worker pool!)
+   - In `htmlscriptelement.rs:425-464` (`ScriptContext::process_response_eof`):
+     - **Fast path (cache hit):** If `metadata.cached_code_metadata` is `Some(xdr_bytes)` AND `source_text.len() >= MIN_CODE_CACHE_BYTES` (e.g. 1 KiB, matching Chrome's 1 KiB threshold) AND no `local_script_source` override:
+       - Decode `xdr_bytes` via `DecodeStencil` (off-thread if `dom_script_asynch` is on) into `CompilationResult` and instantiate via `ClassicScript::from_stencil` (`script_execution.rs:95`).
+       - On any `TranscodeResult` error/mismatch (corrupt bytes, build-ID mismatch, strict/options mismatch), silently delete the stale cache entry and fall back to compiling `source_text` normally.
+     - **Cold path (cache miss):** Compile `source_text` to `Stencil` (via `compile_to_stencil_offthread`), instantiate via `ClassicScript::from_stencil`, and if the script is cacheable (HTTP/HTTPS, `>= 1 KiB`, no `Cache-Control: no-store`, public/non-private context, and either seen twice or `>= 16 KiB` — Chrome's warm-run heuristic), encode `Stencil` to XDR bytes on a background thread and send `CoreResourceMsg::StoreCachedMetadata`.
+     - **Module scripts (`htmlscriptelement.rs` module fetch path):** Same flow using `JS::CompileModuleScriptToStencil` + `EncodeStencil`/`DecodeStencil` (Phase 2 after classic scripts).
+
+### 2. Correct Behavior (Chrome V8 `CodeCache` Reference)
+- **Two-tier heuristic (Chrome `V8CodeCache`):**
+  - Scripts `< 1 KiB`: never cached (decode overhead exceeds parse time).
+  - First visit to a cacheable script (`1 KiB..16 KiB`): mark "seen" (metadata timestamp); on 2nd load within cache window, generate & store bytecode ("warm" cache — avoids polluting disk with one-off analytics scripts). Large bundles (`>= 16 KiB`) may cache on 1st load (or after first execution, capturing eager bytecode for hot top-level functions — SpiderMonkey's `CompileOptions::setForceFullParse` / `StartIncrementalEncoding` equivalent).
+- **Strict invalidation:** Cache key MUST bind `(normalized_url, validator [ETag/Last-Modified/body-hash], script_options [muted_errors, is_module, charset], spidermonkey_build_id)`. Any mismatch forces clean fallback re-compile, never a crash or stale execution.
+- **Zero private-mode leakage:** `HttpCacheAssignment::Private` NEVER reads from or writes to `code_cache`.
+- **Source maps / `Function.prototype.toString()`:** SpiderMonkey `Stencil` XDR does NOT require re-parsing source to instantiate, but `ScriptSource` still retains UTF-8/UTF-16 source text (passed alongside `DecodeStencil` via `SourceText`) so `fn.toString()` and stack traces remain 100% spec-compliant.
+
+### 3. Verification Harness
+1. **Unit test (`components/script` / `mozjs`):** Compile a 100 KiB JS fixture to `Stencil` -> `EncodeStencil` -> `DecodeStencil` -> `InstantiateGlobalStencil` -> execute and assert identical return value, `fn.toString()` output, and line/column numbers in `new Error().stack`.
+2. **Invalidation & corruption test:** Mutate 1 byte of XDR blob, change `build_id`, and change `ETag` — verify all 3 gracefully fall back to source compile without panicking or JS exceptions.
+3. **End-to-end benchmark (local HTTP server serving a 3 MB bundle, e.g. React + app bundle, with `Cache-Control: max-age=3600`, `ETag: "v1"`):**
+   - Load 1 (cold): record `parse+compile` duration via `Instant::now()` / profiler trace; assert `code_cache` row written to SQLite.
+   - Restart Feather process -> Load 2 (warm): assert `code_cache` hit (`DecodeStencil` path taken), zero `CompileGlobalScriptToStencil` calls for the bundle, and **>= 60% reduction** in script compile CPU time.
+4. **WPT regression:** Run `tests/wpt/tests/html/semantics/scripting-1/the-script-element/` with `dom_script_asynch=true` and bytecode cache enabled — zero regressions.
+
+### 4. Edge Cases & What Can Go Wrong
+- **CSP / SRI (`integrity="..."`):** SRI hash check MUST still run on the raw network/HTTP-cache response bytes BEFORE `DecodeStencil` is trusted (never bypass SRI using cached bytecode).
+- **Encoding mismatch:** Same URL served with different `Content-Type: charset=...` or BOM must include resolved encoding in the validator key so `SourceText` offsets match XDR bytecode offsets.
+- **Off-thread race on document unload / `Window` destruction:** `compile_to_stencil_offthread` / off-thread `DecodeStencil` callbacks post back via `dom_manipulation_task_source` (`htmlscriptelement.rs:438`); verify `script_element` / `Document` is still alive and not detached/aborted before instantiating `Stencil` onto `cx`.
+- **SpiderMonkey `Stencil` lifetime & GC safety:** `Stencil` is refcounted (`RefPtr<JS::Stencil>`) and heap-independent (safe to encode on a background thread BEFORE or AFTER `InstantiateGlobalStencil`), whereas `JSScript` is GC-owned and main-thread only — ALWAYS encode the `Stencil`, never a `JSScript` off-thread.
+- **Disk bloat on query-string cache-busted scripts:** Enforce a dedicated LRU byte cap (e.g. 64 MiB) on `code_cache` and delete orphaned `code_cache` rows whenever the parent HTTP `disk_cache` entry is evicted.
