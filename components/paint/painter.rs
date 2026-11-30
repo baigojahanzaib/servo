@@ -131,8 +131,19 @@ pub(crate) struct Painter {
     /// completed, because double-buffered embedder contexts swap the blitted
     /// content away on present.
     #[allow(clippy::type_complexity)]
-    pub(crate) parked_frame_texture:
-        RefCell<Option<(surfman::SurfaceTexture, u32, euclid::default::Size2D<i32>)>>,
+    pub(crate) parked_frame_texture: RefCell<
+        Option<(
+            surfman::SurfaceTexture,
+            u32,
+            euclid::default::Size2D<i32>,
+            gleam::gl::GLsync,
+        )>,
+    >,
+
+    /// Previously parked paint-thread textures awaiting their consumer-side GL
+    /// fence sync to signal before being destroyed and recycled back to the swap
+    /// chain. Eliminates synchronous `glFinish()` stalls on the UI thread.
+    retiring_frame_textures: RefCell<std::collections::VecDeque<(surfman::SurfaceTexture, gleam::gl::GLsync)>>,
 
     /// The GL bindings for webrender
     webrender_gl: Rc<dyn gleam::gl::Gl>,
@@ -175,9 +186,19 @@ impl Drop for Painter {
         // chain before the paint thread is shut down, so that the surface is
         // properly destroyed with the paint thread's device and context rather
         // than panicking in the surfman renderbuffers drop handler.
-        if let Some((surface_texture, _, _)) = self.parked_frame_texture.borrow_mut().take() {
+        self.drain_retiring_frame_textures(true);
+
+        if let Some((surface_texture, _, _, sync)) = self.parked_frame_texture.borrow_mut().take() {
             if let Err(error) = self.rendering_context.make_current() {
                 error!("Failed to make the rendering context current: {error:?}");
+            }
+            if !sync.is_null() {
+                let _ = self.webrender_gl.client_wait_sync(
+                    sync,
+                    gleam::gl::SYNC_FLUSH_COMMANDS_BIT,
+                    100_000_000,
+                );
+                self.webrender_gl.delete_sync(sync);
             }
             if let Some(surface) = self.rendering_context.destroy_texture(surface_texture) {
                 if let Some(paint_thread) = self.paint_thread.borrow().as_ref() {
@@ -408,6 +429,7 @@ impl Painter {
             paint_thread_requested_generation: Cell::new(0),
             paint_thread_consumed_generation: Cell::new(0),
             parked_frame_texture: RefCell::new(None),
+            retiring_frame_textures: RefCell::new(std::collections::VecDeque::new()),
             webrender_api,
             webrender_document,
             webrender_gl,
@@ -768,25 +790,109 @@ impl Painter {
             }
         }
 
-        // Park the newly imported frame and return the previously parked one
-        // to the swap chain. The frame stays available for re-bliting (see
-        // `render_on_paint_thread_async`).
+        self.drain_retiring_frame_textures(false);
+
+        // Fence the blit we just issued for the newly parked frame so when the
+        // next frame arrives (typically ~16 ms later) the fence is already
+        // signaled and we can recycle the previous surface immediately with
+        // zero CPU stall while keeping swap-chain depth <= 3 (`buffer_age <= 3`).
+        let new_sync = self
+            .webrender_gl
+            .fence_sync(gleam::gl::SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if !new_sync.is_null() {
+            self.webrender_gl.flush();
+        }
         let previous = self
             .parked_frame_texture
             .borrow_mut()
-            .replace((surface_texture, texture_id, texture_size));
-        if let Some((previous_texture, _, _)) = previous &&
-            let Some(surface) = self.rendering_context.destroy_texture(previous_texture)
-        {
-            // The recycled surface backs memory the consumer's in-flight
-            // blits may still sample: GL texture deletion defers object
-            // destruction, but the surface memory belongs to the swap chain,
-            // so re-rendering it on the paint thread races in-flight
-            // consumer reads — measured as horizontal-stripe corruption on
-            // video content with async compositing. Correctness first:
-            // drain this context's pipeline before the surface cycles.
-            self.webrender_gl.finish();
-            swap_chain.recycle_surface(surface);
+            .replace((surface_texture, texture_id, texture_size, new_sync));
+        if let Some((previous_texture, _, _, previous_sync)) = previous {
+            if previous_sync.is_null() {
+                if let Some(surface) = self.rendering_context.destroy_texture(previous_texture) {
+                    self.webrender_gl.finish();
+                    swap_chain.recycle_surface(surface);
+                }
+            } else {
+                let status = self.webrender_gl.client_wait_sync(previous_sync, 0, 0);
+                if status == gleam::gl::ALREADY_SIGNALED ||
+                    status == gleam::gl::CONDITION_SATISFIED
+                {
+                    self.webrender_gl.delete_sync(previous_sync);
+                    if let Some(surface) = self.rendering_context.destroy_texture(previous_texture)
+                    {
+                        swap_chain.recycle_surface(surface);
+                    }
+                } else {
+                    let mut retiring = self.retiring_frame_textures.borrow_mut();
+                    retiring.push_back((previous_texture, previous_sync));
+                    if retiring.len() >= 2 {
+                        if let Some((oldest_tex, oldest_sync)) = retiring.pop_front() {
+                            drop(retiring);
+                            let _ = self.webrender_gl.client_wait_sync(
+                                oldest_sync,
+                                gleam::gl::SYNC_FLUSH_COMMANDS_BIT,
+                                16_000_000,
+                            );
+                            self.webrender_gl.delete_sync(oldest_sync);
+                            if let Some(surface) =
+                                self.rendering_context.destroy_texture(oldest_tex)
+                            {
+                                swap_chain.recycle_surface(surface);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Poll (or wait for, when `wait_all` is true) consumer-side GL fence syncs
+    /// on retired paint-thread textures and recycle completed surfaces back into
+    /// the swap chain.
+    fn drain_retiring_frame_textures(&self, wait_all: bool) {
+        use surfman::chains::SwapChainAPI;
+
+        if self.retiring_frame_textures.borrow().is_empty() {
+            return;
+        }
+        if let Err(error) = self.rendering_context.make_current() {
+            error!("Failed to make the rendering context current: {error:?}");
+        }
+        let paint_thread = self.paint_thread.borrow();
+        let swap_chain = paint_thread.as_ref().map(|pt| pt.swap_chain());
+
+        loop {
+            let entry = {
+                let mut retiring = self.retiring_frame_textures.borrow_mut();
+                let Some(&(_, sync)) = retiring.front() else {
+                    break;
+                };
+                let status = if wait_all {
+                    self.webrender_gl.client_wait_sync(
+                        sync,
+                        gleam::gl::SYNC_FLUSH_COMMANDS_BIT,
+                        100_000_000,
+                    )
+                } else {
+                    self.webrender_gl.client_wait_sync(sync, 0, 0)
+                };
+                if wait_all ||
+                    status == gleam::gl::ALREADY_SIGNALED ||
+                    status == gleam::gl::CONDITION_SATISFIED
+                {
+                    retiring.pop_front()
+                } else {
+                    break;
+                }
+            };
+            if let Some((texture, sync)) = entry {
+                self.webrender_gl.delete_sync(sync);
+                if let Some(surface) = self.rendering_context.destroy_texture(texture) {
+                    if let Some(ref swap_chain) = swap_chain {
+                        swap_chain.recycle_surface(surface);
+                    }
+                }
+            }
         }
     }
 
@@ -796,8 +902,9 @@ impl Painter {
     /// without this, the frame target reverts to empty content one present
     /// after each consumed frame.
     fn reblit_parked_frame(&self) {
-        let parked = self.parked_frame_texture.borrow();
-        let Some(&(_, texture_id, texture_size)) = parked.as_ref() else {
+        self.drain_retiring_frame_textures(false);
+        let mut parked = self.parked_frame_texture.borrow_mut();
+        let Some(&mut (_, texture_id, texture_size, ref mut sync)) = parked.as_mut() else {
             return;
         };
         if let Err(error) = self.rendering_context.make_current() {
@@ -805,6 +912,16 @@ impl Painter {
         }
         self.rendering_context
             .blit_texture_to_frame(texture_id, texture_size);
+        let new_sync = self
+            .webrender_gl
+            .fence_sync(gleam::gl::SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if !new_sync.is_null() {
+            if !sync.is_null() {
+                self.webrender_gl.delete_sync(*sync);
+            }
+            *sync = new_sync;
+            self.webrender_gl.flush();
+        }
     }
 
     fn clear_background(&self) {

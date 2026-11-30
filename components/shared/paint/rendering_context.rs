@@ -550,6 +550,18 @@ impl SoftwareRenderingContext {
     pub fn swap_chain(&self) -> SwapChain<Device> {
         self.swap_chain.clone()
     }
+
+    /// Return the unique [`surfman::SurfaceID`] of the currently bound back-buffer
+    /// surface, used to compute accurate `buffer_age` across swap-chain recycling.
+    pub fn current_surface_id(&self) -> Option<surfman::SurfaceID> {
+        let device = self.surfman_rendering_info.device.borrow();
+        let context = self.surfman_rendering_info.context.borrow();
+        device
+            .context_surface_info(&context)
+            .ok()
+            .flatten()
+            .map(|info| info.id)
+    }
 }
 
 impl Drop for SoftwareRenderingContext {
