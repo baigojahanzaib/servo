@@ -13531,3 +13531,11 @@ The posdbg instrumentation (pause/play/seek/nonmse-report eprintlns) is committe
 ## sec1zt631 — pause/resume WORKS post-boot: defect is boot-window-only (2026-11-30)
 
 Clean probe on the 60s harness (pause at 6s, after boot settles): pre ct=5.03, paused2s ct=5.36 frozen (0.33 drift — minor leak), resume r1-r4 = 5.87/6.87/7.87/8.88 — PERFECT 1.0/sec continuity, zero reset, backend pause() fired exactly once. **The progressive pause/resume wedge does not exist outside the boot window.** The boot-window race (pause intent landing before pipeline reaches playing, element/pipeline desync at update_media_state) is the true residual defect — SAME endgame as the Windows lane's boot freeze, converging root. Additionally the full-harness report chain dies unreliably even when probe chains survive — suspected interaction between longer nested-timer chains and something in the media/script thread, itself worth a look; do not trust negative harness results without verifying the JS timeline actually ran (probe with immediate fetch first).
+
+## sec1zt632 — agy consult #1: boot-pause-race mechanism enumeration (2026-11-30)
+
+Second-opinion consultation (Gemini) on the live-MSE boot freeze. Top-3 ranked suspects with file:line evidence (full text in session attachment agy_consult1b.txt):
+1. internal_pause_steps clears autoplaying=false UNCONDITIONALLY (htmlmediaelement.rs:1066) before the paused check — a DOM remount across a microtask during boot kills autoplay forever, no resume path, not even a pause event; attribute_mutated("autoplay") never re-evaluates (L4516); advance_after_metadata never reset on reload.
+2. **connect_media_info_updated try_lock() bare-return DROPS MetadataUpdated during MSE burst-append contention (player.rs:2271-2273)** — readyState stuck HaveNothing, autoplay never fires, pipeline healthy underneath. Explains boot-window-only timing.
+3. reaches_the_end_steps sets paused=true WITHOUT update_media_state (L3061-3074) — EOS during boot/preroll/ad-transition latches DOM-paused while appendBuffer reopens a live pipeline.
+Decisive instrumentation recommended: log all 5 paused.set(true) + 2 paused.set(false) sites (only writes in engine) with ready/network state — one trace distinguishes active-pause vs missed-autoplay.
