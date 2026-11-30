@@ -1046,13 +1046,25 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
                 // them to eviction. Scroll offsets live in the same
                 // paint_info the builder already carries.
                 let viewport_h = self.paint_info.viewport_details.size.height;
-                let scroll_y = self
+                let document_scroll_y = self
                     .paint_info
                     .scroll_tree
                     .scroll_offsets()
                     .values()
                     .map(|offset| offset.y)
                     .fold(0.0f32, f32::max);
+                // position:fixed fragments stay in viewport coordinates —
+                // their scroll node is the root reference frame — so the
+                // document scroll offset must not be applied to their
+                // verdict, or deep scrolls misjudge a visible fixed image
+                // as far offscreen and expose it to eviction.
+                let viewport_fixed = self.current_reference_frame_scroll_node_id ==
+                    self.paint_info.root_reference_frame_id;
+                let scroll_y = if viewport_fixed {
+                    0.0
+                } else {
+                    document_scroll_y
+                };
                 let tight = viewport_h;
                 let wide = viewport_h * 2.0;
                 let near = rect.max.y > scroll_y - tight &&
@@ -1068,7 +1080,17 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
                     std::collections::hash_map::Entry::Occupied(mut e) => {
                         let r = e.get_mut();
                         r.pipeline_id = self.paint_info.pipeline_id;
-                        r.content_rect = [rect.min.x, rect.min.y, rect.max.x, rect.max.y];
+                        // Union rather than overwrite: verdict recomputation
+                        // in the scroll path uses this single rect for every
+                        // copy, and last-write-wins let an offscreen copy
+                        // unprotect visible ones.
+                        r.content_rect = [
+                            r.content_rect[0].min(rect.min.x),
+                            r.content_rect[1].min(rect.min.y),
+                            r.content_rect[2].max(rect.max.x),
+                            r.content_rect[3].max(rect.max.y),
+                        ];
+                        r.viewport_fixed |= viewport_fixed;
                         r.near_viewport |= near;
                         r.eviction_protected |= protected;
                     },
@@ -1076,6 +1098,7 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
                         e.insert(pixels::ImageGeometryRecord {
                             pipeline_id: self.paint_info.pipeline_id,
                             content_rect: [rect.min.x, rect.min.y, rect.max.x, rect.max.y],
+                            viewport_fixed,
                             near_viewport: near,
                             eviction_protected: protected,
                         });

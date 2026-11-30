@@ -397,6 +397,10 @@ pub struct ImageGeometryRecord {
     pub pipeline_id: webrender_api::PipelineId,
     /// [min_x, min_y, max_x, max_y] in content space.
     pub content_rect: [f32; 4],
+    /// True when the fragment is positioned relative to the viewport
+    /// (position:fixed — its rect is in viewport coordinates, so document
+    /// scroll offsets must not be applied to its visibility verdict).
+    pub viewport_fixed: bool,
     /// Layout-maintained verdict: intersects viewport +/- re-upload margin
     /// (1x viewport — the TIGHT margin, drives scroll-triggered re-upload).
     pub near_viewport: bool,
