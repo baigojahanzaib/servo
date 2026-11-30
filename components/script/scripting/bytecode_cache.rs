@@ -47,8 +47,107 @@ const EAGER_CODE_CACHE_BYTES: usize = 16 * 1024;
 /// Bounded in-memory set of "seen" script URLs for the 1 KiB..16 KiB two-tier warm heuristic.
 const MAX_SEEN_SCRIPT_URLS: usize = 4096;
 
-static SEEN_SMALL_SCRIPTS: LazyLock<Mutex<FxHashSet<String>>> =
-    LazyLock::new(|| Mutex::new(FxHashSet::default()));
+/// Warm-tier seen-set with cross-restart persistence
+/// (sec-audit-pageload-effectiveness): the two-tier heuristic was per-process,
+/// so 1-16 KiB scripts — the dominant size class of framework chunks — never
+/// reached disk no matter how often a site was visited across restarts. The
+/// set is tiny (<= 4096 urls), so it is snapshotted to a JSON sidecar next to
+/// the cache sqlite, loaded once per process and rewritten (on a helper
+/// thread, off the script thread) at most every few seconds when dirty.
+struct SeenSmallScripts {
+    set: FxHashSet<String>,
+    loaded: bool,
+    dirty: bool,
+    flush_pending: bool,
+}
+
+static SEEN_SMALL_SCRIPTS: LazyLock<Mutex<SeenSmallScripts>> =
+    LazyLock::new(|| {
+        Mutex::new(SeenSmallScripts {
+            set: FxHashSet::default(),
+            loaded: false,
+            dirty: false,
+            flush_pending: false,
+        })
+    });
+
+fn seen_scripts_path() -> Option<std::path::PathBuf> {
+    let sqlite_path = servo_config::pref!(network_http_disk_cache);
+    if sqlite_path.is_empty() {
+        return None;
+    }
+    std::path::Path::new(&sqlite_path)
+        .parent()
+        .map(|dir| dir.join("seen_small_scripts.json"))
+}
+
+fn load_seen_scripts(seen: &mut SeenSmallScripts) {
+    seen.loaded = true;
+    let Some(path) = seen_scripts_path() else {
+        return;
+    };
+    let Ok(contents) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    if let Ok(urls) = serde_json::from_str::<Vec<String>>(&contents) {
+        seen.set = urls.into_iter().collect();
+    }
+}
+
+/// Trailing-edge debounce: one timer per dirty burst writes the full current
+/// set two seconds after the first new sighting, so a page load's burst of
+/// small-script sightings is captured in a single write. Sightings within
+/// the final two seconds before a crash can be lost — bounded, versus the
+/// total loss this replaces.
+fn schedule_seen_flush(seen: &mut SeenSmallScripts) {
+    if seen.flush_pending {
+        return;
+    }
+    let Some(path) = seen_scripts_path() else {
+        return;
+    };
+    seen.flush_pending = true;
+    thread::spawn(move || {
+        thread::sleep(std::time::Duration::from_secs(2));
+        let urls: Vec<String> = {
+            let mut seen = SEEN_SMALL_SCRIPTS.lock().unwrap();
+            seen.flush_pending = false;
+            if !seen.dirty {
+                return;
+            }
+            seen.dirty = false;
+            let mut urls: Vec<String> = seen.set.iter().cloned().collect();
+            urls.sort_unstable();
+            urls
+        };
+        // Union-merge with whatever is already on disk: in multiprocess
+        // configurations each content process snapshots independently, and a
+        // plain overwrite would drop siblings' sightings. Single-process
+        // embedders are unaffected (the file is our own previous snapshot).
+        let mut merged: FxHashSet<String> = urls.into_iter().collect();
+        if let Ok(contents) = std::fs::read_to_string(&path) &&
+            let Ok(existing) = serde_json::from_str::<Vec<String>>(&contents)
+        {
+            merged.extend(existing);
+        }
+        let mut urls: Vec<String> = merged.into_iter().collect();
+        urls.sort_unstable();
+        // The persisted snapshot must obey the same MAX_SEEN_SCRIPT_URLS
+        // bound as the in-memory set: the runtime clear-on-full eviction
+        // discards urls, and union-merging them back in here would both
+        // resurrect evicted entries and grow the snapshot unboundedly —
+        // a restored over-full set would then be wiped entirely by the
+        // first unfamiliar script's clear-on-full.
+        urls.truncate(MAX_SEEN_SCRIPT_URLS);
+        let Ok(serialized) = serde_json::to_string(&urls) else {
+            return;
+        };
+        let tmp_path = path.with_extension("json.tmp");
+        if std::fs::write(&tmp_path, serialized).is_ok() {
+            let _ = std::fs::rename(&tmp_path, &path);
+        }
+    });
+}
 
 static BYTECODE_PROF: LazyLock<bool> = LazyLock::new(|| {
     std::env::var("FEATHER_BYTECODE_PROF")
@@ -68,13 +167,18 @@ pub(crate) fn should_cache_script(url: &str, raw_byte_len: usize) -> bool {
         return true;
     }
     let mut seen = SEEN_SMALL_SCRIPTS.lock().unwrap();
-    if seen.contains(url) {
+    if !seen.loaded {
+        load_seen_scripts(&mut seen);
+    }
+    if seen.set.contains(url) {
         return true;
     }
-    if seen.len() >= MAX_SEEN_SCRIPT_URLS {
-        seen.clear();
+    if seen.set.len() >= MAX_SEEN_SCRIPT_URLS {
+        seen.set.clear();
     }
-    seen.insert(url.to_owned());
+    seen.set.insert(url.to_owned());
+    seen.dirty = true;
+    schedule_seen_flush(&mut seen);
     false
 }
 
