@@ -625,12 +625,13 @@ impl Runtime {
                 JS_SetGCCallback(cx, Some(debug_gc_callback), ptr::null_mut());
             }
 
-            if opts::get()
-                .debug
-                .is_enabled(DiagnosticsLoggingOption::GcProfile)
-            {
-                SetGCSliceCallback(cx, Some(gc_slice_callback));
-            }
+            // Always registered, not just under gc-profile: the callback
+            // is what drives the incremental-marking TLS flag that
+            // Dom<T>'s SATB pre-write barrier fast-path reads. Gating
+            // registration on the profiling pref silently disabled every
+            // barrier in production incremental-GC runs. The timing
+            // prints inside the callback stay profiling-gated.
+            SetGCSliceCallback(cx, Some(gc_slice_callback));
         }
 
         unsafe extern "C" fn empty_wrapper_callback(_: *mut RawJSContext, _: HandleObject) -> bool {
@@ -960,14 +961,21 @@ unsafe extern "C" fn gc_slice_callback(
     progress: GCProgress,
     desc: *const GCDescription,
 ) {
+    let profiling = servo_config::opts::get()
+        .debug
+        .is_enabled(DiagnosticsLoggingOption::GcProfile);
     match progress {
         GCProgress::GC_CYCLE_BEGIN => GC_CYCLE_START.with(|start| {
             start.set(Some(Instant::now()));
-            println!("GC cycle began");
+            if profiling {
+                println!("GC cycle began");
+            }
         }),
         GCProgress::GC_SLICE_BEGIN => GC_SLICE_START.with(|start| {
             start.set(Some(Instant::now()));
-            println!("GC slice began");
+            if profiling {
+                println!("GC slice began");
+            }
             // Incremental GC is slice-driven: a slice only exists when an
             // incremental collection is active, so marking may be in progress
             // from here until the cycle ends. Dom<T>'s drop-side SATB
@@ -981,12 +989,16 @@ unsafe extern "C" fn gc_slice_callback(
         GCProgress::GC_SLICE_END => GC_SLICE_START.with(|start| {
             let duration = start.get().unwrap().elapsed();
             start.set(None);
-            println!("GC slice ended: duration={:?}", duration);
+            if profiling {
+                println!("GC slice ended: duration={:?}", duration);
+            }
         }),
         GCProgress::GC_CYCLE_END => GC_CYCLE_START.with(|start| {
             let duration = start.get().unwrap().elapsed();
             start.set(None);
-            println!("GC cycle ended: duration={:?}", duration);
+            if profiling {
+                println!("GC cycle ended: duration={:?}", duration);
+            }
             script_bindings::root::set_in_incremental_marking(false);
         }),
     };
@@ -997,7 +1009,9 @@ unsafe extern "C" fn gc_slice_callback(
             GCOptions::Shrink => "Shrink",
             GCOptions::Shutdown => "Shutdown",
         };
-        println!("  isZone={}, options={}", desc.isZone_, options);
+        if profiling {
+            println!("  isZone={}, options={}", desc.isZone_, options);
+        }
     }
     let _ = stdout().flush();
 }
