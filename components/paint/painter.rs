@@ -1679,6 +1679,27 @@ impl Painter {
             &self.web_content_animator,
         );
 
+        // Churn rate-limiter: continuous mutation pressure (framer-motion-class
+        // rAF loops) produces display lists faster than WebRender can rasterize
+        // the tiles they invalidate — the mutated regions then never paint at
+        // all (the cluely.com blank-below-fold class). Dropping superseded
+        // intermediate lists is safe: the mutations that generated them are
+        // continuous, so a strictly newer list always follows; when the churn
+        // stops, the final list always lands. Never drop the first list — that
+        // would break initial paint for pages that mutate exactly once.
+        static MIN_INTERVAL_MS: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+            std::env::var("FEATHER_DL_MIN_INTERVAL_MS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(50)
+        });
+        if let Some(last) = details.last_display_list_sent {
+            if last.elapsed() < std::time::Duration::from_millis(*MIN_INTERVAL_MS) {
+                return;
+            }
+        }
+        details.last_display_list_sent = Some(std::time::Instant::now());
+
         let mut transaction = Transaction::new();
         let is_root_pipeline = Some(pipeline_id.into()) == webview_renderer.root_pipeline_id;
         if is_root_pipeline && old_scale != webview_renderer.device_pixels_per_page_pixel() {

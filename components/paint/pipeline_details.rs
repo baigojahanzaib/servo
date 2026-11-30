@@ -41,6 +41,14 @@ pub(crate) struct PipelineDetails {
     /// Whether to use less resources by stopping animations.
     pub throttled: bool,
 
+    /// Last time a display list was forwarded to WebRender for this pipeline —
+    /// backs the churn rate-limiter: under continuous mutation pressure
+    /// (framer-motion-class rAF loops) display lists arrive faster than
+    /// WebRender can rasterize the tiles they invalidate, and the mutated
+    /// regions never paint at all. Superseded intermediate lists are safe to
+    /// drop because the next mutation always follows.
+    pub last_display_list_sent: Option<std::time::Instant>,
+
     /// The `Paint`-side [ScrollTree]. This is used to allow finding and scrolling
     /// nodes in `Paint` before forwarding new offsets to WebRender.
     pub scroll_tree: ScrollTree,
@@ -102,6 +110,7 @@ impl PipelineDetails {
 impl PipelineDetails {
     pub(crate) fn new() -> PipelineDetails {
         PipelineDetails {
+            last_display_list_sent: None,
             pipeline: None,
             parent_pipeline_id: None,
             children: Default::default(),
