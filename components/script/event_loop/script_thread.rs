@@ -1324,7 +1324,7 @@ impl ScriptThread {
         // If animations are running and a reflow in this event loop iteration
         // produced a display list, rely on the renderer to inform us of the
         // next animation tick / rendering opportunity.
-        if running_animations && built_any_display_lists {
+        if running_animations && built_any_display_lists && !needs_rendering_update {
             return;
         }
 
