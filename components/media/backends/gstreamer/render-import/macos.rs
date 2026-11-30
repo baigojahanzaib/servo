@@ -52,6 +52,12 @@ unsafe extern "C" {
         -> *mut std::ffi::c_void;
 }
 
+#[link(name = "IOSurface", kind = "framework")]
+unsafe extern "C" {
+    fn IOSurfaceGetWidthOfPlane(surface: *mut std::ffi::c_void, plane: usize) -> usize;
+    fn IOSurfaceGetHeightOfPlane(surface: *mut std::ffi::c_void, plane: usize) -> usize;
+}
+
 /// What got extracted from one CVPixelBuffer-backed gst buffer.
 pub struct IOSurfaceFrame {
     /// The IOSurfaceRef — retained by the caller for the lifetime of
@@ -133,8 +139,30 @@ pub unsafe fn extract_frame(sample: &gstreamer::Sample) -> Option<IOSurfaceFrame
     //   cr_g = 2Kr(1-Kr)/Kg·s   cb_g = 2Kb(1-Kb)/Kg·s
     //   where Kg = 1-Kr-Kb, s = 255/224
     // verified numerically against the published bt601/bt709 rows.
-    let width = info.width();
-    let height = info.height();
+    // Caps geometry is NOT authoritative for the import: during
+    // resolution/quality transitions the surface's real planes can be
+    // smaller than the caps claim, and CGLTexImageIOSurface2D's async
+    // pixel processing then reads out of bounds — the SIGSEGV in
+    // libGLImage's glgProcessPixels worker (crash-reporter evidence).
+    // Clamp to the surface's actual plane geometry; a mismatch also
+    // means the frame is mid-transition garbage, so dropping it
+    // entirely is the correct call when the planes disagree in shape.
+    let caps_width = info.width();
+    let caps_height = info.height();
+    let surf_w = unsafe { IOSurfaceGetWidthOfPlane(iosurface, 0) } as u32;
+    let surf_h = unsafe { IOSurfaceGetHeightOfPlane(iosurface, 0) } as u32;
+    if surf_w == 0 || surf_h == 0 {
+        return None;
+    }
+    if caps_width > surf_w || caps_height > surf_h {
+        eprintln!(
+            "[video-import] frame dropped: caps {}x{} exceed surface plane {}x{} — mid-transition",
+            caps_width, caps_height, surf_w, surf_h
+        );
+        return None;
+    }
+    let width = caps_width;
+    let height = caps_height;
     let matrix = info.colorimetry().matrix();
     let coeffs = match matrix.kr_kb() {
         Ok((kr, kb)) => {
