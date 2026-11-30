@@ -328,7 +328,12 @@ mod clipboard {
                     if let Some(alt_text) = alt_text {
                         text_fallback = Some(alt_text);
                     }
-                    html_payload = Some(html);
+                    // An empty html representation carries nothing — treat it
+                    // as absent so it cannot displace a valid image payload
+                    // in the richest-format selection below.
+                    if !html.is_empty() {
+                        html_payload = Some(html);
+                    }
                 },
                 embedder_traits::ClipboardPayload::ImagePng(png_bytes) => {
                     image_payload = Some(png_bytes);
