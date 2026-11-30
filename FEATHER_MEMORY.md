@@ -12783,3 +12783,45 @@ sqlite3 ~/.local/share/feather/cache.sqlite3 \
    - **Visible breakage:** **YouTube Studio & Google Docs** local file/folder picker flows degrade without `showOpenFilePicker`/`FileSystemFileHandle`; **WhatsApp Web/X/Reddit** lack background Web Push (`PushManager`); heavy SPAs cannot yield main thread via `scheduler.yield()`; **GitHub/YouTube/Reddit** SPA transitions skip `startViewTransition()`.
    - **Fix shape:** Implement `scheduler.postTask`/`scheduler.yield` (~150 LOC task-queue wrapper) and `document.startViewTransition` (callback-only minimal shim first) as fast wins; `FileSystemAccess` and `PushManager` medium-term.
    - **Impact:** Smoother SPA responsiveness and fewer console `TypeError`s on modern web apps.
+
+---
+
+## sec-audit-responsiveness-truth-pass — End-to-End Responsiveness Truth Pass (Chrome vs Servo on `feather-engine` `8e8f83699`)
+
+Measured after all four smoothness levers (#122, #123, #124, #126) and both input P0s (#129, #133) landed, comparing Google Chrome vs `servoshell` (default sync paint and `gfx_async_paint_composite=true`) on the exact same Xvfb 1280x800 display with identical `xdotool` input across 4 scenarios: (1) hover sweep, (2) continuous scroll, (3) click-to-paint, (4) typing in `<input>`.
+
+### Page 1 — Gmail-class heavy inbox (2,500 rows, ~25k DOM nodes, sticky `<header>` + `<input>`, `main { overflow: hidden; border-radius: 12px }`, `.row:hover { position: relative; z-index: 2; box-shadow }`)
+
+| Scenario | Chrome | Servo Sync (default) | Servo Async (`gfx_async_paint_composite=true`) |
+|---|---|---|---|
+| (1) Hover sweep (rAF mean / p95 / max, FPS) | 16.62 / 22.30 / 22.80 ms (60.2 fps, 0 >33ms) | 44.58 / 62.62 / 65.22 ms (22.4 fps, 54/59 >33ms) | 44.26 / 58.21 / 58.46 ms (22.6 fps, 51/58 >33ms) |
+| (2) Continuous scroll (rAF mean / p95 / max, FPS) | 16.69 / 22.10 / 27.10 ms (59.9 fps, 0 >33ms) | 19.78 / 30.71 / 31.61 ms (50.6 fps, 0 >33ms) | 19.11 / 29.75 / 30.96 ms (52.3 fps, 0 >33ms) |
+| (3) Click-to-paint (OS->click / OS->rAF mean & p95; rAF p95) | 14.8 / 18.1 ms (p95 21 ms); rAF p95 22.0 ms | 49.1 / 49.1 ms (p95 55 ms); rAF p95 51.1 ms | 31.4 / 31.5 ms (p95 61 ms); rAF p95 46.1 ms (57/333 >33ms) |
+| (4) Typing in `<input>` (OS->key / key->input / OS->rAF; rAF FPS) | 2.9 / 0.29 / 14.2 ms (p95 22 ms); 60.0 fps | 7.2 / 5.28 / 23.8 ms (p95 33 ms); 24.9 fps | 7.7 / 2.07 / 14.9 ms (p95 37 ms); 40.2 fps (61/153 >33ms, max 60.5 ms) |
+
+### Page 2 — YouTube-class watch/feed (160 video cards + 600 comments, ~10k DOM nodes, no `overflow: hidden` wrapper around feed, simple `background` `:hover`)
+
+| Scenario | Chrome | Servo Sync (default) | Servo Async (`gfx_async_paint_composite=true`) |
+|---|---|---|---|
+| (1) Hover sweep | 16.66 / 17.60 ms (60.0 fps) | 20.14 / 25.37 ms (49.7 fps) | 19.29 / 23.76 ms (51.8 fps, 0 >33ms) |
+| (2) Continuous scroll | 16.69 / 22.20 ms (59.9 fps) | 19.45 / 27.05 ms (51.4 fps) | 18.92 / 22.35 ms (52.9 fps, 0 >33ms) |
+| (3) Click-to-paint (OS->rAF mean / p95; rAF FPS) | 11.5 / 19 ms (60.2 fps) | 19.0 / 22 ms (40.7 fps, p50 30.1 ms) | 15.3 / 23 ms (57.2 fps, 0 >33ms) |
+| (4) Typing in `<input>` (OS->rAF mean / p95; rAF FPS) | 11.8 / 19 ms (60.0 fps) | 17.7 / 32 ms (46.2 fps, p50 30.1 ms) | 11.3 / 18 ms (58.5 fps, 0 >33ms) |
+
+### Four Remaining Gaps Root-Caused to `file:line`
+
+1. **Gap 1 — Lever C Display-List Culling Bypassed Inside Non-Root Scroll/Overflow Containers (28.6–45.8 ms/reflow on Gmail)**
+   - **Where:** `components/layout/display_list/stacking_context.rs:1199-1206` allocates a child `ScrollTreeNodeId` for any `overflow: hidden`/`auto`/`scroll` container; `components/layout/display_list/paint_traversal.rs:65-70` bails out (`return false`) whenever `state.spatial_id != cull_spatial_id` (`root_scroll_node_id`).
+   - **Measured cost:** `DisplayListBuilder::build` took 28.62 ms mean / 35.00 ms max on Gmail hover, 34.58 ms p95 / 40.02 ms max on click, and 39.91 ms p95 / 45.82 ms max on typing (vs 0.96 ms on YouTube hover where Lever C culled normally).
+
+2. **Gap 2 — Unconditional Full `StackingContextTree` Rebuild on Local Mutations (7.8–12.5 ms/reflow on Gmail)**
+   - **Where:** `components/layout/layout_impl.rs:1690-1692` sets `need_new_stacking_context_tree = true` on any descendant `RebuildStackingContextTree` damage (including `<header>` text updates and `.row:hover { position: relative; z-index: 2 }`); `components/layout/layout_impl.rs:1810-1858` reconstructs the entire document's `StackingContextTree`.
+   - **Measured cost:** 8.90–9.67 ms on typing (even when `full_layout` was 0.06 ms), 9.16–12.51 ms on hover, 7.83–12.33 ms on click.
+
+3. **Gap 3 — Unconditional Full-DOM `collect_container_sizes` Walk on Every Reflow (2.64 ms/reflow on Gmail, 0.59 ms on YouTube)**
+   - **Where:** `components/layout/layout_impl.rs:1386-1399` and `1194-1220` unconditionally traverse all DOM nodes after every `restyle_and_build_trees` even when zero elements have `container-type` (129 reflows during 58 keystrokes = 340 ms burned).
+
+4. **Gap 4 — Non-Phase-Locked Relative 16.667 ms `TimerRefreshDriver` + Sync Paint Default (33.3 FPS default sync / 52–58 FPS async vs 60.0 FPS Chrome)**
+   - **Where:** `components/paint/refresh_driver.rs:295-300` schedules a relative `Duration::from_micros(16_667)` sleep after each paint instead of advancing a phase-locked VSync deadline, and `components/config/prefs.rs:616` defaults `gfx_async_paint_composite` to `false`.
+   - **Measured cost:** 30.1 ms/frame (33.3 FPS) in default sync mode even when idle; 17.1–19.3 ms/frame (52–58 FPS) drift in async mode.
+

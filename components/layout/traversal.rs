@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use layout_api::{
     DangerousStyleElement, DangerousStyleNode, LayoutDamage, LayoutElement, LayoutNode,
@@ -66,6 +67,18 @@ where
             &mut element_data,
             note_child,
         );
+
+        if element_data
+            .styles
+            .primary()
+            .get_box()
+            .get_container_type()
+            .is_size_container_type()
+        {
+            self.context
+                .saw_size_container
+                .store(true, Ordering::Relaxed);
+        }
     }
 
     #[inline]
