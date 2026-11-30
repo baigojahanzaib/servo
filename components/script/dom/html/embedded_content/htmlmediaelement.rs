@@ -2536,7 +2536,71 @@ impl HTMLMediaElement {
                             .iter()
                             .map(|(start, _)| *start)
                             .fold(f64::INFINITY, f64::min);
-                        !earliest.is_finite() || time < earliest - 0.5
+                        if !earliest.is_finite() || time < earliest - 0.5 {
+                            return true;
+                        }
+                        // Boot-shaped live signature: the buffered layout
+                        // is a tiny isolated priming segment far behind a
+                        // distant frontier — the gap shape no VOD ever
+                        // boots with. A backward seek into the priming
+                        // segment is player.js latency noise, and the
+                        // reset+refeed it triggers both destroys the
+                        // pipeline AND arms the continuation-rebase
+                        // machinery whose shift inflation is the boot
+                        // freeze's compounding half. 300s is far beyond
+                        // any legitimate rewind granularity that a 0.4s
+                        // priming segment could satisfy.
+                        let frontier = ranges
+                            .iter()
+                            .map(|(_, end)| *end)
+                            .fold(0.0f64, f64::max);
+                        let target_segment_end = ranges
+                            .iter()
+                            .find(|(start, end)| time >= *start - 0.5 && time <= *end + 0.5)
+                            .map(|(_, end)| *end)
+                            .unwrap_or(0.0);
+                        let target_segment_start = ranges
+                            .iter()
+                            .find(|(start, end)| time >= *start - 0.5 && time <= *end + 0.5)
+                            .map(|(start, _)| *start)
+                            .unwrap_or(0.0);
+                        // Boot-priming shape (sec-win21d): the 300s threshold
+                        // cannot fire at boot because the frontier is still
+                        // small when the fatal backward seek lands (measured:
+                        // target 0.266 executed the refeed with frontier under
+                        // 30s, position collapsed into the priming namespace,
+                        // the pause spiral followed). The honest signature is
+                        // the segment shape, not the gap size: live priming
+                        // is a sub-2s isolated segment at the very start of
+                        // the timeline with disjoint content after it. No VOD
+                        // ever boots with that layout, and no legitimate rewind
+                        // target lives in a segment whose entire extent is
+                        // under two seconds — there is nothing to watch there.
+                        // Bootstrap refinement: disjointness cannot be
+                        // required — player.js targets the live edge
+                        // speculatively from playlist timing BEFORE any
+                        // live-edge content exists in the index, so the
+                        // fatal backward seek lands when priming is the
+                        // ONLY segment (measured: target 0.333 executed the
+                        // refeed with frontier == the priming end itself).
+                        // The sub-2s start-segment shape alone is safe: in
+                        // VOD the segment containing the first seconds is
+                        // part of a large contiguous buffered range whose
+                        // end is far beyond 2s, so it never matches.
+                        let priming_shape = target_segment_start < 1.0 &&
+                            target_segment_end < 2.0;
+                        // Belt-and-braces (sec-win21e): a backward jump of
+                        // more than a minute into the first two seconds of
+                        // the timeline is never legitimate — no live or VOD
+                        // player rewinds a minute-plus to watch two seconds
+                        // of priming. Independent of the range index,
+                        // covering every failure of the segment analysis
+                        // (measured: target 0.266 escaped suppression with
+                        // pos=1467 on the final merged binary).
+                        let deep_backward_into_start = time < 2.0 &&
+                            self.current_playback_position.get() - time > 60.0;
+                        frontier - target_segment_end > 300.0 || priming_shape ||
+                            deep_backward_into_start
                     })
                     .unwrap_or(false);
                 if unsatisfiable {
@@ -3516,7 +3580,19 @@ impl HTMLMediaElement {
 
     fn playback_position_changed(&self, cx: &mut JSContext, position: f64) {
         // Abort the following steps of the current time update if seeking is in progress.
-        if self.seeking.get() {
+        // MSE exception: the seeking gate exists for seekable-file semantics where
+        // the engine's position is indeterminate mid-seek. Servo MSE seeks are
+        // byte-oriented — forward seeks are passthroughs and backward seeks are
+        // reset+refeed — but in both cases the pipeline never stops presenting
+        // frames whose media time IS the position truth (sec-win14 inversion).
+        // Gating that truth on seek completion deadlocks live playback: player.js
+        // seek dances keep seeking latched (each new seek cancels the previous
+        // completion task via the generation check), currentTime freezes at the
+        // last seek target, player.js stall-detection pauses, and the pause
+        // spiral wedges the stream permanently (measured on twitch boot: vt
+        // frozen at the exact last seek target while the pipeline presented
+        // 52k frames at a healthy advancing position).
+        if self.seeking.get() && !self.is_mse_backed() {
             return;
         }
 
@@ -4207,13 +4283,25 @@ impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
     fn CurrentTime(&self) -> Finite<f64> {
         Finite::wrap(if self.default_playback_start_position.get() != 0. {
             self.default_playback_start_position.get()
-        } else if self.seeking.get() {
+        } else if self.seeking.get() && !self.is_mse_backed() {
             // Note that the other browsers do the similar (by checking `seeking` value or clamp the
             // `official` position to the earliest possible position, the duration, and the seekable
             // ranges.
             // <https://github.com/whatwg/html/issues/11773>
             self.current_seek_position.get()
         } else {
+            // MSE exception (sec-win21c): the frozen-seek-position readback
+            // exists for seekable-file semantics where the engine position
+            // is indeterminate mid-seek. Servo MSE never performs pipeline
+            // seeks — position truth is presented frames, continuous across
+            // every seek variant — so the official position is always the
+            // honest value, and reading back the frozen seek target is pure
+            // corruption: player.js dances latch the seeking flag (each new
+            // seek cancels the previous completion task), currentTime then
+            // froze at the exact last target forever (measured live: vt
+            // pinned at 17.1 == the boot target while the pipeline presented
+            // thousands of frames 100 seconds ahead), stall detection fired,
+            // and the pause spiral wedged the stream.
             self.official_playback_position.get()
         })
     }
