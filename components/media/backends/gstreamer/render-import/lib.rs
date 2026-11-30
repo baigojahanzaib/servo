@@ -186,6 +186,26 @@ impl RenderImport {
             return None;
         }
 
+        // Software-renderer opt-out: the Apple Software Renderer (no
+        // GPU — VMs, headless) converts IOSurface imports through the
+        // glgProcessPixels async path, which is where the SIGSEGV
+        // crash class lives; the CPU-copy fallback costs nothing on a
+        // GPU-less machine anyway since there is no copy to avoid.
+        // Hardware macs keep zero-copy.
+        unsafe {
+            cgl::CGLSetCurrentContext(cgl_context);
+            let renderer_ptr = cgl::glGetString(cgl::GL_RENDERER);
+            cgl::CGLSetCurrentContext(std::ptr::null_mut());
+            if !renderer_ptr.is_null() {
+                let renderer = std::ffi::CStr::from_ptr(renderer_ptr).to_string_lossy().to_string();
+                eprintln!("[video-import] probe: GL renderer: {renderer}");
+                if renderer.contains("Software") {
+                    eprintln!("[video-import] software renderer — zero-copy disabled, CPU path (no GPU copy to avoid anyway)");
+                    return None;
+                }
+            }
+        }
+
         eprintln!("[video-import] ACTIVATED: zero-copy IOSurface import path live");
         Some(RenderImport {
             program: std::cell::Cell::new(0),
@@ -846,7 +866,20 @@ impl Render for RenderImport {
                 cgl::CGLSetCurrentContext(self.cgl_context);
             }
             let frame = unsafe { macos::extract_frame(&sample) }?;
-            return unsafe { self.convert_frame_cgl(&frame) };
+            let out = unsafe { self.convert_frame_cgl(&frame) };
+            // Vacate the context before releasing the lock — the same
+            // discipline the Windows path follows. A GL context may be
+            // current on only one thread at a time, and the driver's
+            // asynchronous pixel processing outlives the conversion:
+            // leaving the context permanently current on a gst
+            // callback thread while the next conversion (possibly a
+            // different pipeline's thread) claims it is a threading
+            // violation whose async window matches the libGLImage
+            // crash signature exactly.
+            unsafe {
+                cgl::CGLSetCurrentContext(std::ptr::null_mut());
+            }
+            return out;
         }
 
         #[cfg(target_os = "windows")]
