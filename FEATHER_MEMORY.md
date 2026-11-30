@@ -13066,3 +13066,21 @@ Measured after all four smoothness levers (#122, #123, #124, #126) and both inpu
    - **Where:** `mse_source.rs:507` (every push), `sourcebuffer.rs:837` (every append), `player.rs:256, 1550, 2266, 2391`.
    - **Fix shape:** Gate behind `FEATHER_MEDIA_DBG` env var or `log::debug!`.
 
+---
+
+## Competitive Analysis Part 10: DevTools Surface vs Chrome DevTools `sec-comp-10-devtools`
+- **Audited revisions:** `baigojahanzaib/servo@cfa444aab75` (`feather-engine`), `baigojahanzaib/feather@4acd88c` (`main`).
+- **Architectural Comparison Table (Lower Priority, Documented Gap):**
+
+| Dimension | Chrome DevTools | Servo (`components/devtools/`) + Feather | Gap Severity |
+|---|---|---|---|
+| **Built-In Inspect UI** | Docked/undocked native DevTools (`F12` / `Inspect Element`) inside the browser window. | **0% built-in DevTools UI** in Feather (`feather/shell-new/src/app.rs:710` comment: *"Cheap substitute for devtools while they're unwired"*). Requires launching a separate Firefox desktop instance and connecting to `localhost:7000` with `/tmp/feather-devtools-token` (`engine.rs:707, 757`). | **P1** (for dev users) |
+| **Wire Protocol & Ecosystem** | **Chrome DevTools Protocol (CDP)** over WebSocket — universal standard for Playwright, Puppeteer, VS Code Debugger, Lighthouse, React/Vue/Redux DevTools. | **Firefox Remote Debugging Protocol** over raw TCP (`protocol.rs:5-6`, `lib.rs:7`, `prefs.rs:165-166`). **0% CDP** -> breaks Playwright/Puppeteer automation, VS Code attach, and Chrome DevTools frontend reuse. | **P1** |
+| **Core Inspection Panels** | Elements (live DOM + Computed + Grid/Flex visual overlays), Console, Sources (JS/WASM debugger + sourcemaps), Network (HAR + timing waterfalls + throttling), Performance flamegraph, Memory heap snapshots. | 28 Firefox actors exist in `components/devtools/actors/` (`console`, `inspector`, `stylesheets`, `network_event`, `thread`/`breakpoint`/`source`/`pause`/`frame`, `timeline`, `memory`, `performance`, `worker`, `reflow`, `watcher`). Functional basic console/DOM/network/breakpoints via Firefox client. | **P2** |
+| **Storage, PWA & Advanced Panels** | Application panel (IndexedDB/LocalStorage/Cookies/Cache/ServiceWorker visual CRUD), Lighthouse/Core Web Vitals, Coverage, Media/WebGPU/Animations inspectors, Device Emulation. | **0% implemented** in `components/devtools/actors/`. | **P2** |
+
+### Ranked Priority Roadmap (Part 10 — Lower Priority)
+1. **[P2-1] Add Minimal CDP WebSocket Bridge (`Runtime`, `Page`, `DOM`, `Network`, `CSS`, `Debugger`):** Enables embedding the open-source `devtools-frontend` directly in a Feather split-pane (`F12`) AND unlocks Playwright/VS Code debugging.
+2. **[P2-2] Wire `Inspect Element` Context Menu & Split-Pane DevTools Toggle in Feather Shell.**
+3. **[P2-3] Add Storage/Application Inspection (Cookies, LocalStorage, IndexedDB, ServiceWorkers) & Network Throttling.**
+
