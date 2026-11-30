@@ -299,22 +299,76 @@ fn heap_pressure_high() -> bool {
     if high_water == 0 {
         return false;
     }
+    // Slope-gated, not level-gated: the backup signature is monotonic growth,
+    // while a legitimately large heap (big pages, JS working set) sits high
+    // but fluctuates. Level-gating alone freezes video permanently in any
+    // session whose baseline exceeds the cap — and a paused seek's single
+    // target frame must always get through. Require the heap to be over
+    // high-water AND rising across consecutive checks. Hysteresis: once
+    // dropping, keep dropping until the heap falls back under the cap, so
+    // the drain completes instead of flapping at the boundary.
     // Throttle the epoch-refreshing stat read to coarse granularity — it is
     // a global jemalloc operation.
-    static LAST_CHECK: std::sync::OnceLock<std::sync::Mutex<(std::time::Instant, bool)>> =
-        std::sync::OnceLock::new();
-    let mut guard = LAST_CHECK
-        .get_or_init(|| std::sync::Mutex::new((std::time::Instant::now(), false)))
+    struct ValveState {
+        last_check: std::time::Instant,
+        last_heap: usize,
+        consecutive_rises: u32,
+        dropping: bool,
+        undrained_checks: u32,
+    }
+    static STATE: std::sync::OnceLock<std::sync::Mutex<ValveState>> = std::sync::OnceLock::new();
+    let mut guard = STATE
+        .get_or_init(|| {
+            std::sync::Mutex::new(ValveState {
+                last_check: std::time::Instant::now(),
+                last_heap: 0,
+                consecutive_rises: 0,
+                dropping: false,
+                undrained_checks: 0,
+            })
+        })
         .lock()
         .unwrap();
-    if guard.0.elapsed() > std::time::Duration::from_millis(500) {
-        guard.1 = servo_allocator::heap_allocated() > high_water;
-        guard.0 = std::time::Instant::now();
-        if guard.1 {
-            eprintln!("[memvalve] heap over high-water — dropping video frames until pressure drains");
+    if guard.last_check.elapsed() > std::time::Duration::from_millis(500) {
+        let heap = servo_allocator::heap_allocated();
+        if heap > guard.last_heap {
+            guard.consecutive_rises += 1;
+        } else {
+            guard.consecutive_rises = 0;
+        }
+        let draining = heap < guard.last_heap;
+        guard.last_heap = heap;
+        guard.last_check = std::time::Instant::now();
+        let was_dropping = guard.dropping;
+        if was_dropping {
+            if heap <= high_water {
+                // Drained below the cap — reopen.
+                guard.dropping = false;
+                guard.undrained_checks = 0;
+            } else if draining {
+                // Making progress — keep dropping, reset the give-up clock.
+                guard.undrained_checks = 0;
+            } else {
+                // Not draining: either the backup consumer is itself wedged
+                // or the high heap was never video backup. Give up rather
+                // than freeze video forever — the process is no worse off
+                // than without the valve.
+                guard.undrained_checks += 1;
+                if guard.undrained_checks >= 8 {
+                    guard.dropping = false;
+                    guard.undrained_checks = 0;
+                    guard.consecutive_rises = 0;
+                    eprintln!("[memvalve] heap not draining — reopening valve (high heap is not video backup)");
+                }
+            }
+        } else {
+            guard.dropping = heap > high_water && guard.consecutive_rises >= 3;
+            if guard.dropping {
+                eprintln!("[memvalve] heap over high-water and rising — dropping video frames until pressure drains");
+            }
         }
     }
-    guard.1
+    guard.dropping
 }
 
 impl VideoFrameRenderer for MediaFrameRenderer {
