@@ -81,6 +81,7 @@ impl Tokenizer {
             template_depth: Cell::new(0),
             noscript_depth: Cell::new(0),
             picture_depth: Cell::new(0),
+            picture_source_matched: Cell::new(false),
             viewport_width: Cell::new(document.window().InnerWidth()),
             seen_urls: RefCell::new(HashSet::new()),
             referrer_policy_cell: RefCell::new(document.get_referrer_policy()),
@@ -121,6 +122,11 @@ struct PrefetchSink {
     /// only image preloads inside a picture element; in `<video>`/`<audio>`
     /// they are media streams that must never be prefetched.
     picture_depth: Cell<u32>,
+    /// Whether a `<source>` in the current `<picture>` already matched.
+    /// Real source selection stops at the first source whose media matches
+    /// and whose type is supported — prefetching later overlapping
+    /// alternatives downloads bytes the picture will never use.
+    picture_source_matched: Cell<bool>,
     /// Initial viewport width in px for evaluating simple width-only media
     /// queries on `<source media>`; 0 means unknown (conservatively include).
     viewport_width: Cell<i32>,
@@ -176,6 +182,7 @@ impl TokenSink for PrefetchSink {
             },
             (TagKind::StartTag, &local_name!("picture")) => {
                 self.picture_depth.set(self.picture_depth.get() + 1);
+                self.picture_source_matched.set(false);
                 return TokenSinkResult::Continue;
             },
             (TagKind::EndTag, &local_name!("picture")) => {
@@ -529,6 +536,14 @@ impl PrefetchSink {
         if srcset.trim().is_empty() {
             return;
         }
+        if self.picture_source_matched.get() {
+            return;
+        }
+        if let Some(type_) = self.attr_val(tag, local_name!("type")) &&
+            !crate::dom::srcset::is_supported_image_mime_type(type_)
+        {
+            return;
+        }
         if let Some(media) = self.attr_val(tag, local_name!("media")) &&
             !self.width_media_matches(media)
         {
@@ -541,6 +556,7 @@ impl PrefetchSink {
         if !self.dedupe_and_check(Destination::Image, &url, cors_setting) {
             return;
         }
+        self.picture_source_matched.set(true);
         debug!("Prefetch picture source {}", url);
         let referrer_policy = self.get_referrer_policy(tag, local_name!("referrerpolicy"));
         let request = create_a_potential_cors_request(

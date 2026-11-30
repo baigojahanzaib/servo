@@ -680,10 +680,12 @@ impl FetchResponseListener for ModuleContext {
             // "javascript-or-wasm", then set moduleScript to the result of creating a JavaScript
             // module script given sourceText, settingsObject, response's URL, and options.
             (ModuleType::JavaScript, Some(mime)) if MimeClassifier::is_javascript(&mime) => {
+                let mut substituted_local = false;
                 if let Some(window) = global.downcast::<Window>() &&
                     let Some(script_souce) = window.local_script_source()
                 {
                     substitute_with_local_script(script_souce, &mut source_text, &final_url);
+                    substituted_local = true;
                 }
 
                 let bytecode_plan = {
@@ -693,6 +695,7 @@ impl FetchResponseListener for ModuleContext {
                             !servo_config::opts::get().temporary_storage;
                     let eligible = pref!(dom_script_bytecode_cache_enabled) &&
                         persistent_disk_cache_active &&
+                        !substituted_local &&
                         self.data.len() >= MIN_CODE_CACHE_BYTES &&
                         matches!(final_url.scheme(), "http" | "https") &&
                         !response_has_no_store(headers_ref);

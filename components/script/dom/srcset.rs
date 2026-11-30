@@ -711,7 +711,7 @@ pub fn parse_a_srcset_attribute(input: &str) -> SmallVec<[ImageSource; 1]> {
 }
 
 /// Returns true if the given image MIME type is supported.
-fn is_supported_image_mime_type(input: &str) -> bool {
+pub(crate) fn is_supported_image_mime_type(input: &str) -> bool {
     // Remove any leading and trailing HTTP whitespace from input.
     let mime_type = input.trim();
 
