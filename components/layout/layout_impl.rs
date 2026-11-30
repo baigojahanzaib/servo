@@ -1486,8 +1486,11 @@ impl LayoutThread {
         if self.build_stacking_context_tree_for_reflow(&reflow_request) {
             reflow_phases_run.insert(ReflowPhasesRun::BuiltStackingContextTree);
         }
-        if self.build_display_list(&reflow_request, &image_resolver, &mut reflow_statistics) {
-            reflow_phases_run.insert(ReflowPhasesRun::BuiltDisplayList);
+        {
+            let _phase_guard_dl = phase_prof::guard(phase_prof::DISPLAY_LIST);
+            if self.build_display_list(&reflow_request, &image_resolver, &mut reflow_statistics) {
+                reflow_phases_run.insert(ReflowPhasesRun::BuiltDisplayList);
+            }
         }
         if self.handle_update_scroll_node_request(&reflow_request) {
             reflow_phases_run.insert(ReflowPhasesRun::UpdatedScrollNodeOffset);
@@ -1700,6 +1703,7 @@ impl LayoutThread {
         let dirty_root;
         {
             let _span = profile_traits::trace_span!("Styling").entered();
+            let _phase_guard = phase_prof::guard(phase_prof::STYLING);
 
             let original_dirty_root = unsafe {
                 ServoLayoutNode::new(&restyle.dirty_root.unwrap())
@@ -1739,6 +1743,7 @@ impl LayoutThread {
 
         let mut box_tree = self.box_tree.borrow_mut();
         let mut layout_roots = Vec::new();
+        let _phase_guard_boxtree = phase_prof::guard(phase_prof::BOX_TREE);
         let damage = {
             let box_tree = &mut *box_tree;
             let mut compute_damage_and_build_box_tree = || {
@@ -1759,6 +1764,8 @@ impl LayoutThread {
             }
         };
 
+        drop(_phase_guard_boxtree);
+        let _phase_guard_fragment = phase_prof::guard(phase_prof::FRAGMENT_LAYOUT);
         if damage.contains(LayoutDamage::RebuildStackingContextTree) {
             self.need_new_stacking_context_tree.set(true);
         }
@@ -2530,6 +2537,94 @@ impl Drop for SnapshotSetter<'_> {
         for element in &self.elements_with_snapshot {
             element.unset_snapshot_flags();
         }
+    }
+}
+
+/// Layout phase-composition telemetry: windowed cumulative wall-time per
+/// pipeline phase (styling / box-tree / fragment-layout / display-list),
+/// gated on SERVO_SCRIPTPROF. Measure-first instrumentation deciding where
+/// the intrinsic layout cost (87-97% of saturated script-thread windows)
+/// actually lives before any reduction work is attempted.
+mod phase_prof {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    pub const STYLING: usize = 0;
+    pub const BOX_TREE: usize = 1;
+    pub const FRAGMENT_LAYOUT: usize = 2;
+    pub const DISPLAY_LIST: usize = 3;
+    const NAMES: [&str; 4] = ["styling", "box-tree", "fragment-layout", "display-list"];
+    const N: usize = 4;
+
+    static NS: [AtomicU64; N] = [
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+        AtomicU64::new(0),
+    ];
+    static WINDOW_START: AtomicU64 = AtomicU64::new(0);
+
+    pub fn enabled() -> bool {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENABLED.get_or_init(|| std::env::var("SERVO_SCRIPTPROF").is_ok())
+    }
+
+    pub struct Guard {
+        phase: usize,
+        start: Instant,
+        enabled: bool,
+    }
+
+    pub fn guard(phase: usize) -> Guard {
+        Guard {
+            phase,
+            start: Instant::now(),
+            enabled: enabled(),
+        }
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            if !self.enabled {
+                return;
+            }
+            let elapsed_ns = self.start.elapsed().as_nanos() as u64;
+            NS[self.phase].fetch_add(elapsed_ns, Ordering::Relaxed);
+            let now_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let window_start = WINDOW_START.load(Ordering::Relaxed);
+            if window_start == 0 {
+                WINDOW_START
+                    .compare_exchange(0, now_secs, Ordering::Relaxed, Ordering::Relaxed)
+                    .ok();
+            } else if now_secs.saturating_sub(window_start) >= 10 {
+                if WINDOW_START
+                    .compare_exchange(window_start, now_secs, Ordering::Relaxed, Ordering::Relaxed)
+                    .is_ok()
+                {
+                    let mut parts = Vec::new();
+                    let mut total_ms = 0u64;
+                    for i in 0..N {
+                        let ms = NS[i].swap(0, Ordering::Relaxed) / 1_000_000;
+                        total_ms += ms;
+                        parts.push(format!("{}={}ms", NAMES[i], ms));
+                    }
+                    eprintln!(
+                        "[layoutphase] 10s window: {} | total={}ms",
+                        parts.join(" "),
+                        total_ms
+                    );
+                }
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn record(phase: usize, dur: Duration) {
+        let _ = dur;
+        let _ = phase;
     }
 }
 
