@@ -698,17 +698,10 @@ impl Node {
         self.children_count.set(self.children_count.get() - 1);
 
         Self::complete_remove_subtree(cx, child, &context);
-        let owner_doc = child.owner_doc();
         if !child.reflector().is_wrapped() {
-            owner_doc.note_detached_unwrapped(child as *const Node as *const std::ffi::c_void);
-        } else if owner_doc.has_unwrapped_nodes() && child.first_child_raw().is_some() {
-            // Materialize any unwrapped descendants of a detached wrapped node so
-            // `UnwrappedNodeTable` does not keep tracing back to `child` and preventing GC.
-            for desc in child.traverse_preorder(ShadowIncluding::No).skip(1) {
-                if !desc.reflector().is_wrapped() {
-                    crate::dom::node::lazy_wrapper::ensure_node_wrapped(cx, &desc);
-                }
-            }
+            child
+                .owner_doc()
+                .note_detached_unwrapped(child as *const Node as *const std::ffi::c_void);
         }
     }
 
@@ -2027,6 +2020,23 @@ impl Node {
     pub(crate) fn remove_self(&self, cx: &mut JSContext) {
         if let Some(ref parent) = self.GetParentNode() {
             Node::remove(cx, self, parent, SuppressObserver::Unsuppressed);
+            Node::materialize_detached_unwrapped_descendants(cx, self);
+        }
+    }
+
+    /// Materialize any unwrapped descendants (including shadow trees) of a genuinely
+    /// detached wrapped node so `UnwrappedNodeTable` does not keep tracing back to it
+    /// and preventing SpiderMonkey GC from reclaiming the detached subtree.
+    fn materialize_detached_unwrapped_descendants(cx: &mut JSContext, node: &Node) {
+        if node.reflector().is_wrapped()
+            && !node.has_parent_node_raw()
+            && node.owner_doc().has_unwrapped_nodes()
+        {
+            for desc in node.traverse_preorder(ShadowIncluding::Yes).skip(1) {
+                if !desc.reflector().is_wrapped() {
+                    crate::dom::node::lazy_wrapper::ensure_node_wrapped(cx, &desc);
+                }
+            }
         }
     }
 
@@ -2776,7 +2786,12 @@ impl Node {
         old_doc.add_script_and_layout_blocker();
 
         // Step 2. If node’s parent is non-null, then remove node.
-        node.remove_self(cx);
+        // Call `Node::remove` directly (rather than `remove_self`) so reparenting
+        // via `Node::insert` does not eagerly materialize untouched descendants
+        // before immediately re-attaching `node`.
+        if let Some(ref parent) = node.GetParentNode() {
+            Node::remove(cx, node, parent, SuppressObserver::Unsuppressed);
+        }
 
         // Step 3. If document is not oldDocument, then for each inclusiveDescendant
         // of node’s shadow-including inclusive descendants, in shadow-including
@@ -3376,6 +3391,7 @@ impl Node {
             // Step 5. Remove all parent’s children, in tree order, with suppressObservers set to true.
             for child in &*removed_nodes {
                 Node::remove(cx, child, parent, SuppressObserver::Suppressed);
+                Node::materialize_detached_unwrapped_descendants(cx, child);
             }
 
             // Step 6. If node is non-null, then insert node into parent before null with suppressObservers set to true.
@@ -3435,6 +3451,7 @@ impl Node {
 
         // Step 2.
         Node::remove(cx, child, parent, SuppressObserver::Unsuppressed);
+        Node::materialize_detached_unwrapped_descendants(cx, child);
 
         // Step 3.
         Ok(DomRoot::from_ref(child))
@@ -4321,6 +4338,7 @@ impl NodeMethods<crate::DomTypeHolder> for Node {
         //     2. Remove child with the suppress observers flag set.
         let removed_child = if node != child {
             Node::remove(cx, child, self, SuppressObserver::Suppressed);
+            Node::materialize_detached_unwrapped_descendants(cx, child);
             Some(child)
         } else {
             None

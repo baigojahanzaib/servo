@@ -363,9 +363,8 @@ impl UnwrappedNodeTable {
 
                 let is_wrapped_or_external =
                     node.reflector().is_wrapped() || !self.entries.contains_key(&raw);
-                let has_shadow = node
-                    .downcast::<Element>()
-                    .is_some_and(|e| e.has_shadow_root_raw());
+                let shadow_root = node.downcast::<Element>().and_then(|e| e.shadow_root());
+                let has_shadow = shadow_root.is_some();
 
                 if is_wrapped_or_external || has_shadow {
                     safe = false;
@@ -382,6 +381,15 @@ impl UnwrappedNodeTable {
                         safe = false;
                     }
                     subtree.push(raw);
+                }
+
+                if let Some(sr) = shadow_root {
+                    let sr_node = sr.upcast::<Node>();
+                    let mut sc = sr_node.first_child_raw();
+                    while let Some(c) = sc {
+                        stack.push(c);
+                        sc = unsafe { (*c).next_sibling_raw() };
+                    }
                 }
 
                 let mut child = node.first_child_raw();
