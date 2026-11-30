@@ -478,7 +478,9 @@ impl Painter {
         PropertyBindingKey::<T>::new(value)
     }
 
-    const MIN_ASYNC_RENDER_INTERVAL: Duration = Duration::from_millis(16);
+    // Slightly below the 16.667 ms VSync period so jitter after a phase-locked
+    // VSync tick cannot cause the next VSync frame to be rejected and drop to 30 FPS.
+    const MIN_ASYNC_RENDER_INTERVAL: Duration = Duration::from_millis(12);
 
     pub(crate) fn perform_updates(&mut self) {
         let mut has_deferred_mouse_move = false;
