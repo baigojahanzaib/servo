@@ -10,30 +10,33 @@ use crate::dom::bindings::codegen::GenericBindings::WindowBinding::WindowMethods
 use crate::dom::bindings::codegen::Bindings::PerformanceBinding::PerformanceMethods;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
-use crate::dom::bindings::root::{Dom, DomRoot};
+use crate::dom::bindings::root::DomRoot;
 use crate::dom::html::htmlvideoelement::HTMLVideoElement;
 use crate::dom::window::Window;
 
 /// <https://w3c.github.io/media-playback-quality/#videoplaybackquality>
 ///
-/// The counters read live from the owning video element rather than
-/// snapshotting at construction. The element caches a single instance and
-/// returns it on every getVideoPlaybackQuality() call, so live reads are
-/// behaviorally identical to the spec's snapshot semantics for every
-// consumer that copies the values out per call (all known players do).
+/// Spec snapshot semantics: each getVideoPlaybackQuality() call captures
+/// the counters at call time, and the returned object never changes.
 #[dom_struct]
 pub(crate) struct VideoPlaybackQuality {
     reflector_: Reflector,
     creation_time: f64,
-    video: Dom<HTMLVideoElement>,
+    total_video_frames: u32,
+    dropped_video_frames: u32,
 }
 
 impl VideoPlaybackQuality {
-    fn new_inherited(creation_time: f64, video: &HTMLVideoElement) -> VideoPlaybackQuality {
+    fn new_inherited(
+        creation_time: f64,
+        total_video_frames: u32,
+        dropped_video_frames: u32,
+    ) -> VideoPlaybackQuality {
         VideoPlaybackQuality {
             reflector_: Reflector::new(),
             creation_time,
-            video: Dom::from_ref(video),
+            total_video_frames,
+            dropped_video_frames,
         }
     }
 
@@ -51,7 +54,11 @@ impl VideoPlaybackQuality {
             .unwrap_or(0.0);
         reflect_dom_object(
             cx,
-            Box::new(VideoPlaybackQuality::new_inherited(creation_time, video)),
+            Box::new(VideoPlaybackQuality::new_inherited(
+                creation_time,
+                video.total_presented_frames(),
+                0,
+            )),
             &*global,
         )
     }
@@ -65,7 +72,7 @@ impl VideoPlaybackQualityMethods<crate::DomTypeHolder> for VideoPlaybackQuality 
 
     /// <https://w3c.github.io/media-playback-quality/#dom-videoplaybackquality-totalvideoframes>
     fn TotalVideoFrames(&self) -> u32 {
-        self.video.total_presented_frames()
+        self.total_video_frames
     }
 
     /// <https://w3c.github.io/media-playback-quality/#dom-videoplaybackquality-droppedvideoframes>
@@ -73,6 +80,6 @@ impl VideoPlaybackQualityMethods<crate::DomTypeHolder> for VideoPlaybackQuality 
         // Dropped-frame accounting needs decode-vs-present deltas the
         // gstreamer pipeline doesn't currently expose; zero is honest —
         // players treat it as "no drops observed".
-        0
+        self.dropped_video_frames
     }
 }

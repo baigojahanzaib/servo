@@ -35,7 +35,6 @@ use crate::dom::bindings::cell::AtomicSafeBorrowMut;
 use crate::dom::bindings::callback::{RootedCallback, TracedCallback};
 use crate::dom::bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::codegen::Bindings::PerformanceBinding::PerformanceMethods;
-use crate::dom::bindings::root::MutNullableDom;
 use crate::dom::bindings::codegen::Bindings::HTMLVideoElementBinding::{
     HTMLVideoElementMethods, VideoFrameCallbackMetadata, VideoFrameRequestCallback,
 };
@@ -81,7 +80,6 @@ pub(crate) struct HTMLVideoElement {
     total_video_frames: Cell<u32>,
     /// Registered video-frame callbacks (rVFC): (handle, callback) pairs.
     video_frame_callbacks: DomRefCell<Vec<(u32, TracedCallback<VideoFrameRequestCallback>)>>,
-    video_playback_quality: MutNullableDom<super::videoplaybackquality::VideoPlaybackQuality>,
     video_frame_callback_next_handle: Cell<u32>,
     #[cfg(feature = "webgpu")]
     #[conditional_malloc_size_of]
@@ -105,7 +103,6 @@ impl HTMLVideoElement {
             last_frame: Default::default(),
             total_video_frames: Cell::new(0),
             video_frame_callbacks: Default::default(),
-            video_playback_quality: Default::default(),
             video_frame_callback_next_handle: Cell::new(0),
             #[cfg(feature = "webgpu")]
             planar_texture: DomRefCell::new(None),
@@ -444,8 +441,20 @@ impl HTMLVideoElement {
         if self.video_frame_callbacks.borrow().is_empty() {
             return;
         }
-        let callbacks: Vec<(u32, TracedCallback<VideoFrameRequestCallback>)> =
-            self.video_frame_callbacks.take();
+        // Snapshot the handles pending for this frame, but leave the
+        // callbacks in the traced queue until just before each invocation:
+        // removing them all upfront would unroot the later ones for the
+        // duration of the first callback's execution (GC hazard), and
+        // cancelVideoFrameCallback must be able to withdraw not-yet-fired
+        // callbacks. Re-registrations inside a callback land in the queue
+        // with fresh handles not in this snapshot, correctly deferring them
+        // to the next frame per spec.
+        let pending_handles: Vec<u32> = self
+            .video_frame_callbacks
+            .borrow()
+            .iter()
+            .map(|(handle, _)| *handle)
+            .collect();
         let now_ms: f64 = {
             let perf = self
                 .global()
@@ -464,7 +473,16 @@ impl HTMLVideoElement {
         // The next frame is expected one frame-interval after this one;
         // without exact per-frame duration, approximate with the live-edge
         // reality of 0 — players use it for scheduling, not measurement.
-        for (_, callback) in callbacks {
+        for handle in pending_handles {
+            let callback = {
+                let mut queue = self.video_frame_callbacks.borrow_mut();
+                let position = queue.iter().position(|(h, _)| *h == handle);
+                position.map(|index| queue.remove(index).1)
+            };
+            let Some(callback) = callback else {
+                // Cancelled by an earlier callback for this same frame.
+                continue;
+            };
             let metadata = VideoFrameCallbackMetadata {
                 presentationTime: script_bindings::num::Finite::wrap(now_ms),
                 expectedDisplayTime: script_bindings::num::Finite::wrap(now_ms),
@@ -536,14 +554,9 @@ impl HTMLVideoElementMethods<crate::DomTypeHolder> for HTMLVideoElement {
         cx: &mut js::context::JSContext,
     ) -> DomRoot<super::videoplaybackquality::VideoPlaybackQuality> {
         // Players (twitch, youtube) poll this on a timer to measure
-        // presentation health. Snapshot semantics per spec: a fresh object
-        // per call would be ideal, but cx availability aside the counters
-        // are monotonic — update the cached instance in place, which is
-        // behaviorally identical for every consumer that copies the values
-        // out per call (all of them).
-        self.video_playback_quality.or_init(|| {
-            super::videoplaybackquality::VideoPlaybackQuality::new(cx, self)
-        })
+        // presentation health. Spec snapshot semantics: a fresh object
+        // per call, counters frozen at capture time.
+        super::videoplaybackquality::VideoPlaybackQuality::new(cx, self)
     }
 
     /// <https://w3c.github.io/video-animator-integration/#dom-htmlvideoelement-requestvideoframecallback>
