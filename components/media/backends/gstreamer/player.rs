@@ -909,8 +909,29 @@ impl PlayerInner {
                 // valid and any late marker from an earlier backward seek must
                 // not restore the superseded target).
                 self.mse_seek_gen.fetch_add(1, Ordering::SeqCst);
-                // NOTE: forward seeks intentionally do not move the clock
-                // (see commit reverting the delta reanchor -- live regression).
+                // Forward catch-up reanchor, namespace-gated: in the
+                // pristine namespace (no backward reset has ever rebased
+                // this session) the media timeline and the stream pts
+                // namespace coincide, so a forward seek legitimately
+                // jumps the clock by the seek delta — restoring the VOD
+                // burst catch-up behavior (review finding 1). Once any
+                // backward reset has rebased the stream the two
+                // namespaces diverge and a player.js-targeted reanchor
+                // becomes poison (the live boot-dance inflation
+                // regression that got the unconditional version
+                // reverted) — the gate closes permanently, which is
+                // exactly the live case the verification matrix covers.
+                if self.mse_reset_gen.load(Ordering::SeqCst) == 0 {
+                    // The real delta, not the directed ±1.0 signum:
+                    // target minus the position truth. In the pristine
+                    // namespace the clock IS the spec position, so this
+                    // jump lands exactly where the seek intended.
+                    let clock_now = self.media_clock.lock().unwrap().now();
+                    let real_delta = time - clock_now;
+                    if real_delta > 0.0 {
+                        self.media_clock.lock().unwrap().reanchor(time);
+                    }
+                }
                 self.mse_drain.cancel_drain();
                 eprintln!(
                     "[mse] forward-seek passthrough target={} delta={:.3} — no reset",
