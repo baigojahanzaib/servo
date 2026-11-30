@@ -13501,3 +13501,29 @@ Measured after all four smoothness levers (#122, #123, #124, #126) and both inpu
 - **Grid-alignment slack is mandatory**: recurring timers reschedule a few ms after their ideal tick, so a strict ceil-to-grid skips a whole tick every fire (measured 2.0s cadence instead of 1Hz). Use slack-adjusted ceil (~100ms or grid/4 max). [source: devin-d3790f631f184a44862d36d5fb5f39e4; added: 2026-11-30; confidence: high]
 - **Throttling verification harness pattern**: setInterval(10ms) page + server-timestamped /fire endpoints; background via ctrl+t new tab; FEATHER_INTENSIVE_AFTER_SECS compresses the 5min escalation wait. [source: devin-d3790f631f184a44862d36d5fb5f39e4; added: 2026-11-30; confidence: high]
 - **X11 winit emits no Occluded event on minimize** — must poll window.is_minimized() on transition; the minimize moment always generates pump activity (focus/expose) so per-pass polling detects it promptly. [source: devin-d3790f631f184a44862d36d5fb5f39e4; added: 2026-11-30; confidence: high]
+
+## sec1zt630 — progressive pause/resume: ORIGINAL DIAGNOSIS WAS WRONG — corrected mechanism map (2026-11-30)
+
+**CORRECTION to sec1zt627**: the "watchdog misfire resets position" theory is DISPROVEN. Multi-hour instrumented investigation on the 60s-video harness; the truth is messier and mostly UNSOLVED — do not re-walk the wrong path.
+
+**Disproven**:
+- The pause-watchdog (BOTH the thread one and the inline position-update one) NEVER fires in any pause/resume harness run — zero fire lines across all logs. It is not the cause.
+- The 5s test.mp4 harness data was an EOS artifact: video ends at 5.0s, r2 samples land post-EOS. Any "reset to 0" measured on that video is contaminated. ALWAYS use /tmp/medtest/long.mp4 (60s).
+
+**Verified facts** (clean harness, working server):
+- Uninterrupted progressive playback is PERFECT — linear 1.0x, clock==pts==wall for 30+s.
+- Probe test: v.pause() at 5s DOES reach backend (update_media_state PAUSE → pause()), currentTime freezes approximately (small drift 4.0→4.4 over 2s — real minor leak, unfixed).
+- **RACY BOOT**: across identical harness launches behavior diverges wildly — sometimes position-update signal never fires at all (zero posdbg nonmse lines), sometimes flows perfectly. The unreliability is in the boot-time position reporting / pipeline startup race, NOT a deterministic state bug.
+- pause() reaching backend depends on whether playback actually started: update_media_state PAUSE branch requires is_playing (backend !paused) — if the pipeline never got playing, the pause intent is a no-op BY DESIGN of that gate, but the element still flips paused=true — the element/pipeline desync window lives HERE.
+- htmlmediaelement pause/play all funnel through update_media_state() — playback_intended vs is_playing two-branch gate (htmlmediaelement.rs:548). Any analysis of pause-fight must start there.
+
+**Still unexplained** (next session start here):
+- The exact-0.00 reset + 1/sec slope seen in early harness runs — never reproduced on the valid 60s harness with a WORKING server. May have been entirely the EOS artifact + broken-server pollution. REPRODUCE CLEANLY FIRST before any further theory.
+- Why position-update signal sometimes never fires after boot.
+- The 0.4s currentTime drift during a correct pause (position advances slightly post-pause).
+
+**Harness traps hit** (all in /tmp/medtest): (1) broken serve.py from a bad python edit — syntax-check after every edit, the server had a SyntaxError for ~4 runs and I chased phantom browser bugs; (2) stale /tmp/feather-1000.sock makes feather-ui exit silently instantly — rm it before every launch; (3) pkill -f patterns self-kill the invoking shell — use pkill -x feather-ui and fuser -k PORT/tcp; (4) nohup children die with the exec shell — use (setsid script &) wrapper; (5) verify server with curl BEFORE interpreting any harness result.
+
+**agy consultation #1**: timed out at 8min print-timeout mid-turn, zero usable output. For future agy use: bounded prompts need smaller scope OR longer/no timeout; agentic file-reading burns minutes before the analysis starts.
+
+The posdbg instrumentation (pause/play/seek/nonmse-report eprintlns) is committed on devin/progressive-resume-fix — reuse it, strip before PR. The 3-strike watchdog fix is also there: keep-or-revert is the finisher's call — the motivating diagnosis is dead, but the stricter evidence bar is defensible hardening IF the watchdog is kept at all.

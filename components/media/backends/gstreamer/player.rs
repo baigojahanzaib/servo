@@ -840,6 +840,7 @@ impl PlayerInner {
     }
 
     pub fn play(&mut self) -> Result<(), PlayerError> {
+        eprintln!("[posdbg] play() called");
         // Always forward to the pipeline: after natural end-of-stream the
         // pipeline stops consuming even though this object's paused flag was
         // never set, so the early-return here used to make replay impossible.
@@ -872,6 +873,7 @@ impl PlayerInner {
     }
 
     pub fn pause(&mut self) -> Result<(), PlayerError> {
+        eprintln!("[posdbg] pause() called");
         if self.paused.get() {
             return Ok(());
         }
@@ -1172,6 +1174,7 @@ impl PlayerInner {
         }
 
         let time = time * 1_000_000_000.;
+        eprintln!("[posdbg] REAL GST SEEK to {:.3}s", time / 1e9);
         self.player
             .seek(gstreamer::ClockTime::from_nseconds(time as u64));
         Ok(())
@@ -1928,6 +1931,7 @@ impl GStreamerPlayer {
                 .spawn(move || {
                     let mut last_replay = std::time::Instant::now() - std::time::Duration::from_secs(10);
                     let mut last_state = gstreamer::State::Null;
+                    let mut paused_while_playing_ticks = 0u32;
                     loop {
                         std::thread::sleep(std::time::Duration::from_millis(1000));
                         let Some(inner) = weak_inner_wd.upgrade() else {
@@ -1948,11 +1952,27 @@ impl GStreamerPlayer {
                             );
                             last_state = state;
                         }
-                        if state == gstreamer::State::Paused &&
-                            !inner.paused.get() &&
+                        // The pause→playing transition is asynchronous: for a
+                        // second or two after a legitimate resume the pipeline
+                        // still reports Paused while servo bookkeeping already
+                        // says playing. Firing on first sight misread exactly
+                        // that window as a wedge and re-issued play() — which
+                        // restarted the pipeline and RESET POSITION TO ZERO
+                        // ~1.5 s after every user resume (measured on the
+                        // pause/freeze/resume harness: position 3.94 → 0.00).
+                        // The genuine wedge persists indefinitely, so require
+                        // three consecutive offending probes (~3 s) — the real
+                        // fix is delayed by seconds, the false positive dies.
+                        if state == gstreamer::State::Paused && !inner.paused.get() {
+                            paused_while_playing_ticks += 1;
+                        } else {
+                            paused_while_playing_ticks = 0;
+                        }
+                        if paused_while_playing_ticks >= 3 &&
                             last_replay.elapsed().as_millis() > 1500
                         {
                             last_replay = std::time::Instant::now();
+                            paused_while_playing_ticks = 0;
                             eprintln!("[player] pause watchdog: pipeline PAUSED while playing — re-issuing play()");
                             inner.player.play();
                         }
@@ -2190,7 +2210,9 @@ impl GStreamerPlayer {
                             present.max(0.0)
                         }
                     } else {
-                        offset + elapsed
+                        let r = offset + elapsed;
+                        eprintln!("[posdbg] nonmse seconds={:.3} anchor={:.3} offset={:.3} elapsed={:.3} reported={:.3}", seconds, anchor, offset, elapsed, r);
+                        r
                     };
                     if let Some(inner) = weak_inner_pos.upgrade() {
                         if let Ok(i) = inner.try_lock() {
