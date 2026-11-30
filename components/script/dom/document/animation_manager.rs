@@ -115,12 +115,30 @@ impl AnimationManager {
         self.animating_images.clone()
     }
 
-    /// Access to the shared animation sets for script-animation lifecycle
-    /// mutation (pause/cancel propagation to compiled stylo entries).
-    pub(crate) fn sets_for_script_animation(
+    /// Mutate the compiled stylo entries of a script animation (matched by
+    /// its `__script_animation_<id>` name) across all sets. Returns true when
+    /// at least one entry was found.
+    pub(crate) fn mutate_script_stylo_entry(
         &self,
-    ) -> &RwLock<rustc_hash::FxHashMap<AnimationSetKey, ElementAnimationSet>> {
-        self.sets.sets.as_ref()
+        script_animation_id: u64,
+        mutate: impl Fn(&mut Animation),
+    ) -> bool {
+        if script_animation_id == 0 {
+            return false;
+        }
+        let name = format!("__script_animation_{}", script_animation_id);
+        let mut sets = self.sets.sets.write();
+        let mut found = false;
+        for set in sets.values_mut() {
+            for entry in set.animations.iter_mut() {
+                if entry.name.as_ref() == name.as_str() {
+                    mutate(entry);
+                    set.dirty = true;
+                    found = true;
+                }
+            }
+        }
+        found
     }
 
     pub(crate) fn sets(&self) -> DocumentAnimationSet {
@@ -850,7 +868,7 @@ pub(crate) fn register_script_animation(
     };
 
     let shared_lock = document.style_shared_author_lock();
-    let mut parsed_steps: Vec<(Option<f64>, Arc<Locked<style::properties::PropertyDeclarationBlock>>, Option<TimingFunction>)> = Vec::new();
+    let mut parsed_steps: Vec<(Option<f64>, servo_arc::Arc<Locked<style::properties::PropertyDeclarationBlock>>, Option<TimingFunction>)> = Vec::new();
     {
         let keyframes = keyframe_effect.keyframes_for_sampling();
         for keyframe in keyframes.iter() {

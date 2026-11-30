@@ -178,23 +178,9 @@ impl Animation {
         };
         let window = effect.window();
         let document = window.Document();
-        let manager = document.animation_manager();
-        if self.script_animation_id.get() == 0 {
-            return false;
-        }
-        let name = format!("__script_animation_{}", self.script_animation_id.get());
-        let mut sets = manager.sets_for_script_animation().write();
-        let mut found = false;
-        for set in sets.values_mut() {
-            for entry in set.animations.iter_mut() {
-                if entry.name.as_ref() == name {
-                    mutate(entry);
-                    set.dirty = true;
-                    found = true;
-                }
-            }
-        }
-        found
+        document
+            .animation_manager()
+            .mutate_script_stylo_entry(self.script_animation_id.get(), mutate)
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#playing-an-animation>
