@@ -578,6 +578,23 @@ impl MseDrainState {
         if let Some(started) = *self.started_at.lock().unwrap() &&
             started.elapsed().as_millis() as u64 >= Self::SAFETY_DEADLINE_MS
         {
+            // The timeout must NOT release while calibration is pending:
+            // frames flowing between timeout and marker bake the
+            // uncalibrated shift into their capture permanently, and four
+            // of them fill the stash — deadlocking presentation before
+            // calibration can ever fire (gaptest2 evidence: re-plumbing
+            // takes ~2.7s against the 1.5s deadline, so the window opens
+            // on every boot reset). Marker loss means a broken stream in
+            // the first place; black video there is honest failure, not
+            // a new hazard. Release only when the marker has been seen
+            // (calibration armed) or no calibration is outstanding.
+            let calibration_pending =
+                self.calibration_gen.load(Ordering::SeqCst) >
+                    self.video_seen_gen.load(Ordering::SeqCst);
+            if calibration_pending {
+                self.video_dropped.fetch_add(1, Ordering::Relaxed);
+                return true;
+            }
             self.video_seen_gen.fetch_max(target, Ordering::SeqCst);
             eprintln!(
                 "[mse] drain-timeout video gen={} dropped={} elapsed_ms={}",
@@ -982,11 +999,17 @@ impl PlayerInner {
                         // rebase continuation then compounds the error
                         // into permanent starvation.
                         let frontier = self.mse_drain.frontier();
-                        let clamped = if frontier > 0.0 {
-                            time.min(frontier + 5.0)
-                        } else {
-                            time
-                        };
+                        if frontier <= 0.0 {
+                            // Nothing decoded yet — the target is pure
+                            // player.js speculation with zero pipeline
+                            // evidence behind it (gaptest2: the boot leap
+                            // reanchored 0->184 blind and the clock never
+                            // rejoined reality). Wait for frames; the
+                            // ratchet engages once content exists.
+                            self.mse_drain.cancel_drain();
+                            return Ok(());
+                        }
+                        let clamped = time.min(frontier + 5.0);
                         eprintln!(
                             "[mse] forward discontinuity reanchor {:.2} -> {:.2} (frontier {:.1})",
                             clock_now, clamped, frontier
