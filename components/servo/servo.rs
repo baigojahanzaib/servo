@@ -1307,6 +1307,14 @@ impl Servo {
             .send(EmbedderToConstellationMessage::CreateMemoryReport(snd));
     }
 
+    /// Notify the Constellation of system/process memory pressure so all suspended BFCache
+    /// pipelines across all `WebView`s are evicted immediately and GC is triggered.
+    pub fn notify_memory_pressure(&self) {
+        self.0
+            .constellation_proxy
+            .send(EmbedderToConstellationMessage::NotifyMemoryPressure);
+    }
+
     pub fn execute_webdriver_command(&self, command: WebDriverCommandMsg) {
         self.0
             .constellation_proxy

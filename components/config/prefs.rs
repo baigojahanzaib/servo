@@ -463,11 +463,16 @@ pub struct Preferences {
     /// and/or priority of critical servo threads to optimize performance.
     #[doc(hidden)]
     pub perf_thread_boost_enabled: bool,
-    /// The length of the session history, in navigations, for each `WebView. Back-forward
-    /// cache entries that are more than `session_history_max_length` steps in the future or
-    /// `session_history_max_length` steps in the past will be discarded. Navigating forward
-    /// or backward to that entry will cause the entire page to be reloaded.
+    /// Maximum combined number of live back-forward cache (BFCache) pipelines (`past + future`)
+    /// retained per `WebView`. Entries beyond this budget are evicted and converted to
+    /// reload-on-demand. Negative values disable the per-`WebView` cap.
     pub session_history_max_length: i64,
+    /// Maximum time in seconds a suspended BFCache pipeline is retained before being evicted
+    /// on the next navigation or history trim. Non-positive values disable TTL eviction.
+    pub session_history_bfcache_ttl_secs: i64,
+    /// Global LRU cap on total suspended top-level BFCache pipelines across all `WebView`s.
+    /// Negative values disable the global cap; `0` evicts all suspended BFCache entries.
+    pub session_history_global_max_pipelines: i64,
     /// The background color of shell's viewport. This will be used by OpenGL's `glClearColor`.
     pub shell_background_color_rgba: [f64; 4],
     pub webgl_testing_context_creation_error: bool,
@@ -692,7 +697,9 @@ impl Preferences {
             network_use_webpki_roots: false,
             network_max_content_length: 5 * 1024 * 1024,
             perf_thread_boost_enabled: true,
-            session_history_max_length: 20,
+            session_history_max_length: 3,
+            session_history_bfcache_ttl_secs: 600,
+            session_history_global_max_pipelines: 6,
             shell_background_color_rgba: [1.0, 1.0, 1.0, 1.0],
             log_filter: String::new(),
             thread_pool_workers_max: 4,
