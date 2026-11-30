@@ -2,7 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use dom_struct::dom_struct;
 use js::context::JSContext;
@@ -12,9 +13,11 @@ use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
 use script_bindings::inheritance::Castable;
 use script_bindings::num::Finite;
 use script_bindings::reflector::reflect_dom_object_with_proto;
+use crate::dom::bindings::reflector::DomGlobal;
 use script_bindings::root::DomRoot;
 use script_bindings::root::Dom;
 use script_bindings::str::DOMString;
+use script_bindings::cell::DomRefCell;
 
 use crate::dom::animationeffect::AnimationEffect;
 use crate::dom::bindings::codegen::Bindings::AnimationBinding::{
@@ -60,6 +63,17 @@ pub(crate) struct Animation {
     /// The identity of this animation's compiled stylo entry, assigned at
     /// registration time. Zero when unregistered.
     script_animation_id: Cell<u64>,
+
+    /// The `finished` promise, created eagerly at construction because the
+    /// codegen attribute getter receives no JSContext, making lazy creation
+    /// impossible; the rooted-clone is the escape hatch (same pattern as the
+    /// ServiceWorkerContainer `ready` promise). Resolved when the animation
+    /// finishes, rejected when canceled. v1 deviation: a re-played finished
+    /// animation keeps its already-resolved promise rather than a fresh one.
+    #[no_trace]
+    #[ignore_malloc_size_of = "one small promise, bounded by animation lifetime"]
+    #[cfg_attr(crown, crown::unrooted_must_root_lint::allow_unrooted_interior)]
+    finished_promise: DomRefCell<Option<crate::dom::promise::RootedPromise>>,
 }
 
 impl Animation {
@@ -75,6 +89,7 @@ impl Animation {
             pending: Cell::new(false),
             finished: Cell::new(false),
             script_animation_id: Cell::new(0),
+            finished_promise: Default::default(),
         }
     }
 
@@ -83,7 +98,10 @@ impl Animation {
         global: &GlobalScope,
         proto: Option<HandleObject>,
     ) -> DomRoot<Self> {
-        reflect_dom_object_with_proto(cx, Box::new(Self::new_inherited()), global, proto)
+        let animation = reflect_dom_object_with_proto(cx, Box::new(Self::new_inherited()), global, proto);
+        *animation.finished_promise.borrow_mut() =
+            Some(crate::dom::promise::Promise::new(cx, global));
+        animation
     }
 
     pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope) -> DomRoot<Self> {
@@ -259,6 +277,9 @@ impl Animation {
 
     /// <https://drafts.csswg.org/web-animations-1/#canceling-an-animation>
     fn cancel_animation(&self) {
+        // The cancel event only fires when the animation was actually in flight
+        // (not idle): capture that before clearing the timing state.
+        let was_active = self.start_time.get().is_some() || self.hold_time.get().is_some();
         self.start_time.set(None);
         self.hold_time.set(None);
         self.finished.set(false);
@@ -267,9 +288,29 @@ impl Animation {
             entry.state = style::animation::AnimationState::Canceled;
         });
         if let Some(effect) = self.associated_effect.get() {
-            effect.unregister_from_animation_manager(&self);
+            if was_active {
+                // Queue the cancel event; the unregistration is deferred to the
+                // event flush so the tick machinery stays armed until delivery.
+                crate::dom::document::animation_manager::queue_script_cancel(&effect, self);
+            } else {
+                effect.unregister_from_animation_manager(&self);
+            }
         }
-        // TODO: fire cancel event
+    }
+
+    /// Resolve the finished promise with this animation, if one was created.
+    pub(crate) fn resolve_finished_promise(&self, cx: &mut js::context::JSContext) {
+        if let Some(promise) = self.finished_promise.borrow().as_ref() {
+            promise.resolve_native(cx, self);
+        }
+    }
+
+    /// Reject the finished promise, if one was created. Cancellation rejects
+    /// per <https://drafts.csswg.org/web-animations-1/#canceling-an-animation>.
+    pub(crate) fn reject_finished_promise(&self, cx: &mut js::context::JSContext) {
+        if let Some(promise) = self.finished_promise.borrow().as_ref() {
+            promise.reject_error(cx, crate::dom::bindings::error::Error::Abort(None));
+        }
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#finishing-an-animation>
@@ -407,6 +448,15 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-pending>
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-finished>
+    fn Finished(&self) -> crate::dom::promise::RootedPromise {
+        self.finished_promise
+            .borrow()
+            .as_ref()
+            .expect("finished promise is created at construction")
+            .clone()
+    }
+
     fn Pending(&self) -> bool {
         self.pending.get()
     }

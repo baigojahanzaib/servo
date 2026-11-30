@@ -111,6 +111,18 @@ impl AnimationEffect {
         )
     }
 
+    /// Direction and easing for sampling — the easing is converted to its computed
+    /// form here, which is context-free for timing functions.
+    pub(crate) fn direction_easing_for_sampling(
+        &self,
+    ) -> (PlaybackDirection, style::values::computed::TimingFunction) {
+        let timing = self.specified_timing_properties.borrow();
+        (
+            timing.playback_direction,
+            timing.easing_function.to_computed_value_without_context(),
+        )
+    }
+
     /// Register the owning animation with the document's animation machinery so ticks,
     /// sampling, and restyle scheduling happen while it is playing.
     pub(crate) fn register_with_animation_manager(&self, animation: &crate::dom::types::Animation) {

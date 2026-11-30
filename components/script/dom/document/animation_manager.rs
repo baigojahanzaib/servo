@@ -84,11 +84,20 @@ pub(crate) struct AnimationManager {
     /// Web-Animations API (script-driven) animations currently registered for
     /// ticking and sampling. Each entry is the `Animation` playing it and the
     /// effect supplying keyframes and timing.
-    script_animations: DomRefCell<Vec<(Dom<crate::dom::types::Animation>, Dom<crate::dom::types::AnimationEffect>)>>,
+    pub(crate) script_animations: DomRefCell<Vec<(Dom<crate::dom::types::Animation>, Dom<crate::dom::types::AnimationEffect>)>>,
 
     /// Script `Animation` objects whose stylo entries finished since the last
     /// event flush; drained in `send_pending_events` where a JSContext exists.
     pending_script_finishes: DomRefCell<Vec<Dom<crate::dom::types::Animation>>>,
+    /// Script animations canceled by script: the cancel event is fired at the
+    /// animation-event flush, and the unregistration happens there too, so the
+    /// tick machinery stays armed until the event is actually delivered.
+    pending_script_cancels: DomRefCell<
+        Vec<(
+            Dom<crate::dom::types::Animation>,
+            Dom<crate::dom::types::AnimationEffect>,
+        )>,
+    >,
 
     /// The timeline value at the last time all animations were marked dirty.
     /// This is used to prevent marking animations dirty when the timeline
@@ -111,6 +120,7 @@ impl AnimationManager {
             pending_events: Default::default(),
             script_animations: Default::default(),
             pending_script_finishes: Default::default(),
+            pending_script_cancels: Default::default(),
             timeline_value_at_last_dirty: Cell::new(0.0),
             image_callback_timer_id: Default::default(),
         }
@@ -392,6 +402,14 @@ impl AnimationManager {
     }
 
     fn update_running_animations_presence(&self, window: &Window, new_value: bool) {
+        // Canceling or finishing the last running script animation must not
+        // disarm the tick machinery before the queued script events are
+        // delivered: keep presence armed while either script queue is
+        // non-empty. The flush unregisters after firing, which re-evaluates
+        // presence and disarms on the following tick.
+        let new_value = new_value ||
+            !self.pending_script_cancels.borrow().is_empty() ||
+            !self.pending_script_finishes.borrow().is_empty();
         let had_running_animations = self.has_running_animations.get();
         if new_value == had_running_animations {
             return;
@@ -403,7 +421,9 @@ impl AnimationManager {
 
     fn handle_animation_presence_or_pending_events_change(&self, window: &Window) {
         let has_running_animations = self.has_running_animations.get();
-        let has_pending_events = !self.pending_events.borrow().is_empty();
+        let has_pending_events = !self.pending_events.borrow().is_empty() ||
+            !self.pending_script_cancels.borrow().is_empty() ||
+            !self.pending_script_finishes.borrow().is_empty();
 
         // Do not send the AnimationCallbacksAbsent state until all pending
         // animation events are delivered.
@@ -695,6 +715,28 @@ impl AnimationManager {
         //
         // Take all of the events here, in case sending one of these events
         // triggers adding new events by forcing a layout.
+        // 7. Dispatch each of the events in events to dispatch at their corresponding
+        // target using the order established in the previous step.
+        // Fire queued Web-Animations API finish events on their Animation objects.
+        let script_finishes = std::mem::take(&mut *self.pending_script_finishes.safe_borrow_mut(cx.no_gc()));
+        for animation in script_finishes {
+            use crate::dom::bindings::inheritance::Castable;
+            animation.resolve_finished_promise(cx);
+            animation
+                .upcast::<crate::dom::eventtarget::EventTarget>()
+                .fire_event(cx, stylo_atoms::atom!("finish"));
+        }
+
+        let script_cancels = std::mem::take(&mut *self.pending_script_cancels.safe_borrow_mut(cx.no_gc()));
+        for (animation, effect) in script_cancels {
+            use crate::dom::bindings::inheritance::Castable;
+            animation.reject_finished_promise(cx);
+            animation
+                .upcast::<crate::dom::eventtarget::EventTarget>()
+                .fire_event(cx, stylo_atoms::atom!("cancel"));
+            unregister_script_animation(&effect, &animation);
+        }
+
         let events = std::mem::take(&mut *self.pending_events.safe_borrow_mut(cx.no_gc()));
         if events.is_empty() {
             return;
@@ -709,17 +751,6 @@ impl AnimationManager {
         // >       order.
         //
         // TODO: Sorting of animation events isn't done yet.
-
-        // 7. Dispatch each of the events in events to dispatch at their corresponding
-        // target using the order established in the previous step.
-        // Fire queued Web-Animations API finish events on their Animation objects.
-        let script_finishes = std::mem::take(&mut *self.pending_script_finishes.safe_borrow_mut(cx.no_gc()));
-        for animation in script_finishes {
-            use crate::dom::bindings::inheritance::Castable;
-            animation
-                .upcast::<crate::dom::eventtarget::EventTarget>()
-                .fire_event(cx, stylo_atoms::atom!("finish"));
-        }
 
         for event in events.into_iter() {
             // We root the node here to ensure that sending this event doesn't
@@ -983,6 +1014,7 @@ pub(crate) fn register_script_animation(
 
     // Map the effect timing onto the stylo animation timing model.
     let (start_delay_ms, duration_ms, iteration_count, fill_mode) = effect.timing_for_sampling();
+    let (direction, easing) = effect.direction_easing_for_sampling();
     let duration_seconds = (duration_ms / 1000.0).max(0.0001);
     let iteration_state = if iteration_count.is_infinite() {
         KeyframesIterationState::Infinite(0.0)
@@ -1015,8 +1047,13 @@ pub(crate) fn register_script_animation(
         delay: start_delay_ms / 1000.0,
         iteration_state,
         fill_mode: stylo_fill_mode,
-        direction: AnimationDirection::Normal,
-        timing_function: TimingFunction::ease(),
+        direction: match direction {
+            crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::PlaybackDirection::Normal => AnimationDirection::Normal,
+            crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::PlaybackDirection::Reverse => AnimationDirection::Reverse,
+            crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::PlaybackDirection::Alternate => AnimationDirection::Alternate,
+            crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::PlaybackDirection::Alternate_reverse => AnimationDirection::AlternateReverse,
+        },
+        timing_function: easing,
         started_at,
         cancelled: false,
     };
@@ -1057,6 +1094,22 @@ pub(crate) fn update_script_animation(
 }
 
 /// Remove a script-driven animation from the manager (cancel semantics).
+/// Queue a script animation's cancel event for the next animation-event flush.
+/// The unregistration is deferred to the flush (see `send_pending_events`) so
+/// the tick machinery stays armed until the cancel event is delivered.
+pub(crate) fn queue_script_cancel(
+    effect: &crate::dom::types::AnimationEffect,
+    animation: &crate::dom::types::Animation,
+) {
+    let window = effect.window();
+    let document = window.Document();
+    let manager = document.animation_manager();
+    let mut pending = manager.pending_script_cancels.borrow_mut();
+    if !pending.iter().any(|(a, _)| std::ptr::eq(&**a, animation)) {
+        pending.push((Dom::from_ref(animation), Dom::from_ref(effect)));
+    }
+}
+
 pub(crate) fn unregister_script_animation(
     effect: &crate::dom::types::AnimationEffect,
     animation: &crate::dom::types::Animation,
