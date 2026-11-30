@@ -281,6 +281,19 @@ pub(crate) struct OngoingNavigation(u32);
 
 type PendingImageRasterizationKey = (PendingImageId, DeviceIntSize);
 
+/// Merge a taken-and-processed pending-image-callback map back into the live
+/// map, preserving callbacks that were registered while the taken entries
+/// were being invoked (e.g. inside `img.onload`). A wholesale `mem::replace`
+/// would silently drop those new registrations.
+fn merge_pending_image_callbacks(
+    live: &mut FxHashMap<PendingImageId, Vec<PendingImageCallback>>,
+    processed: FxHashMap<PendingImageId, Vec<PendingImageCallback>>,
+) {
+    for (id, callbacks) in processed {
+        live.entry(id).or_default().extend(callbacks);
+    }
+}
+
 /// Ancillary data of pending image request that was initiated by layout during a reflow.
 /// This data is used to faciliate invalidating layout when the image data becomes available
 /// at some point in the future.
@@ -880,7 +893,7 @@ impl Window {
         // case we do not want to cause a double borrow here.
         let mut images = std::mem::take(&mut *self.pending_image_callbacks.borrow_mut());
         let Entry::Occupied(callbacks) = images.entry(response.id) else {
-            let _ = std::mem::replace(&mut *self.pending_image_callbacks.borrow_mut(), images);
+            merge_pending_image_callbacks(&mut self.pending_image_callbacks.borrow_mut(), images);
             return;
         };
 
@@ -895,7 +908,7 @@ impl Window {
             },
         }
 
-        let _ = std::mem::replace(&mut *self.pending_image_callbacks.borrow_mut(), images);
+        merge_pending_image_callbacks(&mut self.pending_image_callbacks.borrow_mut(), images);
     }
 
     pub(crate) fn paint_api(&self) -> &CrossProcessPaintApi {

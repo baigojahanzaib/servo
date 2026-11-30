@@ -288,6 +288,11 @@ pub struct ScriptThread {
 
     /// <https://html.spec.whatwg.org/multipage/#last-render-opportunity-time>
     last_render_opportunity_time: Cell<Option<Instant>>,
+
+    /// Wall-clock duration of the most recent `update_the_rendering` call,
+    /// used to scale the task-drain slice so renders cannot starve the
+    /// deferred task queue below a fair duty cycle.
+    last_render_duration: Cell<Duration>,
     /// State that is common to `WebView`s to be shared with all of their `Pipeline`s. Each
     /// is stored as a `Weak` and pruned lazily so that there does not need to be any
     /// management when `WebView`s are closed.
@@ -987,6 +992,7 @@ impl ScriptThread {
                     webview_states: Default::default(),
                     documents: DomRefCell::new(DocumentCollection::default()),
                     last_render_opportunity_time: Default::default(),
+                    last_render_duration: Cell::new(Duration::ZERO),
                     window_proxies: Default::default(),
                     incomplete_loads: DomRefCell::new(vec![]),
                     incomplete_parser_contexts: IncompleteParserContexts(RefCell::new(vec![])),
@@ -1541,6 +1547,18 @@ impl ScriptThread {
         }
 
         const TASK_SLICE_BUDGET: Duration = Duration::from_millis(6);
+        // Render-vs-task fairness: when the last rendering update was slow
+        // (deep-scroll waves produce 30-150ms renders), a fixed 6ms slice
+        // starves the deferred queue to a few percent duty cycle — timers,
+        // IntersectionObserver-driven lazy loading, and image tasks then
+        // queue behind back-to-back renders for seconds. Scale the slice
+        // with the last render duration (capped) so tasks keep a fair share
+        // of wall-clock while the backlog is non-empty.
+        let task_slice_budget = if self.deferred_messages.borrow().len() > 4 {
+            TASK_SLICE_BUDGET.max(self.last_render_duration.get().min(Duration::from_millis(32)))
+        } else {
+            TASK_SLICE_BUDGET
+        };
         while let Some(message) = self.deferred_messages.borrow_mut().pop_front() {
             let result = match message
                 .pipeline_id()
@@ -1557,7 +1575,7 @@ impl ScriptThread {
             if result.is_break() {
                 return result;
             }
-            if prof_msgs_start.elapsed() >= TASK_SLICE_BUDGET {
+            if prof_msgs_start.elapsed() >= task_slice_budget {
                 break;
             }
         }
@@ -1586,6 +1604,7 @@ impl ScriptThread {
         let prof_render_start = Instant::now();
         let built_any_display_lists =
             self.needs_rendering_update.load(Ordering::Relaxed) && self.update_the_rendering(cx);
+        self.last_render_duration.set(prof_render_start.elapsed());
         PROF_RENDER_NS.with(|c| c.set(c.get() + prof_render_start.elapsed().as_nanos()));
 
         // 10s-window dump: percentages of wall-clock per bucket.
