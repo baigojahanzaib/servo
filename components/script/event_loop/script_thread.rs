@@ -3436,6 +3436,16 @@ impl ScriptThread {
                 parser.abort(cx, AbortReason::PipelineExited);
             }
 
+            // Stop every media element's player NOW — the spec unload steps
+            // (which own media cleanup) do not run on pipeline exit: this
+            // path kills layout and tears down the global scope directly.
+            // Without it the gstreamer player survives in the process-global
+            // media thread and keeps decoding + uploading textures invisibly
+            // — measured on real hardware as monotonic memory growth per
+            // closed video tab, ending in GPU-driver-pressure system freeze
+            // (sec-win22).
+            document.clean_up_media_elements(cx.no_gc());
+
             if !document.window_detached() {
                 debug!("{pipeline_id}: Shutting down layout");
                 document.window().layout_mut().exit_now();
