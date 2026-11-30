@@ -11292,6 +11292,23 @@ During page load restyles run near-continuously somewhere in the tree, so the gl
 - Symptom: stash non-empty with front pts thousands of seconds ahead of now → namespace divergence via bad reanchor, NOT decode failure — check for backward seeks routed through passthrough in the preceding seconds.
 - [source: windows session; added: 2026-11-30; confidence: high]
 
+## sec-win18/18b/18c — namespace-coherent clock (the wedge endgame architecture)
+
+**sec-win18**: the MSE media clock anchors to PRESENTED FRAMES, never to seeks. Seek reanchors were a competing position truth player.js could mutate — forward passthrough reanchors compounded into a divergence spiral (clock targets inflating to 2x the content pts namespace within seconds; measured clock 2537 vs content pts 1265). Between frames the clock advances at wall rate (that IS the pacing); every presentation re-establishes the stream namespace as the only truth. Self-correcting: starvation catch-up bursts present late frames immediately; backward refeeds snap the clock to refed content on first present.
+
+**sec-win18b**: the continuation-rebase shift is PER-FRAME state, captured at push time. Frames decoded before a rebase carry pts in the pre-rebase namespace forever; applying the post-rebase shift at present time mapped priming frames (pts 0.2, shift 2536) to clock -2533 — permanent future-trap for everything correct (measured live).
+
+**sec-win18c**: even with per-frame capture, decode is async — frames in flight ACROSS the rebase flip carry pre-flip pts but capture post-flip shift, still mapping thousands negative, and unbounded reanchors dragged the clock with them (measured: now=-2073 vs front=2076, boot dead at 14 frames). Fixes: (1) presenter reanchors are bounded drift corrections (+-0.5s/frame, 0.02 deadband) — lone discontinuities cannot teleport the clock; (2) backward RESET seeks re-anchor explicitly in the seek path (legitimate rewind pacing — refed content must play at normal speed from the target, not burst-catch-up); forward passthroughs never move the clock.
+
+**#147 merge composition**: paint-queue coalescing pops all due frames per tick but renders only the latest — position truth is recorded only for the RENDERED frame (latest-wins is exactly right: skipped frames never hit the screen). Gating still reads the front frame's captured shift; both mechanisms compose without interference.
+
+Symptom index entries:
+- symptom: presenter now negative large (thousands) with front positive similar magnitude → in-flight rebase-flip mis-capture dragging the clock; fixed in 18c by bounded corrections — if seen on post-18c builds, the bound is leaking
+- symptom: boot dead at presented<20 with stash non-empty → clock future-trapped by namespace mismatch; check now vs front sign/magnitude divergence
+- NEGATIVE: reanchor-on-seek for MSE forward seeks is never correct — do not reintroduce
+- NEGATIVE: global (current) shift at present time is wrong for any frame produced before a rebase — must capture per-frame at push
+- [source: windows session; added: 2026-11-30; confidence: high]
+
 ## sec1zt609 — YouTube ad <-> content transition MSE/GStreamer deep analysis
 
 YouTube switches between ads and main content via (A) reusing the same `MediaSource`/`SourceBuffer` (`abort()`/`remove()`/`timestampOffset`/`changeType()` + new init segment), or (B) detaching and attaching a new `MediaSource`. Four ranked mechanisms in Servo's MSE/GStreamer stack explain the ad-transition stalls:
