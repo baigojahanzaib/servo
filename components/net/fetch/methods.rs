@@ -189,6 +189,7 @@ const MAX_CONCURRENT_FETCHES_PER_HOST: usize = 6;
 
 async fn acquire_host_fetch_permit(
     url: &servo_url::ServoUrl,
+    internal_priority: Option<net_traits::request::RequestPriority>,
 ) -> Option<tokio::sync::OwnedSemaphorePermit> {
     let host_key = format!(
         "{}://{}:{}",
@@ -204,12 +205,21 @@ async fn acquire_host_fetch_permit(
             })
             .clone()
     };
+    // Priority inversion guard (sec-spec-p0-2 review): low-priority fetches
+    // can sit in the resource scheduler while holding host permits, so a
+    // strict FIFO wait here would block criticals behind the very lows the
+    // scheduler is trying to defer. Criticals overcommit past the cap
+    // rather than queue — the cap exists for image floods, and criticals
+    // are inherently few.
+    if internal_priority.is_some_and(|priority| priority.is_critical()) {
+        return semaphore.try_acquire_owned().ok();
+    }
     semaphore.acquire_owned().await.ok()
 }
 
 pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext) -> Response {
     let _host_permit = if matches!(request.current_url().scheme(), "http" | "https") {
-        acquire_host_fetch_permit(&request.current_url()).await
+        acquire_host_fetch_permit(&request.current_url(), request.internal_priority).await
     } else {
         None
     };

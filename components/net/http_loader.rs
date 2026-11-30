@@ -228,7 +228,30 @@ impl ResourceScheduler {
                 }
                 state.notify.clone()
             };
-            notify.notified().await;
+            // Register interest before re-checking the gate: `Notify`
+            // stores no permit for notify_waiters, so a release landing
+            // between the check above and the await below would otherwise
+            // strand this fetch indefinitely.
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let mut origins = self.origins.lock().unwrap();
+                let state = origins.entry(origin_key.clone()).or_insert_with(|| OriginSchedule {
+                    in_flight_critical: 0,
+                    in_flight_low: 0,
+                    notify: std::sync::Arc::new(tokio::sync::Notify::new()),
+                });
+                if state.in_flight_critical == 0 && state.in_flight_low < 6 {
+                    state.in_flight_low += 1;
+                    return SchedulerPermit {
+                        scheduler: self.clone(),
+                        origin_key,
+                        critical,
+                    };
+                }
+            }
+            notified.await;
         }
     }
 }
@@ -670,17 +693,6 @@ async fn obtain_response(
         .as_ref()
         .is_some_and(|body| body.source_is_null());
     let headers = &mut fetch_params.request.headers;
-
-    // RFC 9218 `Priority` header (sec-spec-p0-2): emitted at the network
-    // layer — after CORS preflight decisions, never in author-visible
-    // Request.headers — so CDNs (Cloudflare/Fastly/Google) can prioritize
-    // H2 streams server-side. Never overwrite an explicitly-set header.
-    if let Some(priority) = fetch_params.request.internal_priority &&
-        !headers.contains_key("priority") &&
-        let Ok(value) = hyper::header::HeaderValue::from_str(priority.rfc9218_value())
-    {
-        headers.insert("priority", value);
-    }
 
     #[cfg(feature = "devtools")]
     let devtools_bytes = StdArc::new(Mutex::new(vec![]));
@@ -1613,6 +1625,19 @@ async fn http_network_or_cache_fetch(
 
         &mut http_fetch_params.request
     };
+
+    // RFC 9218 `Priority` header (sec-spec-p0-2): emitted at the network
+    // layer — after CORS preflight decisions, never in author-visible
+    // Request.headers — so CDNs can prioritize server-side. Inserted here,
+    // before the cache lookup, so `Vary: Priority` matching and cache
+    // storage see the same request headers (lookup/storage consistency).
+    // Never overwrite an explicitly-set header.
+    if let Some(priority) = http_request.internal_priority &&
+        !http_request.headers.contains_key("priority") &&
+        let Ok(value) = hyper::header::HeaderValue::from_str(priority.rfc9218_value())
+    {
+        http_request.headers.insert("priority", value);
+    }
 
     // Step 8.3: Let includeCredentials be true if one of:
     let include_credentials = match http_request.credentials_mode {
