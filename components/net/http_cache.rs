@@ -276,18 +276,30 @@ pub(crate) struct ByteWeighter;
 impl quick_cache::Weighter<CacheKey, CacheEntry> for ByteWeighter {
     fn weight(&self, _key: &CacheKey, val: &CacheEntry) -> u64 {
         const PER_ENTRY_OVERHEAD: u64 = 2048;
+        // Fallback for responses without Content-Length (chunked streams):
+        // a fixed median-web-resource estimate. Weight MUST be stable for
+        // the entry's lifetime in the cache — quick_cache subtracts the
+        // weight at removal time and a drifting weight underflows the
+        // shard accounting (panic in checked builds, budget corruption
+        // in release). The body itself grows after insertion, so body
+        // length is unusable; Content-Length in the immutable cached
+        // metadata headers is the stable source.
+        const UNKNOWN_LENGTH_ESTIMATE: u64 = 256 * 1024;
         let body_bytes = val
             .try_read()
             .map(|resources| {
                 resources
                     .iter()
                     .map(|resource| {
-                        let body = resource.body.lock();
-                        match &*body {
-                            net_traits::response::ResponseBody::Done(bytes) |
-                            net_traits::response::ResponseBody::Receiving(bytes) => bytes.len() as u64,
-                            net_traits::response::ResponseBody::Empty => 0,
-                        }
+                        resource
+                            .metadata
+                            .headers
+                            .read()
+                            .0
+                            .get(header::CONTENT_LENGTH)
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|v| v.parse::<u64>().ok())
+                            .unwrap_or(UNKNOWN_LENGTH_ESTIMATE)
                     })
                     .sum::<u64>()
             })
@@ -348,10 +360,9 @@ impl MallocSizeOf for HttpCache {
 impl HttpCache {
     /// Create a new HttpCache with [`HttpCacheAssignment`]
     pub fn new(assignment: HttpCacheAssignment) -> Self {
-        // The cache budget is now byte-denominated: reinterpret the
-        // entry-count pref as a byte budget with a 64MB default floor,
-        // since sec1zt606 already excludes bodies over 1MB.
-        let byte_budget: u64 = 64 * 1024 * 1024;
+        // Byte-denominated budget (sec-spec-eff-4), driven by the
+        // network_http_cache_memory_max_bytes pref (64MB default).
+        let byte_budget: u64 = pref!(network_http_cache_memory_max_bytes);
         let (disk_cache, lifecycle) = DiskCache::new(assignment);
         let memory_cache = Cache::with(
             byte_budget as usize,

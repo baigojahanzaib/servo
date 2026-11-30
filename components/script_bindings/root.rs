@@ -159,6 +159,18 @@ thread_local! {
     /// this thread. Set from the GC slice callback in script; while false
     /// (nearly all of execution) dropping a [`Dom`] costs one TLS branch.
     static IN_INCREMENTAL_MARKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the thread is synchronously inside a GC slice callback
+    /// window. Drops that happen here are finalization-driven teardown:
+    /// the SATB barrier is never needed (owner and target are both
+    /// garbage, so no live edge is being removed) and the target's Rust
+    /// memory may already have been finalized and freed in the same
+    /// sweep — dereferencing it would be use-after-free.
+    static IN_GC_SLICE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Called from the script runtime's GC slice callback at slice boundaries.
+pub fn set_in_gc_slice(value: bool) {
+    IN_GC_SLICE.with(|flag| flag.set(value));
 }
 
 /// Called from the script runtime's GC slice callback when incremental
@@ -169,7 +181,9 @@ pub fn set_in_incremental_marking(value: bool) {
 
 impl<T: DomObject> Drop for Dom<T> {
     fn drop(&mut self) {
-        if !IN_INCREMENTAL_MARKING.with(|flag| flag.get()) {
+        if IN_GC_SLICE.with(|flag| flag.get()) ||
+            !IN_INCREMENTAL_MARKING.with(|flag| flag.get())
+        {
             return;
         }
         // SATB pre-write barrier: removing a DOM edge during incremental

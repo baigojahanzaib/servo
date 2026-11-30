@@ -269,6 +269,16 @@ impl DiskCache {
         // blob must never flush the whole cache or spin the evictor
         // (sec-spec-eff-4 bug 3, chrome's max single-entry ratio).
         if data.len() > self.max_size / 4 {
+            // Oversized entries bypass the cache — but a bypassed overwrite
+            // must not leave a superseded row behind: after a restart the
+            // stale entry would still be fresh enough to serve. Delete any
+            // existing row for this key so the next load re-fetches.
+            if let Ok(inner) = self.inner.lock() {
+                let _ = inner.db.execute(
+                    "DELETE FROM disk_cache WHERE key = ?",
+                    rusqlite::params![key.as_ref() as &str],
+                );
+            }
             return;
         }
 
