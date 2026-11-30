@@ -2,9 +2,48 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use embedder_traits::ClipboardPayload;
 use servo_base::generic_channel::GenericCallback;
 
 use crate::WebView;
+
+/// A request for the rich item contents of the system clipboard, mirroring
+/// [`StringRequest`] for `navigator.clipboard.read()`.
+pub struct ClipboardItemsRequest {
+    pub(crate) result_sender: GenericCallback<Result<Vec<ClipboardPayload>, String>>,
+    response_sent: bool,
+}
+
+impl ClipboardItemsRequest {
+    pub fn success(mut self, items: Vec<ClipboardPayload>) {
+        let _ = self.result_sender.send(Ok(items));
+        self.response_sent = true;
+    }
+
+    pub fn failure(mut self, message: String) {
+        let _ = self.result_sender.send(Err(message));
+        self.response_sent = true;
+    }
+}
+
+impl From<GenericCallback<Result<Vec<ClipboardPayload>, String>>> for ClipboardItemsRequest {
+    fn from(result_sender: GenericCallback<Result<Vec<ClipboardPayload>, String>>) -> Self {
+        Self {
+            result_sender,
+            response_sent: false,
+        }
+    }
+}
+
+impl Drop for ClipboardItemsRequest {
+    fn drop(&mut self) {
+        if !self.response_sent {
+            let _ = self
+                .result_sender
+                .send(Err("No response sent to request.".into()));
+        }
+    }
+}
 
 pub struct StringRequest {
     pub(crate) result_sender: GenericCallback<Result<String, String>>,
@@ -57,6 +96,35 @@ pub trait ClipboardDelegate {
 
     /// A request to set the text contents of the system clipboard to `new_contents`.
     fn set_text(&self, _webview: WebView, _new_contents: String) {}
+
+    /// A request to get the rich item contents of the system clipboard for
+    /// `navigator.clipboard.read()`. Embedders that do not override this
+    /// provide no rich clipboard: the dropped request fails, which surfaces
+    /// as a rejected promise in content.
+    fn get_items(&self, _webview: WebView, _request: ClipboardItemsRequest) {}
+
+    /// A request to set the system clipboard contents from rich payload
+    /// items for `navigator.clipboard.write()`. The default implementation
+    /// falls back to the first textual representation via
+    /// [`ClipboardDelegate::set_text`].
+    fn set_items(&self, webview: WebView, items: Vec<ClipboardPayload>) {
+        for item in items {
+            match item {
+                ClipboardPayload::Text(text) => {
+                    self.set_text(webview, text);
+                    return;
+                },
+                ClipboardPayload::Html {
+                    alt_text: Some(alt_text),
+                    ..
+                } => {
+                    self.set_text(webview, alt_text);
+                    return;
+                },
+                _ => {},
+            }
+        }
+    }
 }
 
 pub(crate) struct DefaultClipboardDelegate;
@@ -72,6 +140,14 @@ impl ClipboardDelegate for DefaultClipboardDelegate {
 
     fn set_text(&self, _webview: WebView, new_contents: String) {
         clipboard::set_text(new_contents);
+    }
+
+    fn get_items(&self, _webview: WebView, request: ClipboardItemsRequest) {
+        clipboard::get_items(request);
+    }
+
+    fn set_items(&self, _webview: WebView, items: Vec<ClipboardPayload>) {
+        clipboard::set_items(items);
     }
 }
 
@@ -176,12 +252,129 @@ mod clipboard {
             fallback_clipboard::set_text(new_contents);
         }
     }
+
+    /// Clipboard image dimensions are capped so a hostile or corrupt clipboard
+    /// cannot OOM the process through a giant decode allocation.
+    const MAX_CLIPBOARD_IMAGE_DIMENSION: u32 = 16_384;
+
+    pub(super) fn get_items(request: super::ClipboardItemsRequest) {
+        let result = with_shared_clipboard(|clipboard| {
+            let mut items = Vec::new();
+            if let Ok(image) = clipboard.get().image() {
+                if image.width <= MAX_CLIPBOARD_IMAGE_DIMENSION as usize &&
+                    image.height <= MAX_CLIPBOARD_IMAGE_DIMENSION as usize
+                {
+                    if let Some(rgba) = image::RgbaImage::from_raw(
+                        image.width as u32,
+                        image.height as u32,
+                        image.bytes.to_vec(),
+                    )
+                    {
+                        let mut png_bytes = std::io::Cursor::new(Vec::new());
+                        if image::DynamicImage::ImageRgba8(rgba)
+                            .write_to(&mut png_bytes, image::ImageFormat::Png)
+                            .is_ok()
+                        {
+                            items.push(embedder_traits::ClipboardPayload::ImagePng(
+                                png_bytes.into_inner(),
+                            ));
+                        }
+                    }
+                }
+            }
+            if let Ok(html) = clipboard.get().html() &&
+                !html.is_empty()
+            {
+                let alt_text = clipboard.get_text().ok().filter(|text| !text.is_empty());
+                // The plain-text alternative is a representation of the same
+                // clipboard content in its own right — expose it alongside
+                // the html so `item.types` lists both, as Chrome does.
+                if let Some(text) = alt_text.clone() {
+                    items.push(embedder_traits::ClipboardPayload::Text(text));
+                }
+                items.push(embedder_traits::ClipboardPayload::Html { html, alt_text });
+            } else if let Ok(text) = clipboard.get_text() &&
+                !text.is_empty()
+            {
+                items.push(embedder_traits::ClipboardPayload::Text(text));
+            }
+            Ok(items)
+        });
+        match result {
+            Ok(items) => request.success(items),
+            Err(error) => request.failure(format!("System clipboard unavailable: {error}")),
+        }
+    }
+
+    pub(super) fn set_items(items: Vec<embedder_traits::ClipboardPayload>) {
+        let _ = with_shared_clipboard(|clipboard| {
+            let mut text_fallback = None;
+            let mut result = Ok(());
+            for item in items {
+                match item {
+                    embedder_traits::ClipboardPayload::Text(text) => {
+                        text_fallback = Some(text);
+                    },
+                    embedder_traits::ClipboardPayload::Html { html, alt_text } => {
+                        let alt = alt_text.clone().unwrap_or_default();
+                        if let Err(error) = clipboard.set().html(&html, Some(&alt)) {
+                            warn_fallback_once("set_html", &error);
+                            result = Err(error);
+                        } else {
+                            result = Ok(());
+                        }
+                        if let Some(alt_text) = alt_text {
+                            text_fallback = Some(alt_text);
+                        }
+                    },
+                    embedder_traits::ClipboardPayload::ImagePng(png_bytes) => {
+                        if let Ok(decoded) = image::load_from_memory_with_format(
+                            &png_bytes,
+                            image::ImageFormat::Png,
+                        ) {
+                            let rgba = decoded.to_rgba8();
+                            let (width, height) = rgba.dimensions();
+                            if width <= MAX_CLIPBOARD_IMAGE_DIMENSION &&
+                                height <= MAX_CLIPBOARD_IMAGE_DIMENSION
+                            {
+                                let image_data = arboard::ImageData {
+                                    width: width as usize,
+                                    height: height as usize,
+                                    bytes: rgba.into_raw().into(),
+                                };
+                                if let Err(error) = clipboard.set().image(image_data) {
+                                    warn_fallback_once("set_image", &error);
+                                    result = Err(error);
+                                } else {
+                                    result = Ok(());
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+            // Platforms without a dedicated html format (and plain-text
+            // paste targets) still need the text representation present.
+            if let Some(text) = text_fallback &&
+                result.is_err()
+            {
+                let _ = clipboard.set_text(text);
+            }
+            Ok(())
+        });
+    }
 }
 
 #[cfg(all(feature = "clipboard", target_env = "ohos"))]
 mod clipboard {
     use super::StringRequest;
     use crate::clipboard_delegate::fallback_clipboard;
+
+    pub(super) fn get_items(request: super::ClipboardItemsRequest) {
+        request.failure("Rich clipboard items are not supported on this platform".into());
+    }
+
+    pub(super) fn set_items(_items: Vec<embedder_traits::ClipboardPayload>) {}
 
     pub(super) fn clear() {
         if let Err(error) = ohos_pasteboard::clear() {
@@ -234,4 +427,10 @@ mod clipboard {
     pub(super) fn set_text(new_contents: String) {
         fallback_clipboard::set_text(new_contents);
     }
+
+    pub(super) fn get_items(request: super::ClipboardItemsRequest) {
+        request.failure("Rich clipboard items are not supported on this platform".into());
+    }
+
+    pub(super) fn set_items(_items: Vec<embedder_traits::ClipboardPayload>) {}
 }

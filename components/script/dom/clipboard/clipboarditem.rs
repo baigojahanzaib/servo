@@ -117,6 +117,52 @@ pub(crate) struct ClipboardItem {
 }
 
 impl ClipboardItem {
+    /// Construct a clipboard item directly from already-available blob
+    /// representations — used by `navigator.clipboard.read()` where the
+    /// system clipboard contents arrive as bytes rather than JS promises.
+    pub(crate) fn new_from_blob_representations(
+        cx: &mut JSContext,
+        window: &Window,
+        representations: Vec<(Mime, DomRoot<Blob>)>,
+    ) -> DomRoot<ClipboardItem> {
+        let item = ClipboardItem::new(cx, window, None);
+        for (mime_type, blob) in representations {
+            rooted!(&in(cx) let mut representation = Some(Representation {
+                mime_type,
+                is_custom: false,
+                data: Promise::new_resolved(cx, &item.global(), blob).to_traced(),
+            }));
+            item.representations
+                .safe_borrow_mut(cx.no_gc())
+                .push(representation.take().unwrap());
+        }
+        item
+    }
+
+    /// The data promise of the non-custom representation with the given MIME
+    /// type, if present — `navigator.clipboard.write()` reacts to these to
+    /// extract representation bytes.
+    pub(crate) fn representation_data(&self, mime_type: &Mime) -> Option<TracedPromise> {
+        self.representations
+            .borrow()
+            .iter()
+            .find(|representation| {
+                representation.mime_type == *mime_type && !representation.is_custom
+            })
+            .map(|representation| representation.data.clone())
+    }
+
+    /// The MIME types of this item's non-custom representations — used by
+    /// `navigator.clipboard.write()` to select the mandatory formats.
+    pub(crate) fn representation_mime_types(&self) -> Vec<Mime> {
+        self.representations
+            .borrow()
+            .iter()
+            .filter(|representation| !representation.is_custom)
+            .map(|representation| representation.mime_type.clone())
+            .collect()
+    }
+
     fn new_inherited() -> ClipboardItem {
         ClipboardItem {
             reflector_: Reflector::new(),
@@ -318,9 +364,7 @@ impl ClipboardItemMethods<crate::DomTypeHolder> for ClipboardItem {
 
     /// <https://w3c.github.io/clipboard-apis/#dom-clipboarditem-supports>
     fn Supports(_: &Window, type_: DOMString) -> bool {
-        // TODO Step 1 If type is in mandatory data types or optional data types, then return true.
-        // Step 2 If not, then return false.
-        // NOTE: We only supports text/plain
-        type_ == "text/plain"
+        // Mandatory data types of the W3C Clipboard API.
+        type_ == "text/plain" || type_ == "text/html" || type_ == "image/png"
     }
 }
