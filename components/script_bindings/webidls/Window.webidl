@@ -183,3 +183,9 @@ dictionary DeferredRequestInit : RequestInit {
 partial interface Window {
   [NewObject, SecureContext, Throws] FetchLaterResult fetchLater(RequestInfo input, optional DeferredRequestInit init = {});
 };
+
+// Non-standard: Chrome exposes window.chrome on every window. Required for
+// surface parity with the UA the shell presents (sign-in/anti-fraud probes).
+partial interface Window {
+  readonly attribute Chrome chrome;
+};
