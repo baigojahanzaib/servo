@@ -2480,7 +2480,48 @@ impl HTMLMediaElement {
         let mut backward_suppressed = false;
         let microseek_passthrough = is_mse && {
             if delta_is_forward {
-                true
+                // Forward-leap refeed (sec-win23): micro forward seeks ride
+                // the passthrough — decode chews the small gap at 11x — but
+                // a leap past tens of seconds of un-consumed bytes cannot be
+                // chewed: the byte stream carries the priming-to-live-edge
+                // discontinuity in append order, the demuxer wedges on it in
+                // a push pipeline, and the presenter starves permanently
+                // (measured: every boot where the discontinuity reanchor
+                // fired froze; every boot without it played clean — the
+                // freeze lottery IS the leap). Chrome discards and refetches
+                // on the same seeks for free. The refeed-forward path is the
+                // proven backward machinery in the other direction: flush the
+                // pipeline, refeed init + retained fragments from the target,
+                // decode starts at the live edge with no discontinuity in
+                // what the demuxer sees. 30s is beyond any plausible latency
+                // catch-up chew (~3s at 11x decode) and far below any real
+                // live-edge leap. The shared reset cooldown keeps the boot
+                // dance from cascading repeated resets.
+                let leap_delta = time - self.current_playback_position.get();
+                if leap_delta > 30.0 {
+                    let in_cooldown = self
+                        .last_backward_reset
+                        .get()
+                        .map(|t| t.elapsed().as_secs() < 15)
+                        .unwrap_or(false);
+                    if in_cooldown {
+                        eprintln!(
+                            "[mse] forward leap target={} within reset cooldown — passthrough",
+                            time
+                        );
+                        true
+                    } else {
+                        eprintln!(
+                            "[mse] forward leap target={} pos={} delta={:.1} — refeed-forward path",
+                            time,
+                            self.current_playback_position.get(),
+                            leap_delta
+                        );
+                        false
+                    }
+                } else {
+                    true
+                }
             } else {
                 // Unsatisfiable-backward gate (sec-win15): a backward seek
                 // whose target precedes the entire buffered window cannot be
