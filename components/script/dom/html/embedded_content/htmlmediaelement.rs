@@ -2559,7 +2559,27 @@ impl HTMLMediaElement {
                             .find(|(start, end)| time >= *start - 0.5 && time <= *end + 0.5)
                             .map(|(_, end)| *end)
                             .unwrap_or(0.0);
-                        frontier - target_segment_end > 300.0
+                        let target_segment_start = ranges
+                            .iter()
+                            .find(|(start, end)| time >= *start - 0.5 && time <= *end + 0.5)
+                            .map(|(start, _)| *start)
+                            .unwrap_or(0.0);
+                        // Boot-priming shape (sec-win21d): the 300s threshold
+                        // cannot fire at boot because the frontier is still
+                        // small when the fatal backward seek lands (measured:
+                        // target 0.266 executed the refeed with frontier under
+                        // 30s, position collapsed into the priming namespace,
+                        // the pause spiral followed). The honest signature is
+                        // the segment shape, not the gap size: live priming
+                        // is a sub-2s isolated segment at the very start of
+                        // the timeline with disjoint content after it. No VOD
+                        // ever boots with that layout, and no legitimate rewind
+                        // target lives in a segment whose entire extent is
+                        // under two seconds — there is nothing to watch there.
+                        let priming_shape = target_segment_start < 1.0 &&
+                            target_segment_end < 2.0 &&
+                            frontier > target_segment_end + 1.0;
+                        frontier - target_segment_end > 300.0 || priming_shape
                     })
                     .unwrap_or(false);
                 if unsatisfiable {
