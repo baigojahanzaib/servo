@@ -358,6 +358,13 @@ mod clipboard {
             None
         }?;
 
+        let mut stdout = child.stdout.take()?;
+        let reader = std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let _ = stdout.read_to_end(&mut out);
+            out
+        });
+
         let deadline = Instant::now() + Duration::from_millis(250);
         let status = loop {
             match child.try_wait() {
@@ -366,19 +373,21 @@ mod clipboard {
                     if Instant::now() >= deadline {
                         let _ = child.kill();
                         let _ = child.wait();
+                        let _ = reader.join();
                         return None;
                     }
                     std::thread::sleep(Duration::from_millis(5));
                 },
-                Err(_) => return None,
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = reader.join();
+                    return None;
+                },
             }
         };
-        if !status.success() {
-            return None;
-        }
-        let mut out = Vec::new();
-        child.stdout.take()?.read_to_end(&mut out).ok()?;
-        if out.is_empty() {
+        let out = reader.join().ok()?;
+        if !status.success() || out.is_empty() {
             return None;
         }
         String::from_utf8(out).ok()
