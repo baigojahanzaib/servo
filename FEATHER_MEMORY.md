@@ -12597,3 +12597,66 @@ sqlite3 ~/.local/share/feather/cache.sqlite3 \
    - **What:** Every `set_display_list` iterates every scroll node of every pipeline of every `WebViewRenderer` (including hidden tabs) and appends `set_scroll_offsets` to the transaction.
    - **Fix shape:** Scope `update_transaction_with_all_scroll_offsets` to the modified `pipeline_id` (and its subtree).
    - **Impact:** Eliminates O(tabs × scroll_nodes) IPC bloat on every reflow in multi-tab sessions.
+
+---
+
+## Networking Stack End-to-End Audit `sec-audit-networking-stack`
+- **Audited revision:** `baigojahanzaib/servo@8e8f8369926` (`feather-engine`).
+- **Executive Verdict:** Servo **DOES** pool and reuse TCP+TLS keep-alive connections and **DOES** multiplex HTTP/2 streams on one shared `ServoClient` (`resource_thread.rs:221, 238`, `connector.rs:678-702`) — it does **not** pay a fresh handshake per request on warm H2 origins. **However**, 8 structural gaps cost **300–1,200+ ms on cold/real-world page loads** (50–150 requests across 8–20 third-party origins):
+
+### Ranked Findings
+
+1. **[P0] Unbounded Active Connections Per Host + Cold-Burst H2 Thundering Herd**
+   - **Where:** `components/net/connector.rs:696-700` (explicit comment: *"Other browsers control the maximum connections per host, typically set to 6, but hyper does not allow controlling this directly"* — only `.pool_max_idle_per_host(6)` is set).
+   - **What:** When a page discovers 15–30 subresources on a cold origin simultaneously (e.g., preload scanner bursting scripts/images before the first ALPN `h2` handshake completes), `hyper_util::client::legacy::Client` dials **15–30 parallel TCP+TLS connections** to the exact same host, pays 15–30 simultaneous TLS handshakes (burning CPU + risking CDN/WAF rate-limit RSTs), and then discards all but 6 when idle. On HTTP/1.1 origins, active sockets grow without bound.
+   - **Chrome:** Enforces a strict **6 active connections/host** cap AND coalesces concurrent cold dials to an H2-capable origin onto a single connection once ALPN negotiates `h2` (plus H2 connection coalescing across SAN-matching origins).
+   - **Fix shape:** Wrap `ProxyConnector` in a per-host concurrency limiter (6 active sockets/host for H1, plus single-flight / coalesced initial dial for HTTPS origins while ALPN is in flight).
+   - **Impact:** Eliminates 10–25 redundant TLS handshakes (~150–400 ms CPU + handshake contention) on cold multi-asset page loads (YouTube, BBC, Guardian).
+
+2. **[P0] `<link rel="preconnect">` & `<link rel="dns-prefetch">` Are Complete No-Ops + Zero In-Process DNS Cache**
+   - **Where:** `components/script/dom/html/links/relations.rs:233, 269` & `htmllinkelement.rs:1191, 1197` (recognized in `relList.supports()` ONLY; zero net-side implementation); `components/net/connector.rs:62` (`HyperHttpConnector::new()` uses default blocking `GaiResolver` with zero TTL cache).
+   - **What:** Modern pages place `<link rel="preconnect" href="https://i.ytimg.com">` / `fonts.gstatic.com` / CDN hosts in `<head>` to overlap 100–250 ms of DNS+TCP+TLS with HTML parse. Servo ignores both hints completely, AND every new socket calls OS `getaddrinfo()` on `spawn_blocking` with no in-process TTL cache, no DoH, and no `HTTPS`/`SVCB` record lookups.
+   - **Chrome:** Executes `preconnect` (DNS+TCP+TLS warm-up) and `dns-prefetch` immediately during preload scanning, maintains a TTL-aware in-process DNS cache (`HostCache`, 1,000+ entries) + DoH + `HTTPS` RR queries, and speculatively preconnects on link hover/omnibox typing.
+   - **Fix shape:** (1) Wire `preconnect`/`dns-prefetch` in `prefetch.rs` + `htmllinkelement.rs` -> `CoreResourceMsg::Preconnect(origin)` that warms DNS + idle pooled socket in `ServoClient`; (2) wrap `GaiResolver` in a TTL-aware in-process `DnsCache` (or `hickory-resolver`).
+   - **Impact:** Saves **100–250 ms serial critical-path latency per third-party origin** (300–600 ms total on YouTube/news/font-heavy pages).
+
+3. **[P0] Happy Eyeballs Explicitly Disabled (`set_happy_eyeballs_timeout(None)`) + Missing `TCP_NODELAY` & TCP Keepalive**
+   - **Where:** `components/net/connector.rs:61-67` (`inner.set_happy_eyeballs_timeout(None)`; neither `inner.set_nodelay(true)` nor `inner.set_keepalive(...)` is called).
+   - **What:** (1) Disabling Happy Eyeballs means on dual-stack networks with slow/blackholed IPv6, `HyperHttpConnector` stalls for the entire `network_connection_timeout` (default 30 s!) before trying IPv4; (2) omitting `set_nodelay(true)` leaves Nagle's algorithm active, causing **40–200 ms Nagle + Delayed-ACK stalls** on small HTTP/1.1 requests and HTTP/2 HEADERS/WINDOW_UPDATE frames.
+   - **Chrome:** Runs RFC 8305 Happy Eyeballs v2 (250–300 ms IPv6 head-start race), always sets `TCP_NODELAY`, and enables OS TCP keepalive.
+   - **Fix shape:** In `connector.rs:62-66`, set `inner.set_happy_eyeballs_timeout(Some(Duration::from_millis(250)))`, `inner.set_nodelay(true)`, and `inner.set_keepalive(Some(Duration::from_secs(60)))` (3-line fix!).
+   - **Impact:** Eliminates 40–200 ms Nagle stalls on small fetches and prevents 30-second blackhole hangs on broken-IPv6 Wi-Fi/ISPs.
+
+4. **[P1] Zero HTTP/3 (QUIC) Support + Zero `Alt-Svc` Handling**
+   - **Where:** `components/net/Cargo.toml` (zero `quinn`/`h3`/`quiche` crates); `components/net/http_loader.rs` (zero `Alt-Svc` header parsing).
+   - **What:** Servo speaks HTTP/1.1 and HTTP/2 over TCP only. ~35–45% of modern web traffic (YouTube/Google, Cloudflare, Meta, Fastly) advertises `Alt-Svc: h3=":443"`.
+   - **Chrome:** Races QUIC/HTTP/3 against TCP/H2 via `Alt-Svc` and DNS `HTTPS` records, achieving 0-RTT/1-RTT connection setup and eliminating TCP head-of-line blocking across multiplexed streams on lossy Wi-Fi/mobile.
+   - **Fix shape:** Medium-term: add `quinn` + `h3` transport keyed by `Alt-Svc` cache with H2 fallback race.
+   - **Impact:** Saves 1–2 RTTs (30–150 ms) on cold connections and prevents multi-second HOL stalls on lossy networks.
+
+5. **[P1] No Persistent TLS Session Resumption Across Restarts, No 0-RTT Early Data, and Fresh `ClientConfig` Per WebSocket**
+   - **Where:** `components/net/connector.rs:375-391` (`rustls::ClientConfig::builder()...with_no_client_auth()` uses in-memory 256-entry `ClientSessionMemoryCache` only; `enable_early_data` defaults to `false`); `components/net/http_loader.rs:2365-2370` (allocates a brand-new `ClientConfig` with empty session cache + forces `alpn_protocols = ["http/1.1"]` on every WebSocket connect).
+   - **What:** In-process TLS 1.3 resumption works (up to 256 hosts), but every browser restart loses all session tickets -> full 2-RTT TCP+TLS handshake on every origin. WebSockets bypass the shared `ClientConfig` entirely and lose resumption + RFC 8441 H2 WebSocket multiplexing.
+   - **Chrome:** Persists TLS 1.3 session tickets across restarts (1-RTT/0-RTT resume on cold start) and shares `SSLClientSessionCache` across HTTP and WebSockets.
+   - **Fix shape:** Implement a disk-backed `rustls::client::Resumption::store(...)` persisted alongside `cache.sqlite3` + share `TlsConfig` (or its `ClientSessionStore`) with WebSockets.
+   - **Impact:** Saves 1 RTT (20–80 ms) per origin on cold browser startup + eliminates redundant TLS setup on WebSocket reconnects.
+
+6. **[P1] HTTP/2 Missing Adaptive Flow-Control Window & Idle Keepalive Pings**
+   - **Where:** `components/net/connector.rs:686-701` (`http2_adaptive_window(true)`, `http2_keep_alive_interval`, and `http2_keep_alive_while_idle` are omitted).
+   - **What:** Although Servo sets Chrome 131 initial H2 windows (6 MiB stream / 15.6 MiB conn, `connector.rs:52-53, 690-691`), without `http2_adaptive_window(true)` high-BDP downloads (e.g., 4K/1080p60 video segments on fast fiber) cannot auto-scale past the initial window, and without `http2_keep_alive_interval` NAT-silently-dropped idle H2 sockets fail on next reuse (costing 1–2 RTTs to detect + reconnect).
+   - **Chrome:** Dynamically tunes H2 flow-control windows and sends H2 PING frames to detect dead connections proactively.
+   - **Fix shape:** Enable `.http2_adaptive_window(true)` and `.http2_keep_alive_interval(Some(Duration::from_secs(30)))` in `connector.rs:686-701`.
+   - **Impact:** Prevents stale-socket reset hiccups after 30–90 s idle and improves high-BDP streaming throughput.
+
+7. **[P2] Redirect Cost: Undrained 3xx Bodies Break HTTP/1.1 Keep-Alive + No HSTS Preload List**
+   - **Where:** `components/net/http_loader.rs:1260-1422` (`http_redirect_fetch`); `components/net/resource_thread.rs:682` (runtime `hsts_list.json` only, no compiled Chromium HSTS preload list).
+   - **What:** (1) Subresource redirects stay in-process inside `http_loader.rs` and reuse `ServoClient`, **but** `http_redirect_fetch` drops the 301/302 `Response` without draining small HTML redirect bodies -> on HTTP/1.1, Hyper closes the TCP+TLS connection instead of returning it to the pool (extra 2-RTT handshake on same-host redirect); (2) lacking a compiled HSTS preload list means every first-visit `http://` navigation to major sites pays a cleartext RTT + 301 redirect + fresh HTTPS handshake (100–300 ms wasted).
+   - **Chrome:** Drains small redirect bodies to preserve keep-alive and ships the Chromium HSTS preload list (~100k domains) to upgrade `http://` -> `https://` locally in 0 ms.
+   - **Fix shape:** Drain up to 4 KiB of 3xx response bodies before returning connections to Hyper's pool + ship a compact HSTS preload FST (Servo already depends on `fst` in `components/net/Cargo.toml:38`!).
+   - **Impact:** Saves 100–300 ms on `http://` navigations and avoids connection churn on HTTP/1.1 redirect chains.
+
+8. **[P2] `Transfer-Encoding: chunked` Unconditionally Inserted on Null-Source Streaming Bodies Even Over HTTP/2**
+   - **Where:** `components/net/http_loader.rs:570-572` (explicit comment: `// TODO: this should not be set for HTTP/2(currently not supported?)` -> `headers.insert(TRANSFER_ENCODING, "chunked")`).
+   - **What:** RFC 9113 §8.2.2 **forbids** `Transfer-Encoding` in HTTP/2 requests; compliant H2 servers/CDNs reject such requests with `PROTOCOL_ERROR` (RST_STREAM), forcing failure or fallback.
+   - **Fix shape:** Let Hyper frame HTTP/1.1 chunked encoding automatically instead of manually injecting `Transfer-Encoding: chunked` into the shared `HeaderMap`.
+   - **Impact:** Prevents H2 `PROTOCOL_ERROR` failures on streaming `fetch()` uploads.
