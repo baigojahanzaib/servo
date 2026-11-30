@@ -12297,3 +12297,139 @@ Complete untruncated sweep via `devin_review_manage(action="get_findings", sever
 - **[flag] Failed eviction leaves untracked disk rows** (`ANALYSIS_pr-review-job-94bf56ddb08f4b36b8f3de9b9096d174_0002`) — `components/net/disk_cache.rs:389-395`: If SQL delete fails, `evict_to_budget` leaves those rows on disk after removing them from the index.
 - **[flag] Oversized eviction history limit** (`ANALYSIS_pr-review-job-94bf56ddb08f4b36b8f3de9b9096d174_0003`) — `components/net/http_cache.rs:357-358`: `Cache::with` interprets the first argument as an entry count; passing the byte budget lets the cache retain ~33M eviction records outside the resident byte budget.
 - **[flag] SQLite offloading excludes startup and clearing** (`ANALYSIS_pr-review-job-94bf56ddb08f4b36b8f3de9b9096d174_0004`) — `components/net/disk_cache.rs:57-59`: `DiskCache::new` (`disk_cache.rs:127-175`) opens SQLite and loads the index synchronously; `DiskCache::clear` (`disk_cache.rs:352-365`) deletes rows inline on the resource thread.
+
+---
+
+## Implementation Spec: Lazy JS Wrappers (`sec-spec-lazy-wrappers`, 2026-11-30)
+
+**Goal:** Stop eagerly allocating a SpiderMonkey `JSObject` reflector (~80–96 B GC cell + GC mark/sweep pause tax) for every parser-created DOM node (`Text`, `Comment`, `Element`, `Attr`) that JS never touches (~80–90% of nodes on heavy pages).
+
+### 1. Why Servo Cannot Just Defer `reflect_dom_object` Today (Exact Architectural Constraint)
+In Servo's current binding model (`components/script_bindings/reflector.rs:46-53, 302-325` and `finalize.rs:35-42`):
+1. **SpiderMonkey owns the Rust `Box<T>`:** `reflect_dom_object` hands `Box<T>` into `T::WRAP`, which stores the raw pointer in the `JSObject`'s private slot; `finalize_common::<T>` (`finalize.rs:35-41`) is the **sole** place `Box::from_raw(this)` runs to free the Rust DOM struct!
+2. **GC tracing flows exclusively through `JSObject`:** `Dom<T>` (`root.rs:153`) is a raw `NonNull<T>`; `JSTraceable` on `Dom<T>` traces `(*self.ptr).reflector().get_jsobject()`, which asserts a non-null `JSObject` (`reflector.rs:72-75`).
+3. **`global()` reads the `JSObject`'s realm:** `DomGlobalGeneric::global()` (`reflector.rs:252-256`) calls `enter_auto_realm(cx, self)` -> `D::GlobalScope::from_reflector(self)`, which dereferences `self.reflector().get_jsobject()`!
+4. **Rooting (`DomRoot<T>`) roots the `JSObject`:** `Root<Dom<T>>` keeps `T` alive by pushing `reflector().rootable()` onto the thread's `RootCollection`, which requires a non-null `JSObject`.
+
+### 2. Exact Implementation Mechanism (Two-Phase Ownership + On-Demand Materialization)
+To make JS wrappers genuinely lazy **without** rewriting Servo's entire DOM into an external cycle collector, split DOM node lifetime into **two explicit ownership states** on `Node` (starting with `Text` + `Comment` — ~40–50% of all DOM nodes, zero custom-element/inline-handler hazards — then extending to standard HTML `Element`s):
+
+1. **Ownership & Lifecycle (`components/script_bindings/reflector.rs`, `components/script/dom/node/node.rs`, `document.rs`):**
+   - Add a `NodeFlags::IS_UNWRAPPED` bit (or `Reflector::object.get().is_null()`) indicating the node has **no `JSObject` yet** and is **Rust-owned by its `Document`**.
+   - Add `unwrapped_nodes: DomRefCell<FxHashMap<*const Node, Box<dyn Drop>>>` (or typed slab/arena `Vec<Box<Node>>` / `FxHashSet<*mut Node>` with type-erased drop fn `(ptr, drop_fn)`) on `Document` (`document.rs`), cleared in `Document::drop()` / `Window::clear_js_runtime()`!
+   - When the HTML parser creates a `Text` / `Comment` / plain `Element` (`servoparser/mod.rs:1960, 2057, 2549`), allocate `Box<T>` directly in `Document`'s unwrapped-node table (`Box::into_raw`) with `reflector.object = null` and `proto_id` pre-set (`reflector.rs:52`) — **zero SpiderMonkey calls, zero `JSObject` allocations, zero `AddAssociatedMemory`**.
+   - **Transition to JS-owned (one-way, idempotent `ensure_wrapped(cx)`):**
+     - Store a `const MATERIALIZE: unsafe fn(&mut JSContext, &GlobalScope, *mut Self) -> *mut JSObject` fn pointer (or vtable entry via `proto_id`) on `DomObjectWrap`.
+     - When `ensure_wrapped(cx)` runs on an unwrapped node: (a) look up `self.owner_doc().window().upcast::<GlobalScope>()` (NOT `self.global()`, which reads `JSObject`!), (b) remove `(ptr, drop_fn)` from `Document::unwrapped_nodes` (transferring `Box<T>` ownership to SpiderMonkey!), (c) call `T::WRAP_EXISTING(cx, global, ptr)` which allocates the `JSObject`, binds private slot -> `ptr`, sets `reflector.set_jsobject(obj)`, and calls `AddAssociatedMemory`.
+     - From that moment on, the node is a 100% standard Servo JS-owned node finalized by `finalize_common::<T>` (`finalize.rs:35`).
+2. **Exact Materialization Boundary (`components/script_bindings/conversions.rs:176-210`):**
+   - `ToJSValConvertible for Dom<T>` / `DomRoot<T>` / `Reflector<T>` (`conversions.rs:176-206`): if `self.reflector().get_jsobject().get().is_null()`, call `ensure_wrapped(cx)` BEFORE writing `ObjectValue(obj)` into `rval`!
+   - Any JS API returning a node (`firstChild`, `childNodes`, `querySelector`, `getElementById`, `Event.target`, `MutationRecord.addedNodes`) passes through `ToJSValConvertible`, guaranteeing 100% transparent materialization on first JS touch.
+3. **GC Tracing & Rooting Changes (`components/script_bindings/root.rs`, `components/script/dom/node/node.rs`):**
+   - **`Dom<T>::trace()` / `trace_reflector()`:** If `reflector.get_jsobject().get().is_null()`, do **NOT** call `trace_object` on null; instead, **recursively trace `T`'s own `JSTraceable` fields** (e.g. an unwrapped `Element` may have a wrapped child or wrapped `EventListener` — skipping it would cause a UAF!).
+   - **`DomRoot<T>` (`root.rs`):** When rooting an unwrapped node on the Rust stack, either pin a Rust refcount / `Document` root (so `Document` cannot drop it while on stack) OR only use `DomRoot` for wrapped objects and pass `&Node` / `UnwrappedRoot<T>` inside parser/layout hot paths.
+   - **`Dom::drop` SATB pre-barrier (`root.rs:182-186`):** Already guards `if !object.is_null()` — zero overhead for unwrapped nodes!
+   - **`DomGlobalGeneric::global()` (`reflector.rs:252-256`):** For `Node` subclasses, override or fast-path `global()` via `self.owner_doc().window().upcast::<GlobalScope>()` instead of reading the `JSObject` realm!
+   - **Detached unwrapped nodes:** When an unwrapped node is removed from its parent (`Node::remove_self`) with no JS wrapper ever created, free it immediately from `Document::unwrapped_nodes` (zero GC needed!) — **turning detached-unwrapped churn into deterministic O(1) Rust frees!**
+
+### 3. What Breaks & Edge Cases
+1. **Unwrapped parent with wrapped child (CRITICAL UAF hazard):** If JS touches a child (`document.getElementById("leaf")`), the child gets a `JSObject`, while its parent `<div>` remains unwrapped. During GC, tracing from `Document` -> unwrapped `<div>` MUST traverse into the wrapped child's `JSObject` (via recursive `JSTraceable` on unwrapped nodes in `Document::trace`), otherwise SpiderMonkey will sweep the live child!
+2. **Custom Elements & Inline Event Handlers (`<div onclick="...">`, `<my-elem>`):** Custom elements require JS prototype upgrade (`Reflector` needed immediately); inline event handlers compile a JS function bound to the element. **Rule:** Parser eagerly wraps custom elements, `<script>`, `<iframe>`, and elements with inline `on*` attributes; all other `Text`, `Comment`, and plain HTML elements stay unwrapped.
+3. **`WeakRef<T>` / `Trusted<T>` (`refcounted.rs:88`) & `Layout` (`TrustedNodeAddress`):** `TrustedNodeAddress` is a raw `*const Node` — works identically for unwrapped nodes as long as `Document::unwrapped_nodes` keeps the `Box<T>` address stable (`Box<T>` heap address NEVER moves on `ensure_wrapped`!). `Trusted<T>` (`refcounted.rs:146`) traces via `trace_reflector`, which must handle null `JSObject` or call `ensure_wrapped`.
+4. **Expando properties & `===` identity:** Because `ensure_wrapped` is one-way (once materialized, the `JSObject` stays alive as long as the node is in the DOM), JS expando properties (`node._foo = 1`) and `a === b` identity are 100% preserved.
+5. **Cross-document `adoptNode()`:** Moving an unwrapped node to another `Document` must move its `(ptr, drop_fn)` entry from `old_doc.unwrapped_nodes` to `new_doc.unwrapped_nodes` so it isn't double-freed or leaked when `old_doc` closes.
+
+### 4. Verification Harness
+1. **Wrapper-count telemetry (`FEATHER_WRAPPER_STATS=1`):** Load a 50,000-node static HTML fixture (Wikipedia / Reddit snapshot); assert `>= 80%` of `Text`/`Comment`/plain `Element` nodes remain unwrapped after initial load + layout + paint, and `js/gc-heap` + `js/malloc-heap` drop measurably alongside GC pause time (`gc_slice_callback`).
+2. **Parent-unwrapped / child-wrapped GC stress test (SpiderMonkey `js_mem_gc_zeal_level=2`):** Parse a 10-deep `<div>` chain, fetch ONLY the deepest leaf via `document.getElementById("leaf")`, attach expando `leaf.x = 42`, force 5 full GCs, assert `document.getElementById("leaf").x === 42` and `leaf.parentNode.parentNode === ...` (materializes ancestors cleanly without UAF).
+3. **`adoptNode()` + detached-churn test:** Create 100k unwrapped nodes via `innerHTML`, clear `innerHTML = ""` -> assert immediate deterministic drop (RSS flat without even triggering GC); adopt unwrapped nodes across `<iframe>` documents and close the source iframe -> zero ASan/Miri UAF.
+4. **WPT regression:** `tests/wpt/tests/dom/nodes/` + `tests/wpt/tests/html/syntax/parsing/` + `tests/wpt/tests/custom-elements/` — zero regressions.
+
+---
+
+## Implementation Spec: Chrome-Class BFCache Cap Reduction (`sec-spec-bfcache-cap`, 2026-11-30)
+
+**Goal:** Eliminate Servo's `20+20 = 40` live BFCache pipeline explosion per tab (`1.6–4.0 GB` in a single tab after normal browsing) and align with Chrome desktop's bounded, memory-pressure-aware BFCache model.
+
+### 1. What Chrome Actually Caps vs Servo Today (Memory Math)
+- **Chrome Desktop (`content/browser/renderer_host/back_forward_cache_impl.cc`):**
+  - `cache_size = 6` **total combined** BFCache entries per tab (`past + future`, LRU eviction — NOT `6 past + 6 future`).
+  - `foreground_cache_size = 2` (and `1` on low-RAM/Android; backgrounded tabs aggressively trimmed).
+  - **10-minute TTL** (`time_to_live_in_back_forward_cache = 600 s`).
+  - **Immediate eviction on memory pressure** (critical/moderate pressure flushes all BFCached entries across all tabs).
+  - **Strict eligibility exclusions:** Pages with active `WebSocket`, `WebRTC`, `MediaSource`/MSE streams, `Cache-Control: no-store`, or open IndexedDB transactions are **never** BFCached (closed immediately on navigation).
+- **Servo Today (`components/config/prefs.rs:688`, `components/constellation/constellation.rs:6070-6120`):**
+  - `session_history_max_length: 20` is applied **independently** to `past` (`constellation.rs:6080-6087`) AND `future` (`constellation.rs:6091-6098`), keeping up to **`20 + 20 + 1 = 41` live pipelines per tab**, with **zero** memory-pressure eviction, **zero** TTL, and **zero** eligibility exclusions!
+- **Memory Math (Heavy Sites at ~80–150 MB / Live Pipeline):**
+  - **Servo today (`20+20`):** 20 navigations in 1 tab = **`1.6–3.0 GB`** (40 worst-case = **`3.2–6.0 GB`**); across 5 tabs = unbounded OOM.
+  - **Proposed Feather cap (`session_history_max_length: 3` total combined, e.g., `2` past + `1` future, + global cap `6` across all tabs + memory-pressure flush):** Max **`240–450 MB` per tab** (**85–92% reduction**, saving **1.3–3.5 GB** in normal browsing) and **`0 MB`** under memory pressure, while preserving instant Back/Forward for the last 2–3 navigations!
+
+### 2. Exact Files, Prefs & Behavior Changes
+1. **`components/config/prefs.rs:462-465, 688`:**
+   - Change default `session_history_max_length` from `20` -> `3` (or keep Servo upstream default if needed and set `session_history_max_length = 3` in `feather/shell-new/src/engine.rs:552` — **prefer changing both** `prefs.rs:688` to `3` AND setting explicitly in `engine.rs` so headless/Servo builds get the cap too).
+   - Add optional pref `session_history_bfcache_ttl_secs: i64` (default `600`, 10 min) and `session_history_global_max_pipelines: i64` (default `6`).
+2. **`components/constellation/constellation.rs:6070-6120` (`trim_history`) & `session_history.rs:19-45`:**
+   - **Combined budget (not separate `N` past + `N` future):** Change `trim_history()` to treat `history_length` as a **total combined cap** across `past` + `future` (prioritizing keeping `min(future_alive, 1)` + most recent `history_length - kept_future` in `past`, evicting all remaining older `past` and deeper `future` pipelines via `NeedsToReload::Yes` + `close_pipeline(evicted_id, DiscardBrowsingContext::No)` at `constellation.rs:6109-6110`).
+   - **Global cross-tab LRU cap:** Track `suspended_at: Instant` on suspended pipelines (`Pipeline` struct in `constellation/pipeline.rs`); whenever total suspended BFCache pipelines across all `WebView`s exceeds `session_history_global_max_pipelines` (`6`), evict the oldest-suspended pipelines first (same `NeedsToReload::Yes` + `close_pipeline` path!).
+   - **TTL eviction:** During `trim_history()` (and on any navigation), evict any suspended pipeline with `suspended_at.elapsed() > 600s`.
+   - **Memory-pressure eviction (`EmbedderToConstellationMessage::NotifyMemoryPressure` or `TrimBFCache`):** Wire a new message from Feather / `Servo` to `Constellation` that evicts **all** suspended BFCache pipelines across all `WebView`s immediately (leaving active foreground pipelines untouched) and triggers `JS_GC` on the remaining active `ScriptThread`s.
+   - **Media/WebSocket exclusion (Phase 2):** Mark pipelines with active `HTMLMediaElement` / `MediaSource` or open `WebSocket` as `bfcache_ineligible = true` -> immediately `close_pipeline` on navigation away instead of suspending a 300 MB video pipeline in BFCache!
+
+### 3. What Breaks & Edge Cases
+1. **History traversal (`history.back()` / `history.forward()` / `history.go(-5)`) beyond the cap:** Does **NOT** break navigation — `trim_history()` replaces the evicted entry with `NeedsToReload::Yes(evicted_id, load_data)` (`constellation.rs:6109`), so navigating back 4+ steps reloads the URL cleanly from the HTTP disk cache (`sec-spec-eff-4`) instead of restoring a frozen pipeline!
+2. **In-memory JS state & unsaved form input beyond 3 steps back:** Lost on reload (exact same behavior as Chrome after >6 entries or 10 min or memory pressure).
+3. **`pageshow` / `pagehide` (`event.persisted`) & WPT `html/browsers/browsing-the-web/back-forward-cache/`:**
+   - Back/Forward within 1–2 steps still restores from BFCache (`event.persisted === true`), so all 1-step and 2-step BFCache WPTs continue to pass!
+   - Any WPT testing `history.go(-N)` for `N > 3` still navigates to the right URL via `NeedsToReload::Yes`, though `persisted` will be `false` (spec-compliant: HTML spec explicitly allows user agents to evict BFCache entries at any time).
+4. **Iframe sub-pipelines:** `close_pipeline(evicted_id, DiscardBrowsingContext::No)` (`constellation.rs:6110`) already recursively tears down child iframe pipelines of the evicted top-level document — verify child pipelines are NOT double-counted against the global cap `6` (count top-level BFCached entries, not iframes).
+5. **Hidden/background tabs (`WebView` hide):** When a tab is hidden in Feather, evicting its *own* BFCache entries immediately (keeping only its active pipeline) frees memory without affecting the tab's visible state when switched back.
+
+### 4. Verification Harness
+1. **Unit test (`components/constellation`):** Navigate 10 times in 1 `WebView` with `session_history_max_length = 3`; assert `alive_past + alive_future <= 3`, `session_history.history_length() == 10` (history entries preserved as `NeedsToReload::Yes`), and navigating `history.go(-6)` triggers a clean reload of entry #4.
+2. **Global cross-tab cap test:** Open 4 `WebView`s, navigate 5 times in each -> assert total suspended pipelines across all `WebView`s `<= 6` (oldest suspended evicted first).
+3. **Memory-pressure flush test:** Navigate 3 times, send `NotifyMemoryPressure`, assert `0` suspended pipelines remain, then press Back -> reloads cleanly from HTTP cache without panic/wedge.
+4. **Live Feather multi-navigation RSS benchmark:** Navigate across 15 heavy sites (Reddit -> YouTube -> Wikipedia -> GitHub -> NYTimes × 3) in 1 tab; verify RSS plateaus instead of climbing +1.5–3.0 GB and `constellation` pipeline count stays `<= 4` (1 active + 3 BFCache).
+
+---
+
+## Windows / D3D11 Compositor & Video Readiness Audit for RTX 3060 (`sec-audit-windows-d3d11`, 2026-11-30)
+
+**Verdict:** **DO NOT SHIP TOMORROW'S RTX 3060 BUILD WITH WINDOWS `RenderImport` DEFAULT-ON.** Flipping `SERVO_MEDIA_IMPORT` default-ON on Windows (`render-import/lib.rs:250-252`) activates an unfinished D3D11 import path with **5 guaranteed crash/OOM/context-race bugs** (including a 4-arg vs 5-arg FFI ABI bug in `eglCreatePbufferFromClientBuffer` and an unbounded ~500 MB/s VRAM leak). **One-line ship-tomorrow mitigation:** gate `RenderImport::new_windows` back to opt-in (`unwrap_or(false)`) so RTX 3060 ships cleanly on hardware `d3d11*dec` -> CPU NV12 path while P0-1..P0-3 are fixed.
+
+### MUST FIX BEFORE TOMORROW'S BUILD (P0)
+
+#### P0-1: Windows `RenderImport` is Default-ON with 5 Stacked Fatal Bugs
+1. **GL calls before `eglMakeCurrent` (`components/media/backends/gstreamer/render-import/lib.rs:846-852` vs `891-901`):** `build_frame()` runs `build_program(&self.gl)` on line 848 — **46 lines BEFORE** `CONVERSION_LOCK.lock()` (line 891) and `eglMakeCurrent(media_context)` (line 894). With no current EGL context on the GStreamer streaming thread, `glCreateProgram()` returns `0`, `y_loc < 0`, and `build_frame()` fails on every frame (or corrupts GL state if another context is current).
+2. **Instant SIGSEGV / Access Violation — `eglCreatePbufferFromClientBuffer` FFI ABI bug (`render-import/egl.rs:55-60, 155`):** Declared with **4 args** `(EGLDisplay, EGLInt, EGLClientBuffer, *const EGLAttrib)` instead of the EGL 1.5 **5-arg** signature `(EGLDisplay, EGLenum, EGLClientBuffer, EGLConfig, *const EGLint)`. Missing `EGLConfig` AND passing 64-bit `isize` instead of 32-bit `EGLint`: on Windows x64, `attribs.as_ptr()` lands in `R9` (`config`) and uninitialized stack memory `[RSP+0x28]` is read as `attrib_list` -> instant `0xC0000005` crash on frame 1!
+3. **GLES 2.0 context vs GLSL ES 3.00 shader mismatch (`feather/shell-new/src/gl_media.rs:193, 210` vs `render-import/egl.rs:374, 388`):** `create_shared_egl_context()` requests `EGL_OPENGL_ES2_BIT` + `EGL_CONTEXT_CLIENT_VERSION = 2`, while `NV12_VERT`/`NV12_FRAG` require `#version 300 es` + `gl_VertexID` -> ANGLE rejects shader compilation on GLES2 contexts (fix: `EGL_OPENGL_ES3_BIT = 0x0040`, `EGL_CONTEXT_CLIENT_VERSION = 3`).
+4. **Fallback passes `main_context` to default-ON `RenderImport` (`feather/shell-new/src/gl_media.rs:129-140`):** Stale comment assumes `SERVO_MEDIA_IMPORT=1` is opt-in; if `create_shared_egl_context` fails, `RenderImport::new_windows` activates on the compositor's `main_context` and calls `eglMakeCurrent` from the GStreamer thread -> steals WebRender's GL context mid-frame (`EGL_BAD_ACCESS` / black screen / crash). Fix: return without calling `initialize_gl_accelerated_media` on failure.
+5. **Unbounded VRAM leak — `destruction_queue` never drained on Windows (`render-import/lib.rs:396-535` vs macOS `606-615`):** `ImportedBuffer::drop` (`lib.rs:811`) queues every `out_texture` into `destruction_queue`, but `convert_nv12_frame()` never calls `(gl.delete_textures)(...)`! At 1080p60 RGBA (~8.3 MB/frame) that leaks **~500 MB/s VRAM** -> 12 GB RTX 3060 OOM/TDR in ~24 seconds.
+
+- **Ship-tomorrow fix (1 line):** In `components/media/backends/gstreamer/render-import/lib.rs:250-252`, change `.unwrap_or(true)` -> `.unwrap_or(false)` on Windows (keep `SERVO_MEDIA_IMPORT=1` opt-in until P0-1..P0-3 are fixed and RTX-verified).
+
+#### P0-2: Zero-Copy Surface Lifetime (The Mac SIGSEGV Bug Class) Is Missing on Windows
+- **Where:** `components/media/backends/gstreamer/render-import/lib.rs:764-814` (`ImportedBuffer`) & `windows.rs:260-273`.
+- **Issue:** On macOS, `CFRetain(frame.iosurface)` (`lib.rs:737`) + `CFRelease` (`lib.rs:805`) keeps the IOSurface alive across GPU-async reads, and `macos.rs:150-163` guards `caps_width/height <= IOSurfaceGetWidthOfPlane/Height`. On **Windows**, `ImportedBuffer` does **NOT** retain `gstreamer::Sample` (nor `IUnknown::AddRef` on the `ID3D11Texture2D`). When `build_frame(sample)` returns, `sample` drops immediately and returns `GstD3D11Memory` to `d3d11h264dec`'s decoder pool while ANGLE's NV12->RGB shader blit is still executing asynchronously on the RTX 3060 -> decoder overwrites the texture mid-read (corruption) or frees it on resolution switch (UAF/TDR). Also missing `eglReleaseTexImage()` before `glDeleteTextures(2, plane_textures)` (`lib.rs:521`) and `glFlush()` before handoff.
+- **Fix shape:** Retain `sample: gstreamer::Sample` (or `gst::Buffer`) inside `ImportedBuffer` until a `glFenceSync` after the conversion blit signals (or until `ImportedBuffer::drop`), call `ID3D11Texture2D::GetDesc()` to validate `caps <= desc.Width/Height` before import, and call `import.release_from_texture()` before deleting `plane_textures`.
+
+#### P0-3: Keyed-Mutex / Fence Sync, Cross-Device Sharing & NV12 Texture-Array Import (Deferred to 'RTX First-Light')
+- **Where:** `components/media/backends/gstreamer/render-import/windows.rs:232-273`, `render-import/lib.rs:420-464`, `render-import/egl.rs:45-53`.
+- **Exactly what's missing:**
+  1. **Cross-device `ID3D11Device` mismatch:** `gst_d3d11_memory_get_resource_handle` (`windows.rs:234`) returns an `ID3D11Texture2D*` created on **GStreamer's** D3D11 device, NOT **ANGLE's** D3D11 device -> `EGL_D3D_TEXTURE_ANGLE` rejects foreign-device pointers (`EGL_BAD_PARAMETER`).
+  2. **NV12 planes & DXVA texture-array slice missing:** `d3d11h264dec` on NVIDIA decodes into a `Texture2DArray` (`subresource_index > 0`), but `windows.rs:269` hardcodes `subresource_index: 0`. Meanwhile `lib.rs:420-428` loops `plane in 0..2` passing **identical** `[EGL_WIDTH, width, EGL_HEIGHT, height, EGL_NONE]` — missing `EGL_D3D11_TEXTURE_PLANE_ANGLE` (`0x33A4` / `eglCreateImage` plane attr), `EGL_D3D_TEXTURE_SUBRESOURCE_ID_ANGLE` (`0x33AB`), `EGL_TEXTURE_FORMAT`, and `EGL_TEXTURE_TARGET`.
+  3. **Zero producer/consumer sync:** No `IDXGIKeyedMutex::AcquireSync(0, timeout)` / `ReleaseSync(0)` and no `ID3D11DeviceContext::Flush()` between decoder and ANGLE.
+- **Exact fix shape (Preferred — Same-Device Injection, zero keyed-mutex needed):**
+  - Query ANGLE's `ID3D11Device*` via `eglQueryDisplayAttribEXT(dpy, EGL_DEVICE_EXT)` -> `eglQueryDeviceAttribEXT(dev, EGL_D3D11_DEVICE_ANGLE)`, wrap it with `gst_d3d11_device_new_wrapped(d3d11_device)`, and answer `GstMessage::NeedContext("gst.d3d11.device.handle")` on the GStreamer bus. `d3d11*dec` then decodes directly onto ANGLE's `ID3D11Device` (same-device, zero keyed-mutex overhead, immediate GPU command-queue ordering!).
+  - Import Y (`plane=0`) and UV (`plane=1`) via `eglCreateImageKHR(EGL_D3D11_TEXTURE_ANGLE)` with `EGL_D3D_TEXTURE_SUBRESOURCE_ID_ANGLE = gst_d3d11_memory_get_subresource_index(mem)` and `EGL_D3D11_TEXTURE_PLANE_ANGLE = plane` (fallback if separate devices: `D3D11_RESOURCE_MISC_SHARED_NTHANDLE | SHARED_KEYEDMUTEX` + `ID3D11Device1::OpenSharedResource1` + `IDXGIKeyedMutex::AcquireSync(0)/ReleaseSync(0)`).
+
+### CAN SHIP AS-IS (VERIFIED READY / NON-BLOCKING POLISH)
+
+#### SHIP-OK-1: Partial Present & `buffer_age` on Windows Swapchain
+- **Where:** `components/paint/paint_thread.rs:399-464, 524-530, 565-583`, `components/paint/painter.rs:652, 845-884`, `components/shared/paint/rendering_context.rs:556-564`.
+- **Status:** **Ready to ship.** `PaintThread` tracks `surface_last_frame: FxHashMap<usize, u64>` per `surfman::SurfaceID`, computes exact `buffer_age = frame_counter - last`, clears on `Resize` (`paint_thread.rs:529`), configures `webrender::CompositorConfig::Draw { max_partial_present_rects: 1, draw_previous_partial_present_regions: true, partial_present: Some(Box::new(SwapChainPartialPresent)) }`, and uses `glFenceSync` + `glClientWaitSync` (`paint_thread.rs:575-583`, `painter.rs:849-884`, depth <= 3). Direct main-thread `OffscreenRenderingContext` (`painter.rs:652`, `shell-new/src/engine.rs:71`) hardcodes `buffer_age = 0` — safe/correct, just full-frame repaint (P2 polish).
+
+#### SHIP-OK-2: Windows Video Decode Path (`d3d11` / DXVA / MF) vs GStreamer Lessons
+- **Where:** `render-import/windows.rs:46-48, 290-315`, `components/media/backends/gstreamer/render.rs:125-240`, `render-import/egl.rs:397-406`.
+- **Status:** **Ships cleanly once P0-1 is gated OFF on Windows.**
+  - `d3d11h264dec` / `d3d11vp9dec` / `d3d11av1dec` / `d3d11h265dec` outrank MediaFoundation (`mf*`) on RTX 3060; with `RenderImport` gated off, GStreamer auto-downloads decoded NV12 to system memory and feeds `GStreamerRender` (`render.rs:216-240`), which already carries the odd-width NV12 chroma packing fix (`render.rs:137-148`) and `GstVideoMeta` stride handling (`render.rs:227-229`).
+  - **P2 polish (for when Windows zero-copy is re-enabled):** Port `macos.rs:166-189`'s `info.colorimetry().matrix().kr_kb()` uniform to `egl.rs:397-406` (currently hardcoded to BT.601 -> shifted colors on 1080p BT.709 video). Note: MSE seek/rewind bugs from `sec-review-sweep` (PRs #140/#145) are cross-platform and apply identically on Windows.

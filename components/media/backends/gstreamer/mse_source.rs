@@ -34,6 +34,9 @@ mod imp {
         /// Set by seek_reset: the next push must re-sequence the stream in-band
         /// (stream-start/caps/segment) before the first post-seek buffer.
         pub needs_resequence: bool,
+        /// Last `push_generation` for which a buffer (and in-band drain marker)
+        /// was pushed on this track.
+        pub last_pushed_generation: u64,
     }
 
     pub struct ServoMse {
@@ -60,6 +63,11 @@ mod imp {
         /// resequence injection fires and is immediately followed by stale
         /// pre-seek media, corrupting the re-fed stream.
         pub push_generation: std::sync::atomic::AtomicU64,
+        /// Optional callback invoked when the drain marker cannot be emitted
+        /// in-band (e.g. `appsrc` queue stayed non-empty past the drain
+        /// deadline while paused), so sinks exit drain mode immediately
+        /// instead of discarding post-seek media.
+        pub on_drain_marker_skipped: Mutex<Option<std::sync::Arc<dyn Fn(u64) + Send + Sync>>>,
     }
 
     pub struct PushJob {
@@ -167,7 +175,19 @@ mod imp {
                     }
                 });
             }
-            tracks.insert(id, MseTrack { appsrc, eos: false, needs_resequence: false, stream_id: stream_id_slot });
+            let initial_gen = self
+                .push_generation
+                .load(std::sync::atomic::Ordering::SeqCst);
+            tracks.insert(
+                id,
+                MseTrack {
+                    appsrc,
+                    eos: false,
+                    needs_resequence: false,
+                    stream_id: stream_id_slot,
+                    last_pushed_generation: initial_gen,
+                },
+            );
         }
 
         pub fn push_buffer(
@@ -192,7 +212,10 @@ mod imp {
                 }
             }
             if std::env::var("SERVO_MSE_SYNC").is_ok() {
-                return self.push_buffer_inner(track, total_tracks, &data);
+                let generation = self
+                    .push_generation
+                    .load(std::sync::atomic::Ordering::SeqCst);
+                return self.push_buffer_inner(track, total_tracks, &data, generation);
             }
             // Spawn the push worker lazily. It owns all event injection and
             // buffer pushing so the script thread never blocks inside a live
@@ -240,7 +263,12 @@ mod imp {
                                     if job.generation != gen_now {
                                         break;
                                     }
-                                    match imp.push_buffer_inner(job.track, job.total, &job.data) {
+                                    match imp.push_buffer_inner(
+                                        job.track,
+                                        job.total,
+                                        &job.data,
+                                        job.generation,
+                                    ) {
                                         Err(gstreamer::FlowError::Flushing) => {
                                             std::thread::sleep(
                                                 std::time::Duration::from_millis(20),
@@ -282,6 +310,7 @@ mod imp {
             track: u64,
             total_tracks: u64,
             data: &[u8],
+            generation: u64,
         ) -> Result<gstreamer::FlowSuccess, gstreamer::FlowError> {
             self.ensure_track(track);
             {
@@ -308,29 +337,9 @@ mod imp {
             // lock, and appendBuffer's quota pre-check died on the same mutex.
             // gst objects are refcounted — clone the appsrc and snapshot the
             // resequence state under the lock, then do all pushing unlocked.
-            let (appsrc, was_resequence, stream_id_pair) = {
+            let (appsrc, was_resequence, stream_id_pair, emit_gen_marker) = {
                 let mut tracks = self.tracks.lock().unwrap();
-                // Post-endOfStream appends are legal per the MSE spec - players
-                // rely on them for seeks/rebuffering - but gst appsrc EOS is
-                // terminal: every push after end_of_stream fails Err(Eos)
-                // forever. Measured as the youtube freeze signature: playback
-                // stalls at the first post-EOS rebuffer point while the player
-                // retries appends in an endless Err(Eos) storm. Recreate the
-                // track's appsrc on the first post-EOS append; a fresh appsrc
-                // re-sequences the stream naturally.
-                // Post-EOS appends need no machinery (sec1zt568): the appsrc
-                // never receives gst EOS anymore — end_of_stream_ordered only
-                // marks the flag — so pushes flow unconditionally. The old
-                // recreation path destroyed byte continuity on a live
-                // pipeline (fresh appsrc, in-flight bytes dropped, next append
-                // a mid-stream fragment without init) — measured on YouTube
-                // as permanent decode freeze at the ~60s append frontier.
                 if tracks.get(&track).is_some_and(|t| t.eos) {
-                    // Reset the appsrc's terminal EOS state before continuing
-                    // in-band: FLUSH_START/FLUSH_STOP sent to the element —
-                    // gst_app_src_send_event clears priv->is_eos on FLUSH_STOP
-                    // (gstappsrc.c) — and the pair travels downstream resetting
-                    // demux/decode chain EOS state the way seek recovery does.
                     eprintln!("[mse] post-eos append track={} — flush-resetting EOS terminality", track);
                     if let Some(t) = tracks.get_mut(&track) {
                         let el = t.appsrc.clone().upcast::<gstreamer::Element>();
@@ -346,8 +355,14 @@ mod imp {
                 if was {
                     t.needs_resequence = false;
                 }
+                let emit_marker = if generation > t.last_pushed_generation {
+                    t.last_pushed_generation = generation;
+                    Some(generation)
+                } else {
+                    None
+                };
                 let pair = t.stream_id.lock().unwrap().clone();
-                (t.appsrc.clone(), was, pair)
+                (t.appsrc.clone(), was, pair, emit_marker)
             };
             if was_resequence {
                 eprintln!("[mse] inject-fire inst={:x} track={}", self as *const _ as usize, track);
@@ -430,6 +445,49 @@ mod imp {
                     );
                 }
             }
+            if let Some(marker_gen) = emit_gen_marker {
+                // Non-destructive ad-skip / seek drain boundary: wait briefly for
+                // any pre-seek bytes still inside `appsrc`'s internal queue to
+                // drain into the demuxer (fast while sinks drop pre-seek samples),
+                // then push a serialized `CustomDownstream` marker in-band before
+                // the first post-seek buffer. Only push the marker once `appsrc`'s
+                // queue is empty so the event can never overtake queued pre-seek
+                // bytes; if `appsrc` is still non-empty at the deadline (e.g.
+                // paused pipeline), skip out-of-order emission and let the sink
+                // safety deadline release drain cleanly.
+                let drain_deadline =
+                    std::time::Instant::now() + std::time::Duration::from_millis(500);
+                while appsrc.current_level_bytes() > 0 &&
+                    std::time::Instant::now() < drain_deadline
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                let rem = appsrc.current_level_bytes();
+                let mut pushed = false;
+                if rem == 0 {
+                    if let Some(srcpad) = appsrc.static_pad("src") {
+                        let structure = gstreamer::Structure::builder("servo-mse-gen")
+                            .field("gen", marker_gen)
+                            .build();
+                        let ev = gstreamer::event::CustomDownstream::new(structure);
+                        pushed = srcpad.push_event(ev);
+                        eprintln!(
+                            "[mse] pushed drain marker track={} gen={} appsrc_rem=0 ok={}",
+                            track, marker_gen, pushed
+                        );
+                    }
+                } else {
+                    eprintln!(
+                        "[mse] skipped drain marker track={} gen={} appsrc_rem={} (queue not empty) — releasing sink drain",
+                        track, marker_gen, rem
+                    );
+                }
+                if !pushed {
+                    if let Some(cb) = self.on_drain_marker_skipped.lock().unwrap().as_ref() {
+                        cb(marker_gen);
+                    }
+                }
+            }
             let size = data.len() as u64;
             // Quota enforcement: appsrc accepts pushed buffers unconditionally
             // (max-bytes only drives the need/enough-data signals), so without
@@ -509,9 +567,14 @@ mod imp {
         /// dropped as stale, while post-seek appends (e.g. ad-skip
         /// `v.currentTime = 0; sb.appendBuffer(content)`) receive the new
         /// generation and are never discarded by the async seek worker.
-        pub fn advance_push_generation(&self) {
+        pub fn set_on_drain_marker_skipped(&self, cb: std::sync::Arc<dyn Fn(u64) + Send + Sync>) {
+            *self.on_drain_marker_skipped.lock().unwrap() = Some(cb);
+        }
+
+        pub fn advance_push_generation(&self) -> u64 {
             self.push_generation
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst) +
+                1
         }
 
         pub fn seek_reset(&self, target_secs: f64, base_ns: u64) {
@@ -645,7 +708,19 @@ mod imp {
             // mdat payload and the demuxer died with "unknown stream found".
             appsrc.set_stream_type(gstreamer_app::AppStreamType::Stream);
             let _ = appsrc.sync_state_with_parent();
-            tracks.insert(id, MseTrack { appsrc, eos: false, needs_resequence: false, stream_id: std::sync::Arc::new(Mutex::new(None)) });
+            let cur_gen = self
+                .push_generation
+                .load(std::sync::atomic::Ordering::SeqCst);
+            tracks.insert(
+                id,
+                MseTrack {
+                    appsrc,
+                    eos: false,
+                    needs_resequence: false,
+                    stream_id: std::sync::Arc::new(Mutex::new(None)),
+                    last_pushed_generation: cur_gen,
+                },
+            );
         }
     }
 
@@ -669,6 +744,7 @@ mod imp {
                 push_tx: Mutex::new(None),
                 inflight_bytes: std::sync::atomic::AtomicU64::new(0),
                 push_generation: std::sync::atomic::AtomicU64::new(0),
+                on_drain_marker_skipped: Mutex::new(None),
             }
         }
     }
@@ -762,7 +838,11 @@ impl ServoMse {
         self.imp().push_buffer(track, total_tracks, data)
     }
 
-    pub fn advance_push_generation(&self) {
+    pub fn set_on_drain_marker_skipped(&self, cb: std::sync::Arc<dyn Fn(u64) + Send + Sync>) {
+        self.imp().set_on_drain_marker_skipped(cb);
+    }
+
+    pub fn advance_push_generation(&self) -> u64 {
         self.imp().advance_push_generation()
     }
 
