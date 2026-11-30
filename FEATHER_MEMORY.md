@@ -13093,3 +13093,57 @@ Measured after all four smoothness levers (#122, #123, #124, #126) and both inpu
 5. **[P0-5] Implement CSS Scroll Snap & CSS Anchor Positioning:** Unblocks Shorts/carousels and modern SPA popovers/tooltips.
 6. **[P1-6] `contain: layout size` `LayoutRoot` Isolation (`layout_root.rs:43`) + Flexbox Column Intrinsic Sizing (`flexbox/layout.rs:502`) + Table `colgroup` Sizing (`table/layout.rs:497`).**
 
+||||||| cfa444aab
+---
+
+## Competitive Analysis Part 1: Rendering & Compositing Architecture vs Chrome cc/Viz `sec-comp-01-rendering-compositing`
+- **Audited revisions:** `baigojahanzaib/servo@36c2664dc28` (`feather-engine`), `baigojahanzaib/feather@4acd88c` (`main`).
+- **Architectural Comparison Table:**
+
+| Dimension | Chrome (Blink -> cc -> Viz) | Servo (Layout -> WebRender) + Feather | Gap Severity |
+|---|---|---|---|
+| **Layerization & Property Trees** | CompositeAfterPaint builds 4 incremental property trees (`Transform`, `Clip`, `Effect`, `Scroll`) + explicit layer promotion (`will-change`, `<video>`, `<canvas>`, `transform`, `opacity`). | Flat full-scene `StackingContextTree::new` + `ScrollTree` rebuilt from scratch (`layout_impl.rs:1810-1858`); `SpatialTreeItemKey` unused (`display_list/mod.rs:430`); `will-change` ignored for layer promotion. | **P0** |
+| **Off-Main-Thread Animations** | `cc::KeyframeModel` animates `transform`, `opacity`, `filter`, `backdrop-filter`, `clip-path` on the compositor thread at 60–120 fps even when JS blocks main thread. | **0% of CSS/Web Animations run off-main-thread**: `display_list/mod.rs:452` hardcodes `PropertyBinding::Value` for all transforms; the ONLY `PropertyBinding::Binding` in Servo is text caret blink color (`mod.rs:1813-1815`). | **P0** |
+| **Compositor Surfaces / Overlays** | Viz promotes `<video>`, WebGL/2D `<canvas>`, and hardware-decoded YUV planes to OS hardware overlays (DirectComposition / CoreAnimation) — 0 tile re-rasterization on 60 fps video. | `PrimitiveFlags::PREFER_COMPOSITOR_SURFACE` has **0 matches** in `components/layout`; every 60 fps `<video>`/`<canvas>` frame invalidates and re-rasterizes overlapping 512×512 picture-cache tiles + player UI. | **P0** |
+| **Damage Tracking & Partial Present** | Fine-grained per-layer `LayerTreeImpl` damage rects + Viz `SurfaceAggregator` multi-rect `swap_with_damage` + persistent `PictureLayerImpl` tile invalidation. | No retained display list (`layout_impl.rs:1863-1920` rebuilds & IPC-serializes viewport ± `2× vh` on any 1-px `color` change); `paint_thread.rs:399-403` caps partial present at 1 rect with no-op `set_buffer_damage_region`; sync `painter.rs:652` hardcodes `buffer_age=0`. | **P0** |
+| **GPU Rasterization & Shaders** | Skia Graphite / Ganesh OOP-R (out-of-process raster) with persistent on-disk shader cache (ANGLE/Dawn/Metal/D3D12) + parallel multi-threaded tile rasterization. | WebRender GPU batching is strong **once shaders compile**, but `cached_programs: None` + `shaders: None` (`painter.rs:382-420`, `paint_thread.rs:377-407`, `gfx_precache_shaders: false`) -> 150–600 ms cold compile + mid-scroll shader-compile jank. | **P0** |
+| **Shell-to-Engine Compositing** | Chrome Views/Aura composites chrome and web content into one unified Viz surface tree / DirectComposition visual tree — **0 extra full-screen copies**. | Feather renders Servo into one shared `OffscreenRenderingContext` FBO, then `egui::PaintCallback` blits the full viewport (`app.rs:1783-1792`) + `paint_corner_covers` + `present()` (~64 MB/frame extra VRAM copy at 4K; breaks split-view). | **P0** |
+| **Raster Space & Pinch-Zoom** | `cc::TileManager` chooses local vs screen raster scale per layer so animated/scaled layers don't re-rasterize every frame. | `RasterSpace::Screen` hardcoded at all 4 `push_stacking_context` call sites (`display_list/mod.rs:591, 687, 933, 2180`) -> scale/transform animations re-rasterize every frame. | **P1** |
+| **Scroll & APZ** | `cc::InputHandler` scrolls on compositor thread with stable scroll nodes; cull rect expands smoothly without tearing down the scene. | WebRender APZ scrolls smoothly within `< 1× vh` (`painter.rs:1527-1535`), **but** every ~1–2 viewports `layout_impl.rs:795` rebuilds flat display list from scratch without stable `SpatialTreeItemKey`s, and `update_transaction_with_all_scroll_offsets` (`painter.rs:1296-1318`) broadcasts every scroll node across all tabs on every reflow. | **P1** |
+| **Hit-Testing** | Lock-free `cc::HitTestQuery` on compositor thread (O(depth) in cached hit-test regions) without blocking on Viz scene build. | Synchronous `webrender_api.hit_test` (`painter.rs:1153`, `webview_renderer.rs:184, 443`) on every mouse/wheel/touch event (only touch drag caches hit-test at `touch.rs:192`). | **P2** |
+| **GPU Memory Pressure** | Viz + Skia + `cc::TileManager` aggressively purge offscreen tiles, font atlases, and texture caches on background tab hide / OS memory pressure. | `notify_memory_pressure()` is **never called** in `components/paint`; background WebRender picture-cache tiles & glyph caches persist until evicted by capacity. | **P1** |
+
+### Ranked Priority Roadmap (Part 1)
+1. **[P0-1] WebRender Shader Disk Cache (`painter.rs:382`, `paint_thread.rs:377`):** Implement `ProgramCacheObserver` persisting compiled shaders to `<config_dir>/shader_cache/` -> eliminates 150–600 ms cold-start stall + mid-scroll shader-compile jank.
+2. **[P0-2] Eliminate Feather Shell FBO Blit Copy (`feather/shell-new/src/app.rs:1783`, `engine.rs:71`):** Direct scissor-clipped WebRender composite into window backbuffer (or DirectComposition/IOSurface per-webview surfaces) -> removes 1 full-screen GPU copy/frame + enables split-view.
+3. **[P0-3] Compositor Surface Promotion (`PREFER_COMPOSITOR_SURFACE`) for `<video>` & `<canvas>`:** Tag video/canvas `ImageItem`s in `components/layout/display_list/` -> eliminates 60 fps picture-cache tile re-rasterization during video playback.
+4. **[P0-4] Off-Main-Thread `PropertyBinding::Binding` for `transform` & `opacity` + `RasterSpace::Local`:** Wire `update_dynamic_properties` in `painter.rs:1320` for CSS/Web Animations -> smooth 60–120 fps animations even during heavy JS main-thread stalls.
+5. **[P1-5] Retained / Per-Subtree Display List + Stable `SpatialTreeItemKey`s (`display_list/mod.rs:430`, `layout_impl.rs:1863`):** Stop O(visible page) flat display-list rebuilds on 1-element repaints and scroll-cull boundaries.
+6. **[P1-6] Multi-Rect Partial Present + `notify_memory_pressure()` on Tab Hide:** Wire `eglSwapBuffersWithDamageKHR` / `DXGI_PRESENT_PARAMETERS` dirty rects and WebRender cache purge on background tabs.
+
+||||||| 36c2664dc28
+---
+
+## Competitive Analysis Part 2: JS Engine Integration vs Chrome V8/Blink `sec-comp-02-js-integration`
+- **Audited revision:** `baigojahanzaib/servo@36c2664dc28` (`feather-engine`).
+- **Architectural Comparison Table:**
+
+| Dimension | Chrome (V8 + Oilpan + Blink) | Servo (SpiderMonkey + `script_bindings`) | Gap Severity |
+|---|---|---|---|
+| **DOM Wrapper Allocation** | **Lazy V8 wrappers** (`ScriptWrappable`): allocates V8 wrapper ONLY on first JS touch; 85–95% of DOM nodes never enter V8 GC. | **Eager `reflect_dom_object`** (`reflector.rs:389-475`, `wrap.rs:147`): every parsed DOM node immediately allocates a SpiderMonkey `JSObject` (~120–160 B + GC trace overhead). | **P0** |
+| **GC Architecture & Pause Time** | Unified V8 + Oilpan concurrent/incremental marking, concurrent sweeping, generational Scavenger/MinorMS (<2–4 ms slices) per isolated renderer process. | `js_mem_gc_incremental_enabled` defaults `false` (`script_runtime.rs:795-801`; sweeping UAF in `root.rs:182-185`) -> **stop-the-world full-runtime GC** (50–300 ms jank) tracing all Rust DOM roots (`trace_rust_roots`, `script_runtime.rs:1032-1054`). | **P0** |
+| **Wrapper Preservation / Reclamation** | V8 `Wrappable` drops unmodified wrappers automatically during minor/major GC when JS drops references. | `SetPreserveWrapperCallbacks` (`script_runtime.rs:637-651`) is a stub (`empty_wrapper_callback` -> `true`, `empty_has_released_callback` -> `false` with `// fixme`), preventing GC from reclaiming dead wrappers cleanly. | **P1** |
+| **JIT Tiers & Compilation** | 4-tier Ignition -> Sparkplug -> **Maglev** -> TurboFan/Turboshaft + streaming off-thread parse/compile (`ScriptStreamer`) + classic & module V8 Code Cache. | 4-tier Interpreter -> Baseline Interpreter -> Baseline JIT -> Ion/Warp + off-thread Ion + Wasm Baseline/Ion (`script_runtime.rs:721-763`) + XDR stencil cache (`#151`/`#177`). **Missing:** off-thread streaming parse, mid-tier Maglev equivalent, `SharedArrayBuffer` (`script_runtime.rs:786` TODO). | **P1** |
+| **Bindings & DOM Access Fast-Path** | V8 Fast API Calls (`v8::CFunction`) + inline cached accessors + zero-copy `ExternalString`. | **Strong baseline:** WebIDL codegen emits `JSJitInfo`/`JSTypedMethodJitInfo` (`codegen.py:5528-5953`, `DOM_OBJECT_SLOT = 0` at `conversions.rs:262`) + zero-copy Latin1 `DOMString` borrowing (`domstring.rs:53-74`). **Gaps:** no Fast API Calls for Canvas/WebGL hot loops; `USVString` double-conversion (`conversions.rs:108` FIXME). | **P1** |
+| **Heap Memory Efficiency** | V8 **Pointer Compression** (32-bit compressed tagged pointers inside 4 GB cage) cuts JS heap RAM by ~40%. | SpiderMonkey uses 64-bit NaN-boxed `JS::Value` + 64-bit pointers (inherently ~30–40% higher JS heap RAM than V8 on JS-heavy SPAs like Gmail/YouTube/X). | **P2** (structural) |
+| **Runtime Isolation** | 1 V8 `Isolate` per site-isolated renderer process; one heavy tab's GC/infinite loop never freezes another site. | Shared `ScriptThread` `JSRuntime` across multiple pipelines; one tab's 200 ms stop-the-world GC freezes sibling tabs on the same thread. | **P1** |
+
+### Ranked Priority Roadmap (Part 2)
+1. **[P0-1] Fix `Dom::drop` Sweeping UAF (`root.rs:182-185`) & Enable Incremental + Per-Zone + Compacting GC (`script_runtime.rs:797-815`):** Cuts 50–300 ms stop-the-world GC freezes down to <5 ms slices (spec already banked in `sec-spec-eff-2`).
+2. **[P0-2] Implement Lazy JS Wrappers (`sec-spec-lazy-wrappers`, `reflector.rs:389`, `conversions.rs:209`):** Keeps 85–95% of DOM nodes out of SpiderMonkey GC -> ~35–50% lower JS/DOM RAM and 3×–5× faster GC mark time.
+3. **[P1-3] Wire Off-Thread Streaming JS Parse/Compile (`CompileOffThread` / `ParseTask`):** Parse/compile `<script>` chunks on SpiderMonkey helper threads as network bytes arrive instead of buffering full scripts on the script thread.
+4. **[P1-4] Implement Real `SetPreserveWrapperCallbacks` (`script_runtime.rs:637-651`) & Fix `USVString` Direct Conversion (`conversions.rs:108`):** Allow GC to reclaim expando-free wrappers and cut string marshaling copies.
+5. **[P1-5] Enable `SharedArrayBuffer` / Atomics (`script_runtime.rs:786`) with COOP/COEP Gating:** Unblocks multi-threaded WASM (Figma, Photoshop Web, FFmpeg.wasm, Zoom/Meet).
+
+||||||| 36c2664dc28
+||||||| cfa444aab75
