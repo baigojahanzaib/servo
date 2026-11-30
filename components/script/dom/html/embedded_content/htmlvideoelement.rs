@@ -78,7 +78,8 @@ pub(crate) struct HTMLVideoElement {
     /// Count of frames presented to the user — feeds getVideoPlaybackQuality
     /// and rVFC metadata. Incremented from playback_video_frame_updated.
     total_video_frames: Cell<u32>,
-    last_presentation_ms: Cell<f64>,
+    last_presented_wall: Cell<f64>,
+    last_presented_count: Cell<u32>,
     /// Registered video-frame callbacks (rVFC): (handle, callback) pairs.
     video_frame_callbacks: DomRefCell<Vec<(u32, TracedCallback<VideoFrameRequestCallback>)>>,
     video_frame_callback_next_handle: Cell<u32>,
@@ -103,7 +104,8 @@ impl HTMLVideoElement {
             load_blocker: Default::default(),
             last_frame: Default::default(),
             total_video_frames: Cell::new(0),
-            last_presentation_ms: Cell::new(0.0),
+            last_presented_wall: Cell::new(0.0),
+            last_presented_count: Cell::new(0),
             video_frame_callbacks: Default::default(),
             video_frame_callback_next_handle: Cell::new(0),
             #[cfg(feature = "webgpu")]
@@ -441,6 +443,24 @@ impl HTMLVideoElement {
     ) {
         let presented = self.total_video_frames.get() + 1;
         self.total_video_frames.set(presented);
+        // True per-frame cadence, tracked on every presented frame whether
+        // or not callbacks are registered: measuring only across frames that
+        // happened to dispatch callbacks folds registration gaps and skipped
+        // frames into one bogus "interval". Wall-clock domain — intervals
+        // are timeline-independent.
+        let frame_count_delta = presented.saturating_sub(self.last_presented_count.get()).max(1);
+        let wall_delta_ms = if self.last_presented_wall.get() > 0.0 && presented_wall > 0.0 {
+            (presented_wall - self.last_presented_wall.get()) * 1000.0
+        } else {
+            0.0
+        };
+        let cadence_ms = if wall_delta_ms > 0.0 {
+            (wall_delta_ms / frame_count_delta as f64).min(1000.0)
+        } else {
+            16.7
+        };
+        self.last_presented_wall.set(presented_wall);
+        self.last_presented_count.set(presented);
         if self.video_frame_callbacks.borrow().is_empty() {
             return;
         }
@@ -490,22 +510,11 @@ impl HTMLVideoElement {
         let width = self.video_width.get().unwrap_or(0);
         let height = self.video_height.get().unwrap_or(0);
         // expectedDisplayTime approximates when the next frame should
-        // appear: one adaptive frame interval out from this one. Computed
-        // once per frame — every callback for the same frame must see the
-        // same metadata. The interval is clamped to 100ms: anything longer
-        // is a playback gap (pause, stall, registration gap), not a frame
-        // interval, and treating it as one would throw the estimate seconds
-        // into the future. The clamp sits at 1s rather than a frame-rate
-        // assumption: pause/stall gaps run seconds-to-minutes while genuine
-        // frame intervals even for severely low-frame-rate video stay well
-        // under it. Falls back to 16.7ms before the second frame.
-        let last = self.last_presentation_ms.get();
-        let interval = if last > 0.0 && presentation_ms > last {
-            (presentation_ms - last).min(1000.0)
-        } else {
-            16.7
-        };
-        self.last_presentation_ms.set(presentation_ms);
+        // appear: one frame interval out from this one, using the true
+        // per-frame cadence measured across all presented frames (see
+        // above). Computed once per frame — every callback for the same
+        // frame must see the same metadata.
+        let interval = cadence_ms;
         for handle in pending_handles {
             let callback = {
                 let mut queue = self.video_frame_callbacks.borrow_mut();
