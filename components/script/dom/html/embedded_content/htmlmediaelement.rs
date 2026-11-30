@@ -3510,7 +3510,19 @@ impl HTMLMediaElement {
 
     fn playback_position_changed(&self, cx: &mut JSContext, position: f64) {
         // Abort the following steps of the current time update if seeking is in progress.
-        if self.seeking.get() {
+        // MSE exception: the seeking gate exists for seekable-file semantics where
+        // the engine's position is indeterminate mid-seek. Servo MSE seeks are
+        // byte-oriented — forward seeks are passthroughs and backward seeks are
+        // reset+refeed — but in both cases the pipeline never stops presenting
+        // frames whose media time IS the position truth (sec-win14 inversion).
+        // Gating that truth on seek completion deadlocks live playback: player.js
+        // seek dances keep seeking latched (each new seek cancels the previous
+        // completion task via the generation check), currentTime freezes at the
+        // last seek target, player.js stall-detection pauses, and the pause
+        // spiral wedges the stream permanently (measured on twitch boot: vt
+        // frozen at the exact last seek target while the pipeline presented
+        // 52k frames at a healthy advancing position).
+        if self.seeking.get() && !self.is_mse_backed() {
             return;
         }
 
