@@ -11251,3 +11251,10 @@ During page load restyles run near-continuously somewhere in the tree, so the gl
   - NEGATIVE: duration-infinity does not detect live streams (twitch duration finite 35442)
   - NEGATIVE: position inversion alone does not stop the boot dance
 - [source: windows session; added: 2026-11-30; confidence: high]
+
+## sec-win17 — the clock-reanchor poison (ad-transition wedge)
+- The passthrough path reanchors the media clock unconditionally at seek() entry. Routing suppressed backward seeks through it reanchored the clock to near-zero while the pipeline decoded live-edge pts — frames permanently in the future. Terminal evidence at a twitch mid-roll: stash=4 front=Some(8696.7) vs now=1233.7 — frames physically in the stash, never presentable.
+- Ad transitions spin up SEPARATE video elements/pipelines (probes show 2 video elements, multiple presenter namespaces). The main element's resume seeks hit the same race.
+- Negative inversion positions (pos=-4286) confirmed in live logs — refeed rebase transients produce pts < shift; clamped at zero.
+- Symptom: stash non-empty with front pts thousands of seconds ahead of now → namespace divergence via bad reanchor, NOT decode failure — check for backward seeks routed through passthrough in the preceding seconds.
+- [source: windows session; added: 2026-11-30; confidence: high]
