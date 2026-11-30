@@ -11812,3 +11812,61 @@ Scope: Every periodic wakeup, polling thread, and background timer that prevents
    - `main.rs` correctly uses `ControlFlow::Wait` at idle, with `WaitUntil` only when `DEFERRED_REDRAW` or `egui` requests a repaint (`lines 840, 893`). Watch for any `egui` widget calling `ctx.request_repaint()` / `request_repaint_after(...)` on hover/spinner/cursor blink — a single blinking text cursor in the URL bar wakes the entire `egui` + Servo present loop at 2 Hz forever when focused!
    - **Chrome:** Blinking caret uses a minimal damaged-rect compositor update (or OS native input), never repainting the full window surface.
    - **Fix:** Ensure `FeatherApp` only requests repaints on actual state transitions and pauses caret blink when the window loses focus (`WindowEvent::Focused(false)`).
+
+---
+
+# Implementation-Ready Efficiency Specs (`sec-spec-eff-1` .. `sec-spec-eff-5`)
+
+## Spec Eff-1: JS Bytecode Disk Cache + Off-Thread Stencil Compilation (`sec-spec-eff-1`, 2026-11-30)
+
+**Target:** Skip 70–90% of CPU JS parse + bytecode-compile time on repeat loads of heavy SPAs (YouTube, Gmail, GitHub, Reddit) by (a) enabling off-thread SpiderMonkey Stencil compilation (`dom_script_asynch`) and (b) persisting serialized SpiderMonkey XDR `Stencil` bytecode alongside HTTP disk-cache entries, matching Chrome V8 `CodeCache` (`CachedMetadata`) semantics.
+
+### 1. Exact Files & Functions to Change
+1. **`servo/components/config/prefs.rs:251, 547`:**
+   - Add `pub network_http_bytecode_cache_enabled: bool` (default `true` when `network_http_disk_cache` is enabled; or `dom_script_bytecode_cache_enabled: bool`, default `true`).
+   - Flip `dom_script_asynch: false` (`line 547`) -> `true` (or enable explicitly in `feather/shell-new/src/engine.rs:552`) so `htmlscriptelement.rs:425` routes external classic scripts through `compile_to_stencil_offthread` (`line 443`) by default.
+2. **`servo/components/net/disk_cache.rs` (builds on `sec-spec-p0-3`):**
+   - Extend SQLite `disk_cache` schema (or add a companion table `code_cache(key TEXT PRIMARY KEY, validator TEXT NOT NULL, build_id BLOB NOT NULL, stencil_xdr BLOB NOT NULL, size INTEGER NOT NULL, last_accessed INTEGER NOT NULL)` with `FOREIGN KEY` or key-matched eviction):
+     - `key`: normalized `CacheKey` URL string.
+     - `validator`: response `ETag` (if present) else `Last-Modified` + `Content-Length` + SHA-256 of source bytes (fallback when origin sends neither).
+     - `build_id`: SpiderMonkey `JS::GetBuildId` / `BuildIdCharVector` (invalidates cache automatically on any `mozjs` upgrade!).
+   - Add `DiskCache::get_code_cache(key, validator, build_id) -> Option<Vec<u8>>` and `DiskCache::put_code_cache(key, validator, build_id, bytes)` running on `tokio::task::spawn_blocking` (same non-blocking SQLite worker as `sec-spec-p0-3`), with a separate size cap (e.g. 64–128 MiB) or shared budget.
+3. **`servo/components/shared/net/lib.rs:794, 1143`:**
+   - Add `cached_code_metadata: Option<Vec<u8>>` (or `Option<IpcBytes>`) to `Metadata` (`line 1143`) so `http_loader.rs` attaches cached XDR bytes directly onto the script response `Metadata` on a disk-cache hit (zero extra IPC round trip!).
+   - Add `CoreResourceMsg::StoreCachedMetadata { url: ServoUrl, validator: String, data: Vec<u8> }` to `CoreResourceMsg` (`line 794`) so `ScriptThread` fires-and-forgets newly encoded XDR bytes back to `ResourceThread` -> `DiskCache::put_code_cache`.
+4. **`servo/components/net/http_loader.rs` + `components/net/resource_thread.rs`:**
+   - When serving an HTTP response whose destination is `Destination::Script` (or `Worker`/`SharedWorker`) from disk cache (or `304 Not Modified` revalidation), look up `code_cache` by `(key, validator, build_id)` and populate `metadata.cached_code_metadata`.
+   - Handle `CoreResourceMsg::StoreCachedMetadata` by forwarding to `disk_cache.put_code_cache(...)` (no-op for private/incognito `HttpCacheAssignment::Private`!).
+5. **`mozjs` / `servo/components/script/scripting/script_execution.rs:95-165` + `components/script/dom/html/scripting/htmlscriptelement.rs:395-481`:**
+   - Expose thin FFI wrappers around SpiderMonkey's existing Stencil XDR API (`js/experimental/JSStencil.h`):
+     - `JS::EncodeStencil(cx, stencil, &mut transcode_buf) -> TranscodeResult`
+     - `JS::DecodeStencil(cx, decode_opts, transcode_range, &mut stencil) -> TranscodeResult` (or off-thread `DecodeStencilOffThread` on the Stencil worker pool!)
+   - In `htmlscriptelement.rs:425-464` (`ScriptContext::process_response_eof`):
+     - **Fast path (cache hit):** If `metadata.cached_code_metadata` is `Some(xdr_bytes)` AND `source_text.len() >= MIN_CODE_CACHE_BYTES` (e.g. 1 KiB, matching Chrome's 1 KiB threshold) AND no `local_script_source` override:
+       - Decode `xdr_bytes` via `DecodeStencil` (off-thread if `dom_script_asynch` is on) into `CompilationResult` and instantiate via `ClassicScript::from_stencil` (`script_execution.rs:95`).
+       - On any `TranscodeResult` error/mismatch (corrupt bytes, build-ID mismatch, strict/options mismatch), silently delete the stale cache entry and fall back to compiling `source_text` normally.
+     - **Cold path (cache miss):** Compile `source_text` to `Stencil` (via `compile_to_stencil_offthread`), instantiate via `ClassicScript::from_stencil`, and if the script is cacheable (HTTP/HTTPS, `>= 1 KiB`, no `Cache-Control: no-store`, public/non-private context, and either seen twice or `>= 16 KiB` — Chrome's warm-run heuristic), encode `Stencil` to XDR bytes on a background thread and send `CoreResourceMsg::StoreCachedMetadata`.
+     - **Module scripts (`htmlscriptelement.rs` module fetch path):** Same flow using `JS::CompileModuleScriptToStencil` + `EncodeStencil`/`DecodeStencil` (Phase 2 after classic scripts).
+
+### 2. Correct Behavior (Chrome V8 `CodeCache` Reference)
+- **Two-tier heuristic (Chrome `V8CodeCache`):**
+  - Scripts `< 1 KiB`: never cached (decode overhead exceeds parse time).
+  - First visit to a cacheable script (`1 KiB..16 KiB`): mark "seen" (metadata timestamp); on 2nd load within cache window, generate & store bytecode ("warm" cache — avoids polluting disk with one-off analytics scripts). Large bundles (`>= 16 KiB`) may cache on 1st load (or after first execution, capturing eager bytecode for hot top-level functions — SpiderMonkey's `CompileOptions::setForceFullParse` / `StartIncrementalEncoding` equivalent).
+- **Strict invalidation:** Cache key MUST bind `(normalized_url, validator [ETag/Last-Modified/body-hash], script_options [muted_errors, is_module, charset], spidermonkey_build_id)`. Any mismatch forces clean fallback re-compile, never a crash or stale execution.
+- **Zero private-mode leakage:** `HttpCacheAssignment::Private` NEVER reads from or writes to `code_cache`.
+- **Source maps / `Function.prototype.toString()`:** SpiderMonkey `Stencil` XDR does NOT require re-parsing source to instantiate, but `ScriptSource` still retains UTF-8/UTF-16 source text (passed alongside `DecodeStencil` via `SourceText`) so `fn.toString()` and stack traces remain 100% spec-compliant.
+
+### 3. Verification Harness
+1. **Unit test (`components/script` / `mozjs`):** Compile a 100 KiB JS fixture to `Stencil` -> `EncodeStencil` -> `DecodeStencil` -> `InstantiateGlobalStencil` -> execute and assert identical return value, `fn.toString()` output, and line/column numbers in `new Error().stack`.
+2. **Invalidation & corruption test:** Mutate 1 byte of XDR blob, change `build_id`, and change `ETag` — verify all 3 gracefully fall back to source compile without panicking or JS exceptions.
+3. **End-to-end benchmark (local HTTP server serving a 3 MB bundle, e.g. React + app bundle, with `Cache-Control: max-age=3600`, `ETag: "v1"`):**
+   - Load 1 (cold): record `parse+compile` duration via `Instant::now()` / profiler trace; assert `code_cache` row written to SQLite.
+   - Restart Feather process -> Load 2 (warm): assert `code_cache` hit (`DecodeStencil` path taken), zero `CompileGlobalScriptToStencil` calls for the bundle, and **>= 60% reduction** in script compile CPU time.
+4. **WPT regression:** Run `tests/wpt/tests/html/semantics/scripting-1/the-script-element/` with `dom_script_asynch=true` and bytecode cache enabled — zero regressions.
+
+### 4. Edge Cases & What Can Go Wrong
+- **CSP / SRI (`integrity="..."`):** SRI hash check MUST still run on the raw network/HTTP-cache response bytes BEFORE `DecodeStencil` is trusted (never bypass SRI using cached bytecode).
+- **Encoding mismatch:** Same URL served with different `Content-Type: charset=...` or BOM must include resolved encoding in the validator key so `SourceText` offsets match XDR bytecode offsets.
+- **Off-thread race on document unload / `Window` destruction:** `compile_to_stencil_offthread` / off-thread `DecodeStencil` callbacks post back via `dom_manipulation_task_source` (`htmlscriptelement.rs:438`); verify `script_element` / `Document` is still alive and not detached/aborted before instantiating `Stencil` onto `cx`.
+- **SpiderMonkey `Stencil` lifetime & GC safety:** `Stencil` is refcounted (`RefPtr<JS::Stencil>`) and heap-independent (safe to encode on a background thread BEFORE or AFTER `InstantiateGlobalStencil`), whereas `JSScript` is GC-owned and main-thread only — ALWAYS encode the `Stencil`, never a `JSScript` off-thread.
+- **Disk bloat on query-string cache-busted scripts:** Enforce a dedicated LRU byte cap (e.g. 64 MiB) on `code_cache` and delete orphaned `code_cache` rows whenever the parent HTTP `disk_cache` entry is evicted.
