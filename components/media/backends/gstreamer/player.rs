@@ -1806,8 +1806,17 @@ impl GStreamerPlayer {
         if let Some(video_renderer) = self.video_renderer.clone() {
             // Creates a closure that renders a frame using the video_renderer
             // Used in the preroll and sample callbacks
+            // Stash tuples: (pts, shift-at-capture, frame). The
+            // continuation-rebase shift is per-frame state, not global —
+            // frames decoded before a rebase carry pts in the pre-rebase
+            // namespace forever, and applying the post-rebase shift to them
+            // at present time maps them thousands of seconds negative
+            // (measured: priming frames pts 0.2 with shift 2536 -> clock
+            // dragged to -2533, rebased frames permanently future-trapped).
             let frame_stash: Arc<
-                Mutex<std::collections::VecDeque<(f64, servo_media_player::video::VideoFrame)>>,
+                Mutex<
+                    std::collections::VecDeque<(f64, f64, servo_media_player::video::VideoFrame)>,
+                >,
             > = Arc::new(Mutex::new(std::collections::VecDeque::new()));
             let presenter_stash = frame_stash.clone();
             let presenter_observer = self.observer.clone();
@@ -1819,6 +1828,11 @@ impl GStreamerPlayer {
                 presenter_renderer_outer = weak_video_renderer.clone();
                 let frame_stash = frame_stash.clone();
                 let frame_clock = media_clock.clone();
+                let weak_inner_shift_src = self
+                    .inner
+                    .borrow()
+                    .as_ref()
+                    .map(|i| Arc::downgrade(i));
 
                 move |sample: gstreamer::Sample| {
                     run_callback_guarded(|| {
@@ -1858,7 +1872,18 @@ impl GStreamerPlayer {
                             {
                                 let mut stash = frame_stash.lock().unwrap();
                                 if stash.len() < 4 {
-                                    stash.push_back((frame_pts.unwrap_or(0.0), frame));
+                                    // The shift in force when this frame was
+                                    // produced — its pts namespace. Captured
+                                    // here because the presenter must not
+                                    // re-derive it later (sec-win18).
+                                    let shift_now = weak_inner_shift_src
+                                        .as_ref()
+                                        .and_then(|w| w.upgrade())
+                                        .and_then(|i| {
+                                            i.try_lock().ok().map(|i| i.mse_stream_shift.get())
+                                        })
+                                        .unwrap_or(0.0);
+                                    stash.push_back((frame_pts.unwrap_or(0.0), shift_now, frame));
                                     break;
                                 }
                             }
@@ -1896,34 +1921,29 @@ impl GStreamerPlayer {
                     if n_ticks % 250 == 0 {
                         let stash_len = stash.lock().unwrap().len();
                         let now = clock.lock().unwrap().now();
-                        let front = stash.lock().unwrap().front().map(|(p, _)| *p);
+                        let front = stash.lock().unwrap().front().map(|(p, _, _)| *p);
                         eprintln!("[mse] presenter tick stash={} now={:.2} front={:?} presented={}", stash_len, now, front, n_presented);
                     }
                     loop {
-                        let next_pts = stash.lock().unwrap().front().map(|(pts, _)| *pts);
-                        let Some(pts) = next_pts else {
+                        let next = stash
+                            .lock()
+                            .unwrap()
+                            .front()
+                            .map(|(pts, captured_shift, _)| (*pts, *captured_shift));
+                        let Some((pts, shift)) = next else {
                             break;
                         };
                         let now = clock.lock().unwrap().now();
-                        // Namespace correction (continuation-rebase): after a
-                        // backward seek the stashed pts run in the rebased
-                        // forward-monotonic continuation namespace, while the
-                        // media clock re-anchors in the media namespace at the
-                        // seek target. Uncorrected, every post-seek frame sits
-                        // `shift` seconds in the future and never presents —
-                        // the backward-seek freeze. Pre-seek shift is zero.
-                        let shift = weak_inner_shift
-                            .as_ref()
-                            .and_then(|w| w.upgrade())
-                            .and_then(|i| {
-                                i.try_lock().ok().map(|i| i.mse_stream_shift.get())
-                            })
-                            .unwrap_or(0.0);
+                        // Namespace correction (continuation-rebase): the
+                        // shift is the one captured when the frame was
+                        // PRODUCED — its pts namespace — not the current
+                        // global value (sec-win18: frames spanning a rebase
+                        // otherwise map into negative/future traps).
                         if pts - shift - now > 0.01 {
                             break;
                         }
                         let popped = stash.lock().unwrap().pop_front();
-                        if let (Some((frame_pts, frame)), Some(renderer)) =
+                        if let (Some((frame_pts, _frame_shift, frame)), Some(renderer)) =
                             (popped, weak_video_renderer.upgrade())
                         {
                             renderer.lock().unwrap().render(frame);
@@ -1933,7 +1953,7 @@ impl GStreamerPlayer {
                             // shift) so position reporting can derive from
                             // what presented instead of what the seek
                             // machinery hoped would present.
-                            let media_time = frame_pts - shift;
+                            let media_time = frame_pts - _frame_shift;
                             if let Some(inner) = weak_inner_shift
                                 .as_ref()
                                 .and_then(|w| w.upgrade())
