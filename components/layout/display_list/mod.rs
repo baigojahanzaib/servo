@@ -213,7 +213,10 @@ impl DisplayListBuilder<'_> {
         reflow_statistics: &mut ReflowStatistics,
         frame_focused: bool,
         non_passive_wheel_nodes: &FxHashSet<OpaqueNode>,
-    ) -> (BuiltDisplayList, Option<(LayoutVector2D, f32, f32)>) {
+    ) -> (
+        BuiltDisplayList,
+        Option<(Vec<(ScrollTreeNodeId, LayoutVector2D)>, f32, f32)>,
+    ) {
         // Build the rest of the display list which inclues all of the WebRender primitives.
         let paint_info = &mut stacking_context_tree.paint_info;
         let pipeline_id = paint_info.pipeline_id;
@@ -286,19 +289,18 @@ impl DisplayListBuilder<'_> {
 
         let root_scroll_node_id = builder.paint_info.root_scroll_node_id;
         let viewport_layout_size = builder.paint_info.viewport_details.layout_size();
-        let cull_params = if highlighted_dom_node.is_none() &&
+        let (cull_rects, cull_thresholds) = if highlighted_dom_node.is_none() &&
             viewport_layout_size.width > 0.0 &&
             viewport_layout_size.height > 0.0
         {
-            let scroll_offset = builder
-                .paint_info
-                .scroll_tree
+            let scroll_tree = &builder.paint_info.scroll_tree;
+            let scroll_offset = scroll_tree
                 .get_node(root_scroll_node_id)
                 .offset()
                 .unwrap_or_default();
             let margin_x = (viewport_layout_size.width * 1.0).max(800.0);
             let margin_y = (viewport_layout_size.height * 2.0).max(1600.0);
-            let cull_rect = PhysicalRect::new(
+            let root_cull_rect = PhysicalRect::new(
                 PhysicalPoint::new(
                     Au::from_f32_px(scroll_offset.x - margin_x),
                     Au::from_f32_px(scroll_offset.y - margin_y),
@@ -308,28 +310,89 @@ impl DisplayListBuilder<'_> {
                     Au::from_f32_px(viewport_layout_size.height + margin_y * 2.0),
                 ),
             );
-            Some((
-                (root_scroll_node_id, cull_rect),
-                (scroll_offset, margin_x * 0.5, margin_y * 0.5),
-            ))
+            let mut cull_rects = vec![None; scroll_tree.nodes.len()];
+            if root_scroll_node_id.index < cull_rects.len() {
+                cull_rects[root_scroll_node_id.index] = Some(root_cull_rect);
+                // Propagate the viewport cull rect into descendant Scroll/overflow
+                // frames (skipping ReferenceFrame and Sticky subtrees conservatively).
+                let mut stack = vec![root_scroll_node_id];
+                while let Some(parent_id) = stack.pop() {
+                    let Some(parent_cull_rect) = cull_rects[parent_id.index] else {
+                        continue;
+                    };
+                    for &child_id in &scroll_tree.get_node(parent_id).children {
+                        if child_id.index >= cull_rects.len() {
+                            continue;
+                        }
+                        if let paint_api::display_list::SpatialTreeNodeInfo::Scroll(ref info) =
+                            scroll_tree.get_node(child_id).info
+                        {
+                            let offset = crate::geom::PhysicalVec::new(
+                                Au::from_f32_px(info.offset.x),
+                                Au::from_f32_px(info.offset.y),
+                            );
+                            cull_rects[child_id.index] = Some(parent_cull_rect.translate(offset));
+                            stack.push(child_id);
+                        }
+                    }
+                }
+            }
+            (cull_rects, Some((margin_x * 0.5, margin_y * 0.5)))
         } else {
-            None
+            (Vec::new(), None)
         };
 
-        let culled_any = PaintTraversal::traverse_with_cull_rect(
+        let culled_nodes = PaintTraversal::traverse_with_cull_rects(
             &stacking_context_tree.root_stacking_context,
             &mut builder,
-            cull_params.map(|(cull_info, _)| cull_info),
+            cull_rects,
         );
         builder.paint_dom_inspector_highlight();
 
-        let culled_origin = if culled_any {
-            cull_params.map(|(_, origin_and_thresh)| origin_and_thresh)
-        } else {
-            None
-        };
+        let culled_origins = cull_thresholds.and_then(|(thresh_x, thresh_y)| {
+            let origins: Vec<(ScrollTreeNodeId, LayoutVector2D)> = culled_nodes
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, was_culled)| {
+                    if !was_culled {
+                        return None;
+                    }
+                    let node_id = ScrollTreeNodeId { index };
+                    let offset =
+                        Self::cumulative_scroll_offset(&builder.paint_info.scroll_tree, node_id);
+                    Some((node_id, offset))
+                })
+                .collect();
+            if origins.is_empty() {
+                None
+            } else {
+                Some((origins, thresh_x, thresh_y))
+            }
+        });
 
-        (webrender_display_list_builder.end().1, culled_origin)
+        (webrender_display_list_builder.end().1, culled_origins)
+    }
+
+    /// Sum of scroll offsets along the ancestor chain from `node_id` up to the root
+    /// of `scroll_tree`. Used by Lever C culling invalidation so that scrolling any
+    /// ancestor (e.g. the root page) or combining outer + inner scroll deltas triggers
+    /// a display-list rebuild before culled content can enter the viewport.
+    pub(crate) fn cumulative_scroll_offset(
+        scroll_tree: &paint_api::display_list::ScrollTree,
+        mut node_id: ScrollTreeNodeId,
+    ) -> LayoutVector2D {
+        let mut total = LayoutVector2D::zero();
+        while node_id.index < scroll_tree.nodes.len() {
+            let node = scroll_tree.get_node(node_id);
+            if let Some(offset) = node.offset() {
+                total += offset;
+            }
+            match node.parent {
+                Some(parent_id) if parent_id != node_id => node_id = parent_id,
+                _ => break,
+            }
+        }
+        total
     }
 
     fn wr(&mut self) -> &mut wr::DisplayListBuilder {
