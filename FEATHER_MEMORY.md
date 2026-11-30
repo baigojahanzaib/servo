@@ -13599,3 +13599,7 @@ MEASUREMENT TRAP (costly, banked): the waprobe page's window.__waop/__waend are 
 FIRST-FRAME TIMING: animation created at page-load advanced only 74ms of clock in first 1200ms wall — the compile happens on first restyle after ticks arm; started_at uses registration wall time — mid-flight timing lags but end-state correct. Refinement candidate.
 RELEASE BUILD: cargo build --release in shell-new → /tmp/rel_build.txt for authoritative verification.
 GMAIL: still blocked on sign-in — user can sign into Gmail INSIDE feather via Computer tab to unblock.
+
+## sec1zt649 — cluely.com RESOLVED as WA-API casualty; gmail landing restart-clean
+- cluely.com renders PERFECTLY on post-#220 build (hero "#1 Undetectable AI for Meetings" fully visible, nav, images). The hero is a JS-reveal-animation page — the user report "doesn't work at all" was almost certainly the same element.animate-never-plays defect as GitHub-blank. RESOLVED by servo#220.
+- Gmail workspace landing + google sign-in pages render PERFECTLY in feather debug, AND restart-deterministic (run2 warm-cache identical quality) — cache-poisoning hypothesis NOT reproducible at landing/signin layer. Inbox repro still needs sign-in (2FA).
