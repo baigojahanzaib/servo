@@ -460,7 +460,8 @@ pub struct Preferences {
     #[doc(hidden)]
     pub perf_thread_boost_enabled: bool,
     /// Maximum combined number of live back-forward cache (BFCache) pipelines (`past + future`)
-    /// retained per `WebView`. Entries beyond this budget are evicted and converted to reload-on-demand.
+    /// retained per `WebView`. Entries beyond this budget are evicted and converted to
+    /// reload-on-demand. Negative values disable the per-`WebView` cap.
     pub session_history_max_length: i64,
     /// Maximum time in seconds a suspended BFCache pipeline is retained before being evicted
     /// on the next navigation or history trim. Non-positive values disable TTL eviction.

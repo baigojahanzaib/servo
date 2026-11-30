@@ -4833,6 +4833,10 @@ where
         let mut url_to_load = FxHashMap::<PipelineId, ServoUrl>::default();
         let webview_id = traversal_request.webview_id;
 
+        // Evict TTL-expired or BFCache-ineligible pipelines before traversing so Back/Forward
+        // reloads expired entries instead of restoring them before `trim_history` runs.
+        self.evict_expired_bfcache_for_webview(webview_id);
+
         {
             let Some(webview) = self.webviews.get_mut(&webview_id) else {
                 warn!("Ignoring history traversal in non-existent WebView ({webview_id:?}).");
@@ -6154,6 +6158,65 @@ where
         evicted_count
     }
 
+    /// Returns `true` if `pipeline_id` or any descendant iframe pipeline is marked
+    /// `bfcache_ineligible` (e.g., active media playback inside a nested iframe).
+    fn is_pipeline_or_descendant_bfcache_ineligible(&self, pipeline_id: PipelineId) -> bool {
+        let mut stack = vec![pipeline_id];
+        let mut visited = FxHashSet::default();
+        while let Some(id) = stack.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            let Some(pipeline) = self.pipelines.get(&id) else {
+                continue;
+            };
+            if pipeline.bfcache_ineligible {
+                return true;
+            }
+            for child_bc_id in &pipeline.children {
+                if let Some(child_bc) = self.browsing_contexts.get(child_bc_id) {
+                    stack.push(child_bc.pipeline_id);
+                }
+            }
+        }
+        false
+    }
+
+    fn is_bfcache_pipeline_expired_or_ineligible(
+        &self,
+        pipeline_id: PipelineId,
+        ttl: Option<Duration>,
+    ) -> bool {
+        if self.is_pipeline_or_descendant_bfcache_ineligible(pipeline_id) {
+            return true;
+        }
+        ttl.is_some_and(|limit| {
+            self.pipelines
+                .get(&pipeline_id)
+                .and_then(|p| p.suspended_at)
+                .is_some_and(|ts| ts.elapsed() > limit)
+        })
+    }
+
+    /// Evict any TTL-expired or BFCache-ineligible suspended pipelines in `webview_id`.
+    fn evict_expired_bfcache_for_webview(&mut self, webview_id: WebViewId) {
+        let ttl_secs = pref!(session_history_bfcache_ttl_secs);
+        let ttl = (ttl_secs > 0).then(|| Duration::from_secs(ttl_secs as u64));
+        let expired: Vec<PipelineId> = self
+            .webviews
+            .get(&webview_id)
+            .map(|webview| {
+                webview
+                    .session_history
+                    .alive_bfcache_pipelines()
+                    .into_iter()
+                    .filter(|&id| self.is_bfcache_pipeline_expired_or_ineligible(id, ttl))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.evict_bfcache_pipelines(webview_id, expired);
+    }
+
     #[servo_tracing::instrument(skip_all)]
     fn trim_history(&mut self, webview_id: WebViewId) {
         let ttl_secs = pref!(session_history_bfcache_ttl_secs);
@@ -6163,16 +6226,16 @@ where
             let Some(webview) = self.webviews.get(&webview_id) else {
                 return warn!("Not trimming history for non-existent WebView ({webview_id:}");
             };
-            let max_total = pref!(session_history_max_length).max(0) as usize;
+            let max_pref = pref!(session_history_max_length);
+            let max_total = if max_pref < 0 {
+                usize::MAX
+            } else {
+                max_pref as usize
+            };
             webview
                 .session_history
                 .pipelines_to_evict_for_budget(max_total, |id| {
-                    self.pipelines.get(&id).is_some_and(|p| {
-                        p.bfcache_ineligible ||
-                            ttl.is_some_and(|limit| {
-                                p.suspended_at.is_some_and(|ts| ts.elapsed() > limit)
-                            })
-                    })
+                    self.is_bfcache_pipeline_expired_or_ineligible(id, ttl)
                 })
         };
 
