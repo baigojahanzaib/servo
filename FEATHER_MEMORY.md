@@ -13682,3 +13682,10 @@ Symptom: YouTube icons/images load much later than content or never ÃƒÆ’Ã�
 - navigator.webdriver now defined-false (undefined is itself a signal), pdfViewerEnabled true, vendor "Google Inc." — all live-verified. Remaining known gaps vs Chrome-158 claim: window.chrome object, plugins/mimeTypes population (5 PDF plugins in real Chrome), TLS ClientHello (decisive per agy).
 - Pattern note: navigatorinfo.rs statics are where vendor/appName/product live — one-line consistency edits.
 - TIME: 2026-12-01 ~02:50 UTC
+
+## OffscreenCanvas transfer + display pipeline (2026-12-01, PR #238)
+- Root design: shared WebRender ImageKey allocated at transferControlToOffscreen time, carried in TransferableOffscreenCanvas structured-clone data, applied to the rendering context in whichever thread receives the canvas; the placeholder element composites frames pushed under that key from any thread.
+- Worker-driven canvases flush their command buffer + snapshot to the compositor on a 16ms throttle (canvas_state.send_canvas_command) — approximates the unimplemented spec commit().
+- Chokepoint lesson: 2d fill ops route through the BUFFERED send_canvas_command path, not send_canvas_command_immediate.
+- Verified end-to-end: worker 2d fillRect -> placeholder displays. Same-thread transfer + normal canvas regression-clean.
+- Open: WebGL/WebGL2 context creation inside workers blocked on Window dependency (webgl_chan + webview_id plumbing into worker globals — multi-hour); commit() is not missing — it was REMOVED from the HTML spec; the throttled auto-flush is spec-shaped implicit commit behavior. bitmaprenderer untested.

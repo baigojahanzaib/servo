@@ -31,8 +31,22 @@ pub(crate) enum HTMLCanvasElementOrOffscreenCanvas {
 
 impl HTMLCanvasElementOrOffscreenCanvas {
     pub(crate) fn mark_as_dirty(&self) {
-        if let HTMLCanvasElementOrOffscreenCanvas::HTMLCanvasElement(canvas) = self {
-            canvas.owner_document().mark_canvas_as_dirty(canvas);
+        match self {
+            HTMLCanvasElementOrOffscreenCanvas::HTMLCanvasElement(canvas) => {
+                canvas.owner_document().mark_canvas_as_dirty(canvas);
+            },
+            HTMLCanvasElementOrOffscreenCanvas::OffscreenCanvas(canvas) => {
+                // An offscreen canvas has no document of its own, but when it is
+                // linked to a placeholder element its frames display in that
+                // element's document — route the dirty marking there so the
+                // document's rendering update flushes this canvas's paint queue.
+                // (Worker-transferred canvases cannot reach the placeholder cross-
+                // thread; that path needs constellation-level plumbing.)
+                if let Some(placeholder) = canvas.placeholder() {
+                    let dirty = crate::dom::bindings::root::Dom::from_ref(&*placeholder);
+                    placeholder.owner_document().mark_canvas_as_dirty(&dirty);
+                }
+            },
         }
     }
 }
@@ -109,9 +123,13 @@ pub(crate) trait CanvasContext {
             RootedHTMLCanvasElementOrOffscreenCanvas::HTMLCanvasElement(canvas) => {
                 canvas.upcast::<Node>().is_connected()
             },
-            // FIXME(34628): Offscreen canvases should be considered offscreen if a placeholder is set.
-            // <https://www.w3.org/TR/webgpu/#abstract-opdef-updating-the-rendering-of-a-webgpu-canvas>
-            RootedHTMLCanvasElementOrOffscreenCanvas::OffscreenCanvas(_) => false,
+            // An offscreen canvas linked to a placeholder element participates in
+            // that element's document rendering — its frames are visible — so it
+            // must take part in rendering updates. Without a placeholder nothing
+            // displays it, and updating would be wasted work.
+            RootedHTMLCanvasElementOrOffscreenCanvas::OffscreenCanvas(canvas) => {
+                canvas.has_display_linkage()
+            },
         }
     }
 }
@@ -348,6 +366,22 @@ pub(crate) enum OffscreenRenderingContext {
     // #[cfg(feature = "webgpu")]
     // WebGPU(Dom<GPUCanvasContext>),
     Detached,
+}
+
+impl OffscreenRenderingContext {
+    pub(crate) fn update_rendering(&self, epoch: servo_base::Epoch) -> bool {
+        match self {
+            OffscreenRenderingContext::Context2d(context) => context.update_rendering(epoch),
+            OffscreenRenderingContext::BitmapRenderer(context) => context.update_rendering(epoch),
+            #[cfg(feature = "webgl")]
+            OffscreenRenderingContext::WebGL(context) => context.update_rendering(epoch),
+            #[cfg(feature = "webgl")]
+            OffscreenRenderingContext::WebGL2(context) => {
+                context.base_context().update_rendering(epoch)
+            },
+            OffscreenRenderingContext::Detached => false,
+        }
+    }
 }
 
 impl CanvasContext for OffscreenRenderingContext {

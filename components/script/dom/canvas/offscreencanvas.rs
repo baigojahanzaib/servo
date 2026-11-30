@@ -23,6 +23,7 @@ use servo_base::id::{OffscreenCanvasId, OffscreenCanvasIndex};
 #[cfg(feature = "webgl")]
 use servo_canvas_traits::webgl::{GLContextAttributes, WebGLVersion};
 use servo_constellation_traits::{BlobImpl, TransferableOffscreenCanvas};
+use webrender_api::ImageKey;
 
 use crate::canvas_context::{CanvasContext, OffscreenRenderingContext};
 #[cfg(feature = "webgl")]
@@ -70,6 +71,13 @@ pub(crate) struct OffscreenCanvas {
 
     /// <https://html.spec.whatwg.org/multipage/#offscreencanvas-placeholder>
     placeholder: Option<WeakRef<HTMLCanvasElement>>,
+
+    /// The shared WebRender [`ImageKey`] allocated at `transferControlToOffscreen`
+    /// time when this canvas has a placeholder element: frames rendered into this
+    /// canvas — in any thread — composite into the original `<canvas>` element
+    /// through this key. `None` for plain constructor-created canvases.
+    #[no_trace]
+    image_key: Cell<Option<ImageKey>>,
 }
 
 impl OffscreenCanvas {
@@ -77,6 +85,7 @@ impl OffscreenCanvas {
         width: u64,
         height: u64,
         placeholder: Option<WeakRef<HTMLCanvasElement>>,
+        image_key: Option<ImageKey>,
     ) -> OffscreenCanvas {
         OffscreenCanvas {
             eventtarget: EventTarget::new_inherited(),
@@ -84,6 +93,7 @@ impl OffscreenCanvas {
             height: Cell::new(height),
             context: DomRefCell::new(None),
             placeholder,
+            image_key: Cell::new(image_key),
         }
     }
 
@@ -94,10 +104,11 @@ impl OffscreenCanvas {
         width: u64,
         height: u64,
         placeholder: Option<WeakRef<HTMLCanvasElement>>,
+        image_key: Option<ImageKey>,
     ) -> DomRoot<OffscreenCanvas> {
         reflect_dom_object_with_proto(
             cx,
-            Box::new(OffscreenCanvas::new_inherited(width, height, placeholder)),
+            Box::new(OffscreenCanvas::new_inherited(width, height, placeholder, image_key)),
             global,
             proto,
         )
@@ -160,6 +171,24 @@ impl OffscreenCanvas {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#offscreen-2d-context-creation-algorithm>
+    /// If this canvas carries the shared placeholder image key, point the
+    /// freshly created context at it so rendered frames composite into the
+    /// placeholder element.
+    fn apply_shared_image_key(&self, context: &OffscreenRenderingContext) {
+        let Some(image_key) = self.image_key.get() else {
+            return;
+        };
+        match context {
+            OffscreenRenderingContext::Context2d(context) => context.set_image_key(image_key),
+            OffscreenRenderingContext::BitmapRenderer(context) => context.set_image_key(image_key),
+            #[cfg(feature = "webgl")]
+            OffscreenRenderingContext::WebGL(context) => context.set_image_key(image_key),
+            #[cfg(feature = "webgl")]
+            OffscreenRenderingContext::WebGL2(context) => context.set_image_key(image_key),
+            OffscreenRenderingContext::Detached => {},
+        }
+    }
+
     pub(crate) fn get_or_init_2d_context(
         &self,
         cx: &mut js::context::JSContext,
@@ -189,9 +218,9 @@ impl OffscreenCanvas {
             self.get_size(),
             &settings,
         )?;
-        *self.context.safe_borrow_mut(cx.no_gc()) = Some(OffscreenRenderingContext::Context2d(
-            Dom::from_ref(&*context),
-        ));
+        let new_context = OffscreenRenderingContext::Context2d(Dom::from_ref(&*context));
+        self.apply_shared_image_key(&new_context);
+        *self.context.safe_borrow_mut(cx.no_gc()) = Some(new_context);
         Some(context)
     }
 
@@ -218,9 +247,10 @@ impl OffscreenCanvas {
         let context = ImageBitmapRenderingContext::new(cx, &self.global(), &canvas);
 
         // Step 2. Set this's context mode to bitmaprenderer.
-        *self.context.safe_borrow_mut(cx.no_gc()) = Some(
-            OffscreenRenderingContext::BitmapRenderer(Dom::from_ref(&*context)),
-        );
+        let new_context =
+            OffscreenRenderingContext::BitmapRenderer(Dom::from_ref(&*context));
+        self.apply_shared_image_key(&new_context);
+        *self.context.safe_borrow_mut(cx.no_gc()) = Some(new_context);
 
         // Step 3. Return context.
         Some(context)
@@ -254,8 +284,9 @@ impl OffscreenCanvas {
             .map(|context| {
                 // Step 2. If context is null, then return null;
                 // otherwise set this's context mode to webgl or webgl2.
-                *self.context.safe_borrow_mut(cx.no_gc()) =
-                    Some(OffscreenRenderingContext::WebGL(Dom::from_ref(&*context)));
+                let new_context = OffscreenRenderingContext::WebGL(Dom::from_ref(&*context));
+                self.apply_shared_image_key(&new_context);
+                *self.context.safe_borrow_mut(cx.no_gc()) = Some(new_context);
 
                 // Step 3. Return context.
                 context
@@ -293,11 +324,24 @@ impl OffscreenCanvas {
                 // Step 2. If context is null, then return null;
                 // otherwise set this's context mode to webgl or webgl2.
                 *self.context.safe_borrow_mut(cx.no_gc()) =
-                    Some(OffscreenRenderingContext::WebGL2(Dom::from_ref(&*context)));
+                    {
+                        let new_context =
+                            OffscreenRenderingContext::WebGL2(Dom::from_ref(&*context));
+                        self.apply_shared_image_key(&new_context);
+                        Some(new_context)
+                    };
 
                 // Step 3. Return context.
                 context
             })
+    }
+
+    /// Whether this canvas composites into a document somewhere: either it is
+    /// linked to its placeholder element on this thread, or it carries the
+    /// shared image key across a transfer — in which case the placeholder lives
+    /// on the sending thread but frames pushed under the key still composite.
+    pub(crate) fn has_display_linkage(&self) -> bool {
+        self.image_key.get().is_some()
     }
 
     pub(crate) fn placeholder(&self) -> Option<DomRoot<HTMLCanvasElement>> {
@@ -330,11 +374,6 @@ impl Transferable for OffscreenCanvas {
             return Err(Error::InvalidState(None));
         }
 
-        // TODO(#37882): Allow to transfer with a placeholder canvas element.
-        if self.placeholder.is_some() {
-            return Err(Error::InvalidState(None));
-        }
-
         // Step 2. Set value's context mode to detached.
         *self.context.safe_borrow_mut(cx.no_gc()) = Some(OffscreenRenderingContext::Detached);
 
@@ -355,7 +394,16 @@ impl Transferable for OffscreenCanvas {
         // TODO(#37882) Step 8. Set dataHolder.[[PlaceholderCanvas]] to be a
         // weak reference to value's placeholder canvas element, if value has
         // one, or null if it does not.
-        let transferred = TransferableOffscreenCanvas { width, height };
+        // The shared image key travels with the transfer so that a context
+        // created on the receiving thread composites into the placeholder
+        // element's frame. The key itself is thread-independent: it is only a
+        // WebRender image handle, and the canvas paint backends already push
+        // frame updates through cross-thread IPC.
+        let transferred = TransferableOffscreenCanvas {
+            width,
+            height,
+            image_key: self.image_key.get(),
+        };
 
         Ok((OffscreenCanvasId::new(), transferred))
     }
@@ -386,6 +434,7 @@ impl Transferable for OffscreenCanvas {
             transferred.width,
             transferred.height,
             None,
+            transferred.image_key,
         ))
     }
 
@@ -408,7 +457,7 @@ impl OffscreenCanvasMethods<crate::DomTypeHolder> for OffscreenCanvas {
         width: u64,
         height: u64,
     ) -> Fallible<DomRoot<OffscreenCanvas>> {
-        Ok(OffscreenCanvas::new(cx, global, proto, width, height, None))
+        Ok(OffscreenCanvas::new(cx, global, proto, width, height, None, None))
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-offscreencanvas-getcontext>

@@ -236,6 +236,11 @@ pub(super) struct CanvasState {
     /// Buffered sender for batching canvas commands.
     #[no_trace]
     pub(super) buffered_sender: GenericBufferedSender<CanvasMsg, CanvasCommand>,
+    /// Whether this canvas lives in a worker thread — worker canvases have no
+    /// document to drive display updates, so they flush on a throttle instead.
+    worker_display_flush: bool,
+    /// Throttle state for the worker-context display flush.
+    last_flush: Cell<Option<std::time::Instant>>,
 }
 
 /// Part of step 5 of <https://html.spec.whatwg.org/multipage/#dom-context-2d-roundrect>
@@ -324,6 +329,8 @@ impl CanvasState {
                 Box::new(move |cmds| (canvas_id, CanvasCommand::ProcessBatchMessages(cmds))),
                 servo_config::pref!(dom_canvas_msg_buffer_size) as usize,
             ),
+            worker_display_flush: !global.is::<crate::dom::window::Window>(),
+            last_flush: Cell::new(None),
         })
     }
 
@@ -353,6 +360,17 @@ impl CanvasState {
             return;
         }
         self.buffered_sender.send(msg).unwrap();
+        if self.worker_display_flush {
+            let now = std::time::Instant::now();
+            let due = self
+                .last_flush
+                .get()
+                .is_none_or(|last| now.duration_since(last) >= std::time::Duration::from_millis(16));
+            if due {
+                self.last_flush.set(Some(now));
+                self.update_rendering(None);
+            }
+        }
     }
 
     /// Send a canvas command immediately.
