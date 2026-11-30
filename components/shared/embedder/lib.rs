@@ -485,6 +485,23 @@ pub struct PipelineRect {
     pub pipeline_id: PipelineId,
 }
 
+/// A single rich clipboard representation for the async clipboard API
+/// (`navigator.clipboard.read()/write()`), covering the mandatory MIME types
+/// of the W3C Clipboard API: `text/plain`, `text/html` and `image/png`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum ClipboardPayload {
+    /// `text/plain` contents.
+    Text(String),
+    /// `text/html` contents, with the optional plain-text alternative the
+    /// platform clipboard format carries alongside.
+    Html {
+        html: String,
+        alt_text: Option<String>,
+    },
+    /// `image/png` contents as PNG-encoded bytes.
+    ImagePng(Vec<u8>),
+}
+
 /// Messages towards the embedder.
 #[derive(Deserialize, IntoStaticStr, Serialize)]
 pub enum EmbedderMsg {
@@ -514,6 +531,14 @@ pub enum EmbedderMsg {
     GetClipboardText(WebViewId, GenericCallback<Result<String, String>>),
     /// Sets system clipboard contents
     SetClipboardText(WebViewId, String),
+    /// Gets the rich contents of the system clipboard as a list of payload
+    /// items for `navigator.clipboard.read()`. An empty vec means the
+    /// clipboard holds nothing representable by the supported formats.
+    GetClipboardItems(WebViewId, GenericCallback<Result<Vec<ClipboardPayload>, String>>),
+    /// Sets the system clipboard contents from rich payload items produced by
+    /// `navigator.clipboard.write()`. Items carry one representation each of
+    /// a supported mandatory MIME type.
+    SetClipboardItems(WebViewId, Vec<ClipboardPayload>),
     /// Changes the cursor.
     SetCursor(WebViewId, Cursor),
     /// Inform the embedder that a new favicon was set for the current top-level frame. In the case
