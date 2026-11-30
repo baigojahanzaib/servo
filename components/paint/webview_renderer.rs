@@ -484,7 +484,9 @@ impl WebViewRenderer {
         }
     }
 
-    const MOUSE_MOVE_COALESCE_INTERVAL: Duration = Duration::from_millis(16);
+    // Slightly below the 16.667 ms VSync period so a phase-locked VSync tick never
+    // misses the mouse-move flush window and delays the final pointer update by a frame.
+    const MOUSE_MOVE_COALESCE_INTERVAL: Duration = Duration::from_millis(12);
 
     pub(crate) fn has_pending_mouse_move(&self) -> bool {
         self.pending_mouse_move.is_some()

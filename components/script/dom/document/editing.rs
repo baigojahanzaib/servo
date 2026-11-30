@@ -26,10 +26,14 @@ use script_bindings::root::DomRoot;
 use script_bindings::str::DOMString;
 use servo_base::generic_channel::GenericCallback;
 
+use crate::dom::bindings::refcounted::Trusted;
+use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::clipboardevent::ClipboardEventType;
-use crate::dom::event::{EventBubbles, EventCancelable};
+use crate::dom::event::{EventBubbles, EventCancelable, EventFlags};
+use crate::dom::event::inputevent::{InputEvent, InputEventFlags};
 use crate::dom::execcommand::execcommands::DocumentExecCommandSupport;
 use crate::dom::inputevent::HitTestResult;
+use crate::dom::iterators::ShadowIncluding;
 use crate::dom::selection_range::{RootedSelectionBoundary, SelectionRange};
 use crate::dom::text_control::TextControlElement;
 use crate::dom::text_input::InputEventType;
@@ -91,6 +95,102 @@ impl MouseButtonSelectionAction {
 }
 
 impl Document {
+    /// Returns the common editing host of the active document selection, if both anchor and focus
+    /// lie inside an editing host without crossing a `contenteditable="false"` or shadow boundary.
+    pub(crate) fn active_editing_host(&self) -> Option<DomRoot<Node>> {
+        let selection = self.selection()?;
+        let (start, end) = selection.range_boundary_nodes()?;
+        let start_host = start.editing_host_of()?;
+        let end_host = end.editing_host_of()?;
+        if start_host == end_host {
+            return Some(start_host);
+        }
+        let common = start
+            .inclusive_ancestors(ShadowIncluding::No)
+            .find(|ancestor| ancestor.is_inclusive_ancestor_of(&end))?;
+        common.editing_host_of()
+    }
+
+    /// Fire a cancelable `beforeinput` `InputEvent` at the active editing host.
+    /// Returns `true` if the event was canceled via `preventDefault()`.
+    fn fire_contenteditable_beforeinput_event(
+        &self,
+        cx: &mut JSContext,
+        data: Option<&str>,
+        input_type: InputEventType,
+    ) -> bool {
+        let Some(host) = self.active_editing_host().or_else(|| {
+            self.focus_handler()
+                .focused_area()
+                .element()
+                .and_then(|el| el.upcast::<Node>().editing_host_of())
+        }) else {
+            return false;
+        };
+        let window = self.window();
+        let mut flags = InputEventFlags::BUBBLES;
+        if input_type.is_beforeinput_cancelable() {
+            flags |= InputEventFlags::CANCELABLE;
+        }
+        if input_type.is_composing() {
+            flags |= InputEventFlags::COMPOSING;
+        }
+        let event = InputEvent::new(
+            cx,
+            window,
+            None,
+            atom!("beforeinput"),
+            flags,
+            Some(window),
+            0,
+            data.map(DOMString::from),
+            input_type.as_str().into(),
+        );
+        let event = event.upcast::<Event>();
+        event.set_composed(true);
+        event.fire(cx, host.upcast());
+        event.flags().intersects(EventFlags::Canceled)
+    }
+
+    /// Queue a non-cancelable `input` `InputEvent` at the active editing host.
+    fn fire_contenteditable_input_event(&self, data: Option<String>, input_type: InputEventType) {
+        let Some(host) = self.active_editing_host().or_else(|| {
+            self.focus_handler()
+                .focused_area()
+                .element()
+                .and_then(|el| el.upcast::<Node>().editing_host_of())
+        }) else {
+            return;
+        };
+        let target = Trusted::new(host.upcast::<EventTarget>());
+        host.owner_global()
+            .task_manager()
+            .user_interaction_task_source()
+            .queue(task!(fire_contenteditable_input_event: move |cx| {
+                let target = target.root();
+                let global = target.global();
+                let window = global.as_window();
+                let mut flags = InputEventFlags::BUBBLES;
+                if input_type.is_composing() {
+                    flags |= InputEventFlags::COMPOSING;
+                }
+                let event = InputEvent::new(
+                    cx,
+                    window,
+                    None,
+                    atom!("input"),
+                    flags,
+                    Some(window),
+                    0,
+                    data.map(DOMString::from),
+                    input_type.as_str().into(),
+                );
+                let event = event.upcast::<Event>();
+                event.set_composed(true);
+                event.fire(cx, &target);
+            }));
+    }
+
     pub(crate) fn editing_context(&self, no_gc: &NoGC, node: &Node) -> EditingContext {
         if let Ok(editing_context) = EditingContext::try_from(node) {
             return editing_context;
@@ -418,10 +518,19 @@ impl Document {
         // This function does not do any checks for whether or not we are actually inside an
         // editing host, since those checks are performed by exec_command_for_command_id either way.
         let (command, argument) = match editing_action {
-            // TODO: composition should be supported once editing hosts have selection support
+            // Suppress intermediate composition updates until commit (`handle_ime_commit` / `EndComposition`).
             EditingAction::MoveCursor(..) |
             EditingAction::StartComposition |
-            EditingAction::EndComposition(..) => return false,
+            EditingAction::InsertCompositionText(_) => return false,
+            EditingAction::EndComposition(text) => {
+                if text.is_empty() {
+                    return false;
+                }
+                (
+                    DOMString::from_static("inserttext"),
+                    DOMString::from(text.as_str()),
+                )
+            },
             EditingAction::SelectAll | EditingAction::Clipboard(_) => {
                 unreachable!("Should have been handled before this point.")
             },
@@ -458,8 +567,7 @@ impl Document {
             // > with value equal to the text the user provided. If the user inserts multiple
             // > characters at once or in quick succession, this specification does not define
             // > whether it is treated as one insertion or several consecutive insertions.
-            // TODO: composition should be supported once editing hosts have selection support
-            EditingAction::InsertText(text) | EditingAction::InsertCompositionText(text) => (
+            EditingAction::InsertText(text) => (
                 DOMString::from_static("inserttext"),
                 DOMString::from(text.as_str()),
             ),
@@ -702,10 +810,7 @@ impl EditingContext {
             EditingContext::TextControl(element) => {
                 !element.text_control_element().is_read_only_or_disabled()
             },
-            EditingContext::Document(..) => {
-                // TODO(mrobinson): Add support for integration with contenteditable.
-                false
-            },
+            EditingContext::Document(document) => document.active_editing_host().is_some(),
         }
     }
 
@@ -716,8 +821,14 @@ impl EditingContext {
                     .text_control_element()
                     .remove_the_contents_of_the_selection(cx);
             },
-            EditingContext::Document(..) => {
-                // TODO(mrobinson): Add support for integration with contenteditable.
+            EditingContext::Document(document) => {
+                if document.active_editing_host().is_some() {
+                    document.exec_command_without_input_events(
+                        cx,
+                        DOMString::from_static("delete"),
+                        DOMString::new(),
+                    );
+                }
             },
         }
     }
@@ -728,7 +839,9 @@ impl EditingContext {
             EditingContext::TextControl(element) => element
                 .text_control_element()
                 .fire_beforeinput_event(cx, None, InputEventType::DeleteByCut),
-            EditingContext::Document(..) => false,
+            EditingContext::Document(document) => {
+                document.fire_contenteditable_beforeinput_event(cx, None, InputEventType::DeleteByCut)
+            },
         }
     }
 
@@ -738,7 +851,11 @@ impl EditingContext {
             EditingContext::TextControl(element) => element
                 .text_control_element()
                 .fire_beforeinput_event(cx, Some(text), InputEventType::InsertFromPaste),
-            EditingContext::Document(..) => false,
+            EditingContext::Document(document) => document.fire_contenteditable_beforeinput_event(
+                cx,
+                Some(text),
+                InputEventType::InsertFromPaste,
+            ),
         }
     }
 
@@ -749,7 +866,9 @@ impl EditingContext {
                     .text_control_element()
                     .queue_input_event(None, InputEventType::DeleteByCut);
             },
-            EditingContext::Document(..) => {},
+            EditingContext::Document(document) => {
+                document.fire_contenteditable_input_event(None, InputEventType::DeleteByCut);
+            },
         }
     }
 
@@ -760,8 +879,14 @@ impl EditingContext {
                     .text_control_element()
                     .insert_content(cx, text_content);
             },
-            EditingContext::Document(..) => {
-                // TODO(mrobinson): Add support for integration with contenteditable.
+            EditingContext::Document(document) => {
+                if document.active_editing_host().is_some() {
+                    document.exec_command_without_input_events(
+                        cx,
+                        DOMString::from_static("inserttext"),
+                        DOMString::from(text_content),
+                    );
+                }
             },
         }
     }
@@ -774,7 +899,12 @@ impl EditingContext {
                     InputEventType::InsertFromPaste,
                 );
             },
-            EditingContext::Document(..) => {},
+            EditingContext::Document(document) => {
+                document.fire_contenteditable_input_event(
+                    Some(text_content.to_owned()),
+                    InputEventType::InsertFromPaste,
+                );
+            },
         }
     }
 
@@ -785,6 +915,16 @@ impl EditingContext {
                 let Some(selection) = document.GetSelection(cx) else {
                     return;
                 };
+                if let Some(editing_host) = document.active_editing_host().or_else(|| {
+                    document
+                        .focus_handler()
+                        .focused_area()
+                        .element()
+                        .and_then(|el| el.upcast::<Node>().editing_host_of())
+                }) {
+                    let _ = selection.SelectAllChildren(cx, &editing_host);
+                    return;
+                }
                 if let Some(node) = document
                     .GetBody()
                     .map(DomRoot::upcast::<Node>)

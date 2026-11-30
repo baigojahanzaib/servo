@@ -390,6 +390,11 @@ pub enum DecodedBytes {
 /// the scrolled content space of the root pipeline (v1 approximation: nested
 /// scrollers and transforms are not accounted — feed-style root scrolling is exact).
 pub struct ImageGeometryRecord {
+    /// The pipeline whose layout produced this record — scroll-driven
+    /// verdict recomputation is per-pipeline: an iframe scrolling must
+    /// never rewrite the verdicts of the parent document's images (they
+    /// live in a different content space with a different scroll offset).
+    pub pipeline_id: webrender_api::PipelineId,
     /// [min_x, min_y, max_x, max_y] in content space.
     pub content_rect: [f32; 4],
     /// Layout-maintained verdict: intersects viewport +/- re-upload margin

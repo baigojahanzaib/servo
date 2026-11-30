@@ -253,8 +253,31 @@ impl DiskCache {
 
     /// Stores a [`CacheEntry`]` to disk.
     #[servo_tracing::instrument(skip(self))]
+    /// Removes the disk row for `key`, if any. Used when a cache entry is
+    /// invalidated (e.g. a POST naming it in Location/Content-Location) so
+    /// the pre-update response cannot survive on disk and serve as fresh
+    /// after a crash or restart.
+    pub(crate) async fn delete(&self, key: &CacheKey) {
+        let inner = self.inner.clone();
+        let key_string = key.as_ref().to_string();
+        tokio::task::spawn_blocking(move || {
+            let mut inner = inner.lock().unwrap();
+            let _ = inner.db.execute(
+                "DELETE FROM disk_cache WHERE key = ?",
+                rusqlite::params![key_string],
+            );
+            if let Some(pos) = inner.entries.iter().position(|m| m.key.as_ref() == key_string) &&
+                let Some(old) = inner.entries.remove(pos)
+            {
+                inner.size = inner.size.saturating_sub(old.size);
+            }
+        })
+        .await
+        .ok();
+    }
+
     pub(crate) async fn store(&self, key: CacheKey, entry: CacheEntry) {
-        let entry = entry.read().await;
+        let entry = entry.lock.read().await;
         let data_to_serialize: Vec<&CachedResource> = entry
             .iter()
             .filter(|cached_resource| cached_resource.is_done())
@@ -269,6 +292,16 @@ impl DiskCache {
         // blob must never flush the whole cache or spin the evictor
         // (sec-spec-eff-4 bug 3, chrome's max single-entry ratio).
         if data.len() > self.max_size / 4 {
+            // Oversized entries bypass the cache — but a bypassed overwrite
+            // must not leave a superseded row behind: after a restart the
+            // stale entry would still be fresh enough to serve. Delete any
+            // existing row for this key so the next load re-fetches.
+            if let Ok(inner) = self.inner.lock() {
+                let _ = inner.db.execute(
+                    "DELETE FROM disk_cache WHERE key = ?",
+                    rusqlite::params![key.as_ref() as &str],
+                );
+            }
             return;
         }
 

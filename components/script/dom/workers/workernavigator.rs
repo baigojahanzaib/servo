@@ -27,6 +27,8 @@ use crate::dom::workerglobalscope::WorkerGlobalScope;
 pub(crate) struct WorkerNavigator {
     reflector_: Reflector,
     permissions: MutNullableDom<Permissions>,
+    media_capabilities: MutNullableDom<crate::dom::media::mediacapabilities::MediaCapabilities>,
+    lock_manager: MutNullableDom<crate::dom::lockmanager::LockManager>,
     storage: MutNullableDom<StorageManager>,
     #[cfg(feature = "webgpu")]
     gpu: MutNullableDom<GPU>,
@@ -37,6 +39,8 @@ impl WorkerNavigator {
         WorkerNavigator {
             reflector_: Reflector::new(),
             permissions: Default::default(),
+            media_capabilities: Default::default(),
+            lock_manager: Default::default(),
             storage: Default::default(),
             #[cfg(feature = "webgpu")]
             gpu: Default::default(),
@@ -49,6 +53,22 @@ impl WorkerNavigator {
 }
 
 impl WorkerNavigatorMethods<crate::DomTypeHolder> for WorkerNavigator {
+    /// <https://w3c.github.io/media-capabilities/#dom-workernavigator-mediacapabilities>
+    fn MediaCapabilities(
+        &self,
+        cx: &mut JSContext,
+    ) -> DomRoot<crate::dom::media::mediacapabilities::MediaCapabilities> {
+        use crate::dom::media::mediacapabilities::MediaCapabilities;
+        self.media_capabilities
+            .or_init(|| MediaCapabilities::new(cx, &self.global()))
+    }
+
+    /// <https://w3c.github.io/web-locks/#dom-workernavigator-locks>
+    fn Locks(&self, cx: &mut JSContext) -> DomRoot<crate::dom::lockmanager::LockManager> {
+        use crate::dom::lockmanager::LockManager;
+        self.lock_manager.or_init(|| LockManager::new(cx, &self.global()))
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#dom-navigator-product>
     fn Product(&self) -> DOMString {
         navigatorinfo::Product()

@@ -223,6 +223,13 @@ mod platform {
 #[cfg(windows)]
 mod platform {
     pub use std::alloc::System as Allocator;
+
+    /// The windows system allocator exposes no cheap live-heap introspection;
+    /// report zero so pressure valves silently never trigger rather than
+    /// mis-fire (same contract as the non-jemalloc fallback).
+    pub fn heap_allocated() -> usize {
+        0
+    }
     use std::os::raw::c_void;
 
     use windows_sys::Win32::Foundation::FALSE;

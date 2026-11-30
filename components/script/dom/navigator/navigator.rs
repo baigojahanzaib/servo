@@ -119,6 +119,8 @@ pub(crate) struct Navigator {
     reflector_: Reflector,
     #[cfg(feature = "bluetooth")]
     bluetooth: MutNullableDom<Bluetooth>,
+    media_capabilities: MutNullableDom<crate::dom::media::mediacapabilities::MediaCapabilities>,
+    lock_manager: MutNullableDom<crate::dom::lockmanager::LockManager>,
     credentials: MutNullableDom<CredentialsContainer>,
     plugins: MutNullableDom<PluginArray>,
     mime_types: MutNullableDom<MimeTypeArray>,
@@ -150,6 +152,8 @@ impl Navigator {
             reflector_: Reflector::new(),
             #[cfg(feature = "bluetooth")]
             bluetooth: Default::default(),
+            media_capabilities: Default::default(),
+            lock_manager: Default::default(),
             credentials: Default::default(),
             plugins: Default::default(),
             mime_types: Default::default(),
@@ -494,6 +498,22 @@ impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
     }
 
     /// <https://w3c.github.io/mediasession/#dom-navigator-mediasession>
+    /// <https://w3c.github.io/media-capabilities/#dom-navigator-mediacapabilities>
+    fn MediaCapabilities(
+        &self,
+        cx: &mut JSContext,
+    ) -> DomRoot<crate::dom::media::mediacapabilities::MediaCapabilities> {
+        use crate::dom::media::mediacapabilities::MediaCapabilities;
+        self.media_capabilities
+            .or_init(|| MediaCapabilities::new(cx, &self.global()))
+    }
+
+    /// <https://w3c.github.io/web-locks/#dom-navigator-locks>
+    fn Locks(&self, cx: &mut JSContext) -> DomRoot<crate::dom::lockmanager::LockManager> {
+        use crate::dom::lockmanager::LockManager;
+        self.lock_manager.or_init(|| LockManager::new(cx, &self.global()))
+    }
+
     fn MediaSession(&self, cx: &mut JSContext) -> DomRoot<MediaSession> {
         self.mediasession.or_init(|| {
             // There is a single MediaSession instance per Pipeline

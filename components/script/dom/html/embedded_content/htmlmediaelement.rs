@@ -254,6 +254,20 @@ pub(crate) struct HTMLMediaElement {
     show_poster: Cell<bool>,
     /// <https://html.spec.whatwg.org/multipage/#dom-media-duration>
     duration: Cell<f64>,
+    /// Count of upward duration revisions after the first finite value —
+    /// live streams grow their duration continuously (twitch mirrors the
+    /// broadcast length, ticking upward in real time) while VOD duration is
+    /// set once and never revised. The only reliable live signal available:
+    /// twitch sets a FINITE duration (measured 35442s), so duration infinity
+    /// cannot detect liveness.
+    duration_growth_count: Cell<u32>,
+    /// Wall instant of the last backward pipeline reset initiation — the
+    /// reset cooldown. The boot dance fires backward resets seconds apart;
+    /// the first is survivable (measured: playback continues) but overlapping
+    /// resets interrupt each other's re-plumbing ("seek gen=2 state settle
+    /// timeout") and cascade into the terminal wedge. One reset per 15s
+    /// bounds the damage; legit rewinds are singular user events.
+    last_backward_reset: std::cell::Cell<Option<std::time::Instant>>,
     /// <https://html.spec.whatwg.org/multipage/#current-playback-position>
     current_playback_position: Cell<f64>,
     /// Absolute file offset of the next byte the demuxer expects: the fetch
@@ -486,6 +500,8 @@ impl HTMLMediaElement {
             event_handler: Default::default(),
             show_poster: Cell::new(true),
             duration: Cell::new(f64::NAN),
+            duration_growth_count: Cell::new(0),
+            last_backward_reset: std::cell::Cell::new(None),
             current_playback_position: Cell::new(0.),
             bytes_fed: Cell::new(0),
             need_data_edge_consumed: Cell::new(false),
@@ -2460,9 +2476,131 @@ impl HTMLMediaElement {
         // Extended to ALL forward seeks (sec1zt565): forward content is either
         // in flight or arrives through normal appends — re-feeding retained
         // bytes only duplicates already-consumed media into the live stream.
+        let delta_is_forward = time - self.current_playback_position.get() >= 0.0;
+        let mut backward_suppressed = false;
         let microseek_passthrough = is_mse && {
-            let delta = time - self.current_playback_position.get();
-            delta >= 0.0
+            if delta_is_forward {
+                true
+            } else {
+                // Unsatisfiable-backward gate (sec-win15): a backward seek
+                // whose target precedes the entire buffered window cannot be
+                // satisfied — there is nothing to re-feed, so the pipeline
+                // reset is pure destruction. This is exactly the twitch
+                // live boot dance: player.js targets 0.33 while the live
+                // window sits at [3400..3520]; the reset+refeed destroyed a
+                // healthy pipeline, the rebase machinery then split the
+                // stream into two namespaces, and playback wedged into the
+                // terminal pause. In chrome the same seek is a cheap no-op
+                // because data is chunk-indexed; treating it as a passthrough
+                // here preserves the running pipeline, and the inverted
+                // position truth (sec-win14) honestly reports where playback
+                // actually is so the player's live-edge logic converges.
+                // Live-stream passthrough (sec-win16): in a live stream
+                // (duration NaN/infinite) no backward seek is ever worth the
+                // pipeline reset. Player.js's live-edge bookkeeping fires
+                // backward seeks into the tiny priming range or below the
+                // sliding window as part of normal operation — they are
+                // latency-management noise, not user intent — and each one
+                // currently destroys a healthy pipeline via reset+refeed at
+                // the most fragile moment. Chrome rides the same dance
+                // because its seeks are free; ours are destructive. Live
+                // playback is by definition at the frontier: passthrough
+                // keeps the pipeline continuous and the inverted position
+                // truth reports where playback actually is. VOD backward
+                // seeks (finite duration) keep the reset+refeed path —
+                // rewind is a real user feature there — and the
+                // unsatisfiable-window gate still guards the case where even
+                // VOD data cannot be re-fed.
+                let is_live = {
+                    let d = self.duration.get();
+                    !d.is_finite() || self.duration_growth_count.get() >= 2
+                };
+                let in_cooldown = self
+                    .last_backward_reset
+                    .get()
+                    .map(|t| t.elapsed().as_secs() < 15)
+                    .unwrap_or(false);
+                if in_cooldown {
+                    eprintln!(
+                        "[mse] backward seek target={} within reset cooldown — passthrough",
+                        time
+                    );
+                }
+                let unsatisfiable = is_live || in_cooldown || self
+                    .mse_core
+                    .borrow()
+                    .as_ref()
+                    .map(|core| {
+                        let ranges = core.buffered_ranges();
+                        let earliest = ranges
+                            .iter()
+                            .map(|(start, _)| *start)
+                            .fold(f64::INFINITY, f64::min);
+                        if !earliest.is_finite() || time < earliest - 0.5 {
+                            return true;
+                        }
+                        // Boot-shaped live signature: the buffered layout
+                        // is a tiny isolated priming segment far behind a
+                        // distant frontier — the gap shape no VOD ever
+                        // boots with. A backward seek into the priming
+                        // segment is player.js latency noise, and the
+                        // reset+refeed it triggers both destroys the
+                        // pipeline AND arms the continuation-rebase
+                        // machinery whose shift inflation is the boot
+                        // freeze's compounding half. 300s is far beyond
+                        // any legitimate rewind granularity that a 0.4s
+                        // priming segment could satisfy.
+                        let frontier = ranges
+                            .iter()
+                            .map(|(_, end)| *end)
+                            .fold(0.0f64, f64::max);
+                        let target_segment_end = ranges
+                            .iter()
+                            .find(|(start, end)| time >= *start - 0.5 && time <= *end + 0.5)
+                            .map(|(_, end)| *end)
+                            .unwrap_or(0.0);
+                        let target_segment_start = ranges
+                            .iter()
+                            .find(|(start, end)| time >= *start - 0.5 && time <= *end + 0.5)
+                            .map(|(start, _)| *start)
+                            .unwrap_or(0.0);
+                        // Boot-priming shape (sec-win21d): the 300s threshold
+                        // cannot fire at boot because the frontier is still
+                        // small when the fatal backward seek lands (measured:
+                        // target 0.266 executed the refeed with frontier under
+                        // 30s, position collapsed into the priming namespace,
+                        // the pause spiral followed). The honest signature is
+                        // the segment shape, not the gap size: live priming
+                        // is a sub-2s isolated segment at the very start of
+                        // the timeline with disjoint content after it. No VOD
+                        // ever boots with that layout, and no legitimate rewind
+                        // target lives in a segment whose entire extent is
+                        // under two seconds — there is nothing to watch there.
+                        // Bootstrap refinement: disjointness cannot be
+                        // required — player.js targets the live edge
+                        // speculatively from playlist timing BEFORE any
+                        // live-edge content exists in the index, so the
+                        // fatal backward seek lands when priming is the
+                        // ONLY segment (measured: target 0.333 executed the
+                        // refeed with frontier == the priming end itself).
+                        // The sub-2s start-segment shape alone is safe: in
+                        // VOD the segment containing the first seconds is
+                        // part of a large contiguous buffered range whose
+                        // end is far beyond 2s, so it never matches.
+                        let priming_shape = target_segment_start < 1.0 &&
+                            target_segment_end < 2.0;
+                        frontier - target_segment_end > 300.0 || priming_shape
+                    })
+                    .unwrap_or(false);
+                if unsatisfiable {
+                    eprintln!(
+                        "[mse] backward seek target={} unsatisfiable (live or precedes retained window) — passthrough",
+                        time
+                    );
+                    backward_suppressed = true;
+                }
+                unsatisfiable
+            }
         };
         if microseek_passthrough {
             eprintln!(
@@ -2472,10 +2610,13 @@ impl HTMLMediaElement {
             );
         } else if is_mse {
             eprintln!(
-                "[mse] script-side BACKWARD seek target={} pos={} — refeed path",
+                "[mse] script-side BACKWARD seek target={} pos={} — refeed path (dur={} growth={})",
                 time,
-                self.current_playback_position.get()
+                self.current_playback_position.get(),
+                self.duration.get(),
+                self.duration_growth_count.get()
             );
+            self.last_backward_reset.set(Some(std::time::Instant::now()));
         }
         let prev_position = self.current_playback_position.get();
 
@@ -2489,8 +2630,23 @@ impl HTMLMediaElement {
         // Seek the player BEFORE notifying MediaSource / SourceBuffer refeed so
         // `advance_push_generation()` increments the MSE push generation first
         // and the initial replay chunk is never invalidated as pre-seek data.
-        if let Some(ref player) = *self.player.borrow() &&
-            let Err(error) = player.lock().unwrap().seek(time)
+        // Direction coherence (sec-win13): the forward/backward decision is
+        // made exactly once here against the position truth the page
+        // observes and passed down — the player layer's own re-computation
+        // used mse_last_reported, which lags across seeks, and the layers
+        // disagreeing produced reset-without-refeed / refeed-without-reset
+        // pairings that wedge playback. Suppressed backward seeks skip the
+        // player entirely (sec-win17): even the passthrough reanchor was
+        // poison for namespace-hopping live seeks. Suppression implies
+        // microseek_passthrough, so the refeed notifications below are
+        // skipped consistently — the seek is a complete no-op and playback
+        // rides the live edge undisturbed.
+        if !backward_suppressed &&
+            let Some(ref player) = *self.player.borrow() &&
+            let Err(error) = player
+                .lock()
+                .unwrap()
+                .seek_with_direction(time, !microseek_passthrough)
         {
             error!("Could not seek player: {error:?}");
         }
@@ -2650,6 +2806,13 @@ impl HTMLMediaElement {
         // frame and queueing another is pure waste. On a saturated script
         // thread these tasks pile up unboundedly otherwise.
         let frame_task_pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // Latest presentation timestamp, updated on every frame event before
+        // the coalescing decision: a coalesced-away event still represents a
+        // real presentation newer than the queued task's payload, and the
+        // task reads the renderer's newest frame — the timestamp must be the
+        // newest frame's too, or callbacks pair latest dimensions with a
+        // stale frame's presentation time.
+        let latest_frame_wall = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let action_callback = generic_channel::GenericCallback::new(move |message| {
             let event = message.unwrap();
             let weak_event_handler = weak_event_handler.clone();
@@ -2658,9 +2821,15 @@ impl HTMLMediaElement {
             // vs executed VideoFrameUpdated tasks. The queued count is the
             // inflow rate; the executed count tracks how many the loop
             // actually processes; both feed the coalescing design verdict.
-            let is_frame_update = matches!(event, PlayerEvent::VideoFrameUpdated);
+            let is_frame_update = matches!(event, PlayerEvent::VideoFrameUpdated(_));
             if is_frame_update {
                 FRAME_TASKS_QUEUED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if let PlayerEvent::VideoFrameUpdated(wall) = event {
+                    latest_frame_wall.store(
+                        wall.to_bits(),
+                        std::sync::atomic::Ordering::Release,
+                    );
+                }
                 if frame_task_pending.swap(true, std::sync::atomic::Ordering::AcqRel) {
                     FRAME_TASKS_COALESCED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     return;
@@ -2669,6 +2838,7 @@ impl HTMLMediaElement {
 
             let shared_player_id_clone = shared_player_id_clone.clone();
             let frame_task_pending_task = frame_task_pending.clone();
+            let latest_frame_wall_task = latest_frame_wall.clone();
             task_source.queue(task!(handle_player_event: move |cx| {
                 trace!("HTMLMediaElement event: {event:?}");
 
@@ -2676,6 +2846,13 @@ impl HTMLMediaElement {
                     frame_task_pending_task.store(false, std::sync::atomic::Ordering::Release);
                     FRAME_TASKS_EXECUTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
+                let event = if is_frame_update {
+                    PlayerEvent::VideoFrameUpdated(f64::from_bits(
+                        latest_frame_wall_task.load(std::sync::atomic::Ordering::Acquire),
+                    ))
+                } else {
+                    event
+                };
 
                 let Some(event_handler) = weak_event_handler.upgrade() else {
                     return;
@@ -3206,6 +3383,16 @@ impl HTMLMediaElement {
             return;
         }
 
+        // Live-detection (sec-win16): upward revisions of an already-finite
+        // duration mean the media timeline is still growing — the stream is
+        // live. Two or more revisions required so a one-off VOD duration
+        // refinement cannot false-positive.
+        let prev = self.duration.get();
+        if prev.is_finite() && duration.is_finite() && duration > prev + 0.5 {
+            self.duration_growth_count
+                .set(self.duration_growth_count.get() + 1);
+        }
+
         self.duration.set(duration);
 
         // When the length of the media resource changes to a known value (e.g. from being unknown
@@ -3223,8 +3410,9 @@ impl HTMLMediaElement {
         }
     }
 
-    fn playback_video_frame_updated(&self, no_gc: &NoGC) {
+    fn playback_video_frame_updated(&self, cx: &mut JSContext, presented_wall: f64) {
         frame_prof_maybe_dump();
+        let no_gc = &cx.no_gc();
         let Some(video_element) = self.downcast::<HTMLVideoElement>() else {
             return;
         };
@@ -3262,6 +3450,13 @@ impl HTMLMediaElement {
                 }
             }
         }
+
+        // rVFC + getVideoPlaybackQuality feed: one call per presented frame.
+        // Players (twitch, youtube) measure presentation smoothness through
+        // these APIs — with them absent the player concludes a permanent
+        // stall and fires pause-recovery cycles (measured on live twitch).
+        let media_time: f64 = *self.CurrentTime();
+        video_element.on_frame_presented(cx, media_time, presented_wall);
     }
 
     fn playback_need_data(&self, cx: &JSContext) {
@@ -3374,7 +3569,19 @@ impl HTMLMediaElement {
 
     fn playback_position_changed(&self, cx: &mut JSContext, position: f64) {
         // Abort the following steps of the current time update if seeking is in progress.
-        if self.seeking.get() {
+        // MSE exception: the seeking gate exists for seekable-file semantics where
+        // the engine's position is indeterminate mid-seek. Servo MSE seeks are
+        // byte-oriented — forward seeks are passthroughs and backward seeks are
+        // reset+refeed — but in both cases the pipeline never stops presenting
+        // frames whose media time IS the position truth (sec-win14 inversion).
+        // Gating that truth on seek completion deadlocks live playback: player.js
+        // seek dances keep seeking latched (each new seek cancels the previous
+        // completion task via the generation check), currentTime freezes at the
+        // last seek target, player.js stall-detection pauses, and the pause
+        // spiral wedges the stream permanently (measured on twitch boot: vt
+        // frozen at the exact last seek target while the pipeline presented
+        // 52k frames at a healthy advancing position).
+        if self.seeking.get() && !self.is_mse_backed() {
             return;
         }
 
@@ -4065,13 +4272,25 @@ impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
     fn CurrentTime(&self) -> Finite<f64> {
         Finite::wrap(if self.default_playback_start_position.get() != 0. {
             self.default_playback_start_position.get()
-        } else if self.seeking.get() {
+        } else if self.seeking.get() && !self.is_mse_backed() {
             // Note that the other browsers do the similar (by checking `seeking` value or clamp the
             // `official` position to the earliest possible position, the duration, and the seekable
             // ranges.
             // <https://github.com/whatwg/html/issues/11773>
             self.current_seek_position.get()
         } else {
+            // MSE exception (sec-win21c): the frozen-seek-position readback
+            // exists for seekable-file semantics where the engine position
+            // is indeterminate mid-seek. Servo MSE never performs pipeline
+            // seeks — position truth is presented frames, continuous across
+            // every seek variant — so the official position is always the
+            // honest value, and reading back the frozen seek target is pure
+            // corruption: player.js dances latch the seeking flag (each new
+            // seek cancels the previous completion task), currentTime then
+            // froze at the exact last target forever (measured live: vt
+            // pinned at 17.1 == the boot target while the pipeline presented
+            // thousands of frames 100 seconds ahead), stall detection fired,
+            // and the pause spiral wedged the stream.
             self.official_playback_position.get()
         })
     }
@@ -5043,7 +5262,7 @@ impl HTMLMediaElementEventHandler {
             },
             PlayerEvent::SeekDone(position) => element.playback_seek_done(cx, position),
             PlayerEvent::StateChanged(ref state) => element.playback_state_changed(cx, state),
-            PlayerEvent::VideoFrameUpdated => element.playback_video_frame_updated(cx.no_gc()),
+            PlayerEvent::VideoFrameUpdated(presented_wall) => element.playback_video_frame_updated(cx, presented_wall),
         }
     }
 }

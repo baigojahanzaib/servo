@@ -281,6 +281,8 @@ pub(crate) use self::html::*;
 pub(crate) mod idledeadline;
 pub(crate) use self::idledeadline::*;
 pub(crate) mod indexeddb;
+pub(crate) mod lock;
+pub(crate) mod lockmanager;
 pub(crate) use self::indexeddb::*;
 pub(crate) mod intersectionobserver;
 pub(crate) use self::intersectionobserver::*;

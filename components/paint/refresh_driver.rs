@@ -4,8 +4,8 @@
 
 use std::cell::{Cell, LazyCell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -155,7 +155,9 @@ pub(crate) struct AnimationRefreshDriverObserver {
 }
 
 impl AnimationRefreshDriverObserver {
-    const MIN_TICK_INTERVAL: Duration = Duration::from_millis(16);
+    // Slightly below the 16.667 ms VSync period so phase-locked ticks with small
+    // scheduling jitter are never dropped to 30 FPS.
+    const MIN_TICK_INTERVAL: Duration = Duration::from_millis(12);
 
     pub(crate) fn new(constellation_sender: Sender<EmbedderToConstellationMessage>) -> Self {
         Self {
@@ -232,6 +234,10 @@ impl RefreshDriverObserver for AnimationRefreshDriverObserver {
 
 enum TimerThreadMessage {
     Request(TimerEventRequest),
+    AtDeadline {
+        deadline: Instant,
+        callback: BoxedTimerCallback,
+    },
     Quit,
 }
 
@@ -246,6 +252,8 @@ enum TimerThreadMessage {
 pub(crate) struct TimerRefreshDriver {
     sender: Sender<TimerThreadMessage>,
     join_handle: Option<JoinHandle<()>>,
+    /// Next phase-locked VSync deadline on a 60 Hz grid (16,667 us period).
+    next_vsync: Mutex<Option<Instant>>,
 }
 
 impl Default for TimerRefreshDriver {
@@ -265,6 +273,10 @@ impl Default for TimerRefreshDriver {
                         Ok(TimerThreadMessage::Request(request)) => {
                             scheduler.schedule_timer(request);
                         },
+                        Ok(TimerThreadMessage::AtDeadline { deadline, callback }) => {
+                            let duration = deadline.saturating_duration_since(Instant::now());
+                            scheduler.schedule_timer(TimerEventRequest { callback, duration });
+                        },
                         Err(RecvTimeoutError::Timeout) => scheduler.dispatch_completed_timers(),
                         Ok(TimerThreadMessage::Quit) | Err(RecvTimeoutError::Disconnected) => {
                             return;
@@ -277,11 +289,39 @@ impl Default for TimerRefreshDriver {
         Self {
             sender,
             join_handle: Some(join_handle),
+            next_vsync: Mutex::new(None),
         }
     }
 }
 
 impl TimerRefreshDriver {
+    const FRAME_DURATION: Duration = Duration::from_micros(16_667);
+    const MIN_NEXT_FRAME_LEAD: Duration = Duration::from_millis(1);
+    const IDLE_REANCHOR_THRESHOLD: Duration = Duration::from_secs(1);
+
+    /// Compute the next phase-locked 60 Hz VSync deadline strictly after
+    /// `now + MIN_NEXT_FRAME_LEAD`. If an existing deadline is already in the future
+    /// beyond the minimum lead, reuse it so concurrent frame observers align to the
+    /// same VSync tick. Re-anchors after long idle periods.
+    fn next_phase_locked_deadline(next_vsync: &mut Option<Instant>, now: Instant) -> Instant {
+        let min_target = now + Self::MIN_NEXT_FRAME_LEAD;
+        let deadline = match *next_vsync {
+            Some(prev) if prev > min_target => prev,
+            Some(prev) if now.saturating_duration_since(prev) >= Self::IDLE_REANCHOR_THRESHOLD => {
+                now + Self::FRAME_DURATION
+            },
+            Some(prev) => {
+                let elapsed_us = min_target.saturating_duration_since(prev).as_micros();
+                let period_us = Self::FRAME_DURATION.as_micros();
+                let steps = (elapsed_us / period_us) + 1;
+                prev + Duration::from_micros((steps * period_us) as u64)
+            },
+            None => now + Self::FRAME_DURATION,
+        };
+        *next_vsync = Some(deadline);
+        deadline
+    }
+
     pub(crate) fn queue_timer(&self, duration: Duration, callback: BoxedTimerCallback) {
         let _ = self
             .sender
@@ -294,8 +334,15 @@ impl TimerRefreshDriver {
 
 impl RefreshDriver for TimerRefreshDriver {
     fn observe_next_frame(&self, new_start_frame_callback: Box<dyn Fn() + Send + 'static>) {
-        const FRAME_DURATION: Duration = Duration::from_micros(16_667);
-        self.queue_timer(FRAME_DURATION, new_start_frame_callback);
+        let now = Instant::now();
+        let deadline = {
+            let mut next_vsync = self.next_vsync.lock().unwrap_or_else(|e| e.into_inner());
+            Self::next_phase_locked_deadline(&mut next_vsync, now)
+        };
+        let _ = self.sender.send(TimerThreadMessage::AtDeadline {
+            deadline,
+            callback: new_start_frame_callback,
+        });
     }
 }
 
@@ -305,5 +352,46 @@ impl Drop for TimerRefreshDriver {
         if let Some(join_handle) = self.join_handle.take() {
             let _ = join_handle.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phase_locked_vsync_grid_compensates_for_render_time() {
+        let t0 = Instant::now();
+        let mut next = None;
+
+        // First frame anchors at t0 + 16.667 ms.
+        let d1 = TimerRefreshDriver::next_phase_locked_deadline(&mut next, t0);
+        assert_eq!(d1, t0 + TimerRefreshDriver::FRAME_DURATION);
+
+        // Concurrent wake mid-frame reuses the same VSync deadline.
+        let d1_same = TimerRefreshDriver::next_phase_locked_deadline(
+            &mut next,
+            t0 + Duration::from_millis(5),
+        );
+        assert_eq!(d1_same, d1);
+
+        // Frame finishes 13 ms after d1 (simulating sync paint): next tick stays locked to d1 + 16.667 ms.
+        let d2 = TimerRefreshDriver::next_phase_locked_deadline(
+            &mut next,
+            d1 + Duration::from_millis(13),
+        );
+        assert_eq!(d2, d1 + TimerRefreshDriver::FRAME_DURATION);
+
+        // Slow frame takes 23 ms past d2: skips one slot and locks onto d2 + 2 * 16.667 ms.
+        let d3 = TimerRefreshDriver::next_phase_locked_deadline(
+            &mut next,
+            d2 + Duration::from_millis(23),
+        );
+        assert_eq!(d3, d2 + TimerRefreshDriver::FRAME_DURATION * 2);
+
+        // Long idle (> 1s) re-anchors cleanly without drifting or overflowing.
+        let after_idle = d3 + Duration::from_secs(5);
+        let d4 = TimerRefreshDriver::next_phase_locked_deadline(&mut next, after_idle);
+        assert_eq!(d4, after_idle + TimerRefreshDriver::FRAME_DURATION);
     }
 }

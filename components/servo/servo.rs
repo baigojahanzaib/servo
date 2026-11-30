@@ -99,7 +99,7 @@ use style::global_style_data::StyleThreadPool;
 #[cfg(feature = "webxr")]
 use webxr::WebXrRegistry;
 
-use crate::clipboard_delegate::StringRequest;
+use crate::clipboard_delegate::{ClipboardItemsRequest, StringRequest};
 #[cfg(feature = "gamepad")]
 use crate::gamepad_delegate::{GamepadHapticEffectRequest, GamepadHapticEffectRequestType};
 use crate::geolocation_delegate::{PositionRequest, PositionWatch};
@@ -636,6 +636,18 @@ impl ServoInner {
             EmbedderMsg::SetClipboardText(webview_id, string) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     webview.clipboard_delegate().set_text(webview, string);
+                }
+            },
+            EmbedderMsg::GetClipboardItems(webview_id, result_sender) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview
+                        .clipboard_delegate()
+                        .get_items(webview, ClipboardItemsRequest::from(result_sender));
+                }
+            },
+            EmbedderMsg::SetClipboardItems(webview_id, items) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview.clipboard_delegate().set_items(webview, items);
                 }
             },
             EmbedderMsg::SetCursor(webview_id, cursor) => {
@@ -1305,6 +1317,14 @@ impl Servo {
         self.0
             .constellation_proxy
             .send(EmbedderToConstellationMessage::CreateMemoryReport(snd));
+    }
+
+    /// Notify the Constellation of system/process memory pressure so all suspended BFCache
+    /// pipelines across all `WebView`s are evicted immediately and GC is triggered.
+    pub fn notify_memory_pressure(&self) {
+        self.0
+            .constellation_proxy
+            .send(EmbedderToConstellationMessage::NotifyMemoryPressure);
     }
 
     pub fn execute_webdriver_command(&self, command: WebDriverCommandMsg) {

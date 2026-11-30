@@ -93,6 +93,7 @@ use std::mem::replace;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 use std::{process, thread};
 
 use accesskit::{ActionRequest, TreeId};
@@ -1463,6 +1464,9 @@ where
             EmbedderToConstellationMessage::SetWebViewHidden(webview_id, hidden) => {
                 self.set_webview_hidden(webview_id, hidden);
             },
+            EmbedderToConstellationMessage::NotifyMemoryPressure => {
+                self.handle_notify_memory_pressure();
+            },
             EmbedderToConstellationMessage::SetScrollStates(pipeline_id, scroll_states) => {
                 self.handle_set_scroll_states(pipeline_id, scroll_states)
             },
@@ -2119,6 +2123,14 @@ where
                 );
             },
             ScriptToConstellationMessage::MediaSessionEvent(pipeline_id, event) => {
+                if let MediaSessionEvent::PlaybackStateChange(ref state) = event &&
+                    let Some(pipeline) = self.pipelines.get_mut(&pipeline_id)
+                {
+                    pipeline.bfcache_ineligible = matches!(
+                        state,
+                        MediaSessionPlaybackState::Playing | MediaSessionPlaybackState::Paused
+                    );
+                }
                 // Unlikely at this point, but we may receive events coming from
                 // different media sessions, so we set the active media session based
                 // on Playing events.
@@ -4821,6 +4833,10 @@ where
         let mut url_to_load = FxHashMap::<PipelineId, ServoUrl>::default();
         let webview_id = traversal_request.webview_id;
 
+        // Evict TTL-expired or BFCache-ineligible pipelines before traversing so Back/Forward
+        // reloads expired entries instead of restoring them before `trim_history` runs.
+        self.evict_expired_bfcache_for_webview(webview_id);
+
         {
             let Some(webview) = self.webviews.get_mut(&webview_id) else {
                 warn!("Ignoring history traversal in non-existent WebView ({webview_id:?}).");
@@ -5754,6 +5770,41 @@ where
                 pipeline.send_throttle_messages(hidden);
             }
         }
+
+        // When a tab is hidden, evict its own suspended BFCache entries immediately
+        // (keeping its active foreground pipeline intact) to release background memory.
+        if hidden {
+            let pipelines_to_evict = self
+                .webviews
+                .get(&webview_id)
+                .map(|webview| webview.session_history.alive_bfcache_pipelines())
+                .unwrap_or_default();
+            self.evict_bfcache_pipelines(webview_id, pipelines_to_evict);
+        }
+    }
+
+    /// Evict all suspended BFCache pipelines across all `WebView`s (leaving active foreground
+    /// pipelines intact) and trigger garbage collection on all remaining script event loops.
+    #[servo_tracing::instrument(skip_all)]
+    fn handle_notify_memory_pressure(&mut self) {
+        let webview_evictions: Vec<(WebViewId, Vec<PipelineId>)> = self
+            .webviews
+            .iter()
+            .map(|(&webview_id, webview)| {
+                (webview_id, webview.session_history.alive_bfcache_pipelines())
+            })
+            .filter(|(_, ids)| !ids.is_empty())
+            .collect();
+
+        let mut total_evicted = 0;
+        for (webview_id, pipelines_to_evict) in webview_evictions {
+            total_evicted += self.evict_bfcache_pipelines(webview_id, pipelines_to_evict);
+        }
+        debug!("NotifyMemoryPressure evicted {total_evicted} BFCache pipeline(s)");
+
+        for event_loop in self.event_loops() {
+            let _ = event_loop.send(ScriptThreadMessage::TriggerGarbageCollection);
+        }
     }
 
     #[servo_tracing::instrument(skip_all)]
@@ -6066,42 +6117,28 @@ where
         })
     }
 
-    #[servo_tracing::instrument(skip_all)]
-    fn trim_history(&mut self, webview_id: WebViewId) {
-        let pipelines_to_evict = {
-            let Some(webview) = self.webviews.get_mut(&webview_id) else {
-                return warn!("Not trimming history for non-existent WebView ({webview_id:}");
-            };
-            let history_length = pref!(session_history_max_length) as usize;
+    /// Evict the given suspended BFCache pipelines from `webview_id`, replacing their
+    /// `NeedsToReload::No` entries with `NeedsToReload::Yes` and closing each pipeline
+    /// (which recursively closes any child iframe pipelines).
+    fn evict_bfcache_pipelines(
+        &mut self,
+        webview_id: WebViewId,
+        pipelines_to_evict: Vec<PipelineId>,
+    ) -> usize {
+        if pipelines_to_evict.is_empty() {
+            return 0;
+        }
 
-            // The past is stored with older entries at the front.
-            // We reverse the iter so that newer entries are at the front and then
-            // skip _n_ entries and evict the remaining entries.
-            let past_trim = webview
-                .session_history
-                .past
-                .iter()
-                .rev()
-                .map(|diff| diff.alive_old_pipeline())
-                .skip(history_length)
-                .flatten();
-
-            // The future is stored with oldest entries front, so we must
-            // reverse the iterator like we do for the `past`.
-            let future_trim = webview
-                .session_history
-                .future
-                .iter()
-                .rev()
-                .map(|diff| diff.alive_new_pipeline())
-                .skip(history_length)
-                .flatten();
-
-            past_trim.chain(future_trim).collect::<Vec<_>>()
-        };
-
-        let mut dead_pipelines = vec![];
+        let mut dead_pipelines = Vec::with_capacity(pipelines_to_evict.len());
         for evicted_id in pipelines_to_evict {
+            // Never evict a pipeline that is currently active in any browsing context.
+            if self
+                .browsing_contexts
+                .values()
+                .any(|bc| bc.pipeline_id == evicted_id)
+            {
+                continue;
+            }
             let Some(load_data) = self.refresh_load_data(evicted_id) else {
                 continue;
             };
@@ -6110,13 +6147,168 @@ where
             self.close_pipeline(evicted_id, DiscardBrowsingContext::No);
         }
 
+        let evicted_count = dead_pipelines.len();
         if let Some(webview) = self.webviews.get_mut(&webview_id) {
             for (alive_id, dead) in dead_pipelines {
                 webview
                     .session_history
                     .replace_reloader(NeedsToReload::No(alive_id), dead);
             }
+        }
+        evicted_count
+    }
+
+    /// Returns `true` if `pipeline_id` or any descendant iframe pipeline is marked
+    /// `bfcache_ineligible` (e.g., active media playback inside a nested iframe).
+    fn is_pipeline_or_descendant_bfcache_ineligible(&self, pipeline_id: PipelineId) -> bool {
+        let mut stack = vec![pipeline_id];
+        let mut visited = FxHashSet::default();
+        while let Some(id) = stack.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            let Some(pipeline) = self.pipelines.get(&id) else {
+                continue;
+            };
+            if pipeline.bfcache_ineligible {
+                return true;
+            }
+            for child_bc_id in &pipeline.children {
+                if let Some(child_bc) = self.browsing_contexts.get(child_bc_id) {
+                    stack.push(child_bc.pipeline_id);
+                }
+            }
+        }
+        false
+    }
+
+    fn is_bfcache_pipeline_expired_or_ineligible(
+        &self,
+        pipeline_id: PipelineId,
+        ttl: Option<Duration>,
+    ) -> bool {
+        if self.is_pipeline_or_descendant_bfcache_ineligible(pipeline_id) {
+            return true;
+        }
+        ttl.is_some_and(|limit| {
+            self.pipelines
+                .get(&pipeline_id)
+                .and_then(|p| p.suspended_at)
+                .is_some_and(|ts| ts.elapsed() > limit)
+        })
+    }
+
+    /// Evict any TTL-expired or BFCache-ineligible suspended pipelines in `webview_id`.
+    fn evict_expired_bfcache_for_webview(&mut self, webview_id: WebViewId) {
+        let ttl_secs = pref!(session_history_bfcache_ttl_secs);
+        let ttl = (ttl_secs > 0).then(|| Duration::from_secs(ttl_secs as u64));
+        let expired: Vec<PipelineId> = self
+            .webviews
+            .get(&webview_id)
+            .map(|webview| {
+                webview
+                    .session_history
+                    .alive_bfcache_pipelines()
+                    .into_iter()
+                    .filter(|&id| self.is_bfcache_pipeline_expired_or_ineligible(id, ttl))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.evict_bfcache_pipelines(webview_id, expired);
+    }
+
+    #[servo_tracing::instrument(skip_all)]
+    fn trim_history(&mut self, webview_id: WebViewId) {
+        let ttl_secs = pref!(session_history_bfcache_ttl_secs);
+        let ttl = (ttl_secs > 0).then(|| Duration::from_secs(ttl_secs as u64));
+
+        let pipelines_to_evict = {
+            let Some(webview) = self.webviews.get(&webview_id) else {
+                return warn!("Not trimming history for non-existent WebView ({webview_id:}");
+            };
+            let max_pref = pref!(session_history_max_length);
+            let max_total = if max_pref < 0 {
+                usize::MAX
+            } else {
+                max_pref as usize
+            };
+            webview
+                .session_history
+                .pipelines_to_evict_for_budget(max_total, |id| {
+                    self.is_bfcache_pipeline_expired_or_ineligible(id, ttl)
+                })
         };
+
+        self.evict_bfcache_pipelines(webview_id, pipelines_to_evict);
+        self.trim_global_bfcache(ttl);
+    }
+
+    /// Enforce TTL eviction across all `WebView`s and the global cross-tab LRU cap
+    /// (`session_history_global_max_pipelines`) on suspended top-level BFCache pipelines.
+    fn trim_global_bfcache(&mut self, ttl: Option<Duration>) {
+        // 1. Evict any TTL-expired BFCache entries across all other WebViews.
+        if let Some(limit) = ttl {
+            let expired_by_webview: Vec<(WebViewId, Vec<PipelineId>)> = self
+                .webviews
+                .iter()
+                .map(|(&wv_id, webview)| {
+                    let expired: Vec<PipelineId> = webview
+                        .session_history
+                        .alive_bfcache_pipelines()
+                        .into_iter()
+                        .filter(|id| {
+                            self.pipelines
+                                .get(id)
+                                .and_then(|p| p.suspended_at)
+                                .is_some_and(|ts| ts.elapsed() > limit)
+                        })
+                        .collect();
+                    (wv_id, expired)
+                })
+                .filter(|(_, ids)| !ids.is_empty())
+                .collect();
+            for (wv_id, ids) in expired_by_webview {
+                self.evict_bfcache_pipelines(wv_id, ids);
+            }
+        }
+
+        // 2. Enforce global cross-tab LRU cap on suspended top-level BFCache pipelines.
+        let global_max = pref!(session_history_global_max_pipelines);
+        if global_max < 0 {
+            return;
+        }
+        let global_max = global_max as usize;
+
+        let now = Instant::now();
+        let mut all_top_level: Vec<(WebViewId, PipelineId, Instant)> = Vec::new();
+        for (&wv_id, webview) in &self.webviews {
+            let top_bc_id = BrowsingContextId::from(wv_id);
+            for pipeline_id in webview
+                .session_history
+                .alive_top_level_bfcache_pipelines(top_bc_id)
+            {
+                let suspended_at = self
+                    .pipelines
+                    .get(&pipeline_id)
+                    .and_then(|p| p.suspended_at)
+                    .unwrap_or(now);
+                all_top_level.push((wv_id, pipeline_id, suspended_at));
+            }
+        }
+
+        let to_evict =
+            crate::session_history::select_global_bfcache_evictions(&all_top_level, global_max);
+        if to_evict.is_empty() {
+            return;
+        }
+
+        let mut by_webview: FxHashMap<WebViewId, Vec<PipelineId>> = FxHashMap::default();
+        for (wv_id, pipeline_id) in to_evict {
+            by_webview.entry(wv_id).or_default().push(pipeline_id);
+        }
+        for (wv_id, ids) in by_webview {
+            self.evict_bfcache_pipelines(wv_id, ids);
+        }
     }
 
     #[servo_tracing::instrument(skip_all)]
