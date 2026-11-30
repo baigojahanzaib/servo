@@ -195,4 +195,8 @@ impl MessagePortImpl {
 pub struct TransferableOffscreenCanvas {
     pub width: u64,
     pub height: u64,
+    /// The shared WebRender image key linking this canvas to its placeholder
+    /// element, allocated at `transferControlToOffscreen` time so that frames
+    /// rendered in any thread composite into the original canvas element.
+    pub image_key: Option<webrender_api::ImageKey>,
 }
