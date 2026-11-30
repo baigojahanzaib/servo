@@ -143,11 +143,16 @@ impl ClipboardItem {
     /// type, if present — `navigator.clipboard.write()` reacts to these to
     /// extract representation bytes.
     pub(crate) fn representation_data(&self, mime_type: &Mime) -> Option<TracedPromise> {
+        // Match on MIME essence (type/subtype) rather than the full type:
+        // `text/html;charset=utf-8` and `text/html` are the same
+        // representation for clipboard purposes.
         self.representations
             .borrow()
             .iter()
             .find(|representation| {
-                representation.mime_type == *mime_type && !representation.is_custom
+                representation.mime_type.type_ == mime_type.type_ &&
+                    representation.mime_type.subtype == mime_type.subtype &&
+                    !representation.is_custom
             })
             .map(|representation| representation.data.clone())
     }

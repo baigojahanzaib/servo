@@ -307,62 +307,78 @@ mod clipboard {
     }
 
     pub(super) fn set_items(items: Vec<embedder_traits::ClipboardPayload>) {
+        // Platform constraint: arboard performs one clipboard-ownership
+        // operation per call, and on X11/Wayland each operation replaces the
+        // previous one — formats cannot be accumulated across calls. Choose
+        // the richest single representation instead of clobbering repeatedly:
+        // html carries its plain-text alternative within the same operation,
+        // then image, then plain text. If the chosen rich write fails or the
+        // payload is unusable, fall back to the plain-text representation so
+        // a write never silently leaves stale clipboard contents behind a
+        // fulfilled promise.
+        let mut html_payload = None;
+        let mut image_payload = None;
+        let mut text_fallback = None;
+        for item in items {
+            match item {
+                embedder_traits::ClipboardPayload::Text(text) => {
+                    text_fallback = Some(text);
+                },
+                embedder_traits::ClipboardPayload::Html { html, alt_text } => {
+                    if let Some(alt_text) = alt_text {
+                        text_fallback = Some(alt_text);
+                    }
+                    html_payload = Some(html);
+                },
+                embedder_traits::ClipboardPayload::ImagePng(png_bytes) => {
+                    image_payload = Some(png_bytes);
+                },
+            }
+        }
+
         let _ = with_shared_clipboard(|clipboard| {
-            let mut text_fallback = None;
-            let mut result = Ok(());
-            for item in items {
-                match item {
-                    embedder_traits::ClipboardPayload::Text(text) => {
-                        text_fallback = Some(text);
-                    },
-                    embedder_traits::ClipboardPayload::Html { html, alt_text } => {
-                        let alt = alt_text.clone().unwrap_or_default();
-                        if let Err(error) = clipboard.set().html(&html, Some(&alt)) {
-                            warn_fallback_once("set_html", &error);
-                            result = Err(error);
-                        } else {
-                            result = Ok(());
+            let mut write_error = None;
+            let mut wrote_any = false;
+            if let Some(html) = html_payload {
+                let alt = text_fallback.clone().unwrap_or_default();
+                match clipboard.set().html(&html, Some(&alt)) {
+                    Ok(()) => wrote_any = true,
+                    Err(error) => write_error = Some(error),
+                }
+            } else if let Some(png_bytes) = image_payload {
+                if let Ok(decoded) =
+                    image::load_from_memory_with_format(&png_bytes, image::ImageFormat::Png)
+                {
+                    let rgba = decoded.to_rgba8();
+                    let (width, height) = rgba.dimensions();
+                    if width <= MAX_CLIPBOARD_IMAGE_DIMENSION &&
+                        height <= MAX_CLIPBOARD_IMAGE_DIMENSION
+                    {
+                        let image_data = arboard::ImageData {
+                            width: width as usize,
+                            height: height as usize,
+                            bytes: rgba.into_raw().into(),
+                        };
+                        match clipboard.set().image(image_data) {
+                            Ok(()) => wrote_any = true,
+                            Err(error) => write_error = Some(error),
                         }
-                        if let Some(alt_text) = alt_text {
-                            text_fallback = Some(alt_text);
-                        }
-                    },
-                    embedder_traits::ClipboardPayload::ImagePng(png_bytes) => {
-                        if let Ok(decoded) = image::load_from_memory_with_format(
-                            &png_bytes,
-                            image::ImageFormat::Png,
-                        ) {
-                            let rgba = decoded.to_rgba8();
-                            let (width, height) = rgba.dimensions();
-                            if width <= MAX_CLIPBOARD_IMAGE_DIMENSION &&
-                                height <= MAX_CLIPBOARD_IMAGE_DIMENSION
-                            {
-                                let image_data = arboard::ImageData {
-                                    width: width as usize,
-                                    height: height as usize,
-                                    bytes: rgba.into_raw().into(),
-                                };
-                                if let Err(error) = clipboard.set().image(image_data) {
-                                    warn_fallback_once("set_image", &error);
-                                    result = Err(error);
-                                } else {
-                                    result = Ok(());
-                                }
-                            }
-                        }
-                    },
+                    }
                 }
             }
-            // Platforms without a dedicated html format (and plain-text
-            // paste targets) still need the text representation present.
-            if let Some(text) = text_fallback &&
-                result.is_err()
-            {
-                let _ = clipboard.set_text(text);
+            if !wrote_any {
+                if let Some(text) = text_fallback {
+                    if let Err(error) = clipboard.set_text(&text) {
+                        warn_fallback_once("set_text", &error);
+                    }
+                } else if let Some(error) = write_error {
+                    warn_fallback_once("set_items", &error);
+                }
             }
             Ok(())
         });
     }
+
 }
 
 #[cfg(all(feature = "clipboard", target_env = "ohos"))]

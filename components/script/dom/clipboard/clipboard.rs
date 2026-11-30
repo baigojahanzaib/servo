@@ -187,7 +187,13 @@ fn process_next_write_step(cx: &mut CurrentRealm, mut state: WriteState) {
         let text_of = |essence: &str| {
             seen.iter()
                 .find(|(existing, _)| existing == essence)
-                .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned())
+                .map(|(_, bytes)| {
+                    let text = String::from_utf8_lossy(bytes).into_owned();
+                    // UTF-8 decoding of a byte sequence strips a leading BOM;
+                    // mirror that here so round-tripped text matches what the
+                    // page originally wrote.
+                    text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned()
+                })
         };
         let mut payloads = Vec::new();
         for (essence, bytes) in &seen {
@@ -499,7 +505,10 @@ impl RoutedPromiseListener<crate::DomTypeHolder, Result<Vec<ClipboardPayload>, S
             },
         };
         if payloads.is_empty() {
-            promise.reject_error(cx, Error::NotFound(None));
+            // The read algorithm resolves with the list of clipboard items,
+            // which is empty when the clipboard holds no supported formats —
+            // an empty clipboard is not an error.
+            promise.resolve_native(cx, &Vec::<DomRoot<ClipboardItem>>::new());
             return;
         }
         let window = global.as_window();
