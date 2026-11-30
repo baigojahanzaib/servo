@@ -259,6 +259,9 @@ impl Animation {
 
     /// <https://drafts.csswg.org/web-animations-1/#canceling-an-animation>
     fn cancel_animation(&self) {
+        // The cancel event only fires when the animation was actually in flight
+        // (not idle): capture that before clearing the timing state.
+        let was_active = self.start_time.get().is_some() || self.hold_time.get().is_some();
         self.start_time.set(None);
         self.hold_time.set(None);
         self.finished.set(false);
@@ -267,9 +270,14 @@ impl Animation {
             entry.state = style::animation::AnimationState::Canceled;
         });
         if let Some(effect) = self.associated_effect.get() {
-            effect.unregister_from_animation_manager(&self);
+            if was_active {
+                // Queue the cancel event; the unregistration is deferred to the
+                // event flush so the tick machinery stays armed until delivery.
+                crate::dom::document::animation_manager::queue_script_cancel(&effect, self);
+            } else {
+                effect.unregister_from_animation_manager(&self);
+            }
         }
-        // TODO: fire cancel event
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#finishing-an-animation>
