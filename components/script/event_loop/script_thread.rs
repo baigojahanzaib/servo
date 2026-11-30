@@ -1521,6 +1521,18 @@ impl ScriptThread {
                 .upcast::<GlobalScope>()
                 .perform_a_dom_garbage_collection_checkpoint();
         }
+        // Give SpiderMonkey an opportunity to run an eager/requested GC
+        // between event-loop turns while the JS stack is empty — the same
+        // trigger workers already have (abstractworkerglobalscope.rs).
+        // Without it the main thread never calls JS_MaybeGC at all: GC only
+        // fires at enormous heap sizes, and short-lived garbage owning large
+        // external allocations (transmuxed media ArrayBuffers arriving from
+        // workers get owned by the main realm) accumulates unbounded.
+        // MaybeGC internally respects the js_mem_gc_high_frequency_heap_growth
+        // thresholds, so per-turn cost is nil when pressure is low.
+        unsafe {
+            js::rust::wrappers2::JS_MaybeGC(cx);
+        }
 
         let prof_render_start = Instant::now();
         let built_any_display_lists =
