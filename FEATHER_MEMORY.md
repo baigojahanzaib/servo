@@ -11812,3 +11812,47 @@ Scope: Every periodic wakeup, polling thread, and background timer that prevents
    - `main.rs` correctly uses `ControlFlow::Wait` at idle, with `WaitUntil` only when `DEFERRED_REDRAW` or `egui` requests a repaint (`lines 840, 893`). Watch for any `egui` widget calling `ctx.request_repaint()` / `request_repaint_after(...)` on hover/spinner/cursor blink — a single blinking text cursor in the URL bar wakes the entire `egui` + Servo present loop at 2 Hz forever when focused!
    - **Chrome:** Blinking caret uses a minimal damaged-rect compositor update (or OS native input), never repainting the full window surface.
    - **Fix:** Ensure `FeatherApp` only requests repaints on actual state transitions and pauses caret blink when the window loses focus (`WindowEvent::Focused(false)`).
+
+## Spec Eff-3: Image CPU-Copy Drop Post-Upload & `FEATHER_IMGMEM` Default-ON (`sec-spec-eff-3`, 2026-11-30)
+
+**Target:** Cut decoded-image RAM on media/feed-heavy pages (Reddit, X, Amazon, YouTube thumbnails) by 50–70% by (Phase 1) flipping `FEATHER_IMGMEM` default-ON with a 128 MiB budget and (Phase 2) dropping CPU RGBA copies immediately after WebRender GPU texture upload while retaining only compressed bytes (`encoded_bytes`) for lazy re-decode.
+
+### 1. Exact Files & Functions to Change
+1. **`servo/components/net/image_cache.rs:951-1018` (Phase 1 — Default-ON + Budget):**
+   - Flip `ENABLED` (`lines 952-953`) from opt-in `std::env::var("FEATHER_IMGMEM").is_ok()` to **default-ON** with opt-out:
+     ```rust
+     std::env::var("FEATHER_IMGMEM").map(|v| v != "0").unwrap_or(true)
+     ```
+     (Or migrate to a proper `Pref` `image_cache_decoded_budget_mb: i64` in `components/config/prefs.rs` so it is testable without env vars.)
+   - Lower default `RESIDENT_BYTE_BUDGET` (`line 965`) from `256 MiB` to **`128 MiB`** (matching Chrome's 64–128 MiB decoded-image budget; still overridable via `FEATHER_IMGMEM_BUDGET_MB`).
+   - Add `ImageCacheStore::evict_to_budget(&mut self, target_bytes: usize)` callable from a future `MemoryPressure` broadcast (e.g. `Moderate -> 32 MiB`, `Critical -> 0 MiB` for non-viewport-protected images).
+   - **Hot-path cleanup:** Remove the repeated `std::env::var("FEATHER_IMGMEM_DEBUG").is_ok()` syscalls at `lines 970, 1010, 1039, 1284` into a single `LazyLock<bool>` (`sec-audit2` #6).
+2. **`servo/components/pixels/lib.rs:533-584` + `servo/components/net/image_cache.rs:998-1042` (Phase 2 — True Post-GPU-Upload CPU-Copy Drop):**
+   - **Why `image.evict_decoded()` alone currently frees 0 bytes (`image_cache.rs:1000-1002`):** `webrender_image_descriptor_and_data_for_frame` (`pixels/lib.rs:573, 578`) hands `GenericSharedMemory::from_arc_vec(self.materialize_decoded())` to WebRender. In single-process mode, WebRender's `ResourceCache` keeps a clone of that exact `Arc<Vec<u8>>` alive indefinitely so WebRender can re-upload if a GPU texture atlas tile is evicted. Therefore, calling `image.evict_decoded()` drops `RasterImage`'s `Arc`, but WebRender's `Arc` keeps the RGBA buffer pinned in RAM until `ImageUpdate::DeleteImage(upload_key)` is sent!
+   - **Chrome behavior (`cc::GpuImageDecodeCache`):** Once `glTexSubImage2D` uploads a decoded image to a GPU texture, Chrome immediately unrefs and frees the CPU staging bitmap. The image stays painted from GPU VRAM with **0 bytes of CPU RGBA**; only the compressed source (`encoded_bytes`, typically 5–20× smaller) remains in `HttpCache`/`EncodedData` in case the GPU texture is later discarded.
+   - **Servo Phase 2 implementation shape:**
+     - Route static `RasterImage` uploads through WebRender's `ExternalImageData` (`ImageBufferKind::Texture2D` / `ExternalImageSource::RawData` via `ExternalImageHandler` in `components/paint/`) OR add a `DropCpuDataAfterUpload` flag in WebRender's `ResourceCache` so once the texture atlas upload finishes on the render thread, WebRender releases its `Arc<Vec<u8>>` clone.
+     - On `RasterImage`: after initial WebRender upload completes (or when `GLOBAL_RESIDENT_DECODED_BYTES` exceeds budget), call `image.evict_decoded()` WITHOUT sending `DeleteImage` for viewport-protected images — GPU keeps rendering the texture from VRAM while CPU RGBA drops to `0`!
+     - If WebRender later evicts the GPU texture tile under VRAM pressure, WebRender requests the `ExternalImage` callback -> `raster_image.materialize_decoded()` re-decodes transparently from `self.encoded_bytes`.
+3. **`servo/components/pixels/lib.rs:534` (Animated GIF/WebP & SVG handling):**
+   - Static 1-frame images (`self.frames.len() == 1 && self.encoded_bytes.is_some()`) are evicted immediately in Phase 1 & 2.
+   - Off-screen multi-frame animated images (not currently ticking): in Phase 2b, evict decoded frames > 0 (retaining `encoded_bytes`) when `!eviction_protected` so long feeds of GIFs don't bypass the 128 MiB cap.
+
+### 2. Correct Behavior (Chrome `GpuImageDecodeCache` Reference)
+- **Viewport protection (`pixels::IMAGE_GEOMETRY`, `image_cache.rs:988-996`):** Never send `DeleteImage` for images inside or within 1–2 viewports of the visible scroll rect — prevents black-rectangle flicker during scrolling.
+- **Scroll-back re-upload (`image_cache.rs:1023-1042`):** When a previously evicted off-screen image scrolls back into the viewport margin, `reupload_if_evicted` re-materializes decoded pixels from `encoded_bytes` and re-adds the SAME `WebRenderImageKey` (`paint_api.add_image(upload_key, ...)`) so existing display-list references become valid again without rebuilding layout.
+- **Canvas `drawImage` / `createImageBitmap`:** Calling `raster_image.materialize_decoded()` (`pixels/lib.rs:526`) transparently re-decodes from `encoded_bytes` synchronously on demand if JS draws an evicted `<img>` onto a `<canvas>`.
+
+### 3. Verification Harness
+1. **Deep-scroll RSS benchmark (Reddit / image gallery with 200 × 2 MB decoded JPEGs = ~400 MB raw RGBA):**
+   - Run with default flags (no env vars!): assert `GLOBAL_RESIDENT_DECODED_BYTES <= 128 MiB + viewport_images` (down from ~400 MB when `FEATHER_IMGMEM` was off).
+   - Scroll to bottom, then scroll smoothly back to top: assert **0 black/blank image frames** and verify `reupload_if_evicted` re-populates evicted keys seamlessly.
+2. **Canvas readback test:** Load 150 large images (forcing eviction of image #1), then execute `ctx.drawImage(img1, 0, 0)` and assert pixel equality against original `img1` (verifies `materialize_decoded()` fallback).
+3. **Opt-out & budget override test:** Verify `FEATHER_IMGMEM=0` disables eviction and `FEATHER_IMGMEM_BUDGET_MB=64` enforces a 64 MiB cap.
+4. **Unit test (`components/pixels`):** Verify `GLOBAL_RESIDENT_DECODED_BYTES` increments on decode, drops to 0 on `evict_decoded()`, and re-increments accurately on `materialize_decoded()` (zero counter drift).
+
+### 4. Edge Cases & What Can Go Wrong
+- **`encoded_bytes` is `None`:** Images constructed from raw pixels (e.g. `<canvas>` snapshots, `ImageBitmap`, synthetic `FALLBACK_RIPPY`) have `encoded_bytes: None` — `evict_decoded()` (`pixels/lib.rs:534`) safely returns `0` and never evicts un-reconstructable images.
+- **Race between `DeleteImage` and in-flight WebRender display list:** If layout just built a display list referencing `upload_key` on the same frame `enforce_resident_byte_budget` sends `DeleteImage(upload_key)`, WebRender renders a missing image for 1 frame. Mitigation: `IMAGE_GEOMETRY` marks all images within `viewport + 1.5× margin` as `eviction_protected = true` BEFORE `enforce_resident_byte_budget` runs, and never evicts an image used in the last N frames (add `last_used_epoch` check!).
+- **Single-process vs multi-process IPC:** In single-process Feather, `GenericSharedMemory::from_arc_vec` shares the `Arc<Vec<u8>>` directly with WebRender; in Phase 2, verify `Arc::strong_count` actually drops to `0` after WebRender upload (otherwise CPU RAM won't actually be freed!).
+- **Software GL (`llvmpipe`) VRAM == System RAM:** On `llvmpipe`, WebRender's "GPU" textures also live in system RAM — Phase 2 still cuts memory in **half** (eliminating the duplicate CPU `Arc<Vec<u8>>` beside `llvmpipe`'s texture copy), and Phase 1's `DeleteImage` frees both copies for off-screen images.
