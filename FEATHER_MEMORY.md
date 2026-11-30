@@ -13589,3 +13589,6 @@ NEXT AFTER GREEN: rebuild feather — DEBUG build first for speed: cd ~/feather/
 - Never name the FxHashMap type across crate boundaries (hashbrown vs std versions differ) — put mutation logic inside animation_manager.rs methods instead.
 - WindowMethods trait import needed for window.Document() in animation.rs.
 - round7 compiling → /tmp/shell_check7.txt. If green: build feather debug + verify waprobe.
+
+## sec1zt647 — WA-API COMPILE GREEN (round 8, EXIT:0 full tree incl feather-ui)
+Branch devin/waapi-play compile-clean. Now building binary for first-light verification: waprobe success = window.__waop=="1" after 1200ms, playState defined, no 'threw'. Probe at localhost:8836/waprobe (serve.py running). THEN github.com hero visibility end-to-end.
