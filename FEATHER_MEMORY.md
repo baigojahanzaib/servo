@@ -12433,3 +12433,24 @@ To make JS wrappers genuinely lazy **without** rewriting Servo's entire DOM into
 - **Status:** **Ships cleanly once P0-1 is gated OFF on Windows.**
   - `d3d11h264dec` / `d3d11vp9dec` / `d3d11av1dec` / `d3d11h265dec` outrank MediaFoundation (`mf*`) on RTX 3060; with `RenderImport` gated off, GStreamer auto-downloads decoded NV12 to system memory and feeds `GStreamerRender` (`render.rs:216-240`), which already carries the odd-width NV12 chroma packing fix (`render.rs:137-148`) and `GstVideoMeta` stride handling (`render.rs:227-229`).
   - **P2 polish (for when Windows zero-copy is re-enabled):** Port `macos.rs:166-189`'s `info.colorimetry().matrix().kr_kb()` uniform to `egl.rs:397-406` (currently hardcoded to BT.601 -> shifted colors on 1080p BT.709 video). Note: MSE seek/rewind bugs from `sec-review-sweep` (PRs #140/#145) are cross-platform and apply identically on Windows.
+
+## sec-win20 — boot-race wedge: calibration killed by forward-cancel (servo#170)
+
+symptom: nondeterministic boot freeze — clock frozen low (e.g. 2.4),
+stash full of far-future frames (pts thousands), presented count stuck,
+some runs pass cleanly on identical content.
+mechanism: backward boot reset executes; player.js forward passthrough
+lands BEFORE the late video drain-marker; pre-fix cancel_drain zeroed
+calibration_gen; marker arrived dead; shift never calibrated; every
+rebased frame permanently future-trapped. Coin-flip on marker timing.
+suspect locations for future boot-path freezes:
+- drain state machine transitions around cancel_drain/start_drain —
+  check whether stream-byte truth (shift calibration) is being tied to
+  player.js-intent state (seek targets) — they are independent and
+  conflating them is the repeating failure family.
+- drain-timeout with dropped=0 means the pipeline never flowed during
+  the window — re-plumbing latency, not drain failure; markers arriving
+  after the timeout are STILL essential for calibration.
+- verification methodology: nondeterministic boot races need MULTIPLE
+  35min runs — a single pass proves nothing (v3 passed, v4 froze, same
+  binary family).
