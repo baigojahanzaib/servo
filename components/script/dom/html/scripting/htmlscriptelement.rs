@@ -639,6 +639,18 @@ pub(crate) fn script_fetch_request(
     .integrity_metadata(options.integrity_metadata.clone())
     .referrer_policy(options.referrer_policy)
     .cryptographic_nonce_metadata(options.cryptographic_nonce)
+    .priority_hint(match options.fetch_priority {
+        crate::scripting::fetching_options::ScriptFetchPriority::High => {
+            net_traits::request::FetchPriorityHint::High
+        },
+        crate::scripting::fetching_options::ScriptFetchPriority::Low => {
+            net_traits::request::FetchPriorityHint::Low
+        },
+        crate::scripting::fetching_options::ScriptFetchPriority::Auto => {
+            net_traits::request::FetchPriorityHint::Auto
+        },
+    })
+    .render_blocking(options.render_blocking)
 }
 
 /// <https://html.spec.whatwg.org/multipage/#fetch-a-classic-script>
@@ -920,6 +932,11 @@ impl HTMLScriptElement {
         let delayed_document = self.get_script_active_document(kind);
 
         let potentially_render_blocking = self.potentially_render_blocking(script_type);
+        // Carry the real render-blocking state into the fetch options —
+        // the scheduler's internal-priority tiers key off it (blocking
+        // scripts are High, async/defer Low). Was hardcoded false, which
+        // would have mis-tiered every head script.
+        script_fetch_options.render_blocking = potentially_render_blocking;
 
         // Step 31. If el has a src content attribute, then:
         // Step 31.2. Let src be the value of el's src attribute.
