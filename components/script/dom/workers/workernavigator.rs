@@ -29,6 +29,7 @@ pub(crate) struct WorkerNavigator {
     permissions: MutNullableDom<Permissions>,
     media_capabilities: MutNullableDom<crate::dom::media::mediacapabilities::MediaCapabilities>,
     lock_manager: MutNullableDom<crate::dom::lockmanager::LockManager>,
+    user_agent_data: MutNullableDom<crate::dom::navigator::navigatoruadata::NavigatorUAData>,
     storage: MutNullableDom<StorageManager>,
     #[cfg(feature = "webgpu")]
     gpu: MutNullableDom<GPU>,
@@ -41,6 +42,7 @@ impl WorkerNavigator {
             permissions: Default::default(),
             media_capabilities: Default::default(),
             lock_manager: Default::default(),
+            user_agent_data: MutNullableDom::new(None),
             storage: Default::default(),
             #[cfg(feature = "webgpu")]
             gpu: Default::default(),
@@ -67,6 +69,13 @@ impl WorkerNavigatorMethods<crate::DomTypeHolder> for WorkerNavigator {
     fn Locks(&self, cx: &mut JSContext) -> DomRoot<crate::dom::lockmanager::LockManager> {
         use crate::dom::lockmanager::LockManager;
         self.lock_manager.or_init(|| LockManager::new(cx, &self.global()))
+    }
+
+    /// <https://wicg.github.io/ua-client-hints/#dom-navigatorua-useragentdata>
+    fn UserAgentData(&self, cx: &mut JSContext) -> DomRoot<crate::dom::navigator::navigatoruadata::NavigatorUAData> {
+        use crate::dom::navigator::navigatoruadata::NavigatorUAData;
+        let global = self.global();
+        self.user_agent_data.or_init(|| NavigatorUAData::create(cx, &global))
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-navigator-product>

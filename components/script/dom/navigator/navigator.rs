@@ -121,6 +121,7 @@ pub(crate) struct Navigator {
     bluetooth: MutNullableDom<Bluetooth>,
     media_capabilities: MutNullableDom<crate::dom::media::mediacapabilities::MediaCapabilities>,
     lock_manager: MutNullableDom<crate::dom::lockmanager::LockManager>,
+        user_agent_data: MutNullableDom<crate::dom::navigator::navigatoruadata::NavigatorUAData>,
     credentials: MutNullableDom<CredentialsContainer>,
     plugins: MutNullableDom<PluginArray>,
     mime_types: MutNullableDom<MimeTypeArray>,
@@ -154,6 +155,7 @@ impl Navigator {
             bluetooth: Default::default(),
             media_capabilities: Default::default(),
             lock_manager: Default::default(),
+            user_agent_data: MutNullableDom::new(None),
             credentials: Default::default(),
             plugins: Default::default(),
             mime_types: Default::default(),
@@ -532,6 +534,13 @@ impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
     fn Locks(&self, cx: &mut JSContext) -> DomRoot<crate::dom::lockmanager::LockManager> {
         use crate::dom::lockmanager::LockManager;
         self.lock_manager.or_init(|| LockManager::new(cx, &self.global()))
+    }
+
+    /// <https://wicg.github.io/ua-client-hints/#dom-navigatorua-useragentdata>
+    fn UserAgentData(&self, cx: &mut JSContext) -> DomRoot<crate::dom::navigator::navigatoruadata::NavigatorUAData> {
+        use crate::dom::navigator::navigatoruadata::NavigatorUAData;
+        let global = self.global();
+        self.user_agent_data.or_init(|| NavigatorUAData::create(cx, &global))
     }
 
     fn MediaSession(&self, cx: &mut JSContext) -> DomRoot<MediaSession> {
