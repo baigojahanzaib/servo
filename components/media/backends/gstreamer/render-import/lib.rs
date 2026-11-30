@@ -50,7 +50,7 @@ mod macos;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 static CONVERSION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(target_os = "windows")]
-mod windows;
+pub mod windows;
 
 use egl::EglImport;
 
@@ -393,13 +393,25 @@ impl RenderImport {
     /// (same thread the media pipeline delivers samples on, where the
     /// renderer was configured with the shared context).
     #[cfg(target_os = "windows")]
-    unsafe fn convert_nv12_frame<F>(&self, frame: &F, _is_d3d11: bool) -> Option<VideoFrame>
+    unsafe fn convert_nv12_frame<F>(
+        &self,
+        frame: &F,
+        _is_d3d11: bool,
+        #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
+        sample: gstreamer::Sample,
+    ) -> Option<VideoFrame>
     where
         F: NativeFrame,
     {
         let gl = &self.gl;
         let width = frame.width() as i32;
         let height = frame.height() as i32;
+        // Cheap honest validation: caps claiming zero/negative extent
+        // can only be a negotiation bug; importing them would either
+        // no-op or read incoherently.
+        if width <= 0 || height <= 0 {
+            return None;
+        }
 
         // Per-plane import. IOSurface: EGL_IOSURFACE_PLANE_ANGLE per
         // plane. D3D11: the shared NT handle imports the whole texture
@@ -411,23 +423,49 @@ impl RenderImport {
         } else {
             egl::EGL_IOSURFACE_ANGLE
         };
+        let _ = buffer_type;
 
         let mut imports = Vec::new();
+        #[cfg(target_os = "windows")]
+        let mut images = Vec::new();
         let mut plane_textures = [0u32; 2];
 
         unsafe { (gl.gen_textures)(2, plane_textures.as_mut_ptr()) };
 
         for plane in 0..2u32 {
-            let attribs: Vec<egl::EGLAttrib> = if frame.is_d3d11() {
-                vec![
-                    egl::EGL_WIDTH as egl::EGLAttrib,
-                    width as egl::EGLAttrib,
-                    egl::EGL_HEIGHT as egl::EGLAttrib,
-                    height as egl::EGLAttrib,
+            if frame.is_d3d11() {
+                // eglCreateImage path (P0-3 correct shape): NV12 planes
+                // import as separate single-plane images. ANGLE REQUIRES
+                // EGL_D3D11_TEXTURE_PLANE_ANGLE for non-RGBA formats
+                // (Renderer11::getD3DTextureInfo rejects without) and
+                // the array slice selects which decoder-pool texture
+                // slice this frame actually is.
+                let attribs: Vec<egl::EGLAttrib> = vec![
+                    egl::EGL_D3D11_TEXTURE_PLANE_ANGLE as egl::EGLAttrib,
+                    plane as egl::EGLAttrib,
+                    egl::EGL_D3D11_TEXTURE_ARRAY_SLICE_ANGLE as egl::EGLAttrib,
+                    frame.subresource_index() as egl::EGLAttrib,
                     egl::EGL_NONE as egl::EGLAttrib,
-                ]
+                ];
+                let image = unsafe {
+                    self.egl
+                        .import_image(frame.native_handle() as egl::EGLClientBuffer, &attribs)
+                }?;
+                let texture = plane_textures[plane as usize];
+                unsafe {
+                    (gl.bind_texture)(egl::GL_TEXTURE_2D, texture);
+                    (gl.tex_parameteri)(egl::GL_TEXTURE_2D, egl::GL_TEXTURE_MIN_FILTER, egl::GL_LINEAR);
+                    (gl.tex_parameteri)(egl::GL_TEXTURE_2D, egl::GL_TEXTURE_MAG_FILTER, egl::GL_LINEAR);
+                    (gl.tex_parameteri)(egl::GL_TEXTURE_2D, egl::GL_TEXTURE_WRAP_S, egl::GL_CLAMP_TO_EDGE);
+                    (gl.tex_parameteri)(egl::GL_TEXTURE_2D, egl::GL_TEXTURE_WRAP_T, egl::GL_CLAMP_TO_EDGE);
+                    (gl.egl_image_target_texture)(egl::GL_TEXTURE_2D, image.raw());
+                }
+                #[cfg(target_os = "windows")]
+                images.push(image);
+                #[cfg(not(target_os = "windows"))]
+                drop(image);
             } else {
-                vec![
+                let attribs: Vec<egl::EGLAttrib> = vec![
                     egl::EGL_WIDTH as egl::EGLAttrib,
                     width as egl::EGLAttrib,
                     egl::EGL_HEIGHT as egl::EGLAttrib,
@@ -437,30 +475,27 @@ impl RenderImport {
                     egl::EGL_TEXTURE_TYPE_ANGLE as egl::EGLAttrib,
                     egl::EGL_TEXTURE_RECTANGLE_ANGLE as egl::EGLAttrib,
                     egl::EGL_NONE as egl::EGLAttrib,
-                ]
-            };
-
-            let import = unsafe {
-                self.egl
-                    .import(buffer_type, frame.native_handle() as egl::EGLClientBuffer, &attribs)
-            }?;
-            let texture = plane_textures[plane as usize];
-            let target = if frame.is_d3d11() {
-                egl::GL_TEXTURE_2D
-            } else {
-                egl::GL_TEXTURE_RECTANGLE_ANGLE_GL
-            };
-            unsafe {
-                (gl.bind_texture)(target, texture);
-                (gl.tex_parameteri)(target, egl::GL_TEXTURE_MIN_FILTER, egl::GL_LINEAR);
-                (gl.tex_parameteri)(target, egl::GL_TEXTURE_MAG_FILTER, egl::GL_LINEAR);
-                (gl.tex_parameteri)(target, egl::GL_TEXTURE_WRAP_S, egl::GL_CLAMP_TO_EDGE);
-                (gl.tex_parameteri)(target, egl::GL_TEXTURE_WRAP_T, egl::GL_CLAMP_TO_EDGE);
+                ];
+                let import = unsafe {
+                    self.egl.import(
+                        egl::EGL_IOSURFACE_ANGLE,
+                        frame.native_handle() as egl::EGLClientBuffer,
+                        &attribs,
+                    )
+                }?;
+                let texture = plane_textures[plane as usize];
+                unsafe {
+                    (gl.bind_texture)(egl::GL_TEXTURE_RECTANGLE_ANGLE_GL, texture);
+                    (gl.tex_parameteri)(egl::GL_TEXTURE_RECTANGLE_ANGLE_GL, egl::GL_TEXTURE_MIN_FILTER, egl::GL_LINEAR);
+                    (gl.tex_parameteri)(egl::GL_TEXTURE_RECTANGLE_ANGLE_GL, egl::GL_TEXTURE_MAG_FILTER, egl::GL_LINEAR);
+                    (gl.tex_parameteri)(egl::GL_TEXTURE_RECTANGLE_ANGLE_GL, egl::GL_TEXTURE_WRAP_S, egl::GL_CLAMP_TO_EDGE);
+                    (gl.tex_parameteri)(egl::GL_TEXTURE_RECTANGLE_ANGLE_GL, egl::GL_TEXTURE_WRAP_T, egl::GL_CLAMP_TO_EDGE);
+                }
+                if !unsafe { import.bind_to_texture() } {
+                    return None;
+                }
+                imports.push(import);
             }
-            if !unsafe { import.bind_to_texture() } {
-                return None;
-            }
-            imports.push(import);
         }
 
         // Output RGBA texture + framebuffer.
@@ -528,6 +563,10 @@ impl RenderImport {
                 texture: out_texture,
                 width,
                 height,
+                #[cfg(target_os = "windows")]
+                sample: Some(sample),
+                #[cfg(target_os = "windows")]
+                images,
                 imports,
                 destruction_queue: self.destruction_queue.clone(),
             }),
@@ -543,6 +582,11 @@ trait NativeFrame {
     fn width(&self) -> u32;
     fn height(&self) -> u32;
     fn is_d3d11(&self) -> bool;
+    /// DXGI texture-array slice the frame occupies (d3d11 frames are
+    /// slices of decoder-pool arrays; zero for single textures).
+    fn subresource_index(&self) -> u32 {
+        0
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -558,6 +602,9 @@ impl NativeFrame for windows::D3d11Frame {
     }
     fn is_d3d11(&self) -> bool {
         true
+    }
+    fn subresource_index(&self) -> u32 {
+        self.subresource_index
     }
 }
 
@@ -765,6 +812,22 @@ struct ImportedBuffer {
     texture: u32,
     width: i32,
     height: i32,
+    /// Windows zero-copy lifetime anchor (P0-2): the sample owns the
+    /// GstD3D11Memory and thus the decoder's texture. ANGLE's import
+    /// blit is asynchronous -- dropping the sample with the conversion
+    /// call lets the decoder overwrite the texture while the GPU is
+    /// still reading it. The sample therefore lives until the frame
+    /// itself drops (which is necessarily after the compositor has
+    /// consumed or discarded the texture). Dropping a gst mini-object
+    /// is thread-agnostic refcounting, so Drop placement is sound.
+    #[cfg(target_os = "windows")]
+    sample: Option<gstreamer::Sample>,
+    /// Windows imported EGLImages must be destroyed BEFORE the sample
+    /// releases the underlying texture, and EGL object destruction is
+    /// thread-safe per spec -- so unlike GL textures they can be torn
+    /// down directly in Drop.
+    #[cfg(target_os = "windows")]
+    images: Vec<egl::ImportedImage>,
     /// macOS: the backing IOSurface, CFRetained at conversion time.
     /// The GL driver's texture upload is asynchronous (crash evidence:
     /// SIGSEGV inside libGLImage pixel processing on a dispatch worker
@@ -804,6 +867,14 @@ impl Drop for ImportedBuffer {
         if !self.iosurface.is_null() {
             unsafe { CFRelease(self.iosurface) };
         }
+        // Windows zero-copy teardown order (P0-2): the EGLImages must
+        // die before the sample releases the decoder texture they wrap.
+        // ImportedImage::drop calls eglDestroyImage (thread-safe per EGL
+        // 1.5). Field drop order alone would not guarantee this because
+        // `sample` is declared before `images` -- hence the explicit
+        // clear here, before the struct fields drop.
+        #[cfg(target_os = "windows")]
+        self.images.clear();
         if self.texture != 0 {
             if std::env::var("SERVO_MEDIA_IMPORT_DEBUG").is_ok() {
                 eprintln!("[video-import] frame drop: queuing texture {}", self.texture);
@@ -833,24 +904,32 @@ impl servo_media_player::video::Buffer for ImportedBuffer {
 unsafe impl Send for RenderImport {}
 unsafe impl Sync for RenderImport {}
 
+impl RenderImport {
+    /// ANGLE's own ID3D11Device pointer — the same-device injection
+    /// token (P0-3). The decoder must allocate output textures on THIS
+    /// device or ANGLE's import validation rejects them outright
+    /// ("Texture's device does not match"), so the device is handed to
+    /// gstreamer through the gst.d3d11.device.handle context before
+    /// the decoder opens its own.
+    #[cfg(target_os = "windows")]
+    pub fn angle_d3d11_device(&self) -> Option<*mut std::ffi::c_void> {
+        unsafe { self.egl.query_angle_d3d11_device() }
+    }
+
+    /// The runtime-resolved d3d11 accessor table — the player needs it
+    /// to package the device as a GstD3D11Device for context injection.
+    #[cfg(target_os = "windows")]
+    pub fn d3d11_api(&self) -> Option<&windows::D3d11Api> {
+        self.d3d11_api.as_ref()
+    }
+}
+
 impl Render for RenderImport {
     fn is_gl(&self) -> bool {
         true
     }
 
     fn build_frame(&self, sample: gstreamer::Sample) -> Option<VideoFrame> {
-        // Lazily compile the conversion program on first use — GL
-        // object creation requires the context current on THIS thread.
-        // Windows uses the dynamically-resolved GLES2 path; macOS
-        // compiles its own desktop-GL program inside convert_frame_cgl.
-        #[cfg(target_os = "windows")]
-        if self.program.get() == 0 {
-            let (program, y_loc, uv_loc) = unsafe { build_program(&self.gl) }?;
-            self.program.set(program);
-            self.y_loc.set(y_loc);
-            self.uv_loc.set(uv_loc);
-        }
-
         #[cfg(target_os = "macos")]
         {
             // Serialization must be acquired BEFORE the currency
@@ -885,6 +964,17 @@ impl Render for RenderImport {
         #[cfg(target_os = "windows")]
         {
             // Currency: the media-dedicated context must be current on
+            // Drain deferred texture destruction while the media context
+            // is known-current on this thread (audit: the queue was
+            // never drained on windows, leaking every output texture).
+            {
+                let mut queue = self.destruction_queue.lock().unwrap();
+                if !queue.is_empty() {
+                    for tex in queue.drain(..) {
+                        unsafe { (self.gl.delete_textures)(1, &tex) };
+                    }
+                }
+            }
             // THIS thread before any GL work — same rule as macOS. The
             // lock serializes players since the one context can be
             // current on only one thread at a time.
@@ -903,7 +993,17 @@ impl Render for RenderImport {
                 eprintln!("[video-import] eglMakeCurrent failed on player thread — frame cpu-fallback");
                 return None;
             }
-            let out = unsafe { self.convert_nv12_frame(&frame, true) };
+            // Lazily compile the conversion program AFTER currency —
+            // GL object creation with no current context is the audit's
+            // ordering fatal (the compiled program would belong to
+            // whatever random context state, or fail outright).
+            if self.program.get() == 0 {
+                let (program, y_loc, uv_loc) = unsafe { build_program(&self.gl) }?;
+                self.program.set(program);
+                self.y_loc.set(y_loc);
+                self.uv_loc.set(uv_loc);
+            }
+            let out = unsafe { self.convert_nv12_frame(&frame, true, sample) };
             unsafe {
                 (self.make_current)(
                     self.egl_display,

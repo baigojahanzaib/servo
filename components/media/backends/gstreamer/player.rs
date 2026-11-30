@@ -1355,6 +1355,61 @@ impl GStreamerPlayer {
         let signal_adapter = gstreamer_play::PlaySignalAdapter::new_sync_emit(&player);
         let pipeline = player.pipeline();
 
+        // Same-device injection (windows zero-copy, P0-3): gstreamer's
+        // d3d11 elements post a NeedContext request for
+        // "gst.d3d11.device.handle" before opening their own device.
+        // Answering it with ANGLE's device (wrapped as a GstD3D11Device)
+        // makes the decoder allocate its output textures on ANGLE's own
+        // ID3D11Device — the ONLY allocation pattern ANGLE's import
+        // validation accepts ("Texture's device does not match"
+        // hard-reject otherwise). Set on the pipeline so every d3d11
+        // element in the graph shares the one device.
+        #[cfg(target_os = "windows")]
+        {
+            let render_for_injection = self.render.clone();
+            let pipeline_for_injection = pipeline.downgrade();
+            if let Some(bus) = pipeline.bus() {
+                bus.set_sync_handler(move |_bus, msg| {
+                    use gstreamer::prelude::*;
+                    if let gstreamer::MessageView::NeedContext(_) = msg.view() {
+                        let mut ctx_type: *const std::ffi::c_char = std::ptr::null();
+                        unsafe {
+                            gstreamer_sys::gst_message_parse_context_type(
+                                msg.as_ptr() as *mut _,
+                                &mut ctx_type,
+                            )
+                        };
+                        let want = std::ffi::CString::new("gst.d3d11.device.handle").unwrap();
+                        if !ctx_type.is_null() &&
+                            unsafe { std::ffi::CStr::from_ptr(ctx_type) } == want.as_c_str()
+                        {
+                            let built = render_for_injection
+                                .lock()
+                                .unwrap()
+                                .build_d3d11_injection_context();
+                            if let Some(raw_ctx) = built {
+                                // Ownership: from_glib_full takes the
+                                // reference the builder handed us;
+                                // set_context refs it internally.
+                                let ctx: gstreamer::Context =
+                                    unsafe { glib::translate::from_glib_full(raw_ctx as *mut _) };
+                                if let Some(p) = pipeline_for_injection.upgrade() {
+                                    use gstreamer::prelude::GstObjectExt as _;
+                                    p.set_context(&ctx);
+                                    static INJ_LOGGED: std::sync::atomic::AtomicBool =
+                                        std::sync::atomic::AtomicBool::new(false);
+                                    if !INJ_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                                        eprintln!("[video-import] injection: answered NeedContext — d3d11 decoders share ANGLE's device");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    gstreamer::BusSyncReply::Pass
+                });
+            }
+        }
+
         // queue2's buffering messages drive gst-side pause-on-low-buffer
         // machinery that is structurally incompatible with servo's
         // demand-driven feed: once the pipeline pauses, queue2 cannot

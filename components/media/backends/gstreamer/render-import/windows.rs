@@ -74,6 +74,17 @@ type GstD3d11MemoryGetNtHandle = unsafe extern "C" fn(
 type GstD3d11MemoryGetResourceHandle =
     unsafe extern "C" fn(mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
 
+// `gst_d3d11_memory_get_subresource_index` -- which slice of the
+// decoder's texture array this memory block owns. Exported since 1.22.
+type GstD3d11MemoryGetSubresourceIndex =
+    unsafe extern "C" fn(mem: *mut std::ffi::c_void) -> u32;
+
+// `gst_d3d11_device_new_wrapped` -- packages a foreign ID3D11Device
+// (ANGLE's) as a GstD3D11Device so gst's decoders can be steered onto
+// it via the gst.d3d11.device.handle context (same-device injection).
+type GstD3d11DeviceNewWrapped =
+    unsafe extern "C" fn(device: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+
 /// Runtime-resolved d3d11 memory accessors. Resolution failure (old
 //  gst build without the export) means zero-copy is unavailable and
 /// the renderer stays inert — correct graceful degradation.
@@ -81,6 +92,21 @@ pub struct D3d11Api {
     get_nt_handle: Option<GstD3d11MemoryGetNtHandle>,
     get_resource_handle: Option<GstD3d11MemoryGetResourceHandle>,
     is_d3d11_memory: Option<unsafe extern "C" fn(mem: *mut std::ffi::c_void) -> i32>,
+    get_subresource_index: Option<GstD3d11MemoryGetSubresourceIndex>,
+    device_new_wrapped: Option<GstD3d11DeviceNewWrapped>,
+}
+
+impl D3d11Api {
+    /// Wrap a foreign device (ANGLE's) as a GstD3D11Device for context
+    /// injection. The returned object is owned by the caller as a
+    /// gstreamer mini-object; the player passes it into the NeedContext
+    /// response without interpreting it.
+    pub unsafe fn wrap_device(&self, device: *mut std::ffi::c_void) -> *mut std::ffi::c_void {
+        match self.device_new_wrapped {
+            Some(f) => unsafe { f(device) },
+            None => std::ptr::null_mut(),
+        }
+    }
 }
 
 impl D3d11Api {
@@ -170,6 +196,18 @@ impl D3d11Api {
                 CString::new("gst_is_d3d11_memory").unwrap().as_ptr(),
             )
         };
+        let subresource_sym = unsafe {
+            GetProcAddress(
+                module,
+                CString::new("gst_d3d11_memory_get_subresource_index").unwrap().as_ptr(),
+            )
+        };
+        let wrap_sym = unsafe {
+            GetProcAddress(
+                module,
+                CString::new("gst_d3d11_device_new_wrapped").unwrap().as_ptr(),
+            )
+        };
         Some(D3d11Api {
             is_d3d11_memory: if is_sym.is_null() {
                 None
@@ -185,6 +223,16 @@ impl D3d11Api {
                 None
             } else {
                 Some(unsafe { std::mem::transmute(resource_sym) })
+            },
+            get_subresource_index: if subresource_sym.is_null() {
+                None
+            } else {
+                Some(unsafe { std::mem::transmute(subresource_sym) })
+            },
+            device_new_wrapped: if wrap_sym.is_null() {
+                None
+            } else {
+                Some(unsafe { std::mem::transmute(wrap_sym) })
             },
         })
     }
@@ -260,13 +308,26 @@ pub unsafe fn extract_frame_with_api(
     let caps = sample.caps()?;
     let info = gstreamer_video::VideoInfo::from_caps(caps).ok()?;
 
+    // Texture-array subresource: gst's d3d11 decoders allocate frames
+    // as slices of shared texture arrays, so zero here would import
+    // the WRONG slice for most frames. The accessor is 1.22 API and
+    // resolution failure means the import cannot be correct -- decline
+    // the frame to the CPU path rather than present garbage.
+    let subresource_index = match api.get_subresource_index {
+        Some(f) => unsafe { f(memory as *mut _) },
+        None => {
+            static SUBRES_LOGGED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !SUBRES_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("[video-import] PATH: subresource accessor absent -- CPU path (zero-copy needs correct array slices)");
+            }
+            return None;
+        },
+    };
+
     Some(D3d11Frame {
         nt_handle: handle,
-        // Texture-array subresource extraction needs the d3d11 memory
-        // private layout or another accessor — first-light item. Zero
-        // is correct for single-texture decode, which vtdec-equivalent
-        // d3d11 decoders produce for baseline streams.
-        subresource_index: 0,
+        subresource_index,
         width: info.width(),
         height: info.height(),
     })
@@ -345,4 +406,105 @@ mod tests {
         );
         eprintln!("union caps serialized: {serialized}");
     }
+}
+
+/// Same-device injection (P0-3): package ANGLE's ID3D11Device as a
+/// GstContext answering "gst.d3d11.device.handle". Returns the context
+/// as a raw GstContext pointer (full ownership transferred to caller —
+/// the player hands it to gst_element_set_context which consumes a
+/// reference).
+///
+/// FFI contract, verified against gst-plugins-bad d3d11 sources: the
+/// context structure carries a single field "device" of boxed type
+/// GST_TYPE_D3D11_DEVICE. The type id is runtime-resolved because the
+/// type is registered inside the gstd3d11 shared library. The wrapped
+/// device object reference is consumed into the GValue (take_boxed),
+/// whose copy/free hooks the type system registered — sound lifetime.
+#[cfg(target_os = "windows")]
+pub unsafe fn build_device_context(
+    api: &D3d11Api,
+    angle_device: *mut std::ffi::c_void,
+) -> Option<*mut std::ffi::c_void> {
+    use std::ffi::CString;
+
+    if angle_device.is_null() {
+        return None;
+    }
+    let wrapped = unsafe { api.wrap_device(angle_device) };
+    if wrapped.is_null() {
+        eprintln!("[video-import] injection: gst_d3d11_device_new_wrapped failed");
+        return None;
+    }
+
+    // gst_d3d11_device_get_type — boxed type registration accessor,
+    // exported since 1.22 alongside the rest of the d3d11 API.
+    unsafe extern "system" {
+        fn GetModuleHandleA(name: *const i8) -> *mut std::ffi::c_void;
+        fn GetProcAddress(
+            module: *mut std::ffi::c_void,
+            name: *const i8,
+        ) -> *mut std::ffi::c_void;
+    }
+    type GetType = unsafe extern "C" fn() -> usize;
+    let module = unsafe { GetModuleHandleA(CString::new("gstd3d11-1.0-0.dll").unwrap().as_ptr()) };
+    if module.is_null() {
+        return None;
+    }
+    let sym = unsafe {
+        GetProcAddress(
+            module,
+            CString::new("gst_d3d11_device_get_type").unwrap().as_ptr(),
+        )
+    };
+    if sym.is_null() {
+        eprintln!("[video-import] injection: device_get_type absent");
+        return None;
+    }
+    let get_type: GetType = unsafe { std::mem::transmute(sym) };
+    let gtype = unsafe { get_type() };
+
+    unsafe extern "C" {
+        fn gst_context_new(ctx_type: *const i8, persistent: i32) -> *mut std::ffi::c_void;
+        fn gst_context_writable_structure(ctx: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+    }
+    // glib boxed machinery, resolved through the already-linked glib
+    // (gstreamer-sys links it, so plain extern linkage is sound).
+    #[repr(C)]
+    struct GValue {
+        g_type: usize,
+        data: [u64; 2],
+    }
+    unsafe extern "C" {
+        fn g_value_init(value: *mut GValue, g_type: usize) -> *mut GValue;
+        fn g_value_take_boxed(value: *mut GValue, boxed: *const std::ffi::c_void);
+        fn g_value_unset(value: *mut GValue);
+        fn gst_structure_set_value(
+            structure: *mut std::ffi::c_void,
+            fieldname: *const i8,
+            value: *const GValue,
+        );
+    }
+
+    let ctx = unsafe {
+        gst_context_new(
+            CString::new("gst.d3d11.device.handle").unwrap().as_ptr(),
+            1, // persistent — survives state changes, correct for a device
+        )
+    };
+    if ctx.is_null() {
+        return None;
+    }
+    let structure = unsafe { gst_context_writable_structure(ctx) };
+    if structure.is_null() {
+        return None;
+    }
+    let mut value: GValue = unsafe { std::mem::zeroed() };
+    unsafe {
+        g_value_init(&mut value, gtype);
+        g_value_take_boxed(&mut value, wrapped as *const _);
+        gst_structure_set_value(structure, CString::new("device").unwrap().as_ptr(), &value);
+        g_value_unset(&mut value);
+    }
+    eprintln!("[video-import] injection: same-device context built — decoder will allocate on ANGLE's device");
+    Some(ctx)
 }
