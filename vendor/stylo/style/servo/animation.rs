@@ -1468,6 +1468,8 @@ impl ElementAnimationSet {
         }
     }
 
+    /// Update the animation state for a new style, cancelling any animations
+    /// that no longer apply and starting newly-applicable ones.
     pub fn update_animations_for_new_style<E>(
         &mut self,
         element: E,
