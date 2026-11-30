@@ -12717,3 +12717,69 @@ sqlite3 ~/.local/share/feather/cache.sqlite3 \
    - **Chrome:** Attaches/detaches individual `LayoutObject` children in O(1) without rebuilding sibling boxes.
    - **Fix shape:** Support incremental child insertion/removal in `BlockContainer` / `InlineFormattingContext` for simple non-anonymous block-level children before escalating to full IFC rebuild.
    - **Impact:** Eliminates O(page) `BoxTree::construct` spikes when appending items to long document-level feeds/lists.
+
+---
+
+## Real-Site Compatibility Punch List `sec-audit-real-site-compat`
+- **Audited revision:** `baigojahanzaib/servo@4436e8148a1` (`feather-engine`) + `baigojahanzaib/feather@4acd88c` (`shell-new/src/engine.rs:563-615`).
+- **Scope:** Engine-level root causes of visible breakage across the 6 primary daily-driver targets: **YouTube (Watch + Studio), X/Twitter, GitHub, Reddit, Google Search/Docs, and WhatsApp Web**.
+
+### Site-by-Site Breakage Summary
+
+| Site | Top Visible Breakages | Root-Cause Items |
+|---|---|---|
+| **YouTube (Watch + Studio)** | 16:9 thumbnails/cards collapse or mis-size; long titles overflow 3–6 lines without `…`; Shorts don't snap; comment & Studio description boxes drop keys/no caret; Studio thumbnail/rich paste fails; conservative ABR codec choice; DRM/Movies unplayable | P0-1 (`aspect-ratio` OFF), P0-2 (`contenteditable`), P0-3 (`Clipboard.write`), P0-4 (`-webkit-line-clamp` + `scroll-snap`), P1-6 (`MediaCapabilities`/`VideoDecoder`/EME), P1-7 (`FileSystemAccess`) |
+| **X / Twitter** | Embedded media aspect ratios mis-size; tweet composer (`contenteditable` Draft.js/Lexical) broken typing/caret; pasting screenshots into tweets fails; passkey login broken; media carousels don't snap | P0-1 (`aspect-ratio` OFF), P0-2 (`contenteditable`), P0-3 (`Clipboard.read/write`), P0-4 (`line-clamp`/`scroll-snap`), P0-5 (`PublicKeyCredential`) |
+| **GitHub** | Passkey/security-key 2FA login fails; pasting screenshots into PRs/issues fails; ES module waterfalls serialize; anchor-positioned tooltips misalign | P0-5 (`PublicKeyCredential`), P0-3 (`Clipboard.read/write`), P0-1 (`dom_allow_preloading_module_descendants` OFF), P0-4 (CSS Anchor Positioning) |
+| **Reddit** | Media cards collapse (`aspect-ratio`); post titles overflow without `line-clamp`; Fancy Pants `contenteditable` editor broken typing/caret; image paste fails | P0-1 (`aspect-ratio` OFF), P0-2 (`contenteditable`), P0-3 (`Clipboard.read/write`), P0-4 (`-webkit-line-clamp`) |
+| **Google Search / Docs** | Search snippets overflow (`line-clamp`), carousels don't snap; **Google Docs** canvas+hidden-`contenteditable` typing/selection broken & rich copy/paste fails (`Clipboard.read/write`); offline multi-tab sync lacks `navigator.locks`; passkey login fails | P0-2 (`contenteditable`), P0-3 (`Clipboard.read/write`), P0-4 (`line-clamp`/`scroll-snap`), P0-5 (`PublicKeyCredential` + `LockManager`), P1-7 (`FileSystemAccess`) |
+| **WhatsApp Web** | Message box (Lexical `contenteditable`) broken typing/caret; pasting images fails; multi-tab IndexedDB coordination fails without `navigator.locks`; voice/video calls fail (`WebRTC` & `AudioWorklet` OFF); background push missing | P0-2 (`contenteditable`), P0-3 (`Clipboard.read/write`), P0-5 (`LockManager`), P0-1 (`dom_webrtc_enabled`/`dom_worklet_enabled` OFF), P1-7 (`PushManager`) |
+
+### Ranked Compatibility Punch List (Workhorse Queue)
+
+1. **[P0 — 5-Line Immediate Win] 5 Implemented Prefs Accidentally Left OFF in Feather**
+   - **Where:** `feather/shell-new/src/engine.rs:565-612` (turns on 37 Servo prefs, but omits 5 critical ones whose defaults in `servo/components/config/prefs.rs` are `false`):
+     - `layout_css_aspect_ratio_enabled` (`prefs.rs:374, 659`) -> breaks 16:9 video/media containers on YouTube, X, Reddit, and Tailwind `aspect-video`/`aspect-square`.
+     - `layout_css_columns_enabled` (`prefs.rs:377, 661`) -> breaks CSS multi-column layouts.
+     - `dom_webrtc_enabled` + `dom_webrtc_transceiver_enabled` (`prefs.rs:286-288`) -> breaks WhatsApp Web voice/video calls & Google Meet.
+     - `dom_worklet_enabled` (`prefs.rs:303`) -> breaks `AudioWorklet` (WhatsApp voice notes/calls, Google Meet/Docs audio).
+     - `dom_allow_preloading_module_descendants` (`prefs.rs:514`) -> serializes ES module dependency graphs on GitHub/MDN.
+   - **Fix shape:** Enable these 5 prefs in `feather/shell-new/src/engine.rs:565-612` (smoke-test `aspect-ratio` + `columns` on YouTube/Reddit/Wikipedia).
+   - **Impact:** Immediate visual/layout fix across YouTube/X/Reddit + unblocks WebRTC/AudioWorklet with zero engine code.
+
+2. **[P0] `contenteditable` Caret, Keyboard Input & Selection Integration Incomplete**
+   - **Where:** `components/script/dom/document/editing.rs:706, 720, 764` (`// TODO(mrobinson): Add support for integration with contenteditable.`) and `components/script/dom/node/layout_dom.rs:298` (`// TODO: Add support for contenteditable.`).
+   - **What:** While `execCommand` (`components/script/dom/execcommand/`) and `is_editing_host()` (`node.rs:2441`) exist, keyboard editing, caret painting/positioning, and selection synchronization inside `contenteditable` hosts are incomplete.
+   - **Visible breakage:** Every rich web text composer — **X/Twitter (Draft.js/Lexical), WhatsApp Web (Lexical), Reddit Fancy Pants, YouTube comments & Studio description, Gmail compose, and Google Docs' hidden `contenteditable` input iframe** — drops keystrokes, hides the caret, or corrupts selection.
+   - **Fix shape:** Wire `editing.rs:706-764` keyboard/caret/selection operations to `exec_command_for_command_id` (`insertText`, `delete`, `insertParagraph`, arrow navigation) and expose editing-host caret rect in `layout_dom.rs:298` -> `display_list` caret paint.
+   - **Impact:** Single highest daily-driver interaction blocker — unblocks typing/messaging/commenting across all 6 sites.
+
+3. **[P0] Rich Clipboard API (`clipboard.read()` / `clipboard.write()`) Commented Out**
+   - **Where:** `components/script_bindings/webidls/Clipboard.webidl:11, 13` (`// Promise<ClipboardItems> read();` and `// Promise<undefined> write(ClipboardItems data);`); `components/script/dom/clipboard/clipboard.rs:100-154` only implements `readText()`/`writeText()`.
+   - **Visible breakage:** Pasting screenshots/images or formatted HTML fails silently or throws `TypeError` on **Google Docs, WhatsApp Web, X/Twitter, GitHub PRs/issues, and YouTube Studio**.
+   - **Fix shape:** Uncomment `read()`/`write()` in `Clipboard.webidl`, implement `ClipboardItem` MIME-type (`text/html`, `image/png`, `text/plain`) bridging via `EmbedderMsg` + Feather's OS clipboard (arboard/Win32 `CF_HTML`/`CF_DIB`).
+   - **Impact:** Unblocks rich copy/paste and screenshot pasting across all 6 sites.
+
+4. **[P0] Missing `-webkit-line-clamp` / `line-clamp`, CSS `scroll-snap`, and CSS Anchor Positioning**
+   - **Where:** `components/layout/` (0 matches for `line-clamp`, `scroll-snap`, `anchor-name`/`position-anchor`).
+   - **Visible breakage:** (1) Video titles, search snippets, and feed cards overflow 3–10 lines instead of 2-line ellipsis clamping on **YouTube Watch & Studio, Reddit, X, Google Search**; (2) **YouTube Shorts / X / Google Search carousels** drift instead of snapping; (3) modern popovers/tooltips using CSS Anchor Positioning misalign on **GitHub / YouTube / Google Docs**.
+   - **Fix shape:** Implement `-webkit-line-clamp` (line-count truncation + ellipsis in `InlineFormattingContext`, already identified as P0 in `sec-audit3`), then `scroll-snap-type`/`scroll-snap-align` in `ScrollTree` (`components/paint/webview_renderer.rs`), then `anchor-name`/`position-anchor`.
+   - **Impact:** Fixes the #1 most obvious visual layout glitch across YouTube, Reddit, X, and Google Search.
+
+5. **[P0] Missing WebAuthn / Passkeys (`PublicKeyCredential`) & Web Locks (`LockManager` / `navigator.locks`)**
+   - **Where:** `components/script_bindings/webidls/` — both `PublicKeyCredential.webidl` and `LockManager.webidl` are completely absent.
+   - **Visible breakage:** (1) Passkey / hardware security key login fails on **GitHub, Google Accounts (YouTube/Studio/Docs), and X/Twitter**; (2) **WhatsApp Web** and **Google Docs** use `navigator.locks.request()` to coordinate multi-tab IndexedDB/SQLite access -> crashes or degrades when `navigator.locks` is `undefined`.
+   - **Fix shape:** (1) Implement `LockManager` (`navigator.locks.request` / `query`) backed by a per-origin lock table in `constellation` (~300 LOC, zero OS deps); (2) bridge `PublicKeyCredential` (`create`/`get`) to Windows WebAuthn API (`webauthn.dll`) / macOS `ASAuthorization` via `EmbedderMsg`.
+   - **Impact:** Unblocks modern passkey logins (GitHub/Google/X) and multi-tab IndexedDB apps (WhatsApp Web, Google Docs).
+
+6. **[P1] Missing `MediaCapabilities`, `WebCodecs` (`VideoDecoder`), and EME/DRM (`MediaKeySystemAccess`)**
+   - **Where:** `components/script_bindings/webidls/` — `MediaCapabilities.webidl`, `VideoDecoder.webidl`, and `MediaKeySystemAccess.webidl` are absent.
+   - **Visible breakage:** **YouTube Watch** falls back to conservative H.264/lower-bitrate ABR ladders without `navigator.mediaCapabilities.decodingInfo()`; **YouTube Studio** client-side trim/preview lacks `VideoDecoder`; DRM streams (YouTube Movies/paid streams, Spotify, Netflix) cannot play without EME/CDM.
+   - **Fix shape:** Implement `navigator.mediaCapabilities.decodingInfo()` first (~200 LOC querying GStreamer codec/HW decode caps) to unlock YouTube's full VP9/AV1/60fps ABR ladder; follow with `VideoDecoder` and CDM/Widevine EME integration long-term.
+   - **Impact:** Higher video quality / lower CPU on YouTube Watch immediately; Studio/DRM parity medium-term.
+
+7. **[P1] Missing `FileSystemAccess`, `PushManager`, `Scheduler` (`scheduler.yield`), `ViewTransition`, & `Navigation` API**
+   - **Where:** `components/script_bindings/webidls/` — all 5 WebIDLs absent.
+   - **Visible breakage:** **YouTube Studio & Google Docs** local file/folder picker flows degrade without `showOpenFilePicker`/`FileSystemFileHandle`; **WhatsApp Web/X/Reddit** lack background Web Push (`PushManager`); heavy SPAs cannot yield main thread via `scheduler.yield()`; **GitHub/YouTube/Reddit** SPA transitions skip `startViewTransition()`.
+   - **Fix shape:** Implement `scheduler.postTask`/`scheduler.yield` (~150 LOC task-queue wrapper) and `document.startViewTransition` (callback-only minimal shim first) as fast wins; `FileSystemAccess` and `PushManager` medium-term.
+   - **Impact:** Smoother SPA responsiveness and fewer console `TypeError`s on modern web apps.
