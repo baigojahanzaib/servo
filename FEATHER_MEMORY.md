@@ -13592,3 +13592,10 @@ NEXT AFTER GREEN: rebuild feather — DEBUG build first for speed: cd ~/feather/
 
 ## sec1zt647 — WA-API COMPILE GREEN (round 8, EXIT:0 full tree incl feather-ui)
 Branch devin/waapi-play compile-clean. Now building binary for first-light verification: waprobe success = window.__waop=="1" after 1200ms, playState defined, no 'threw'. Probe at localhost:8836/waprobe (serve.py running). THEN github.com hero visibility end-to-end.
+
+## sec1zt648 — WA-API VERIFIED WORKING END-TO-END + PR #220 (branch devin/waapi-play)
+FIRST-LIGHT: waprobe opacity animates + fill:forwards sticks at 1. GITHUB: hero renders (was blank). PR: servo#220 vs feather-engine.
+MEASUREMENT TRAP (costly, banked): the waprobe page's window.__waop/__waend are SNAPSHOT strings written once at t=1200ms — reading them later looks like a 'freeze'. ALWAYS probe live values (getComputedStyle now). The 'deterministic freeze at ct=74.378' was this artifact.
+FIRST-FRAME TIMING: animation created at page-load advanced only 74ms of clock in first 1200ms wall — the compile happens on first restyle after ticks arm; started_at uses registration wall time — mid-flight timing lags but end-state correct. Refinement candidate.
+RELEASE BUILD: cargo build --release in shell-new → /tmp/rel_build.txt for authoritative verification.
+GMAIL: still blocked on sign-in — user can sign into Gmail INSIDE feather via Computer tab to unblock.
