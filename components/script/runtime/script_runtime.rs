@@ -985,6 +985,7 @@ unsafe extern "C" fn gc_slice_callback(
             // (mutations between slices are exactly what SATB protects)
             // and sufficient.
             script_bindings::root::set_in_incremental_marking(true);
+            script_bindings::root::set_in_gc_slice(true);
         }),
         GCProgress::GC_SLICE_END => GC_SLICE_START.with(|start| {
             let duration = start.get().unwrap().elapsed();
@@ -992,6 +993,7 @@ unsafe extern "C" fn gc_slice_callback(
             if profiling {
                 println!("GC slice ended: duration={:?}", duration);
             }
+            script_bindings::root::set_in_gc_slice(false);
         }),
         GCProgress::GC_CYCLE_END => GC_CYCLE_START.with(|start| {
             let duration = start.get().unwrap().elapsed();
