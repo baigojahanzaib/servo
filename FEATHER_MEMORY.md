@@ -12383,3 +12383,27 @@ To make JS wrappers genuinely lazy **without** rewriting Servo's entire DOM into
 - **Status:** **Ships cleanly once P0-1 is gated OFF on Windows.**
   - `d3d11h264dec` / `d3d11vp9dec` / `d3d11av1dec` / `d3d11h265dec` outrank MediaFoundation (`mf*`) on RTX 3060; with `RenderImport` gated off, GStreamer auto-downloads decoded NV12 to system memory and feeds `GStreamerRender` (`render.rs:216-240`), which already carries the odd-width NV12 chroma packing fix (`render.rs:137-148`) and `GstVideoMeta` stride handling (`render.rs:227-229`).
   - **P2 polish (for when Windows zero-copy is re-enabled):** Port `macos.rs:166-189`'s `info.colorimetry().matrix().kr_kb()` uniform to `egl.rs:397-406` (currently hardcoded to BT.601 -> shifted colors on 1080p BT.709 video). Note: MSE seek/rewind bugs from `sec-review-sweep` (PRs #140/#145) are cross-platform and apply identically on Windows.
+
+## sec-win19 — windows d3d11 zero-copy: P0-2/P0-3 implemented (servo#166)
+
+symptom -> suspect map for the windows zero-copy path (RTX first-light):
+- `[video-import] injection: answered NeedContext` absent in log ->
+  decoder never asked (d3d11h264dec unregistered on this hardware) OR
+  the sync handler install failed -> check render path probe line.
+- `injection: gst_d3d11_device_new_wrapped failed` -> the wrap accessor
+  resolved but returned null: ANGLE device pointer suspect (query
+  chain: eglQueryDisplayAttribEXT(EGL_DEVICE_EXT) then
+  eglQueryDeviceAttribEXT(EGL_D3D11_DEVICE_ANGLE) — either can fail on
+  non-D3D11 ANGLE backends, e.g. if the compositor fell back to GL).
+- `PATH: subresource accessor absent` -> pre-1.22 runtime somehow —
+  zero-copy correctly declines; frames render through CPU path.
+- black video WITH `zero-copy import ENGAGED` logged -> the import
+  itself is suspect: plane attribs (EGL_D3D11_TEXTURE_PLANE_ANGLE
+  required for NV12), array slice correctness, or the output texture
+  handoff flush. NOT the keyed mutex on first suspicion — same-device
+  injection makes producer/consumer ordering a command-queue guarantee.
+- tearing/corruption on RTX -> residual async-read window; keyed-mutex
+  re-evaluation is the documented checkpoint.
+- negative result (build-critical, banked): NONE of this is verifiable
+  on the GPU-less Hyper-V VM — llvmpipe has no D3D11 device, the chain
+  is dormant by design. Do not burn sessions testing it there.
