@@ -504,7 +504,9 @@ mod imp {
             }
             let buffer = gstreamer::Buffer::from_slice(data.to_vec());
             let r = appsrc.push_buffer(buffer);
-            eprintln!("[mse] push track={} size={} result={:?} level={}", track, size, r, appsrc.current_level_bytes());
+            if std::env::var("FEATHER_MEDIA_DBG").is_ok() {
+                eprintln!("[mse] push track={} size={} result={:?} level={}", track, size, r, appsrc.current_level_bytes());
+            }
             r
         }
 

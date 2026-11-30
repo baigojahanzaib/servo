@@ -748,7 +748,19 @@ struct PlayerInner {
     #[ignore_malloc_size_of = "External Type"]
     mse_drain: Arc<MseDrainState>,
     #[ignore_malloc_size_of = "External Type"]
-    presenter_stash: Arc<Mutex<std::collections::VecDeque<(f64, f64, u64, servo_media_player::video::VideoFrame)>>>,
+    presenter_stash: Arc<PresenterStash>,
+}
+
+/// sec-spec-comp-3: the presenter stash paired with condvars. `not_empty` is
+/// signaled by the producer when a frame is pushed; `not_full` is signaled
+/// by the presenter when a frame is popped. Both waits keep a timeout cap as
+/// a liveness fallback (the presenter's exit condition is weak-ref based, so
+/// it must still poll occasionally), but steady-state wakeups drop from a
+/// fixed 125/sec poll to one wake per video frame.
+pub(crate) struct PresenterStash {
+    pub frames: Mutex<std::collections::VecDeque<(f64, f64, u64, servo_media_player::video::VideoFrame)>>,
+    pub not_empty: std::sync::Condvar,
+    pub not_full: std::sync::Condvar,
 }
 
 impl PlayerInner {
@@ -1080,7 +1092,7 @@ impl PlayerInner {
                     }));
                     let new_gen = source.advance_push_generation();
                     self.mse_drain.start_drain(new_gen, time);
-                    self.presenter_stash.lock().unwrap().clear();
+                    self.presenter_stash.frames.lock().unwrap().clear();
                     std::thread::spawn(move || {
                         let _guard = serial.lock().unwrap();
                         if gen_counter.load(Ordering::SeqCst) != my_gen {
@@ -1533,9 +1545,11 @@ impl GStreamerPlayer {
 
         let media_clock: Arc<Mutex<MediaClock>> = Arc::new(Mutex::new(MediaClock::new()));
         let mse_drain: Arc<MseDrainState> = Arc::new(MseDrainState::new());
-        let shared_presenter_stash: Arc<
-            Mutex<std::collections::VecDeque<(f64, f64, u64, servo_media_player::video::VideoFrame)>>,
-        > = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        let shared_presenter_stash: Arc<PresenterStash> = Arc::new(PresenterStash {
+            frames: Mutex::new(std::collections::VecDeque::new()),
+            not_empty: std::sync::Condvar::new(),
+            not_full: std::sync::Condvar::new(),
+        });
         let player = gstreamer_play::Play::default();
         let signal_adapter = gstreamer_play::PlaySignalAdapter::new_sync_emit(&player);
         let pipeline = player.pipeline();
@@ -1761,8 +1775,21 @@ impl GStreamerPlayer {
                                     if waited_ms >= 30_000 {
                                         break;
                                     }
-                                    std::thread::sleep(std::time::Duration::from_millis(10));
-                                    waited_ms += 10;
+                                    // sec-spec-comp-3: sleep exactly the
+                                    // remaining media-time delta (capped)
+                                    // instead of a fixed 10 ms poll — one
+                                    // wake when the frame comes due rather
+                                    // than 100/sec for the whole hold.
+                                    let remaining = pts - shift - now - 0.5;
+                                    let step = if remaining > 0.05 {
+                                        50
+                                    } else if remaining > 0.0 {
+                                        (remaining * 1000.0).ceil() as u64 + 1
+                                    } else {
+                                        break;
+                                    };
+                                    std::thread::sleep(std::time::Duration::from_millis(step));
+                                    waited_ms += step;
                                 }
                             }
                             if let Some(caps) = sample.caps() {
@@ -2012,6 +2039,7 @@ impl GStreamerPlayer {
             let observer = self.observer.clone();
             let weak_inner_timer = Arc::downgrade(inner);
             let timer_clock = media_clock.clone();
+            let timer_stash = shared_presenter_stash.clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_millis(250));
                 let Some(inner_strong) = weak_inner_timer.upgrade() else {
@@ -2030,7 +2058,29 @@ impl GStreamerPlayer {
                 // probe-time estimate (measured pinning reported position at
                 // exactly 8.33s on the local rig, the duration of the first
                 // two segments, while the element correctly reported 117.67).
-                let reported = timer_clock.lock().unwrap().now();
+                let raw = timer_clock.lock().unwrap().now();
+                // sec-spec-comp-3: single authoritative position truth. The
+                // media clock extrapolates wall time since its last anchor,
+                // so during starvation (presenter stash empty — no frames
+                // flowing) it advances past the last presented position and
+                // currentTime overruns buffered.end — the live-edge stall
+                // signature. When starved, clamp the report to what has
+                // actually hit the screen; healthy playback reanchors the
+                // clock per frame anyway, so the clamp is a no-op there.
+                let reported = if timer_stash.frames.lock().unwrap().is_empty() {
+                    let present_pos = inner_strong
+                        .try_lock()
+                        .ok()
+                        .map(|i| i.mse_present_pos.get())
+                        .unwrap_or(f64::NAN);
+                    if present_pos.is_nan() {
+                        raw
+                    } else {
+                        raw.min(present_pos)
+                    }
+                } else {
+                    raw
+                };
                 if let Ok(i) = inner_strong.try_lock() {
                     i.mse_last_reported.set(reported);
                 }
@@ -2369,7 +2419,7 @@ impl GStreamerPlayer {
                                 return Ok(gstreamer::FlowSuccess::Ok);
                             }
                             {
-                                let mut stash = frame_stash.lock().unwrap();
+                                let mut stash = frame_stash.frames.lock().unwrap();
                                 if stash.len() < 4 {
                                     // The shift in force when this frame was
                                     // produced — its pts namespace. Captured
@@ -2392,10 +2442,20 @@ impl GStreamerPlayer {
                                         gen_now,
                                         frame,
                                     ));
+                                    drop(stash);
+                                    frame_stash.not_empty.notify_one();
                                     break;
                                 }
                             }
-                            std::thread::sleep(std::time::Duration::from_millis(10));
+                            // sec-spec-comp-3: block on the not_full condvar
+                            // instead of polling — the presenter signals it on
+                            // every pop. 50 ms cap as liveness fallback for
+                            // drain/seek transitions.
+                            let stash = frame_stash.frames.lock().unwrap();
+                            let _ = frame_stash
+                                .not_full
+                                .wait_timeout(stash, std::time::Duration::from_millis(50))
+                                .unwrap();
                         }
                         Ok(gstreamer::FlowSuccess::Ok)
                     })
@@ -2431,16 +2491,52 @@ impl GStreamerPlayer {
                     let mut n_presented = 0u64;
                     let mut n_ticks = 0u64;
                     loop {
-                    std::thread::sleep(std::time::Duration::from_millis(8));
+                    // sec-spec-comp-3: event-driven frame scheduling — wait on
+                    // the not_empty condvar for exactly the media-time delta
+                    // until the front frame is due (one wake per frame at
+                    // 30/60 Hz), or a capped wait when the stash is empty,
+                    // instead of the fixed 8 ms poll (125 wakes/sec even when
+                    // paused). The 500 ms cap is the liveness fallback: the
+                    // exit condition is weak-ref based and must still be
+                    // polled occasionally. Lock order is safe: the front
+                    // pts/shift are copied and the stash guard dropped before
+                    // the clock lock is taken.
+                    let wait_dur = {
+                        let front = stash
+                            .frames
+                            .lock()
+                            .unwrap()
+                            .front()
+                            .map(|(p, s, _, _)| (*p, *s));
+                        match front {
+                            None => std::time::Duration::from_millis(500),
+                            Some((p, s)) => {
+                                let now = clock.lock().unwrap().now();
+                                let delta = p - s - now;
+                                if delta <= 0.0 {
+                                    std::time::Duration::from_millis(1)
+                                } else {
+                                    std::time::Duration::from_secs_f64(delta.min(0.5))
+                                }
+                            },
+                        }
+                    };
+                    {
+                        let guard = stash.frames.lock().unwrap();
+                        let _ = stash
+                            .not_empty
+                            .wait_timeout(guard, wait_dur)
+                            .unwrap();
+                    }
                     n_ticks += 1;
                     if weak_video_renderer.upgrade().is_none() {
                         eprintln!("[mse] presenter EXIT gen={}", player_gen);
                         break;
                     }
                     if n_ticks % 250 == 0 {
-                        let stash_len = stash.lock().unwrap().len();
+                        let stash_len = stash.frames.lock().unwrap().len();
                         let now = clock.lock().unwrap().now();
-                        let front = stash.lock().unwrap().front().map(|(p, _, _, _)| *p);
+                        let front = stash.frames.lock().unwrap().front().map(|(p, _, _, _)| *p);
                         eprintln!("[mse] presenter tick gen={} stash={} now={:.2} front={:?} presented={} liveframes={} liveframeMB={}", player_gen, stash_len, now, front, n_presented, servo_media_player::video::LIVE_FRAMES.load(std::sync::atomic::Ordering::Relaxed), servo_media_player::video::LIVE_FRAME_BYTES.load(std::sync::atomic::Ordering::Relaxed) / 1048576);
                     }
                     let mut latest_frame = None;
@@ -2453,12 +2549,13 @@ impl GStreamerPlayer {
                         // on sight, before any timing logic.
                         let cur_gen = presenter_reset_gen.load(Ordering::SeqCst);
                         {
-                            let mut st = stash.lock().unwrap();
+                            let mut st = stash.frames.lock().unwrap();
                             while matches!(st.front(), Some((_, _, g, _)) if *g != cur_gen) {
                                 st.pop_front();
                             }
                         }
                         let next = stash
+                            .frames
                             .lock()
                             .unwrap()
                             .front()
@@ -2505,7 +2602,8 @@ impl GStreamerPlayer {
                         // due frames but carry each frame's captured pts/shift
                         // so the ONE frame actually rendered can still
                         // establish the position truth in its own namespace.
-                        if let Some((frame_pts, frame_shift, _gen, frame)) = stash.lock().unwrap().pop_front() {
+                        if let Some((frame_pts, frame_shift, _gen, frame)) = stash.frames.lock().unwrap().pop_front() {
+                            stash.not_full.notify_one();
                             latest_frame = Some((frame_pts, frame_shift, frame));
                         } else {
                             break;
