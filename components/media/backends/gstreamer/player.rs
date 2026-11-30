@@ -622,6 +622,10 @@ impl PlayerInner {
             // most fragile moment. Backward seeks keep the refeed path:
             // re-presenting discarded frames genuinely requires it.
             if fwd_delta >= 0.0 {
+                // Supersede any in-flight backward-seek worker so a delayed
+                // seek_reset from an earlier backward seek cannot fire after
+                // this forward seek and drop live-edge buffers.
+                self.mse_seek_gen.fetch_add(1, Ordering::SeqCst);
                 eprintln!(
                     "[mse] forward-seek passthrough target={} delta={:.3} — no reset",
                     time, fwd_delta
@@ -664,6 +668,7 @@ impl PlayerInner {
                 let my_gen = gen_counter.fetch_add(1, Ordering::SeqCst) + 1;
                 eprintln!("[mse] seek target={} gen={}", time, my_gen);
                 if std::env::var("SERVO_MSE_NORESET").is_err() {
+                    source.advance_push_generation();
                     std::thread::spawn(move || {
                         let _guard = serial.lock().unwrap();
                         if gen_counter.load(Ordering::SeqCst) != my_gen {
@@ -691,6 +696,10 @@ impl PlayerInner {
                                 break;
                             }
                             std::thread::sleep(std::time::Duration::from_millis(50));
+                        }
+                        if gen_counter.load(Ordering::SeqCst) != my_gen {
+                            eprintln!("[mse] seek gen={} superseded after settle, skipping reset", my_gen);
+                            return;
                         }
                         source.seek_reset(time, 0);
                         // No-cycle is the default (sec1zt537, twitch-verified):
@@ -1842,6 +1851,7 @@ impl GStreamerPlayer {
                         let front = stash.lock().unwrap().front().map(|(p, _)| *p);
                         eprintln!("[mse] presenter tick stash={} now={:.2} front={:?} presented={}", stash_len, now, front, n_presented);
                     }
+                    let mut latest_frame = None;
                     loop {
                         let next_pts = stash.lock().unwrap().front().map(|(pts, _)| *pts);
                         let Some(pts) = next_pts else {
@@ -1865,16 +1875,21 @@ impl GStreamerPlayer {
                         if pts - shift - now > 0.01 {
                             break;
                         }
-                        let frame = stash.lock().unwrap().pop_front().map(|(_, f)| f);
-                        if let (Some(frame), Some(renderer)) =
-                            (frame, weak_video_renderer.upgrade())
-                        {
-                            renderer.lock().unwrap().render(frame);
-                            let _ = notify!(presenter_observer, PlayerEvent::VideoFrameUpdated);
-                            n_presented += 1;
+                        if let Some((_, frame)) = stash.lock().unwrap().pop_front() {
+                            latest_frame = Some(frame);
                         } else {
                             break;
                         }
+                    }
+                    // Coalesce multiple due frames within a single tick so
+                    // catch-up / duplicate-PTS bursts never flood WebRender
+                    // with >125 fps redundant VideoFrameUpdated repaints.
+                    if let (Some(frame), Some(renderer)) =
+                        (latest_frame, weak_video_renderer.upgrade())
+                    {
+                        renderer.lock().unwrap().render(frame);
+                        let _ = notify!(presenter_observer, PlayerEvent::VideoFrameUpdated);
+                        n_presented += 1;
                     }
                     }
                 });

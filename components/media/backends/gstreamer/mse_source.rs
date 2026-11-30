@@ -504,10 +504,18 @@ mod imp {
         /// manually from the application thread wedges the pipeline (FEATHER_MEMORY
         /// §1q), this design avoids injection entirely. Validated in the isolated
         /// gst harness: playback resumes cleanly with continuous position.
-        pub fn seek_reset(&self, target_secs: f64, base_ns: u64) {
-            eprintln!("[mse] seek_reset enter target={} base_ns={}", target_secs, base_ns);
+        /// Synchronously advance the push generation on the caller thread at
+        /// seek initiation time so only genuinely pre-seek queued jobs are
+        /// dropped as stale, while post-seek appends (e.g. ad-skip
+        /// `v.currentTime = 0; sb.appendBuffer(content)`) receive the new
+        /// generation and are never discarded by the async seek worker.
+        pub fn advance_push_generation(&self) {
             self.push_generation
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        pub fn seek_reset(&self, target_secs: f64, base_ns: u64) {
+            eprintln!("[mse] seek_reset enter target={} base_ns={}", target_secs, base_ns);
             *self.pending_resequence.lock().unwrap() = Some((target_secs, base_ns));
             // Hold the tracks lock for the whole reset: pushes arriving
             // mid-reset would otherwise land in a dying appsrc (or a removed
@@ -566,6 +574,13 @@ mod imp {
         /// the mid-stream init discontinuity path (ad transitions). Unlike
         /// seek_reset this touches no other track and no pipeline state.
         pub fn resequence_track(&self, track: u64) {
+            // Only inject synthetic stream-start/segment events when cycling
+            // the pipeline (SERVO_MSE_CYCLE); injecting StreamStart into a live
+            // playbin3/decodebin3 pipeline triggers stream-reselection deadlock
+            // and freezes playback on both fMP4 and WebM ad transitions.
+            if std::env::var("SERVO_MSE_CYCLE").is_err() {
+                return;
+            }
             let mut tracks = self.tracks.lock().unwrap();
             if let Some(t) = tracks.get_mut(&track) {
                 t.needs_resequence = true;
@@ -745,6 +760,10 @@ impl ServoMse {
         data: Vec<u8>,
     ) -> Result<gstreamer::FlowSuccess, gstreamer::FlowError> {
         self.imp().push_buffer(track, total_tracks, data)
+    }
+
+    pub fn advance_push_generation(&self) {
+        self.imp().advance_push_generation()
     }
 
     /// Seek support: flush + recreate all track appsrcs so the next pushes
