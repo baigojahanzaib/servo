@@ -170,9 +170,14 @@ impl RenderImport {
         // to the CPU mapping path, so enabling by default carries no
         // regression surface. SERVO_MEDIA_IMPORT=0 is the kill-switch
         // for A/B verification and field diagnosis.
+        // sec-audit-windows-d3d11 mitigation: the Windows RenderImport
+        // path ships default-OFF (FFI ABI crash + VRAM leak findings);
+        // hardware decode falls back to the proven CPU NV12 path until
+        // the real fixes land. SERVO_MEDIA_IMPORT=1 re-enables for
+        // development verification; other platforms keep the default.
         let enabled = std::env::var("SERVO_MEDIA_IMPORT")
             .map(|v| v != "0")
-            .unwrap_or(true);
+            .unwrap_or(!cfg!(target_os = "windows"));
         eprintln!(
             "[video-import] probe: cgl-context: true | vtdec: {plugin_ok} | \
              enabled: {enabled}"
@@ -241,12 +246,6 @@ impl RenderImport {
             },
         };
 
-        // Activation is default-ON (windows zero-copy wiring mission):
-        // every failure mode in the chain below degrades to the CPU
-        // path — construction refuses activation, or per-frame fallback
-        // in get_frame_from_sample maps the frame instead — so enabling
-        // by default carries no regression surface. SERVO_MEDIA_IMPORT=0
-        // is the kill-switch for A/B verification and field diagnosis.
         let enabled = std::env::var("SERVO_MEDIA_IMPORT")
             .map(|v| v != "0")
             .unwrap_or(true);
