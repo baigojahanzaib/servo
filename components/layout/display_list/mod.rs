@@ -1039,21 +1039,48 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
             }
 
             if *pixels::IMGMEM_ENABLED {
-                // Initial verdict against an unscrolled viewport with the
-                // re-upload margin applied; scroll updates refine it later.
+                // Verdict against the CURRENT scroll position — rebuilds
+                // happen mid-scroll (lazy images, DOM mutations), and an
+                // unscrolled verdict would transiently unprotect the images
+                // actually on screen until the next scroll event, exposing
+                // them to eviction. Scroll offsets live in the same
+                // paint_info the builder already carries.
                 let viewport_h = self.paint_info.viewport_details.size.height;
+                let scroll_y = self
+                    .paint_info
+                    .scroll_tree
+                    .scroll_offsets()
+                    .values()
+                    .map(|offset| offset.y)
+                    .fold(0.0f32, f32::max);
                 let tight = viewport_h;
                 let wide = viewport_h * 2.0;
-                let near = rect.max.y > -tight && rect.min.y < viewport_h + tight;
-                let protected = rect.max.y > -wide && rect.min.y < viewport_h + wide;
-                pixels::IMAGE_GEOMETRY.write().unwrap().insert(
-                    image_key,
-                    pixels::ImageGeometryRecord {
-                        content_rect: [rect.min.x, rect.min.y, rect.max.x, rect.max.y],
-                        near_viewport: near,
-                        eviction_protected: protected,
+                let near = rect.max.y > scroll_y - tight &&
+                    rect.min.y < scroll_y + viewport_h + tight;
+                let protected = rect.max.y > scroll_y - wide &&
+                    rect.min.y < scroll_y + viewport_h + wide;
+                let mut registry = pixels::IMAGE_GEOMETRY.write().unwrap();
+                // The same image key can be painted by several fragments
+                // (repeated avatars/icons). Last-write-wins would let an
+                // offscreen copy unprotect the visible one — merge
+                // conservatively: protected/near if ANY copy qualifies.
+                match registry.entry(image_key) {
+                    std::collections::hash_map::Entry::Occupied(mut e) => {
+                        let r = e.get_mut();
+                        r.pipeline_id = self.paint_info.pipeline_id;
+                        r.content_rect = [rect.min.x, rect.min.y, rect.max.x, rect.max.y];
+                        r.near_viewport |= near;
+                        r.eviction_protected |= protected;
                     },
-                );
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert(pixels::ImageGeometryRecord {
+                            pipeline_id: self.paint_info.pipeline_id,
+                            content_rect: [rect.min.x, rect.min.y, rect.max.x, rect.max.y],
+                            near_viewport: near,
+                            eviction_protected: protected,
+                        });
+                    },
+                }
             }
 
             if self

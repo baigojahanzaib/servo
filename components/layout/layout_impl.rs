@@ -815,6 +815,13 @@ impl Layout for LayoutThread {
             {
                 let mut registry = pixels::IMAGE_GEOMETRY.write().unwrap();
                 for (key, record) in registry.iter_mut() {
+                    // Records are per-pipeline: a scrolling iframe must not
+                    // rewrite verdicts for the parent document's images
+                    // (different content space, different scroll offset),
+                    // which exposed on-screen parent images to eviction.
+                    if record.pipeline_id != stacking_context_tree.paint_info.pipeline_id {
+                        continue;
+                    }
                     let near = record.content_rect[3] > scroll_y - tight &&
                         record.content_rect[1] < scroll_y + viewport_h + tight;
                     if near && !record.near_viewport {
@@ -2029,6 +2036,11 @@ impl LayoutThread {
                 {
                     let mut registry = pixels::IMAGE_GEOMETRY.write().unwrap();
                     for (key, record) in registry.iter_mut() {
+                        // Per-pipeline records: only this pipeline's entries
+                        // are recomputed on its scroll (see site above).
+                        if record.pipeline_id != stacking_context_tree.paint_info.pipeline_id {
+                            continue;
+                        }
                         let near = record.content_rect[3] > scroll_y - tight &&
                             record.content_rect[1] < scroll_y + viewport_h + tight;
                         if near && !record.near_viewport {
