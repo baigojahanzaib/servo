@@ -1627,7 +1627,12 @@ impl GStreamerPlayer {
                         if present.is_nan() {
                             pos_clock.lock().unwrap().now()
                         } else {
-                            present
+                            // Refeed rebases can transiently shift content
+                            // ahead of the presented pts — negative media
+                            // time is spec-incoherent and drives player.js
+                            // gap math into nonsense territory (measured:
+                            // pos=-4286 mid-dance).
+                            present.max(0.0)
                         }
                     } else {
                         offset + elapsed

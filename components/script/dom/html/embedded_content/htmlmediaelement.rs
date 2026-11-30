@@ -2476,9 +2476,10 @@ impl HTMLMediaElement {
         // Extended to ALL forward seeks (sec1zt565): forward content is either
         // in flight or arrives through normal appends — re-feeding retained
         // bytes only duplicates already-consumed media into the live stream.
+        let delta_is_forward = time - self.current_playback_position.get() >= 0.0;
+        let mut backward_suppressed = false;
         let microseek_passthrough = is_mse && {
-            let delta = time - self.current_playback_position.get();
-            if delta >= 0.0 {
+            if delta_is_forward {
                 true
             } else {
                 // Unsatisfiable-backward gate (sec-win15): a backward seek
@@ -2543,6 +2544,7 @@ impl HTMLMediaElement {
                         "[mse] backward seek target={} unsatisfiable (live or precedes retained window) — passthrough",
                         time
                     );
+                    backward_suppressed = true;
                 }
                 unsatisfiable
             }
@@ -2601,7 +2603,17 @@ impl HTMLMediaElement {
         // produced reset-without-refeed / refeed-without-reset pairings that
         // wedge playback into the player's recovery-seek spiral
         // (FEATHER_MEMORY sec-win13).
-        if let Some(ref player) = *self.player.borrow() &&
+        // Suppressed backward seeks skip the player entirely (sec-win17):
+        // routing them through the passthrough still reanchored the media
+        // clock to the target — a backward jump of thousands of seconds
+        // treated as forward meant the clock landed near zero while the
+        // pipeline kept decoding live-edge pts, leaving every frame
+        // permanently in the future (measured: stash=4 front=Some(8696)
+        // vs now=1233, terminal). A suppressed backward seek is a no-op:
+        // playback continues undisturbed and the inverted position truth
+        // reports where playback actually is.
+        if !backward_suppressed &&
+            let Some(ref player) = *self.player.borrow() &&
             let Err(error) = player
                 .lock()
                 .unwrap()
