@@ -25,8 +25,9 @@ use paint_api::display_list::{
 use paint_api::rendering_context::RenderingContext;
 use paint_api::viewport_description::ViewportDescription;
 use paint_api::{
-    ImageUpdate, PipelineExitSource, SendableFrameTree, SerializableDisplayListPayload,
-    SerializableImageData, WebRenderExternalImageHandlers, WebRenderImageHandlerType, WebViewTrait,
+    CoalescingImageUpdateQueue, ImageUpdate, PipelineExitSource, SendableFrameTree,
+    SerializableDisplayListPayload, SerializableImageData, WebRenderExternalImageHandlers,
+    WebRenderImageHandlerType, WebViewTrait,
 };
 use profile_traits::time::{ProfilerCategory, ProfilerChan};
 use profile_traits::time_profile;
@@ -178,6 +179,14 @@ pub(crate) struct Painter {
     /// async rasterization to the display frame interval (~60 Hz) instead of burning
     /// back-to-back renders at 200-370 Hz.
     last_async_render_start: Cell<Option<Instant>>,
+
+    /// Shared per-image-key replacement queue for epoch-less video/streaming image updates.
+    coalesced_image_updates: Arc<CoalescingImageUpdateQueue>,
+
+    /// True while a coalesced video-frame transaction is in flight in WebRender / PaintThread.
+    /// Cleared on frame render completion (consumption signal), ensuring at most one
+    /// coalesced video frame is ever queued inside WebRender at a time.
+    video_frame_in_flight: Cell<bool>,
 }
 
 impl Drop for Painter {
@@ -442,6 +451,8 @@ impl Painter {
             ),
             property_binding_key_counter: Default::default(),
             last_async_render_start: Cell::new(None),
+            coalesced_image_updates: paint.paint_proxy.coalesced_image_updates.clone(),
+            video_frame_in_flight: Cell::new(false),
         };
         if painter.paint_thread.borrow().is_none() {
             painter.assert_gl_framebuffer_complete();
@@ -598,8 +609,10 @@ impl Painter {
         let notified_refresh_driver_observers = refresh_driver.notify_will_paint(self);
 
         let mut deferred_async_repaint = RepaintReason::empty();
+        let is_async_paint_thread =
+            self.paint_thread.borrow().is_some() && servo_config::pref!(gfx_async_paint_composite);
         if self.paint_thread.borrow().is_some() {
-            if servo_config::pref!(gfx_async_paint_composite) {
+            if is_async_paint_thread {
                 deferred_async_repaint = self.render_on_paint_thread_async();
             } else {
                 self.render_on_paint_thread(time_profiler_channel);
@@ -636,6 +649,14 @@ impl Painter {
         // the scene no longer needs to be repainted — unless async render pacing deferred
         // a new paint-thread launch to the next frame tick.
         self.needs_repaint.set(deferred_async_repaint);
+
+        // In sync paint-thread and direct main-thread modes, rendering just completed
+        // synchronously — signal consumption and flush the latest coalesced video frame
+        // (if any arrived while rendering).
+        if !is_async_paint_thread {
+            self.video_frame_in_flight.set(false);
+            self.maybe_flush_coalesced_image_updates();
+        }
 
         if !notified_refresh_driver_observers {
             self.set_needs_repaint(RepaintReason::FrameStart);
@@ -684,6 +705,7 @@ impl Painter {
     /// the calling thread.
     fn render_on_paint_thread_async(&mut self) -> RepaintReason {
         let mut consumed_nothing_new = false;
+        let mut consumed_completed_frame = false;
         {
             let paint_thread = self.paint_thread.borrow();
             let Some(paint_thread) = paint_thread.as_ref() else {
@@ -696,9 +718,16 @@ impl Painter {
                 *self.last_frame_epochs.borrow_mut() = paint_thread.completed_epochs();
                 self.paint_thread_consumed_generation.set(completed_generation);
                 self.consume_paint_thread_frame();
+                consumed_completed_frame = true;
             } else {
                 consumed_nothing_new = true;
             }
+        }
+        if consumed_completed_frame {
+            // Paint thread finished rendering the in-flight frame — signal
+            // consumption and flush the newest coalesced video frame (if any).
+            self.video_frame_in_flight.set(false);
+            self.maybe_flush_coalesced_image_updates();
         }
         if consumed_nothing_new {
             self.reblit_parked_frame();
@@ -1666,6 +1695,41 @@ impl Painter {
         }
     }
 
+    /// Flush the newest coalesced epoch-less image updates for this painter into
+    /// a single WebRender transaction, gated by `video_frame_in_flight` so at most
+    /// one coalesced video frame is ever queued inside WebRender at a time.
+    pub(crate) fn maybe_flush_coalesced_image_updates(&mut self) {
+        if self.video_frame_in_flight.get() {
+            return;
+        }
+        let drained = self.coalesced_image_updates.drain_ready(self.painter_id);
+        if drained.is_empty() {
+            return;
+        }
+
+        let mut txn = Transaction::new();
+        for (key, desc, data) in drained {
+            txn.update_image(key, desc, data.into(), &DirtyRect::All);
+        }
+
+        self.set_needs_repaint(RepaintReason::NewWebRenderFrame);
+        self.generate_frame(&mut txn, RenderReasons::SCENE);
+        self.send_transaction(txn);
+        self.video_frame_in_flight.set(true);
+
+        if std::env::var("FEATHER_PAINTQ_PROF").is_ok() || std::env::var("FEATHER_VPROF").is_ok() {
+            static FLUSH_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = FLUSH_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if n % 60 == 1 {
+                let stats = self.coalesced_image_updates.stats();
+                eprintln!(
+                    "[paintq] flush={} enqueued={} replaced={} flushed={} pending_keys={}",
+                    n, stats.enqueued, stats.replaced, stats.flushed, stats.pending_keys
+                );
+            }
+        }
+    }
+
     pub(crate) fn update_images(&mut self, updates: SmallVec<[ImageUpdate; 1]>) {
         let mut txn = Transaction::new();
         // Image content updates (video frames in particular) must produce a new
@@ -1674,6 +1738,7 @@ impl Painter {
         // into WebRender but only become visible when some unrelated event
         // (input, layout damage) happens to generate a frame.
         let mut content_updated = false;
+        let mut unblocked_coalesced = false;
         for update in updates {
             match update {
                 ImageUpdate::AddImage(key, description, data, is_animated_image) => {
@@ -1687,8 +1752,16 @@ impl Painter {
                         ),
                         None,
                     );
+                    if self
+                        .coalesced_image_updates
+                        .mark_image_added(self.painter_id, key)
+                    {
+                        unblocked_coalesced = true;
+                    }
                 },
                 ImageUpdate::DeleteImage(key) => {
+                    self.coalesced_image_updates
+                        .mark_image_deleted(self.painter_id, key);
                     txn.delete_image(key);
                     self.frame_delayer.delete_image(key);
                     self.animation_image_cache.remove(&key);
@@ -1753,6 +1826,10 @@ impl Painter {
         }
 
         self.send_transaction(txn);
+
+        if unblocked_coalesced {
+            self.maybe_flush_coalesced_image_updates();
+        }
     }
 
     pub(crate) fn delay_new_frames_for_canvas(

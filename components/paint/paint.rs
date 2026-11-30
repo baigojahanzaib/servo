@@ -561,6 +561,14 @@ impl Paint {
                     painter.update_images(updates);
                 }
             },
+            PaintMessage::FlushCoalescedImageUpdates(painter_id) => {
+                self.paint_proxy
+                    .coalesced_image_updates
+                    .clear_wakeup(painter_id);
+                if let Some(mut painter) = self.maybe_painter_mut(painter_id) {
+                    painter.maybe_flush_coalesced_image_updates();
+                }
+            },
             PaintMessage::DelayNewFrameForCanvas(
                 webview_id,
                 pipeline_id,
