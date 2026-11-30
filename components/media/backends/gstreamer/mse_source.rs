@@ -67,7 +67,7 @@ mod imp {
         /// in-band (e.g. `appsrc` queue stayed non-empty past the drain
         /// deadline while paused), so sinks exit drain mode immediately
         /// instead of discarding post-seek media.
-        pub on_drain_marker_skipped: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
+        pub on_drain_marker_skipped: Mutex<Option<std::sync::Arc<dyn Fn(u64) + Send + Sync>>>,
     }
 
     pub struct PushJob {
@@ -463,13 +463,14 @@ mod imp {
                     std::thread::sleep(std::time::Duration::from_millis(2));
                 }
                 let rem = appsrc.current_level_bytes();
+                let mut pushed = false;
                 if rem == 0 {
                     if let Some(srcpad) = appsrc.static_pad("src") {
                         let structure = gstreamer::Structure::builder("servo-mse-gen")
                             .field("gen", marker_gen)
                             .build();
                         let ev = gstreamer::event::CustomDownstream::new(structure);
-                        let pushed = srcpad.push_event(ev);
+                        pushed = srcpad.push_event(ev);
                         eprintln!(
                             "[mse] pushed drain marker track={} gen={} appsrc_rem=0 ok={}",
                             track, marker_gen, pushed
@@ -480,8 +481,10 @@ mod imp {
                         "[mse] skipped drain marker track={} gen={} appsrc_rem={} (queue not empty) — releasing sink drain",
                         track, marker_gen, rem
                     );
+                }
+                if !pushed {
                     if let Some(cb) = self.on_drain_marker_skipped.lock().unwrap().as_ref() {
-                        cb();
+                        cb(marker_gen);
                     }
                 }
             }
@@ -564,7 +567,7 @@ mod imp {
         /// dropped as stale, while post-seek appends (e.g. ad-skip
         /// `v.currentTime = 0; sb.appendBuffer(content)`) receive the new
         /// generation and are never discarded by the async seek worker.
-        pub fn set_on_drain_marker_skipped(&self, cb: std::sync::Arc<dyn Fn() + Send + Sync>) {
+        pub fn set_on_drain_marker_skipped(&self, cb: std::sync::Arc<dyn Fn(u64) + Send + Sync>) {
             *self.on_drain_marker_skipped.lock().unwrap() = Some(cb);
         }
 
@@ -835,7 +838,7 @@ impl ServoMse {
         self.imp().push_buffer(track, total_tracks, data)
     }
 
-    pub fn set_on_drain_marker_skipped(&self, cb: std::sync::Arc<dyn Fn() + Send + Sync>) {
+    pub fn set_on_drain_marker_skipped(&self, cb: std::sync::Arc<dyn Fn(u64) + Send + Sync>) {
         self.imp().set_on_drain_marker_skipped(cb);
     }
 

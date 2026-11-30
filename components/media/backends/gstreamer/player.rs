@@ -404,10 +404,12 @@ struct MseDrainState {
     target_gen: AtomicU64,
     video_seen_gen: AtomicU64,
     audio_seen_gen: AtomicU64,
-    /// Whether a backward-seek drain is currently active. Cleared immediately
-    /// on forward-seek passthrough or skipped marker emission so late markers
-    /// never restore a superseded target and sinks never drop post-seek media.
-    drain_active: AtomicBool,
+    /// Seek generation eligible for post-marker clock reanchor and shift
+    /// auto-calibration. Set to `generation` on `start_drain` and cleared to
+    /// `0` ONLY on forward-seek passthrough (`cancel_drain`), so a skipped
+    /// marker on one track (e.g. audio) never disables valid video marker
+    /// calibration, while a late marker after forward passthrough is ignored.
+    calibration_gen: AtomicU64,
     seek_target_bits: AtomicU64,
     /// Effective PTS-to-media-time shift (f64 bits). Updated by script-side
     /// `set_mse_stream_shift` AND auto-calibrated from the first post-marker
@@ -434,7 +436,7 @@ impl MseDrainState {
             target_gen: AtomicU64::new(0),
             video_seen_gen: AtomicU64::new(0),
             audio_seen_gen: AtomicU64::new(0),
-            drain_active: AtomicBool::new(false),
+            calibration_gen: AtomicU64::new(0),
             seek_target_bits: AtomicU64::new(0.0f64.to_bits()),
             stream_shift_bits: AtomicU64::new(0.0f64.to_bits()),
             script_shift_gen: AtomicU64::new(0),
@@ -459,12 +461,23 @@ impl MseDrainState {
     }
 
     fn cancel_drain(&self) {
-        self.drain_active.store(false, Ordering::SeqCst);
+        self.calibration_gen.store(0, Ordering::SeqCst);
         self.reanchor_shift_on_next_frame
             .store(false, Ordering::SeqCst);
         let effective = self.target_gen.load(Ordering::SeqCst);
         self.video_seen_gen.fetch_max(effective, Ordering::SeqCst);
         self.audio_seen_gen.fetch_max(effective, Ordering::SeqCst);
+    }
+
+    fn on_marker_skipped(&self, generation: u64) {
+        // Only release drain if this skipped marker belongs to the active seek
+        // generation; never let a superseded seek cancel a newer seek's drain.
+        // Keep `calibration_gen` intact so a valid video marker on the video
+        // track still calibrates continuation-rebased PTS shifts.
+        if generation > 0 && generation == self.target_gen.load(Ordering::SeqCst) {
+            self.video_seen_gen.fetch_max(generation, Ordering::SeqCst);
+            self.audio_seen_gen.fetch_max(generation, Ordering::SeqCst);
+        }
     }
 
     fn maybe_calibrate_post_drain_shift(&self, frame_pts: f64, clock: &Arc<Mutex<MediaClock>>) {
@@ -507,14 +520,11 @@ impl MseDrainState {
         self.video_dropped.store(0, Ordering::Relaxed);
         self.audio_dropped.store(0, Ordering::Relaxed);
         *self.started_at.lock().unwrap() = Some(std::time::Instant::now());
+        self.calibration_gen.store(generation, Ordering::SeqCst);
         self.target_gen.store(generation, Ordering::SeqCst);
-        self.drain_active.store(true, Ordering::SeqCst);
     }
 
     fn is_video_draining(&self) -> bool {
-        if !self.drain_active.load(Ordering::SeqCst) {
-            return false;
-        }
         let target = self.target_gen.load(Ordering::SeqCst);
         if self.video_seen_gen.load(Ordering::SeqCst) >= target {
             return false;
@@ -536,9 +546,6 @@ impl MseDrainState {
     }
 
     fn is_audio_draining(&self) -> bool {
-        if !self.drain_active.load(Ordering::SeqCst) {
-            return false;
-        }
         let target = self.target_gen.load(Ordering::SeqCst);
         if self.audio_seen_gen.load(Ordering::SeqCst) >= target {
             return false;
@@ -568,7 +575,7 @@ impl MseDrainState {
             .unwrap()
             .map(|t| t.elapsed().as_millis())
             .unwrap_or(0);
-        if generation >= target && self.drain_active.load(Ordering::SeqCst) {
+        if generation > 0 && generation == self.calibration_gen.load(Ordering::SeqCst) {
             self.reanchor_shift_on_next_frame
                 .store(true, Ordering::SeqCst);
             let seek_target = f64::from_bits(self.seek_target_bits.load(Ordering::SeqCst));
@@ -892,8 +899,8 @@ impl PlayerInner {
                 eprintln!("[mse] seek target={} gen={}", time, my_gen);
                 if std::env::var("SERVO_MSE_NORESET").is_err() {
                     let cancel_drain = self.mse_drain.clone();
-                    source.set_on_drain_marker_skipped(std::sync::Arc::new(move || {
-                        cancel_drain.cancel_drain();
+                    source.set_on_drain_marker_skipped(std::sync::Arc::new(move |skipped_gen| {
+                        cancel_drain.on_marker_skipped(skipped_gen);
                     }));
                     let new_gen = source.advance_push_generation();
                     self.mse_drain.start_drain(new_gen, time);
