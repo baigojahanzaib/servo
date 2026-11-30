@@ -11812,3 +11812,51 @@ Scope: Every periodic wakeup, polling thread, and background timer that prevents
    - `main.rs` correctly uses `ControlFlow::Wait` at idle, with `WaitUntil` only when `DEFERRED_REDRAW` or `egui` requests a repaint (`lines 840, 893`). Watch for any `egui` widget calling `ctx.request_repaint()` / `request_repaint_after(...)` on hover/spinner/cursor blink — a single blinking text cursor in the URL bar wakes the entire `egui` + Servo present loop at 2 Hz forever when focused!
    - **Chrome:** Blinking caret uses a minimal damaged-rect compositor update (or OS native input), never repainting the full window surface.
    - **Fix:** Ensure `FeatherApp` only requests repaints on actual state transitions and pauses caret blink when the window loses focus (`WindowEvent::Focused(false)`).
+
+## Spec Eff-2: Incremental & Per-Zone GC Enablement (`sec-spec-eff-2`, 2026-11-30)
+
+**Target:** Eliminate 30–150 ms stop-the-world GC pauses during heavy SPA hydration & scrolling (YouTube, Gmail, Reddit, Twitch) by implementing sound SATB pre-write barriers for Rust-owned `Dom<T>` edges, wiring incremental GC slice continuation on the `ScriptThread` event loop, and enabling `js_mem_gc_incremental_enabled` + `js_mem_gc_per_zone_enabled`.
+
+### 1. Exact Root Cause & Files to Change
+1. **Why Incremental GC Is Currently Disabled (`servo/components/script/runtime/script_runtime.rs:797-812`, `components/config/prefs.rs:629, 633`):**
+   - `script_runtime.rs:797` explicitly notes: *"Pre-barriers aren't implemented correctly at the moment, so this preference defaults to false."*
+   - `Dom<T>` (`components/script_bindings/root.rs:153`) stores a raw `NonNull<T>` (NOT SpiderMonkey's `Heap<*mut JSObject>`). When script mutates a DOM edge between incremental GC marking slices — via `MutDom::set` (`components/script_bindings/dom.rs:40-45`), `MutNullableDom::set` (`dom.rs:276-281`), or mutating any `DomRefCell<Vec<Dom<T>>>` / `DomRefCell<HashMap<_, Dom<T>>>` (`components/script_bindings/cell.rs:22`) — the old `Dom<T>` target is overwritten/removed **without calling SpiderMonkey's Yuasa SATB pre-write barrier (`JS::IncrementalPreWriteBarrier`)**. If the parent was already marked black and the removed child was white (and moved elsewhere), incremental GC sweeps a live DOM object -> UAF crash!
+   - By contrast, `Reflector.object` (`reflector.rs:48`) and `ReflectorRootInternal.value` (`reflector_root.rs:34`) already use `js::jsapi::Heap<T>`, which invokes SpiderMonkey's pre/post write barriers on `Heap::set`.
+2. **`servo/components/script_bindings/root.rs:153-245` (`Dom<T>` universal SATB pre-barrier):**
+   - Add a fast thread-local flag `IN_INCREMENTAL_MARKING: Cell<bool>` (and `IS_GC_SWEEPING: Cell<bool>`) updated from `gc_slice_callback` (`script_runtime.rs:958`).
+   - Implement `Drop for Dom<T>`:
+     - Fast path (99.9% of execution, outside incremental marking): single TLS branch `if !IN_INCREMENTAL_MARKING.with(|f| f.get()) { return; }` — ~1 ns, zero FFI call.
+     - Slow path (only during active incremental marking, NEVER during GC finalization/sweep): call `JS::IncrementalPreWriteBarrier(self.reflector().get_jsobject().get())` if the reflector `JSObject*` is non-null!
+     - Because `MutDom::set` (`*self.val.get() = ...`), `MutNullableDom::set`, `Vec<Dom<T>>::remove/clear/pop/truncate`, `HashMap<_, Dom<T>>::remove/insert`, and `Option<Dom<T>>` replacement ALL drop the overwritten `Dom<T>` in Rust, a single `Drop for Dom<T>` guarantees **100% coverage of every DOM edge overwrite/deletion across the entire Servo codebase** with zero missed call sites.
+   - **Important check (`Dom<T>::as_traced` / `DomSlice`):** Audit `mem::forget` / `ptr::write` / `ptr::read` sites on `Dom<T>` (`dom.rs:50, 59`, `root.rs:547`) to ensure `ptr::read` without `forget` doesn't double-barrier and `ptr::write` doesn't skip dropping the old value (note: `MutDom::set` uses `*self.val.get() = ...`, which DOES drop the old `Dom<T>`!).
+3. **`servo/components/script/runtime/script_runtime.rs:632, 797-812, 958` (`gc_slice_callback` + slice driver):**
+   - In `gc_slice_callback` (`line 958`):
+     - On `GCProgress::GC_CYCLE_BEGIN` / `GCProgress::GC_SLICE_BEGIN`: set `IN_INCREMENTAL_MARKING = true` (when `JS::IsIncrementalGCInProgress(cx)` and NOT in finalization/sweeping).
+     - On `GCProgress::GC_SLICE_END`: keep `IN_INCREMENTAL_MARKING = JS::IsIncrementalGCInProgress(cx)` (stays `true` while mutator runs between slices!). If `JS::IsIncrementalGCInProgress(cx)` is still `true`, schedule a `ScriptThread` idle/timer callback (`inter_slice_gc_timer`, e.g. 16–50 ms or next frame idle slot) to call `JS::IncrementalGCSlice(cx, GCReason::INTER_SLICE_GC, SliceBudget::time_budget(10 ms))` — matching Firefox's `nsJSContext::PokeGC` / Chrome's idle-time incremental marking steps so an in-progress GC never stalls indefinitely on an idle tab.
+     - On `GCProgress::GC_CYCLE_END`: set `IN_INCREMENTAL_MARKING = false` and cancel any pending inter-slice timer.
+   - **Finalization safety:** Inside `finalize_global` / DOM destructor callbacks (`FinalizeHook` called during GC sweep), `JS::IsIncrementalGCInProgress` transitions to sweeping/finalizing — explicitly set `IN_INCREMENTAL_MARKING = false` during the sweep/finalize phase (or guard `Drop for Dom<T>` with `!is_sweeping`) so dropping dead DOM structs during finalization NEVER invokes a pre-barrier on dying objects!
+4. **`servo/components/script/event_loop/script_thread.rs` (Inter-slice continuation):**
+   - Check `JS::IsIncrementalGCInProgress(cx)` at the end of event-loop turns / idle slots and advance one bounded slice (`10 ms`, configured by `js_mem_gc_incremental_slice_ms` at `prefs.rs:630`).
+5. **`servo/components/config/prefs.rs:629-634` + `feather/shell-new/src/engine.rs:552`:**
+   - Gate rollout: first enable via pref/env in tests & Feather (`js_mem_gc_incremental_enabled: true`, `js_mem_gc_per_zone_enabled: true`, `js_mem_gc_incremental_slice_ms: 10`), then flip defaults in `prefs.rs:629, 633` once WPT + SpiderMonkey zeal-mode stress tests pass.
+
+### 2. Correct Behavior (Chrome V8 / Firefox SpiderMonkey Reference)
+- **Incremental marking (SATB):** Any live object graph mutation during an incremental GC cycle MUST preserve the tri-color invariant: before a black object's edge to a white object is overwritten/deleted, the white target is marked gray (`IncrementalPreWriteBarrier`).
+- **Slice budget:** Default `10 ms` per slice (`JSGC_SLICE_TIME_BUDGET_MS`), yielding to input/rendering between slices so frame time stays `< 16.6 ms`.
+- **Per-Zone GC:** SpiderMonkey tracks allocation pressure per `JS::Zone` (roughly per-`GlobalScope`/tab/worker). When `JSGC_PER_ZONE_GC_ENABLED = 1`, `JS_MaybeGC` and allocation triggers collect only the dirty zone(s), leaving untouched background tabs' zones un-traversed. Cross-zone wrappers (`WindowProxy`, `CrossCompartmentWrapper`) are tracked by SpiderMonkey's `CrossCompartmentKey` table automatically.
+
+### 3. Verification Harness
+1. **SpiderMonkey GC Zeal stress test (THE gold standard for barrier bugs!):**
+   - Enable SpiderMonkey `JS_SetGCZeal(cx, 10, 100)` (Mode 10 = IncrementalMultipleSlices, triggering incremental slices every 100 allocations!) and `JS_SetGCZeal(cx, 25, 100)` (Mode 25 = YieldBeforeSweeping) + `JS_SetGCZeal(cx, 14, ...)` (CheckHeapAfterGC).
+   - Run a heavy DOM-churn script (create 50,000 `<div>`s, reparent them across `DocumentFragment`s, attach/detach `MutationObserver` + `EventListener` closures, remove/re-insert into `WeakMap`s, navigate `<iframe>`s) — **any missing pre-barrier crashes deterministically within seconds under Zeal 10 + 25**.
+2. **Pause-time benchmark (YouTube / synthetic 100 MB SPA hydration):**
+   - Record max single-slice pause in `gc_slice_callback` (`script_runtime.rs:958`): assert p99 GC pause drops from **30–150 ms** (baseline) to **<= 12 ms** (`js_mem_gc_incremental_slice_ms = 10`).
+3. **Per-zone isolation test:** Open 2 tabs in one `ScriptThread` (Tab A with 50 MB static DOM, Tab B churning 10 MB/s); verify Tab B's `JS_MaybeGC` collects only Tab B's zone without scanning Tab A's 50 MB graph.
+4. **WPT regression:** Full `dom/` + `html/` WPT subset with `js_mem_gc_incremental_enabled=true` and `js_mem_gc_per_zone_enabled=true`.
+
+### 4. Edge Cases & What Can Go Wrong
+- **Barrier during DOM finalization (UAF / assertion failure):** If `Dom<T>::drop` calls `IncrementalPreWriteBarrier` while SpiderMonkey is sweeping dead DOM objects, SpiderMonkey asserts (`!isSweeping`). Guard with `IN_INCREMENTAL_MARKING` set ONLY during marking slices (cleared before `finalize` runs).
+- **Layout thread touching `Dom<T>`:** Layout never owns/drops `Dom<T>` (only borrows via `DomRefCell::borrow_for_layout`), and `assert_in_script()` guards script-thread TLS; still ensure `Dom<T>::drop` never touches TLS on non-script threads (e.g. if a `Dom<T>` were ever dropped off-thread — already impossible by `!Send`, but worth noting).
+- **`CustomTraceable` containers holding raw `*mut JSObject` or `Heap<JSVal>`:** Audit `components/script_bindings/trace.rs` and `components/script/dom/` for any raw `*mut JSObject` field NOT wrapped in `Heap<*mut JSObject>` or `Dom<T>` (e.g. `utils.rs:744`, `structuredclone.rs:35`) — raw `*mut JSObject` writes bypass barriers!
+- **Explicit `JS_GC(cx, GCReason::API)` (`script_thread.rs:2141`, `window.rs:1113`):** Full non-incremental `JS_GC` finishes any in-progress incremental GC synchronously before starting; `gc_slice_callback` must handle nested/reset transitions (`GC_CYCLE_END` without intervening `GC_SLICE_END`) cleanly.
+- **Compacting GC (`js_mem_gc_compacting_enabled`, `prefs.rs:622`):** Keep `false` in Phase 1 — moving GC requires `JS_CallObjectTracer` to update every moved `JSObject*` in place (verify `Reflector.object` and `Heap<*mut JSObject>` pointer stability before enabling compacting in Phase 2).
