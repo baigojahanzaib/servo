@@ -371,11 +371,25 @@ fn paint_thread_main(
             .expect("Unable to initialize WebRender worker pool."),
     ));
 
+    // sec-spec-comp-1: on-disk shader cache — skips 150-600ms of runtime
+    // GLSL compilation on warm starts. Software WebRender uses build-time
+    // transpiled shaders, so the cache is skipped there.
+    let cached_programs = if is_software_webrender {
+        None
+    } else {
+        use gleam::gl::{RENDERER as GL_RENDERER, VENDOR as GL_VENDOR, VERSION as GL_VERSION};
+        crate::shader_cache::load_or_create(
+            &webrender_gl.get_string(GL_VENDOR),
+            &webrender_gl.get_string(GL_RENDERER),
+            &webrender_gl.get_string(GL_VERSION),
+        )
+    };
     let (mut renderer, render_api_sender) = webrender::create_webrender_instance(
         webrender_gl.clone(),
         Box::new(crate::render_notifier::RenderNotifier::new(painter_id, paint_proxy.clone())),
         webrender::WebRenderOptions {
             use_optimized_shaders: true,
+            cached_programs,
             resource_override_path: servo_config::opts::get().shaders_path.clone(),
             debug_flags: webrender::DebugFlags::empty(),
             precache_flags: if servo_config::pref!(gfx_precache_shaders) {
