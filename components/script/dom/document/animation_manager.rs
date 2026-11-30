@@ -131,7 +131,7 @@ impl AnimationManager {
         let mut found = false;
         for set in sets.values_mut() {
             for entry in set.animations.iter_mut() {
-                if entry.name.as_ref() == name.as_str() {
+                if AsRef::<str>::as_ref(&entry.name) == name.as_str() {
                     mutate(entry);
                     set.dirty = true;
                     found = true;
