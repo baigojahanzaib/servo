@@ -351,6 +351,10 @@ impl DiskCache {
         key: &str,
         http_validator_prefix: Option<&str>,
     ) -> Option<CachedCodeMetadata> {
+        // Never persist or read script bytecode in ephemeral `--temporary-storage` mode.
+        if servo_config::opts::get().temporary_storage {
+            return None;
+        }
         let inner = self.inner.clone();
         let key = key.to_owned();
         let prefix = http_validator_prefix.map(str::to_owned);
@@ -359,24 +363,21 @@ impl DiskCache {
             if inner.cache_assignment != HttpCacheAssignment::Public {
                 return None;
             }
+            // Filter by `http_validator_prefix` inside SQLite so a stale ETag never
+            // reads/copies a multi-MB `stencil_xdr` BLOB while holding the cache mutex.
             let (validator, build_id, data): (String, Vec<u8>, Vec<u8>) = {
                 let mut st = inner
                     .db
                     .prepare(
-                        "SELECT validator, build_id, stencil_xdr FROM code_cache WHERE key = ?1",
+                        "SELECT validator, build_id, stencil_xdr FROM code_cache
+                         WHERE key = ?1 AND (?2 IS NULL OR SUBSTR(validator, 1, LENGTH(?2)) = ?2)",
                     )
                     .ok()?;
-                st.query_row(params![&key], |row| {
+                st.query_row(params![&key, prefix.as_deref()], |row| {
                     Ok((row.get(0)?, row.get(1)?, row.get(2)?))
                 })
                 .ok()?
             };
-
-            if let Some(prefix) = prefix.as_deref() {
-                if !validator.starts_with(prefix) {
-                    return None;
-                }
-            }
 
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -407,7 +408,10 @@ impl DiskCache {
         build_id: Vec<u8>,
         data: Vec<u8>,
     ) {
-        if data.is_empty() || data.len() > CODE_CACHE_MAX_SIZE {
+        if servo_config::opts::get().temporary_storage ||
+            data.is_empty() ||
+            data.len() > CODE_CACHE_MAX_SIZE
+        {
             return;
         }
         let inner = self.inner.clone();

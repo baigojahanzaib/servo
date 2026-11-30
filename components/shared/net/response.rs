@@ -343,7 +343,11 @@ impl Response {
 
     pub fn metadata(&self) -> Result<FetchMetadata, NetworkError> {
         // TODO: Clean this up by only constructing necessary fields.
-        fn init_metadata(response: &Response, url: &ServoUrl) -> Metadata {
+        fn init_metadata(
+            response: &Response,
+            url: &ServoUrl,
+            include_code_cache: bool,
+        ) -> Metadata {
             let mut metadata = Metadata::default(url.clone());
             metadata.set_content_type(extract_mime_type_as_mime(&response.headers).as_ref());
             metadata.location_url.clone_from(&response.location_url);
@@ -356,9 +360,11 @@ impl Response {
                 .tls_security_info
                 .clone_from(&response.tls_security_info);
             metadata.redirect_taint = response.redirect_taint;
-            metadata
-                .cached_code_metadata
-                .clone_from(&response.cached_code_metadata);
+            if include_code_cache {
+                metadata
+                    .cached_code_metadata
+                    .clone_from(&response.cached_code_metadata);
+            }
             metadata
         }
 
@@ -366,13 +372,19 @@ impl Response {
             return Err(error.clone());
         }
 
-        // `url`` is only Some for Basic and Cors, not for Opaque and OpaqueRedirect.
+        // `url` is only Some for Basic and Cors, not for Opaque and OpaqueRedirect.
         // Hence, the later unwrap are fine.
-        let metadata = self.url.as_ref().map(|url| init_metadata(self, url));
+        // For filtered responses, only attach `cached_code_metadata` to `unsafe_` so
+        // multi-MB XDR bytecode is never duplicated across both halves of `FetchMetadata::Filtered`.
+        let include_on_outer = self.internal_response.is_none();
+        let metadata = self
+            .url
+            .as_ref()
+            .map(|url| init_metadata(self, url, include_on_outer));
         if let Some(ref response) = self.internal_response {
             match response.url {
                 Some(ref url) => {
-                    let unsafe_metadata = init_metadata(response, url);
+                    let unsafe_metadata = init_metadata(response, url, true);
 
                     match self.response_type {
                         ResponseType::Basic => Ok(FetchMetadata::Filtered {

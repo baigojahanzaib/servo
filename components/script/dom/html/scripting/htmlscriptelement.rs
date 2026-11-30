@@ -66,7 +66,7 @@ use crate::dom::window::Window;
 use crate::event_loop::document_loader::{LoadBlocker, LoadType};
 use crate::fetch::fetch::{RequestWithGlobalScope, create_a_potential_cors_request_with_claim};
 use crate::fetch::network_listener::{self, FetchResponseListener, ResourceTimingListener};
-use crate::runtime::script_runtime::{IntroductionType, SERVO_JS_BUILD_ID};
+use crate::runtime::script_runtime::{IntroductionType, servo_js_build_id};
 use crate::scripting::bytecode_cache::{
     MIN_CODE_CACHE_BYTES, build_code_cache_validator, compile_to_stencil_offthread_and_cache,
     decode_stencil_offthread, response_has_no_store, should_cache_script,
@@ -430,7 +430,7 @@ impl FetchResponseListener for ClassicContext {
 
         let fetch_options = self.fetch_options.clone();
 
-        if pref!(dom_script_asynch) {
+        if pref!(dom_script_asynch) && global.unminified_js_dir().is_none() {
             let options = fill_compile_options(
                 cx,
                 final_url.as_str(),
@@ -449,9 +449,12 @@ impl FetchResponseListener for ClassicContext {
             let trusted = self.elem.clone();
             let kind = self.kind;
 
+            let persistent_disk_cache_active = !pref!(network_http_disk_cache).is_empty() &&
+                !servo_config::opts::get().temporary_storage;
+
             let bytecode_cache_eligible = pref!(dom_script_bytecode_cache_enabled) &&
+                persistent_disk_cache_active &&
                 !substituted_local &&
-                global.unminified_js_dir().is_none() &&
                 self.data.len() >= MIN_CODE_CACHE_BYTES &&
                 matches!(final_url.scheme(), "http" | "https") &&
                 !response_has_no_store(response_headers);
@@ -470,12 +473,13 @@ impl FetchResponseListener for ClassicContext {
 
             let resource_sender = global.resource_threads().clone();
             let url_for_log = final_url.as_str().to_owned();
+            let build_id = servo_js_build_id();
 
             // Spec Eff-1 Fast Path: decode persisted SpiderMonkey Stencil XDR if validator & build ID match.
             if let (Some(cached), Some(validator)) =
                 (cached_code_metadata, expected_validator.as_ref())
             {
-                if cached.build_id == SERVO_JS_BUILD_ID && cached.validator == *validator {
+                if cached.build_id.as_slice() == build_id && cached.validator == *validator {
                     let delete_sender = resource_sender.clone();
                     let delete_url = final_url.clone();
                     let store_sender = resource_sender.clone();
@@ -496,7 +500,7 @@ impl FetchResponseListener for ClassicContext {
                             let _ = store_sender.send(CoreResourceMsg::StoreCachedMetadata {
                                 url: store_url,
                                 validator: store_validator,
-                                build_id: SERVO_JS_BUILD_ID.to_vec(),
+                                build_id: servo_js_build_id().to_vec(),
                                 data: xdr_bytes,
                             });
                         }),
@@ -535,7 +539,7 @@ impl FetchResponseListener for ClassicContext {
                         let _ = resource_sender.send(CoreResourceMsg::StoreCachedMetadata {
                             url: store_url,
                             validator,
-                            build_id: SERVO_JS_BUILD_ID.to_vec(),
+                            build_id: servo_js_build_id().to_vec(),
                             data: xdr_bytes,
                         });
                     }
