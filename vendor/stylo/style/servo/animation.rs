@@ -1195,6 +1195,7 @@ pub struct ScriptAnimationInput {
     pub id: u64,
 
     /// The keyframe steps: (offset 0..=1, declarations, timing function override).
+    #[cfg_attr(feature = "servo", ignore_malloc_size_of = "Arc")]
     pub steps: Vec<(
         f64,
         Arc<Locked<PropertyDeclarationBlock>>,
@@ -1359,7 +1360,7 @@ impl ElementAnimationSet {
             KeyframePercentage, KeyframeSelector, KeyframesAnimation, KeyframesStep,
             KeyframesStepValue,
         };
-        use crate::values::animated::TimelineRangeName;
+        use crate::values::specified::animation::TimelineRangeName;
 
         if self.script_inputs.is_empty() {
             return;
@@ -1381,12 +1382,12 @@ impl ElementAnimationSet {
 
             let mut animating_properties = PropertyDeclarationIdSet::default();
             let mut number_of_animating_properties = 0;
-            let guard = context.shared_lock.read();
+            let guard = &context.guards.author;
             let mut steps = Vec::with_capacity(input.steps.len());
             for (offset, block, timing_function) in input.steps.iter() {
                 {
-                    let block = block.read_with(&guard);
-                    for (declaration, _importance) in block.declarations().iter() {
+                    let block = block.read_with(guard);
+                    for declaration in block.normal_declaration_iter() {
                         let id = declaration.id();
                         if !id.is_animatable() {
                             continue;
@@ -1409,7 +1410,6 @@ impl ElementAnimationSet {
                     declared_composition: false,
                 });
             }
-            drop(guard);
 
             if steps.is_empty() || number_of_animating_properties == 0 {
                 continue;

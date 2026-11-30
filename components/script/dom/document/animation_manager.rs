@@ -854,8 +854,8 @@ pub(crate) fn register_script_animation(
             let mut merged = style::properties::PropertyDeclarationBlock::default();
             for declaration in keyframe.declarations.iter() {
                 let importance = style::properties::Importance::Normal;
-                for (decl, _imp) in declaration.block.declarations().iter() {
-                    merged.push(*decl, importance);
+                for decl in declaration.block.normal_declaration_iter() {
+                    merged.push(decl.clone(), importance);
                 }
             }
             let offset = keyframe.offset.map(|offset| *offset);
