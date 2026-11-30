@@ -508,6 +508,26 @@ impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
             .or_init(|| MediaCapabilities::new(cx, &self.global()))
     }
 
+    /// <https://w3c.github.io/encrypted-media/#dom-navigator-requestmediakeysystemaccess>
+    fn RequestMediaKeySystemAccess(
+        &self,
+        cx: &mut js::realm::CurrentRealm,
+        _key_system: DOMString,
+        _supported_configurations: Vec<
+            crate::dom::bindings::codegen::Bindings::EncryptedMediaExtensionsBinding::MediaKeySystemConfiguration,
+        >,
+    ) -> crate::dom::promise::promise::RootedPromise {
+        // Servo ships no CDM: every key system is unsupported, so the
+        // spec-correct answer is a promise rejected with NotSupportedError.
+        // The API surface must exist — major video players probe EME
+        // unconditionally during boot and their initialization dies when the
+        // method is absent entirely.
+        use crate::dom::promise::promise::Promise;
+        let promise = Promise::new_in_realm(cx);
+        promise.reject_error(cx, Error::NotSupported(None));
+        promise
+    }
+
     /// <https://w3c.github.io/web-locks/#dom-navigator-locks>
     fn Locks(&self, cx: &mut JSContext) -> DomRoot<crate::dom::lockmanager::LockManager> {
         use crate::dom::lockmanager::LockManager;
