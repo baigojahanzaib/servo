@@ -408,8 +408,11 @@ pub static IMAGE_GEOMETRY: std::sync::LazyLock<
 > = std::sync::LazyLock::new(|| std::sync::RwLock::new(std::collections::HashMap::new()));
 
 /// True when FEATHER_IMGMEM eviction machinery is active — read once.
-pub static IMGMEM_ENABLED: std::sync::LazyLock<bool> =
-    std::sync::LazyLock::new(|| std::env::var("FEATHER_IMGMEM").is_ok());
+pub static IMGMEM_ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+    std::env::var("FEATHER_IMGMEM")
+        .map(|v| v != "0")
+        .unwrap_or(true)
+});
 
 #[derive(Clone)]
 pub struct RasterImage {

@@ -616,6 +616,9 @@ struct ImageCacheStore {
     evicted_upload_keys: std::collections::HashSet<WebRenderImageKey>,
 }
 
+static IMGMEM_DEBUG: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var("FEATHER_IMGMEM_DEBUG").is_ok());
+
 impl ImageCacheStore {
     #[cfg(feature = "test-util")]
     fn number_of_rasterize_tasks(&self) -> usize {
@@ -949,8 +952,11 @@ impl ImageCacheStore {
     /// pinned by DOM/layout (unevictable structurally) still release their memory.
     /// Painting is unaffected for already-uploaded static images (WebRender copy).
     fn enforce_resident_byte_budget(&mut self) {
-        static ENABLED: std::sync::LazyLock<bool> =
-            std::sync::LazyLock::new(|| std::env::var("FEATHER_IMGMEM").is_ok());
+        static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+            std::env::var("FEATHER_IMGMEM")
+                .map(|v| v != "0")
+                .unwrap_or(true)
+        });
         if !*ENABLED {
             return;
         }
@@ -958,16 +964,16 @@ impl ImageCacheStore {
             std::env::var("FEATHER_IMGMEM_BUDGET_MB")
                 .ok()
                 .and_then(|v| v.parse::<usize>().ok())
-                // 256MB production default: 2x the 100MB verified zero-corruption
-                // on deep-scroll reddit, with headroom for image-dense viewports.
-                // With geometric protection in place the budget is a backstop —
+                // 128MB production default, matching Chrome's 64-128MB decoded
+                // image budget. 100MB was verified zero-corruption on deep-scroll
+                // reddit; geometric protection makes the budget a backstop —
                 // far-offscreen eviction only happens under pressure past it.
-                .unwrap_or(256)
+                .unwrap_or(128)
                 * 1024 * 1024
         });
         let mut resident_total =
             pixels::GLOBAL_RESIDENT_DECODED_BYTES.load(std::sync::atomic::Ordering::Relaxed);
-        if std::env::var("FEATHER_IMGMEM_DEBUG").is_ok() {
+        if *IMGMEM_DEBUG {
             eprintln!("IMGMEM probe: enforcement entered, global resident={}MB", resident_total / (1024*1024));
         }
         if resident_total <= *RESIDENT_BYTE_BUDGET {
@@ -990,7 +996,11 @@ impl ImageCacheStore {
                             .unwrap()
                             .get(&upload_key)
                             .map(|record| record.eviction_protected)
-                            .unwrap_or(false);
+                            // No geometry record means the image has not been
+                            // laid out yet (e.g. decode completing during initial
+                            // load) — we cannot prove it is far offscreen, so
+                            // treat it as protected.
+                            .unwrap_or(true);
                         if protected {
                             continue;
                         }
@@ -1007,7 +1017,7 @@ impl ImageCacheStore {
                             );
                             self.evicted_upload_keys.insert(upload_key);
                         }
-                        if std::env::var("FEATHER_IMGMEM_DEBUG").is_ok() {
+                        if *IMGMEM_DEBUG {
                             eprintln!("IMGMEM evicted {freed} decoded bytes for key {:?}", image.id);
                         }
                         resident_total = resident_total.saturating_sub(freed);
@@ -1036,7 +1046,7 @@ impl ImageCacheStore {
             should_be_cached,
         );
         self.evicted_upload_keys.remove(&upload_key);
-        if std::env::var("FEATHER_IMGMEM_DEBUG").is_ok() {
+        if *IMGMEM_DEBUG {
             eprintln!("IMGMEM re-uploaded image key {upload_key:?}");
         }
     }
@@ -1281,7 +1291,7 @@ impl ImageCache for ImageCacheImpl {
                 reuploaded += 1;
             }
         }
-        if reuploaded > 0 && std::env::var("FEATHER_IMGMEM_DEBUG").is_ok() {
+        if reuploaded > 0 && *IMGMEM_DEBUG {
             eprintln!("IMGMEM scroll-triggered re-upload batch: {reuploaded} images");
         }
     }
