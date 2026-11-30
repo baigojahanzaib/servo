@@ -13068,6 +13068,37 @@ Measured after all four smoothness levers (#122, #123, #124, #126) and both inpu
 
 ---
 
+## Competitive Analysis Part 5: Web API Surface vs Chrome `sec-comp-05-web-apis`
+- **Audited revisions:** `baigojahanzaib/servo@cfa444aab75` (`feather-engine`, 595 `.webidl` files in `components/script_bindings/webidls/`), `baigojahanzaib/feather@4acd88c`.
+- **Headline Finding:** Servo already exposes a surprisingly broad core platform (**IndexedDB, WebGL2, WebGPU, ServiceWorker, Cache API, Web Audio, Fullscreen, Notifications, WebRTC, MediaDevices, MediaSession, CompressionStream, BroadcastChannel, SharedWorker, OffscreenCanvas, Resize/Intersection/Mutation/Performance/ReportingObserver, TrustedTypes, WebCrypto, CookieStore, WakeLock, VisualViewport, OPFS**). The **top-100 site breakage** comes from **~12 missing or stubbed high-leverage APIs** ranked below.
+
+### Web API Matrix Ranked by Top-100 Site Breakage
+
+| Rank | Web API | Servo Status (`webidls/` & `dom/`) | Chrome Behavior | Top-100 Site Breakage | Severity |
+|---|---|---|---|---|---|
+| **1** | **Async Clipboard (`read`/`write`/`ClipboardItem`)** | `Clipboard.webidl:11, 13` comments out `read()`/`write()`; `ClipboardItem.webidl` **absent** (text-only `readText`/`writeText`). | Full async rich HTML/PNG/text clipboard (`ClipboardItem`). | Breaks image/rich paste on Google Docs, WhatsApp Web, X/Twitter, GitHub, Figma, Notion, Slack. | **P0** |
+| **2** | **EME / DRM (`MediaKeySystemAccess`, `requestMediaKeySystemAccess`)** | **0% implemented** (no `MediaKeySystemAccess.webidl`, no CDM). | Widevine L1/L3 + PlayReady (Windows) + FairPlay (Safari). | **100% playback block** on Netflix, Disney+, Prime Video, Spotify Web, Hulu, Apple TV+, HBO Max, YouTube Movies. | **P0** |
+| **3** | **WebAuthn / Passkeys (`PublicKeyCredential`)** | **0% implemented** (`PublicKeyCredential.webidl` absent; only basic `CredentialsContainer` ON). | Full CTAP2 / Windows Hello / Touch ID / FIDO2 passkeys. | Breaks passkey & security-key 2FA login on GitHub, Google, X/Twitter, Apple, Cloudflare, 1Password, Stripe. | **P0** |
+| **4** | **Web Locks (`navigator.locks` / `LockManager`)** | **0% implemented** (`LockManager.webidl` absent). | Cross-tab exclusive/shared async mutexes with auto-release on unload. | Breaks multi-tab IndexedDB/OPFS coordination on WhatsApp Web, Google Docs, Notion, Linear, Figma, SQLite-WASM. | **P0** |
+| **5** | **ServiceWorker Completeness + Push API (`PushManager`)** | `ServiceWorker` exists (`engine.rs:573` ON) but has **45 TODO/FIXME/NotSupported** across 7 files; `PushManager.webidl` **absent** (0%). | Production SW fetch interception, Background Sync, Web Push. | Breaks offline PWAs, Gmail/WhatsApp/X push notifications, and SW-routed auth flows. | **P0** |
+| **6** | **MediaCapabilities (`navigator.mediaCapabilities`) + WebCodecs (`VideoDecoder`/`AudioDecoder`)** | **0% implemented** (both `.webidl`s absent). | Hardware/smooth/power-efficient codec probing + low-latency frame decode/encode. | YouTube falls back to conservative ABR; breaks YouTube Studio, CapCut Web, Figma/Canva video, Discord/Meet custom pipelines. | **P1** |
+| **7** | **WebRTC & AudioWorklet (`dom_webrtc_enabled`, `AudioWorklet`)** | `RTCPeerConnection` exists (1 TODO) **but `dom_webrtc_enabled` is OFF in `engine.rs`!** `AudioWorklet.webidl` **absent** (only `PaintWorklet`). | Full WebRTC + `AudioWorklet` real-time DSP thread. | Breaks Google Meet, Zoom Web, Discord voice/video, WhatsApp calls, and low-latency audio apps (SoundTrap, Meet noise suppression). | **P1** |
+| **8** | **File System Access (`showOpenFilePicker`, `FileSystemFileHandle`) + `MediaRecorder`** | **0% implemented** (both absent; `StorageManager` exists with 0 TODOs). | Native local file read/write handles + in-browser audio/video recording. | Breaks VS Code Web, Photopea, Excalidraw local save, Loom, WhatsApp/Discord voice notes. | **P1** |
+| **9** | **Picture-in-Picture (`requestPictureInPicture`) + `ScreenOrientation`** | **0% implemented** (both absent). | Floating PiP video + Document PiP + orientation lock. | Breaks YouTube/Twitch/Meet floating PiP buttons. | **P1** |
+| **10** | **Modern SPA APIs (`Scheduler.yield`, `ViewTransition`, `Navigation` API)** | **0% implemented** (all 3 `.webidl`s absent). | Cooperative main-thread yielding, smooth SPA transitions, modern router API. | Degrades responsiveness/UX on modern React/Next.js/Google SPAs (graceful fallback usually exists). | **P2** |
+| **11** | **Implemented-but-Partial Core APIs (IndexedDB, WebGL2, Web Audio, WebGPU, Notifications, Fullscreen)** | Present & ON in `engine.rs`: IndexedDB (10 TODOs), WebGL2 (32 TODOs), Web Audio (45 TODOs), WebGPU (`WebGPU.webidl`, 1 TODO), Notifications (needs OS toast bridge in shell), Fullscreen (needs shell window fullscreen delegate). | Battle-tested full spec compliance + OS integration. | Edge-case crashes/silence in complex games (WebGL2/WebAudio) and silent no-op Notifications/Fullscreen without shell delegates. | **P1** |
+| **12** | **Niche Hardware / Commerce (`WebTransport`, `WebUSB`/`HID`/`Serial`, `PaymentRequest`, `SpeechSynthesis`/`Recognition`, `EyeDropper`)** | **0% implemented** (WebBluetooth & WebXR exist but OFF in `engine.rs`). | Full Chromium hardware/payment/speech surface. | Low top-100 impact (affects hardware configurators, voice search, Apple/Google Pay checkout). | **P2** |
+
+### Ranked Priority Roadmap (Part 5)
+1. **[P0-1] Rich Async Clipboard (`sec-spec-compat-2`) + `LockManager` (`sec-spec-compat-4`) + `MediaCapabilities` (`sec-spec-compat-4`):** Highest-ROI, spec-ready items unblocking Docs/WhatsApp/X/GitHub/YouTube.
+2. **[P0-2] WebAuthn (`PublicKeyCredential`) via Windows `webauthn.dll` / macOS `ASAuthorization`:** Mandatory for modern daily-driver login/2FA.
+3. **[P0-3] Flip `dom_webrtc_enabled` + `dom_webrtc_transceiver_enabled` ON in `feather/shell-new/src/engine.rs` & Wire Shell Notification/Fullscreen Delegates:** Unblocks Meet/Discord/WhatsApp calls and native PiP/Fullscreen/Toasts.
+4. **[P1-4] Harden ServiceWorker (45 TODOs) + WebGL2 (32 TODOs) + Web Audio (45 TODOs) + `AudioWorklet` + `MediaRecorder`.**
+5. **[P1-5] EME / Widevine CDM Strategy (Part 6):** Architectural/licensing decision required for Netflix/Spotify/Disney+.
+
+||||||| cfa444aab
+---
+
 ## Competitive Analysis Part 4: Exhaustive CSS Feature Coverage vs Chrome `sec-comp-04-css-coverage`
 - **Audited revisions:** `baigojahanzaib/servo@cfa444aab75` (`feather-engine`), `baigojahanzaib/feather@4acd88c` (`main`).
 - **Key Architectural Insight:** Servo inherits **Stylo** (Mozilla's Rust CSS parser/cascade engine), so **selector/syntax parsing coverage is very high** (Nesting, `@layer`, `:has()`, `@property`, `color-mix()`, `oklch()`, `@container`, `subgrid`). The **real gap vs Chrome** is in two places: (a) **parsing-only / unimplemented layout & paint** (Stylo parses a property, `engine.rs` even flips the pref ON, yet `components/layout` has 0 paint/layout code for it), and (b) **prefs accidentally left OFF** (`prefs.rs:658-675` vs `feather/shell-new/src/engine.rs:565-612`).
