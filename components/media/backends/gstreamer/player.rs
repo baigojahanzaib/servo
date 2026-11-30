@@ -927,26 +927,27 @@ impl PlayerInner {
                 // valid and any late marker from an earlier backward seek must
                 // not restore the superseded target).
                 self.mse_seek_gen.fetch_add(1, Ordering::SeqCst);
-                // Forward catch-up reanchor, namespace-gated: in the
-                // pristine namespace (no backward reset has ever rebased
-                // this session) the media timeline and the stream pts
-                // namespace coincide, so a forward seek legitimately
-                // jumps the clock by the seek delta — restoring the VOD
-                // burst catch-up behavior (review finding 1). Once any
-                // backward reset has rebased the stream the two
-                // namespaces diverge and a player.js-targeted reanchor
-                // becomes poison (the live boot-dance inflation
-                // regression that got the unconditional version
-                // reverted) — the gate closes permanently, which is
-                // exactly the live case the verification matrix covers.
-                if self.mse_reset_gen.load(Ordering::SeqCst) == 0 {
-                    // The real delta, not the directed ±1.0 signum:
-                    // target minus the position truth. In the pristine
-                    // namespace the clock IS the spec position, so this
-                    // jump lands exactly where the seek intended.
+                // Forward discontinuity reanchor: the inversion clock
+                // advances only through presentation, so a forward jump
+                // over content that was never appended (the live-edge
+                // leap: position 0.6, target 1855, everything in between
+                // simply does not exist in the pipeline) is impossible
+                // to cross by playing — the clock wedges behind frames
+                // whose media-time is correct but unreachable. Jumps
+                // larger than any plausible catch-up must reanchor;
+                // small ones ride the continuous path (presentation
+                // carries the clock, and reanchoring micro-seeks is what
+                // compounded the boot-dance inflation in the reverted
+                // unconditional version). 10s is far beyond decode+
+                // stash depth and far below any real live-edge gap.
+                {
                     let clock_now = self.media_clock.lock().unwrap().now();
                     let real_delta = time - clock_now;
-                    if real_delta > 0.0 {
+                    if real_delta > 10.0 {
+                        eprintln!(
+                            "[mse] forward discontinuity reanchor {:.2} -> {:.2}",
+                            clock_now, time
+                        );
                         self.media_clock.lock().unwrap().reanchor(time);
                     }
                 }
