@@ -13412,3 +13412,14 @@ Measured after all four smoothness levers (#122, #123, #124, #126) and both inpu
 - **Verification Harness:**
   - WPT `css/css-scroll-snap/` basic `x mandatory`, `y mandatory`, `proximity`, and `scroll-snap-align: start/center/end` pass; YouTube Shorts vertical scroll snaps cleanly to each video.
   - Background tab with `setInterval(fn, 10)` left hidden for 6 min: fires at 1 Hz during minutes 0–5, drops to 1/min after minute 5; minimizing Feather drops active-tab rAF/timers to 0/1 Hz immediately.
+
+## sec1zt626 — Web Locks + MediaCapabilities implementation mechanisms (compat-4)
+- **webidl overloads**: servo codegen supports them — generates separate trait methods `Request`/`Request_`; dictionary params arrive as `Option<&Dict>`; callbacks in overload position arrive as `RootedCallback<T>` (Derefs to T).
+- **Bindings.conf realm plumbing**: `'Interface': {'realm': ['Method']}` gives `realm: &mut CurrentRealm` as first param — sufficient for promises (`Promise::new_in_realm(realm)`, `resolve_native(realm, v)`, `reject_error(realm, e)`); no separate 'cx' entry needed.
+- **TrustedPromise canNOT be cloned and root(self) CONSUMES it** — retry-loop tasks must re-pin: root the promise, then `TrustedPromise::new(&rooted)` for the next iteration. Same ownership class as Trusted<T>.
+- **Rc-based callbacks can never cross the task queue's Send bound** — no TrustedCallback exists in-tree. Pattern used: slot callbacks in a DomRefCell<HashMap<id, TracedCallback>> on the owning DOM object, carry only the id + Trusted<> handles in the task.
+- **promise chaining to an outer promise**: resolve with the inner promise object as a value: `rooted!(&in(realm) let v = js::jsval::ObjectValue(*inner.promise_obj())); outer.resolve(realm, v.handle());` — JS thenable adoption is automatic.
+- **callback invocation returning promise**: `cb.Call_(realm, &null_this.handle(), args, ExceptionHandling::Rethrow)` returns `Fallible<RootedPromise>` when the callback type is Promise-returning; Err = synchronous throw.
+- **codegen module paths are FLAT**: InterfaceTypes.rs expects `crate::dom::lock::Lock` / `crate::dom::lockmanager::LockManager` — not nested `dom::locks::` submodules.
+- **MediaCapabilities spec types**: width/height unsigned long, bitrate unsigned long long, framerate double — negative inputs wrap per WebIDL conversion (spec-correct to accept); only 0/NaN post-conversion rejects.
+- **git fetch refspec trap**: `git fetch origin feather-engine` updated only FETCH_HEAD, NOT the origin/feather-engine tracking ref — `git merge origin/feather-engine` then lies "Already up to date" while ls-remote shows a newer tip. Use `git merge FETCH_HEAD` or explicit refspec. STALE-REF TRAP variant.
