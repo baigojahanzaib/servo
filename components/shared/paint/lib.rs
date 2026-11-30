@@ -53,7 +53,12 @@ use crate::viewport_description::ViewportDescription;
 #[derive(Default)]
 struct CoalescingImageUpdateState {
     pending: FxHashMap<(PainterId, ImageKey), (ImageDescriptor, SerializableImageData)>,
-    pending_adds: FxHashSet<(PainterId, ImageKey)>,
+    /// Count of in-flight ordered (non-coalesced) updates (`AddImage`, epoch-bearing
+    /// `UpdateImage`, `UpdateImageForAnimation`) for `(PainterId, ImageKey)` still
+    /// queued in the main FIFO paint channel. While > 0, coalesced epoch-less updates
+    /// for the same key must wait so they can never overtake earlier ordered updates
+    /// (e.g. a canvas `Reset` overtaking an earlier epoch-bearing canvas upload).
+    pending_ordered: FxHashMap<(PainterId, ImageKey), usize>,
     wakeup_pending: FxHashSet<PainterId>,
 }
 
@@ -115,7 +120,7 @@ impl CoalescingImageUpdateQueue {
                         if let Some((_, old_data)) = state.pending.remove(&(painter_id, key)) {
                             dropped_payloads.push(old_data);
                         }
-                        state.pending_adds.insert((painter_id, key));
+                        *state.pending_ordered.entry((painter_id, key)).or_insert(0) += 1;
                         passthrough.push(ImageUpdate::AddImage(key, desc, data, is_animated));
                     },
                     ImageUpdate::DeleteImage(key) => {
@@ -123,19 +128,20 @@ impl CoalescingImageUpdateQueue {
                             self.replaced_updates.fetch_add(1, Ordering::Relaxed);
                             dropped_payloads.push(old_data);
                         }
-                        state.pending_adds.remove(&(painter_id, key));
                         passthrough.push(ImageUpdate::DeleteImage(key));
                     },
                     ImageUpdate::UpdateImage(key, desc, data, Some(epoch)) => {
                         if let Some((_, old_data)) = state.pending.remove(&(painter_id, key)) {
                             dropped_payloads.push(old_data);
                         }
+                        *state.pending_ordered.entry((painter_id, key)).or_insert(0) += 1;
                         passthrough.push(ImageUpdate::UpdateImage(key, desc, data, Some(epoch)));
                     },
                     ImageUpdate::UpdateImageForAnimation(key, desc) => {
                         if let Some((_, old_data)) = state.pending.remove(&(painter_id, key)) {
                             dropped_payloads.push(old_data);
                         }
+                        *state.pending_ordered.entry((painter_id, key)).or_insert(0) += 1;
                         passthrough.push(ImageUpdate::UpdateImageForAnimation(key, desc));
                     },
                 }
@@ -148,13 +154,24 @@ impl CoalescingImageUpdateQueue {
         (passthrough, need_wakeup)
     }
 
-    /// Record that `Painter` has processed `AddImage(key)`, unblocking any
-    /// staged coalesced updates for `key`. Returns `true` if a staged update
-    /// is now ready for `key`.
-    pub fn mark_image_added(&self, painter_id: PainterId, key: ImageKey) -> bool {
+    /// Record that `Painter` has processed one ordered update (`AddImage`,
+    /// epoch-bearing `UpdateImage`, or `UpdateImageForAnimation`) for `key`.
+    /// Returns `true` if all in-flight ordered updates for `key` have drained
+    /// and a staged coalesced update is now ready to flush.
+    pub fn mark_ordered_update_applied(&self, painter_id: PainterId, key: ImageKey) -> bool {
         let mut state = self.state.lock().expect("poisoned");
-        state.pending_adds.remove(&(painter_id, key));
-        state.pending.contains_key(&(painter_id, key))
+        let drained_ordered = match state.pending_ordered.get_mut(&(painter_id, key)) {
+            Some(count) if *count > 1 => {
+                *count -= 1;
+                false
+            },
+            Some(_) => {
+                state.pending_ordered.remove(&(painter_id, key));
+                true
+            },
+            None => true,
+        };
+        drained_ordered && state.pending.contains_key(&(painter_id, key))
     }
 
     /// Record that `Painter` has processed `DeleteImage(key)`, dropping any
@@ -162,7 +179,7 @@ impl CoalescingImageUpdateQueue {
     pub fn mark_image_deleted(&self, painter_id: PainterId, key: ImageKey) {
         let dropped = {
             let mut state = self.state.lock().expect("poisoned");
-            state.pending_adds.remove(&(painter_id, key));
+            state.pending_ordered.remove(&(painter_id, key));
             state.pending.remove(&(painter_id, key))
         };
         drop(dropped);
@@ -176,7 +193,7 @@ impl CoalescingImageUpdateQueue {
     }
 
     /// Atomically drain all ready coalesced updates for `painter_id` (skipping
-    /// any key whose `AddImage` is still in flight).
+    /// any key with an in-flight ordered update still in the FIFO channel).
     pub fn drain_ready(
         &self,
         painter_id: PainterId,
@@ -185,7 +202,9 @@ impl CoalescingImageUpdateQueue {
         let ready_keys: Vec<ImageKey> = state
             .pending
             .keys()
-            .filter(|&&(pid, key)| pid == painter_id && !state.pending_adds.contains(&(pid, key)))
+            .filter(|&&(pid, key)| {
+                pid == painter_id && !state.pending_ordered.contains_key(&(pid, key))
+            })
             .map(|&(_, key)| key)
             .collect();
         if ready_keys.is_empty() {

@@ -12250,6 +12250,53 @@ Complete untruncated sweep via `devin_review_manage(action="get_findings", sever
 
 ---
 
+## Implementation Spec: Lazy JS Wrappers (`sec-spec-lazy-wrappers`, 2026-11-30)
+
+**Goal:** Stop eagerly allocating a SpiderMonkey `JSObject` reflector (~80–96 B GC cell + GC mark/sweep pause tax) for every parser-created DOM node (`Text`, `Comment`, `Element`, `Attr`) that JS never touches (~80–90% of nodes on heavy pages).
+
+### 1. Why Servo Cannot Just Defer `reflect_dom_object` Today (Exact Architectural Constraint)
+In Servo's current binding model (`components/script_bindings/reflector.rs:46-53, 302-325` and `finalize.rs:35-42`):
+1. **SpiderMonkey owns the Rust `Box<T>`:** `reflect_dom_object` hands `Box<T>` into `T::WRAP`, which stores the raw pointer in the `JSObject`'s private slot; `finalize_common::<T>` (`finalize.rs:35-41`) is the **sole** place `Box::from_raw(this)` runs to free the Rust DOM struct!
+2. **GC tracing flows exclusively through `JSObject`:** `Dom<T>` (`root.rs:153`) is a raw `NonNull<T>`; `JSTraceable` on `Dom<T>` traces `(*self.ptr).reflector().get_jsobject()`, which asserts a non-null `JSObject` (`reflector.rs:72-75`).
+3. **`global()` reads the `JSObject`'s realm:** `DomGlobalGeneric::global()` (`reflector.rs:252-256`) calls `enter_auto_realm(cx, self)` -> `D::GlobalScope::from_reflector(self)`, which dereferences `self.reflector().get_jsobject()`!
+4. **Rooting (`DomRoot<T>`) roots the `JSObject`:** `Root<Dom<T>>` keeps `T` alive by pushing `reflector().rootable()` onto the thread's `RootCollection`, which requires a non-null `JSObject`.
+
+### 2. Exact Implementation Mechanism (Two-Phase Ownership + On-Demand Materialization)
+To make JS wrappers genuinely lazy **without** rewriting Servo's entire DOM into an external cycle collector, split DOM node lifetime into **two explicit ownership states** on `Node` (starting with `Text` + `Comment` — ~40–50% of all DOM nodes, zero custom-element/inline-handler hazards — then extending to standard HTML `Element`s):
+
+1. **Ownership & Lifecycle (`components/script_bindings/reflector.rs`, `components/script/dom/node/node.rs`, `document.rs`):**
+   - Add a `NodeFlags::IS_UNWRAPPED` bit (or `Reflector::object.get().is_null()`) indicating the node has **no `JSObject` yet** and is **Rust-owned by its `Document`**.
+   - Add `unwrapped_nodes: DomRefCell<FxHashMap<*const Node, Box<dyn Drop>>>` (or typed slab/arena `Vec<Box<Node>>` / `FxHashSet<*mut Node>` with type-erased drop fn `(ptr, drop_fn)`) on `Document` (`document.rs`), cleared in `Document::drop()` / `Window::clear_js_runtime()`!
+   - When the HTML parser creates a `Text` / `Comment` / plain `Element` (`servoparser/mod.rs:1960, 2057, 2549`), allocate `Box<T>` directly in `Document`'s unwrapped-node table (`Box::into_raw`) with `reflector.object = null` and `proto_id` pre-set (`reflector.rs:52`) — **zero SpiderMonkey calls, zero `JSObject` allocations, zero `AddAssociatedMemory`**.
+   - **Transition to JS-owned (one-way, idempotent `ensure_wrapped(cx)`):**
+     - Store a `const MATERIALIZE: unsafe fn(&mut JSContext, &GlobalScope, *mut Self) -> *mut JSObject` fn pointer (or vtable entry via `proto_id`) on `DomObjectWrap`.
+     - When `ensure_wrapped(cx)` runs on an unwrapped node: (a) look up `self.owner_doc().window().upcast::<GlobalScope>()` (NOT `self.global()`, which reads `JSObject`!), (b) remove `(ptr, drop_fn)` from `Document::unwrapped_nodes` (transferring `Box<T>` ownership to SpiderMonkey!), (c) call `T::WRAP_EXISTING(cx, global, ptr)` which allocates the `JSObject`, binds private slot -> `ptr`, sets `reflector.set_jsobject(obj)`, and calls `AddAssociatedMemory`.
+     - From that moment on, the node is a 100% standard Servo JS-owned node finalized by `finalize_common::<T>` (`finalize.rs:35`).
+2. **Exact Materialization Boundary (`components/script_bindings/conversions.rs:176-210`):**
+   - `ToJSValConvertible for Dom<T>` / `DomRoot<T>` / `Reflector<T>` (`conversions.rs:176-206`): if `self.reflector().get_jsobject().get().is_null()`, call `ensure_wrapped(cx)` BEFORE writing `ObjectValue(obj)` into `rval`!
+   - Any JS API returning a node (`firstChild`, `childNodes`, `querySelector`, `getElementById`, `Event.target`, `MutationRecord.addedNodes`) passes through `ToJSValConvertible`, guaranteeing 100% transparent materialization on first JS touch.
+3. **GC Tracing & Rooting Changes (`components/script_bindings/root.rs`, `components/script/dom/node/node.rs`):**
+   - **`Dom<T>::trace()` / `trace_reflector()`:** If `reflector.get_jsobject().get().is_null()`, do **NOT** call `trace_object` on null; instead, **recursively trace `T`'s own `JSTraceable` fields** (e.g. an unwrapped `Element` may have a wrapped child or wrapped `EventListener` — skipping it would cause a UAF!).
+   - **`DomRoot<T>` (`root.rs`):** When rooting an unwrapped node on the Rust stack, either pin a Rust refcount / `Document` root (so `Document` cannot drop it while on stack) OR only use `DomRoot` for wrapped objects and pass `&Node` / `UnwrappedRoot<T>` inside parser/layout hot paths.
+   - **`Dom::drop` SATB pre-barrier (`root.rs:182-186`):** Already guards `if !object.is_null()` — zero overhead for unwrapped nodes!
+   - **`DomGlobalGeneric::global()` (`reflector.rs:252-256`):** For `Node` subclasses, override or fast-path `global()` via `self.owner_doc().window().upcast::<GlobalScope>()` instead of reading the `JSObject` realm!
+   - **Detached unwrapped nodes:** When an unwrapped node is removed from its parent (`Node::remove_self`) with no JS wrapper ever created, free it immediately from `Document::unwrapped_nodes` (zero GC needed!) — **turning detached-unwrapped churn into deterministic O(1) Rust frees!**
+
+### 3. What Breaks & Edge Cases
+1. **Unwrapped parent with wrapped child (CRITICAL UAF hazard):** If JS touches a child (`document.getElementById("leaf")`), the child gets a `JSObject`, while its parent `<div>` remains unwrapped. During GC, tracing from `Document` -> unwrapped `<div>` MUST traverse into the wrapped child's `JSObject` (via recursive `JSTraceable` on unwrapped nodes in `Document::trace`), otherwise SpiderMonkey will sweep the live child!
+2. **Custom Elements & Inline Event Handlers (`<div onclick="...">`, `<my-elem>`):** Custom elements require JS prototype upgrade (`Reflector` needed immediately); inline event handlers compile a JS function bound to the element. **Rule:** Parser eagerly wraps custom elements, `<script>`, `<iframe>`, and elements with inline `on*` attributes; all other `Text`, `Comment`, and plain HTML elements stay unwrapped.
+3. **`WeakRef<T>` / `Trusted<T>` (`refcounted.rs:88`) & `Layout` (`TrustedNodeAddress`):** `TrustedNodeAddress` is a raw `*const Node` — works identically for unwrapped nodes as long as `Document::unwrapped_nodes` keeps the `Box<T>` address stable (`Box<T>` heap address NEVER moves on `ensure_wrapped`!). `Trusted<T>` (`refcounted.rs:146`) traces via `trace_reflector`, which must handle null `JSObject` or call `ensure_wrapped`.
+4. **Expando properties & `===` identity:** Because `ensure_wrapped` is one-way (once materialized, the `JSObject` stays alive as long as the node is in the DOM), JS expando properties (`node._foo = 1`) and `a === b` identity are 100% preserved.
+5. **Cross-document `adoptNode()`:** Moving an unwrapped node to another `Document` must move its `(ptr, drop_fn)` entry from `old_doc.unwrapped_nodes` to `new_doc.unwrapped_nodes` so it isn't double-freed or leaked when `old_doc` closes.
+
+### 4. Verification Harness
+1. **Wrapper-count telemetry (`FEATHER_WRAPPER_STATS=1`):** Load a 50,000-node static HTML fixture (Wikipedia / Reddit snapshot); assert `>= 80%` of `Text`/`Comment`/plain `Element` nodes remain unwrapped after initial load + layout + paint, and `js/gc-heap` + `js/malloc-heap` drop measurably alongside GC pause time (`gc_slice_callback`).
+2. **Parent-unwrapped / child-wrapped GC stress test (SpiderMonkey `js_mem_gc_zeal_level=2`):** Parse a 10-deep `<div>` chain, fetch ONLY the deepest leaf via `document.getElementById("leaf")`, attach expando `leaf.x = 42`, force 5 full GCs, assert `document.getElementById("leaf").x === 42` and `leaf.parentNode.parentNode === ...` (materializes ancestors cleanly without UAF).
+3. **`adoptNode()` + detached-churn test:** Create 100k unwrapped nodes via `innerHTML`, clear `innerHTML = ""` -> assert immediate deterministic drop (RSS flat without even triggering GC); adopt unwrapped nodes across `<iframe>` documents and close the source iframe -> zero ASan/Miri UAF.
+4. **WPT regression:** `tests/wpt/tests/dom/nodes/` + `tests/wpt/tests/html/syntax/parsing/` + `tests/wpt/tests/custom-elements/` — zero regressions.
+
+---
+
 ## Implementation Spec: Chrome-Class BFCache Cap Reduction (`sec-spec-bfcache-cap`, 2026-11-30)
 
 **Goal:** Eliminate Servo's `20+20 = 40` live BFCache pipeline explosion per tab (`1.6–4.0 GB` in a single tab after normal browsing) and align with Chrome desktop's bounded, memory-pressure-aware BFCache model.
