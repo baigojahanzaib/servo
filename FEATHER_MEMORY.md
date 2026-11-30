@@ -13546,3 +13546,9 @@ Decisive instrumentation recommended: log all 5 paused.set(true) + 2 paused.set(
 
 ## sec1zt634 — github-blank root-cause class: react-app custom element mount (2026-11-30)
 GitHub SSR ships `<react-app app-name="landing-pages">` — the entire hero/content is a custom-element-mounted React app; header/footer are plain SSR (they render). Blank content == react-app never mounts. Suspect class: custom elements (web components) support missing/partial in servo — verify customElements existence in-page first. Explains shape exactly: chrome SSR renders, content blank. Also check PerformanceObserver entry types ('No valid entry type provided to observe()' console warn was the only page-level output) as a secondary hydration blocker. Cluely/gmail may share the web-components gap — most modern app shells are CE-based.
+
+## sec1zt635 — harness notes for alpha repro continuation (2026-11-30)
+- feather devtools server = FIREFOX protocol (not CDP json/list) — enable with FEATHER_DEVTOOLS=9223 env; token written to /tmp/feather-devtools-token. Evaluating JS needs the firefox remote protocol handshake — unsolved, next session.
+- feather instances need fresh /tmp/feather-1000.sock removal before every launch or they exit silently.
+- GitHub repro instance evidence: /tmp/gh-test.log, /tmp/gh-test2.log. SSR html fetch probe: react-app mount confirmed client-side.
+- agy scroll-snap consult output: /tmp/agy_consult2.txt (check before re-running).
