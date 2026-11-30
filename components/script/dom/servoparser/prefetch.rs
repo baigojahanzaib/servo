@@ -23,6 +23,7 @@ use servo_base::generic_channel::GenericSend;
 use servo_base::id::{PipelineId, WebViewId};
 use servo_url::ServoUrl;
 
+use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::trace::{CustomTraceable, JSTraceable};
 use crate::dom::document::Document;
@@ -79,6 +80,8 @@ impl Tokenizer {
             request_client: global.request_client(None),
             template_depth: Cell::new(0),
             noscript_depth: Cell::new(0),
+            picture_depth: Cell::new(0),
+            viewport_width: Cell::new(document.window().InnerWidth()),
             seen_urls: RefCell::new(HashSet::new()),
             referrer_policy_cell: RefCell::new(document.get_referrer_policy()),
         };
@@ -114,6 +117,13 @@ struct PrefetchSink {
     /// Nesting depth of `<template>` — resources inside templates are
     /// inert and must never be prefetched.
     template_depth: Cell<u32>,
+    /// Nesting depth of `<picture>` — `<source srcset>` candidates are
+    /// only image preloads inside a picture element; in `<video>`/`<audio>`
+    /// they are media streams that must never be prefetched.
+    picture_depth: Cell<u32>,
+    /// Initial viewport width in px for evaluating simple width-only media
+    /// queries on `<source media>`; 0 means unknown (conservatively include).
+    viewport_width: Cell<i32>,
     /// Nesting depth of `<noscript>` — with scripting enabled its
     /// contents are never parsed into the DOM, so nothing inside is real.
     noscript_depth: Cell<u32>,
@@ -162,6 +172,15 @@ impl TokenSink for PrefetchSink {
             (TagKind::EndTag, &local_name!("noscript")) => {
                 self.noscript_depth
                     .set(self.noscript_depth.get().saturating_sub(1));
+                return TokenSinkResult::Continue;
+            },
+            (TagKind::StartTag, &local_name!("picture")) => {
+                self.picture_depth.set(self.picture_depth.get() + 1);
+                return TokenSinkResult::Continue;
+            },
+            (TagKind::EndTag, &local_name!("picture")) => {
+                self.picture_depth
+                    .set(self.picture_depth.get().saturating_sub(1));
                 return TokenSinkResult::Continue;
             },
             _ => {},
@@ -228,6 +247,12 @@ impl TokenSink for PrefetchSink {
             },
             (TagKind::StartTag, &local_name!("link")) if self.scanning_active() => {
                 self.maybe_prefetch_link(tag);
+                TokenSinkResult::Continue
+            },
+            (TagKind::StartTag, &local_name!("source"))
+                if self.scanning_active() && self.picture_depth.get() > 0 =>
+            {
+                self.maybe_prefetch_picture_source(tag);
                 TokenSinkResult::Continue
             },
             _ => TokenSinkResult::Continue,
@@ -358,7 +383,17 @@ impl PrefetchSink {
                 fetch_priority,
                 credentials_mode: CredentialsMode::CredentialsSameOrigin,
                 parser_metadata: ParserMetadata::ParserInserted,
-                render_blocking: false,
+                // Mirror what the real element will compute: a parser-inserted
+                // classic script without async/defer is render-blocking (and
+                // the fetch prioritizer tiers it accordingly); anything else
+                // is not. The audit (sec-audit-pageload-effectiveness) caught
+                // the hardcoded `false` demoting blocking head scripts to Low.
+                render_blocking: tag.kind == TagKind::StartTag &&
+                    self.attr_val(tag, local_name!("async")).is_none() &&
+                    self.attr_val(tag, local_name!("defer")).is_none() &&
+                    !self
+                        .attr_val(tag, local_name!("type"))
+                        .is_some_and(|ty| ty.eq_ignore_ascii_case("module")),
             },
             self.referrer.clone(),
         )
@@ -482,6 +517,94 @@ impl PrefetchSink {
     /// pick the smallest candidate that is >= 1x density, falling back to
     /// the largest available. Data-URLs containing commas are unsupported
     /// in srcset per spec, so naive comma-splitting is correct here.
+    /// `<source>` inside `<picture>`: prefetch the srcset-selected candidate,
+    /// skipping candidates whose `media` clearly does not match the initial
+    /// viewport. Only simple width-only queries are evaluated; anything more
+    /// complex is conservatively included — over-prefetching one art-directed
+    /// candidate costs bytes, but skipping the correct one defeats the scan.
+    fn maybe_prefetch_picture_source(&self, tag: &Tag) {
+        let Some(srcset) = self.attr_val(tag, local_name!("srcset")) else {
+            return;
+        };
+        if srcset.trim().is_empty() {
+            return;
+        }
+        if let Some(media) = self.attr_val(tag, local_name!("media")) &&
+            !self.width_media_matches(media)
+        {
+            return;
+        }
+        let Some(url) = self.choose_srcset_candidate(srcset) else {
+            return;
+        };
+        let cors_setting = self.get_cors_settings(tag, local_name!("crossorigin"));
+        if !self.dedupe_and_check(Destination::Image, &url, cors_setting) {
+            return;
+        }
+        debug!("Prefetch picture source {}", url);
+        let referrer_policy = self.get_referrer_policy(tag, local_name!("referrerpolicy"));
+        let request = create_a_potential_cors_request(
+            Some(self.webview_id),
+            url,
+            Destination::Image,
+            cors_setting,
+            None,
+            self.referrer.clone(),
+        )
+        .client(self.request_client.clone())
+        .pipeline_id(Some(self.pipeline_id))
+        .referrer_policy(referrer_policy);
+        self.send_prefetch(request);
+    }
+
+    /// Minimal width-only media evaluator for `<source media>`: handles the
+    /// dominant responsive-image forms `(min-width: Npx)` / `(max-width: Npx)`,
+    /// `and`-conjunctions and comma-separated alternatives. Unknown viewport
+    /// or any unparseable/non-width feature evaluates to true (include).
+    fn width_media_matches(&self, media: &str) -> bool {
+        let vw = self.viewport_width.get();
+        if vw <= 0 {
+            return true;
+        }
+        // Comma-separated media list: any alternative matching suffices.
+        media.split(',').any(|alternative| {
+            let alternative = alternative.trim();
+            let mut evaluable = false;
+            let mut result = true;
+            for conjunct in alternative.split("and").map(str::trim) {
+                let conjunct = conjunct
+                    .strip_prefix('(')
+                    .and_then(|c| c.strip_suffix(')'))
+                    .unwrap_or(conjunct)
+                    .trim()
+                    .to_ascii_lowercase();
+                let parse_px = |rest: &str| {
+                    rest.trim()
+                        .strip_suffix("px")
+                        .and_then(|n| n.trim().parse::<f64>().ok())
+                };
+                if let Some(rest) = conjunct.strip_prefix("min-width:") {
+                    if let Some(px) = parse_px(rest) {
+                        evaluable = true;
+                        result &= (vw as f64) >= px;
+                        continue;
+                    }
+                } else if let Some(rest) = conjunct.strip_prefix("max-width:") {
+                    if let Some(px) = parse_px(rest) {
+                        evaluable = true;
+                        result &= (vw as f64) <= px;
+                        continue;
+                    }
+                } else if conjunct.is_empty() || conjunct == "all" || conjunct == "screen" {
+                    continue;
+                }
+                // Non-width or unparseable feature: not evaluable, include.
+                return true;
+            }
+            !evaluable || result
+        })
+    }
+
     fn choose_srcset_candidate(&self, srcset: &str) -> Option<ServoUrl> {
         let mut best_adequate: Option<(f64, &str)> = None;
         let mut largest: Option<(f64, &str)> = None;

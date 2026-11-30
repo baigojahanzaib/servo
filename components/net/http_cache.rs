@@ -1296,14 +1296,25 @@ impl<'a> CachedResourcesOrGuard<'a> {
                 return;
             }
         }
-        const MAX_MEMORY_CACHED_BODY: u64 = 1024 * 1024;
+        // Admission is bounded by the byte budget itself rather than a fixed
+        // per-entry cap: a fixed 1MiB cap (the pre-audit behavior) rejected
+        // 97.4% of youtube JS wire bytes from EVER being cached — too big for
+        // memory meant never admitted, and since disk rows are written only on
+        // memory eviction or exit drain, they never reached disk either
+        // (sec-audit-pageload-effectiveness). Cacheable bodies admitted here
+        // age out of memory through the byte-budget eviction, whose lifecycle
+        // hook writes them to disk — that eviction IS the disk-routing path.
+        // Entries heavier than the entire budget can never be memory-resident
+        // (and exceed the disk per-entry cap in practice), so those are still
+        // skipped.
+        let byte_budget: u64 = pref!(network_http_cache_memory_max_bytes);
         if let Some(len) = response
             .headers
             .get(header::CONTENT_LENGTH)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse::<u64>().ok())
         {
-            if len > MAX_MEMORY_CACHED_BODY {
+            if len > byte_budget {
                 return;
             }
         }
