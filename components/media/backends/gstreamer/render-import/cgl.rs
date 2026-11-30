@@ -30,6 +30,7 @@ pub const GL_TEXTURE_RECTANGLE_ARB: u32 = 0x84F5;
 pub const GL_RED: u32 = 0x1903;
 pub const GL_RG: u32 = 0x8227;
 pub const GL_UNSIGNED_BYTE: u32 = 0x1401;
+pub const GL_RENDERER: u32 = 0x1F01;
 pub const GL_R8: u32 = 0x8229;
 pub const GL_RG8: u32 = 0x822B;
 
@@ -72,6 +73,7 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn glGenTextures(n: i32, textures: *mut u32);
     pub fn glDeleteTextures(n: i32, textures: *const u32);
+    pub fn glGetString(name: u32) -> *const std::ffi::c_char;
     pub fn glBindTexture(target: u32, texture: u32);
     pub fn glTexParameteri(target: u32, pname: u32, param: i32);
     pub fn glTexImage2D(

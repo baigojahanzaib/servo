@@ -11162,6 +11162,22 @@ Instrumentation (in-tree, env-gated SERVO_SCRIPTPROF): script-side `[reflowprof]
 
 **CONFIRMED — the cycle leak reproduces in a minimal controlled harness**: domchurn.html (append 10 nodes/100ms, remove to steady-state 100 nodes — the exact pattern correct chat virtualization uses) leaks 289→304MB in 100s (~0.15MB/s) with CONSTANT live node count. Removed DOM nodes are never reclaimed. Rate scales with churn richness — matches the twitch observations (0.78MB/s chat-only, 2-4MB/s full page). This is servo's classic DOM reference-cycle leak class: detached nodes in JS↔DOM cycles invisible to refcounting, and whatever GC integration should collect them does not. Mission-critical for the daily-driver goal — ANY long-lived dynamic page leaks; user-facing impact independent of media. Harness preserved at /tmp/ytwall/domchurn.html.
 
+## sec1zt594 — DOM churn retention: nodes are NOT permarooted; the GC never ran
+
+**Mechanism (measured, field-owned drop counter on `Node`, `FEATHER_NODECENSUS=1`)**: removed nodes *are* finalized whenever a GC runs (forced GC: 20,000 created / 20,000 freed). The `ReflectorRoot` permaroot theory does not hold for plain nodes in this tree. The defect: each reflector reports only `size_of::<T>()` as associated memory, so a page that keeps replacing DOM content allocates almost nothing SpiderMonkey can see, and no GC is scheduled. On the stock tree, plain churn (`churn.html?mode=plain&n=10`) created 126,000 nodes over 10 min with **zero** freed.
+
+**Fix**: (1) `node_memory::MemoryAssociation` in `node.rs` adds 1 KiB of associated memory per reflected node (the same mechanism canvas/WebGL/media use; measured real cost is ~600 B RSS per plain div). SpiderMonkey's malloc trigger then schedules its normal incremental, pressure-proportional GCs. (2) The per-font shaped-text cache (keyed on full text, never evicted) is now a two-generation cache of 8,192 entries per generation; before this, unique text grew RSS even with forced GCs (`gc_uniq_nt`: 262→374 MB, while `gc_same` stayed flat at 255). An earlier attempt that forced a full `JS_GC` from the script thread every max(5000, live) nodes was rejected because it made Twitch pauses worse (max 172 ms vs 127 ms on stock).
+
+**Results, 10 min each, RSS MB (stock upstream main 2f516d13c6 vs fix)**:
+| case | stock | fix | GC pauses stock → fix (mean / p95 / max ms) |
+|---|---|---|---|
+| plain n=500 | 270→451 climbing | 287→293 flat | 28 / 45 / 45 → 10 / 12 / 19 |
+| plain n=10 | 228→266 (5 min), no GC | 248→286, GC → 261, 278 at 10 min (sawtooth) | none → 9.8 (1 GC) |
+| rich n=10 | sawtooth 247–338 | sawtooth 268–378 | 40 / 67 / 67 → 36 / 45 / 45 |
+| twitch popout chat, 15 min | 606→679 | 605→~695 | 40 / 127 / 127 → 33 / 94 / 94 |
+
+**Twitch is NOT fixed by this**: even with forced full GCs keeping live nodes at ~5k, Twitch chat grew the same as stock (603→678 vs 606→679 MB in 15 min). Twitch's growth is a different mechanism (not detached nodes, not the shape cache). Next dig: heaptrack attribution on the Twitch chat popout.
+
 ## sec1zt593 — DOM leak deep diagnosis: create/discard lifecycle itself, GC-independent, system-heap
 
 **Instrumentation win**: `expose_servointernals_globally` pref exposes `navigator.servo.reportMemory()` (categorized JSON) and `garbageCollectAllContexts()` (forced full GC) to any page — wired behind FEATHER_MEMPROBE=1 in feather engine.rs (investigation hook, uncommitted local). POST-logging harness server at /tmp/ytwall/memserver.py port 8898.
@@ -11191,6 +11207,23 @@ Instrumentation (in-tree, env-gated SERVO_SCRIPTPROF): script-side `[reflowprof]
 **Verified by probe harness** (durprobe.html, MSE 30s fmp4): `v.duration` reads 26.0 (spec-correct MediaSource greatest-buffered-end semantics) and `v.seekable.end()` matches — NOT the phantom 8.356 gst-backend estimate. The element's `Duration()` method already prefers `media_source.duration_value()` (htmlmediaelement.rs:4044) — the element-level plumbing pre-existed. sec1zt589's claim of user-facing progress-bar impact was wrong: the phantom duration only ever existed inside the gst backend, affecting nothing user-facing after the #97 clamp revert (the backend seek range-check is bypassed for MSE — early-return path). **The duration-plumbing design fork is closed as a no-op — no construction warranted.** Remaining consumer of phantom backend duration: internal backend metadata only, no user-facing effect.
 
 **Residual queue re-rank**: with duration-plumbing closed, EOS-drain is the only remaining media design fork. A fourth candidate beyond the three documented in sec1zt586: inject EOS downstream of the demuxer (pad-level, candidate 3 refined) to drain decoders WITHOUT terminalizing the appsrc — then on post-EOS appends send FLUSH_START/STOP to reset the decode chain (the standard gst seek-recovery mechanism). Never touches appsrc terminality — structurally immune to the proven-dead failure mode. Cost: hours of deep gst event-ordering work against multiqueue semantics. Benefit: the last ~2-4s of audio at end of MSE playback. Honest cost/benefit remains unfavorable absent a user complaint — recommended defer stands.
+
+## sec1zt595 — inline-handler GC pathology; final #112 numbers (supersedes the sec1zt593 permaroot reading for plain nodes)
+
+**Supersedes**: sec1zt593 attributes plain-node churn growth to permanent rooting. Census on this tree shows nodes are finalized whenever GC runs (forced GC: created == dropped); the growth was the GC not running (sec1zt594). Plain-node permarooting is not the mechanism here.
+
+**Inline handlers** (`setAttribute('onclick', ...)` churn): every `DOMString` is a mozjs `RootedTraceableBox` registered in a thread-local `Vec` (`RootedTraceableSet`) whose removal is a linear `rposition` scan. Inline handler sources were stored as `DOMString`, so finalizing N handler-bearing nodes cost O(N²). perf: `HTMLDivElement` finalize → `InlineEventListener` drop → `RootedTraceableSet::remove`. Stock: one 47 s GC pause in 5 min. Fix: store the source as `String`.
+
+**Accounting shape**: the node estimate (1024 B) is folded into the reflector's existing `DOMBinding` association via `Reflector<AssociatedMemory>::update_memory_size` (on `EventTarget`), not a second association (that aborts debug SpiderMonkey). Weak-referenceable nodes are charged too.
+
+Final build, n=500, 5 min (RSS MB; GC mean / p95 / max ms):
+
+| case | stock | fix |
+|---|---|---|
+| plain | 270→451 climbing; 28 / 45 / 45 | 277→280 flat; 5.7 / 6.3 / 11.7 (64 GCs) |
+| inline | sawtooth to ~496; one 47 s pause | 287→291 flat; 9.1 / 10.6 / 18.3 (63 GCs) |
+
+Twitch popout chat (xqc), 15 min, previous final-ish build: 606→953 peak, GC back to ~815; 102k nodes created / 14.6k live; GC 49.9 / 167.5 / 167.5. Chat traffic was ~4x the earlier stock run (28k nodes), so not comparable to stock 606→679. Twitch remains open; nodes are reclaimed, the residual growth is elsewhere.
 
 ## sec1zt604 — live motion cadence dig: CLOSED as environmental — pipeline verified faithful end-to-end
 
@@ -11258,3 +11291,859 @@ During page load restyles run near-continuously somewhere in the tree, so the gl
 - Negative inversion positions (pos=-4286) confirmed in live logs — refeed rebase transients produce pts < shift; clamped at zero.
 - Symptom: stash non-empty with front pts thousands of seconds ahead of now → namespace divergence via bad reanchor, NOT decode failure — check for backward seeks routed through passthrough in the preceding seconds.
 - [source: windows session; added: 2026-11-30; confidence: high]
+
+## sec1zt609 — YouTube ad <-> content transition MSE/GStreamer deep analysis
+
+YouTube switches between ads and main content via (A) reusing the same `MediaSource`/`SourceBuffer` (`abort()`/`remove()`/`timestampOffset`/`changeType()` + new init segment), or (B) detaching and attaching a new `MediaSource`. Four ranked mechanisms in Servo's MSE/GStreamer stack explain the ad-transition stalls:
+
+1. **Rank 1 — Mid-stream init/codec/container switch on a live `SourceBuffer` breaks demuxing and freezes metadata:**
+   - `SourceBuffer.webidl:10-26`: `changeType()` is unimplemented.
+   - `components/script/dom/media/sourcebuffer.rs:659-664`: `init_cache` is write-once (`if self.init_cache.borrow().is_empty()`). A second init segment (`ftyp+moov` or EBML header) leaves `init_cache` stuck on the first stream's timescales/track table, breaking `scan_fmp4_timecodes` (`sourcebuffer.rs:763`, `ebml.rs:244-254`), `rewrite_tfdt_offsets` (`sourcebuffer.rs:701, 714`, `ebml.rs:420-430`), and post-seek init recovery (`sourcebuffer.rs:184-201, 449-462`).
+   - `sourcebuffer.rs:646-654`: `container_kind` (`1=WebM`, `2=fMP4`) is sticky once set; switching fMP4 <-> WebM disables the new container's indexer (`sourcebuffer.rs:754, 762`).
+   - `sourcebuffer.rs:745` & `components/media/backends/gstreamer/mse_source.rs:554-562`: raw mid-stream init bytes are pushed straight into the live `appsrc` with no flush/resequence, where push-mode `qtdemux` cannot adopt a mid-stream `moov` (drops as `unknown-stream`) and `matroskademux` chokes on a second EBML header.
+   - Confirm/refute: log `[mse] new-init` when `webm_init_len`/`fmp4_init_len` matches on non-empty `init_cache` + `GST_DEBUG=qtdemux:3,matroskademux:3`.
+
+2. **Rank 2 — Discontinuity primitives (`abort`, `remove`, WebM `timestampOffset`) are stubs or pipeline-blind:**
+   - `sourcebuffer.rs:883-886`: `Abort()` is a no-op (`Ok(())`); never resets `webm_indexer`, `last_fmp4_start`, `seq_append_end`, or partial segment state.
+   - `sourcebuffer.rs:675-679, 682-721`: `timestampOffset` is unimplemented for WebM (YouTube's VP9/Opus format); cluster timecodes pass through unshifted, injecting backward PTS jumps or gaps.
+   - `sourcebuffer.rs:889-925`: `Remove()` only updates JS `buffered`/`retained`; bytes already queued in the 50 MB `appsrc` (`mse_source.rs:19, 444`) and downstream `multiqueue`/decoders still drain out.
+   - Confirm/refute: log `[mse] abort`, `[mse] remove`, and `timestampOffset != 0` on WebM tracks (`container_kind == 1`).
+
+3. **Rank 3 — Obsolete 1.5 s refeed settle stall + WebM refeed cluster collision:**
+   - `sourcebuffer.rs:506-528`: `refeed_retained` spins on `elapsed < 1500` ms before pushing the first chunk after `handle_seek_from`, even though `components/media/backends/gstreamer/player.rs:696-716` defaults to no-cycle (`SERVO_MSE_CYCLE` off). While `refeed_queue` is non-empty, `sourcebuffer.rs:731-745` diverts all new player appends behind the 1.5 s stall and old retained chunks.
+   - `sourcebuffer.rs:216-252`: WebM refeed concatenates `retained` and sorts/deduplicates clusters by millisecond timecode (keeping the first occurrence), interleaving ad (0..15s) and content (0..N) clusters and dropping colliding content clusters.
+   - `player.rs:681-695`: seek worker polls `pipeline.state` for `VoidPending` up to 5 s.
+   - Confirm/refute: check `[mse] seek`, `divert append into refeed queue`, and `time-sorted dedupe` logs at ad boundaries.
+
+4. **Rank 4 — Post-EOS `readyState` gap + full `MediaSource` teardown latency:**
+   - `components/script/dom/media/mediasource.rs:331-337`: `EndOfStream` sets `ready_state = Ended`, and `AppendBuffer` (`sourcebuffer.rs:640`) never transitions `Ended -> Open` per MSE spec (`SetDuration`/`AddSourceBuffer` at `mediasource.rs:299, 309` reject). `mse_source.rs:328-341` flushes `appsrc` on the first post-EOS push.
+   - `components/script/dom/html/embedded_content/htmlmediaelement.rs:2081-2122`: full `MediaSource` swap tears down `playbin3` (`reset_media_player`) and cold-starts `servomse` waiting for `no_more_pads()` (`mse_source.rs:295-299`).
+
+**Recommended fix shape:** (1) Detect new init segments in `AppendBuffer` and implement `SourceBuffer.changeType()` — update `init_cache`/`container_kind`, reset indexer/retained state, and trigger a track-level reinit in `ServoMse`; (2) gate the 1,500 ms settle delay in `sourcebuffer.rs:506-528` on `SERVO_MSE_CYCLE`; (3) implement WebM `timestampOffset` rewriting, wire `Abort()` to reset parser/refeed state, and transition `MediaSource.ready_state` from `Ended -> Open` on `AppendBuffer`.
+
+## sec-audit1 — Engine & Shell Audit (a): Input/Event Path Latency (2026-11-30, audit lane)
+
+Baseline audited: `baigojahanzaib/servo@778dca5337b` (`feather-engine`, post-#122 wheel fast-path & #123 MouseMove coalescing) + `baigojahanzaib/feather@f2fe10f` (`shell-new`). Ranked by daily-driver impact:
+
+1. **[P0] Script-thread `HitTest::run` does an uncapped full-document back-to-front fragment walk with no spatial culling or early-exit on every pointer/wheel/click event**
+   - **Where:** `servo/components/layout/display_list/hit_test.rs:62-86`, `servo/components/layout/display_list/paint_traversal.rs:36-38`, called via `servo/components/script/dom/window/window.rs:3650-3699` from `components/script/dom/document/document_event_handler.rs:648, 2006` (and mouse-button/touch handlers).
+   - **What Chrome does differently:** Blink's `PaintLayer::HitTest` walks front-to-back with per-layer/per-fragment visual-rect bounding-box pruning, short-circuits on the first opaque hit for single-node queries, and caches unchanged hit-test results.
+   - **Fix shape:** (1) Pass a 1×1 point cull rect in `root_scroll_node_id` coordinates to `PaintTraversal::traverse_with_cull_rect` (already built in #124) inside `HitTest::run` (and generalize to non-root scroll containers via their scroll offset); (2) add front-to-back traversal mode to `PaintTraversal` so single-hit queries (`!IncludeAll`) stop on the first opaque hit.
+   - **Daily-driver impact:** Very High — eliminates multi-millisecond O(N_fragments) stalls on every hover/click/scroll on large DOMs (YouTube, Gmail, Reddit, Amazon, Docs).
+
+2. **[P0] Discrete input (clicks, keystrokes, IME) is artificially delayed up to 20 ms behind `update_the_rendering`'s 50 Hz timer gate and an unbounded FIFO message drain**
+   - **Where:** `servo/components/script/event_loop/script_thread.rs:4054-4075` (`handle_input_event` only queues into `note_pending_input_event`), `script_thread.rs:1163` (drained only inside `update_the_rendering`), `script_thread.rs:1339-1362` (`animation_delay = 20ms` = 50 FPS timer round-trip even when `delay == 0`), `script_thread.rs:1421-1475` (`handle_messages` drains all channels into `sequential` and runs every queued timer/network/script task before `update_the_rendering`).
+   - **What Chrome does differently:** Blink's `MainThreadSchedulerImpl` uses prioritized task queues (`kUserBlockingPriority` for discrete input), dispatches `keydown`/`mousedown`/`mouseup`/`click`/IME immediately without waiting for `BeginMainFrame`, coalesces only continuous `pointermove`/`wheel` to vsync, and yields between non-input tasks when input arrives.
+   - **Fix shape:** (1) Split discrete input (`Keyboard`, `MouseButton`, `Ime`, `EditingAction`) from vsync-aligned continuous input (`MouseMove`, `Wheel`, `TouchMove`) and dispatch discrete input immediately at the front of `handle_messages` without waiting for `update_the_rendering`; (2) time-slice `sequential` (e.g. 4–8 ms budget or poll `constellation_receiver` for input between tasks); (3) align `animation_delay` with the display refresh interval (16.67 ms / refresh driver) instead of hardcoded 20 ms.
+   - **Daily-driver impact:** Very High — cuts typing, click-to-response, and shortcut latency by 10–50+ ms on active/video/loading tabs.
+
+3. **[P1] Feather shell repaints the full window (egui layout + GL paint + swap) on every `CursorMoved`/`MouseWheel`/`KeyboardInput` over web content, and spams `MouseLeftViewport` on every pixel moved over chrome**
+   - **Where:** `feather/shell-new/src/main.rs:657-668` (`gui.on_window_event` sets `response.repaint = true` on pointer/wheel/key events → unconditional `window.request_redraw()`, bypassing the 14 ms `DEFERRED_REDRAW` coalescer at `main.rs:274-278`); `feather/shell-new/src/app.rs:2103-2112` (emits `InputEvent::MouseLeftViewport` on every `CursorMoved` outside the page rect, which is uncoalesced in `webview_renderer.rs:540`).
+   - **What Chrome does differently:** Browser UI does not repaint chrome on content-area pointer/wheel events unless chrome hover/tooltip state changes, and sends `MouseLeave` strictly once on viewport exit.
+   - **Fix shape:** (1) Track `pointer_in_page: bool` in `app.rs` and emit `MouseLeftViewport` only on `true → false` transition; (2) when an event is consumed by the webview (`consumed == true`) with no active egui overlay/drag, skip immediate `window.request_redraw()` for `CursorMoved`/`MouseWheel` (or route `response.repaint` through `DEFERRED_REDRAW`).
+   - **Daily-driver impact:** High — removes redundant UI-thread GL swaps at mouse/trackpad poll rate (120–1000 Hz) and eliminates IPC spam when moving over sidebar/tabs.
+
+4. **[P1] Fast-path wheel scroll still performs TWO blocking WebRender `hit_test` round-trips per raw wheel event (uncoalesced) plus a redundant script-thread `wheel` dispatch + layout hit-test**
+   - **Where:** `servo/components/paint/webview_renderer.rs:546-585` (1st blocking `webrender_api.hit_test` per raw wheel event + unconditional `ForwardInputEvent` to constellation even when `can_fast_path == true`), `webview_renderer.rs:1018-1022` (2nd `self.hit_test` inside `scroll_node_at_device_point` during `perform_updates` because touch hit-test cache is touch-only), `document_event_handler.rs:1998-2013` (3rd hit-test + `layout_reflow` on script thread).
+   - **What Chrome does differently:** Chromium's `InputHandlerProxy` coalesces wheel deltas per frame before a single compositor hit-test, reuses that result to scroll directly, and skips forwarding `wheel` to the main thread when no wheel listener (passive or non-passive) exists on the target chain.
+   - **Fix shape:** (1) Coalesce wheel deltas per frame or attach the `hit_results` from `notify_input_event` to `ScrollEvent` so `scroll_node_at_device_point` never re-hits WebRender; (2) track `has_any_wheel_listener` on `PipelineDetails` and skip `ForwardInputEvent` on fast-path wheel events when false.
+   - **Daily-driver impact:** High — halves UI-thread WebRender IPC stalls during 120 Hz trackpad scrolling and eliminates main-thread wheel reflow/hit-test overhead on most pages.
+
+5. **[P2] Four unaligned wall-clock throttles (8 ms spin, 14 ms shell redraw defer, 16 ms async render pace, 16 ms MouseMove coalesce) stack as phase-beat latency (up to ~38 ms)**
+   - **Where:** `feather/shell-new/src/main.rs:502-518` (8 ms spin throttle), `main.rs:235-242, 274-278, 819-844` (14 ms `DEFERRED_REDRAW`), `servo/components/paint/painter.rs:438, 527-535, 705-712` (16 ms `MIN_ASYNC_RENDER_INTERVAL`), `servo/components/paint/webview_renderer.rs:487, 526-535` (16 ms `MOUSE_MOVE_COALESCE_INTERVAL`).
+   - **What Chrome does differently:** A single display-aligned `BeginFrame` (vsync) clock drives input coalescing, compositor scroll/animation tick, commit, and swap in one phase-locked pipeline; discrete input wakes immediately.
+   - **Fix shape:** Anchor coalescing, async render pacing, and `RefreshDriver` to one vsync-aligned clock; bypass the 8 ms `spin_pending` throttle when user input was just dispatched so `perform_updates()` flushes scroll/hover in the same iteration.
+   - **Daily-driver impact:** Medium-High — eliminates 1–2 frames of jittery phase-beat lag between input and visual feedback.
+
+6. **[P2] `WheelEvent` hardcodes `Modifiers::empty()` in Feather shell and `MouseButtonEvent` carries no modifiers**
+   - **Where:** `feather/shell-new/src/app.rs:2218` (`servo::Modifiers::empty()` on every `WheelEvent`), `feather/shell-new/src/app.rs:2139-2145, 2193-2197` (`MouseButtonEvent` carries no modifier mask).
+   - **What Chrome does differently:** Every OS wheel/pointer/button event carries its live modifier bitmask from the OS event struct to Blink.
+   - **Fix shape:** Map `self.modifiers` to `servo::Modifiers` in `app.rs:2218` and carry `Modifiers` on `MouseButtonEvent`/`MouseMoveEvent`.
+   - **Daily-driver impact:** Medium — restores Ctrl+wheel zoom (Maps/Figma/canvas) and Shift+wheel horizontal scroll (Sheets/tables).
+
+## sec-audit2 — Engine & Shell Audit (b): Rendering/Paint Pipeline Structural Costs (2026-11-30, audit lane)
+
+Baseline audited: `baigojahanzaib/servo@778dca5337b` (`feather-engine`, post-#123 vsync-pace & #124 Lever C) + `baigojahanzaib/feather@f2fe10f` (`shell-new`). Excludes items already documented in `feather/docs/repaint-cost-scoping.md` (`buffer_age=0`, offscreen FBO blit, egui lockstep, macOS Apple GL) and #123/#124. Ranked by daily-driver impact:
+
+1. **[P0] Zero CSS animations (`transform`, `opacity`, `filter`) run on the compositor — every animated frame forces Stylo restyle + full `StackingContextTree`/`BuiltDisplayList` rebuild + full WebRender scene build**
+   - **Where:** `servo/components/layout/display_list/mod.rs:1718-1734` (only `PropertyBinding::Binding` in layout is the blinking text caret), `servo/components/layout/layout_impl.rs:1680-1685, 1800-1910` (every `LayoutDamage::Repaint` / `RebuildStackingContextTree` rebuilds the entire `StackingContextTree` and `BuiltDisplayList`).
+   - **What Chrome does differently:** Blink/cc promotes active `transform`, `opacity`, `filter`, and `backdrop-filter` animations/transitions to compositor-thread keyframe curves (WebRender's `PropertyBindingKey` + `Transaction::append_dynamic_properties`), running at display refresh rate with zero script/layout/scene-builder involvement.
+   - **Fix shape:** Allocate stable `PropertyBindingKey<LayoutTransform>` / `PropertyBindingKey<f32>` for elements with running `transform`/`opacity` CSS animations (or `will-change: transform, opacity`), push keyframe curves to `WebContentAnimator` (`components/paint/painter.rs:417`), and tick via `Transaction::append_dynamic_properties` on the paint thread.
+   - **Daily-driver impact:** Very High — eliminates constant 60 Hz script+layout+WebRender scene-build churn on every site with CSS spinners, hover fades, skeleton loaders, YouTube overlays, or toast animations.
+
+2. **[P0] Dual synchronous `glFinish()` stalls per frame in async paint-thread mode (one on paint thread, one on main UI thread) + triple full-screen surface copy**
+   - **Where:** `servo/components/paint/paint_thread.rs:441, 471` (`webrender_gl.finish()` after every `renderer.render`), `servo/components/paint/painter.rs:761-790` (`blit_texture_to_frame` into `OffscreenRenderingContext` + `self.webrender_gl.finish()` on the main UI thread before recycling `previous_texture`), plus `feather/shell-new/src/engine.rs:71` (`OffscreenRenderingContext` → `WindowRenderingContext` blit inside egui paint callback).
+   - **What Chrome does differently:** Chromium's Viz compositor pipelines CPU/GPU frames with GPU fence syncs (`glFenceSync` / `EGLSync` / Metal shared events / DXGI keyed mutexes) — never calling `glFinish()` — and composites directly into a swapchain/OS layer surface.
+   - **Fix shape:** (1) Replace both `glFinish()` calls with GL fence syncs (`glFenceSync` + non-blocking `glWaitSync` on the consumer, or a 3-deep swapchain ring buffer so recycled surface N-2 is already retired without stalling); (2) in async paint-thread mode, let Feather's egui callback sample the paint-thread's imported `surface_texture` directly into the window backbuffer instead of blitting `SwapChain A → Offscreen FBO B → Window C`.
+   - **Daily-driver impact:** Very High — restores CPU/GPU pipelining on both paint and UI threads, cutting frame-time variance and GPU idle bubbles during video, scroll, and animations.
+
+3. **[P1] Lever C viewport culling (#124) completely misses inner `overflow: auto/scroll` containers AND stacking-context subtrees**
+   - **Where:** `servo/components/layout/display_list/mod.rs:287-323` (computes one cull rect for `root_scroll_node_id` only), `servo/components/layout/display_list/paint_traversal.rs:65-67` (`if state.spatial_id != cull_spatial_id { return false; }`), `paint_traversal.rs:85-160` (`traverse_stacking_context` never checks `is_box_culled` before recursing into child `StackingContext`s).
+   - **What Chrome does differently:** Blink's `CullRectUpdater` maintains per-scroll-container cull rects in each scroller's local space and prunes both normal boxes AND stacking contexts (`PaintLayer`s) outside the cull rect.
+   - **Fix shape:** (1) Maintain a stack of active `(ScrollTreeNodeId, PhysicalRect<Au>)` cull rects in `PaintTraversal` when entering any `overflow: auto/scroll/hidden` container; (2) check `is_box_culled` at `traverse_stacking_context` entry for non-fixed/non-3D-transformed stacking contexts (cards/rows with `position: relative; z-index`, `opacity`, `will-change`).
+   - **Daily-driver impact:** High — unlocks Lever C's display-list speedup on app-shell sites (Gmail inbox/threads, Slack/Discord/Twitch chat, Notion, Linear, Twitter/X, VS Code Web) and card-grid feeds.
+
+4. **[P1] No persistent WebRender shader disk cache (`cached_programs: None`) causes cold-start and first-effect GLSL compile hitches**
+   - **Where:** `servo/components/paint/painter.rs:379` and `servo/components/paint/paint_thread.rs:401` (both pass `None` for `cached_programs` to `webrender::create_webrender_instance`).
+   - **What Chrome does differently:** Persists compiled GPU shader binaries (`GL_ARB_get_program_binary` / ANGLE blob cache / Metal binary archive) to disk in the profile cache so subsequent launches and first-time effects hit warm binaries in <1 ms.
+   - **Fix shape:** Wire WebRender's existing `ProgramCache` / `ProgramCacheObserver` to a disk cache under `engine::data_dir()/shader_cache` keyed by GL renderer/version + binary format, and pass `Some(program_cache)` to `create_webrender_instance`.
+   - **Daily-driver impact:** Medium-High — eliminates 50–300 ms first-paint / first-blur / first-video GLSL compile hitches on every launch.
+
+5. **[P1] No retained/incremental display lists: any single-element paint change rebuilds and re-serializes the entire document's `BuiltDisplayList` and forces a full WebRender `SceneBuilder` rebuild**
+   - **Where:** `servo/components/layout/layout_impl.rs:1680-1685, 1895-1940` (`LayoutDamage::Repaint` unconditionally triggers full `DisplayListBuilder::build` + `Transaction::set_display_list`).
+   - **What Chrome does differently:** Blink's `PaintController` caches `DisplayItem` subsequences per `PaintLayer`; Gecko/WebRender uses Retained Display Lists to rebuild only dirty subtrees and splice clean ones.
+   - **Fix shape:** Cache serialized display-list slices per `StackingContext` keyed by a per-subtree paint-dirty bit propagated during `compute_damage_and_rebuild_box_tree`, re-emitting only dirty stacking contexts.
+   - **Daily-driver impact:** High on complex SPAs — cuts CPU cost of small hover/focus/badge/counter updates by 5–20×.
+
+6. **[P2] Per-frame / per-event `std::env::var` lookups on hot paint and winit event paths**
+   - **Where:** `servo/components/paint/painter.rs:763` (`FEATHER_VPROF`), `feather/shell-new/src/main.rs:499, 604, 654, 664, 716, 777, 852` (`FEATHER_FRAMES`/`FEATHER_INPUT`/`FEATHER_EVAL`), `feather/shell-new/src/app.rs:2095` (`FEATHER_INPUT`).
+   - **What Chrome does differently:** Flags are parsed once at startup into `OnceLock`/atomic bools; zero env lookups on hot paths.
+   - **Fix shape:** Cache all `FEATHER_*` env flags in `OnceLock<bool>` (matching `FEATHER_DEFER_MS` at `main.rs:235`).
+   - **Daily-driver impact:** Low-Medium — eliminates thousands of process-global env-lock acquisitions/sec on high-rate input/video paths.
+
+## Audit (c): Layout Correctness Divergence Classes Beyond Flex-Percentage (`sec-audit3`, 2026-11-30)
+
+Scope: `servo@fbf5390da2f` layout correctness gaps vs Chrome/Blink, excluding already-documented flex-percentage sizing, orthogonal writing-modes (`sec1zt492`), and float-nowrap-overflow (PR #125).
+
+1. **[P0] `-webkit-line-clamp` / CSS `line-clamp` completely unimplemented**
+   - **Where:** `servo/components/layout/flow/inline/mod.rs` and `servo/components/layout/flow/inline/line.rs:550-650` (only implements single-line `text-overflow: ellipsis` for `TextOverflowSide::Ellipsis`; zero references to `line_clamp` / `webkit_line_clamp` across `components/layout/`).
+   - **What Chrome does differently:** Blink implements both `-webkit-line-clamp` (paired with `display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden`) and standard `line-clamp: N`, stopping block/inline layout at line N, placing a trailing U+2026 ellipsis on line N, and clamping the container's auto block-size to N lines.
+   - **Fix shape:** Wire `line-clamp` / `-webkit-line-clamp` (plus the legacy `-webkit-box` + `-webkit-box-orient: vertical` idiom) into block/inline layout: stop emitting lines past N, truncate line N with the existing `truncate_for_ellipsis` helper (`line.rs:550`), and clamp the block's resolved auto block-size to the Nth line.
+   - **Daily-driver impact:** Very high — card grids on YouTube, Amazon, Reddit, X, LinkedIn, Google Search, and news sites rely on `-webkit-line-clamp: 2`/`3`; without it, multi-line titles/descriptions spill vertically and break card-grid alignment across the modern web.
+
+2. **[P0] CSS Containment (`contain: layout | paint | size | strict`) & `content-visibility` ignored in layout**
+   - **Where:** `servo/components/layout/style_ext.rs:723, 770, 900, 997` (`// TODO: We need to handle CSS Contain here.` in `establishes_block_formatting_context`, `establishes_stacking_context`, and `establishes_containing_block_for_all_descendants`); `servo/components/layout/stylesheets/user-agent.css:17` and `servo.css:434` (`content-visibility: hidden` unimplemented).
+   - **What Chrome does differently:** Blink makes `contain: layout`/`paint` establish an independent BFC, stacking context, and containing block for `position: fixed`/`absolute` descendants (`contain: paint` also clips to the padding box); `contain: size`/`inline-size` sizes the box as if empty; `content-visibility: auto` skips off-screen subtree layout/paint while honoring `contain-intrinsic-size`.
+   - **Fix shape:** Check `self.get_box().contain` (`LAYOUT`, `PAINT`, `SIZE`, `INLINE_SIZE`) in `style_ext.rs:770, 900, 997`, clip overflow for `contain: paint`, suppress intrinsic child sizing for `contain: size`/`inline-size`, and add `content-visibility: hidden`/`auto` subtree gating in layout traversal.
+   - **Daily-driver impact:** High (correctness + perf) — modern web apps (Gmail, GitHub, YouTube, Notion, React virtualizers, Tailwind) use `contain: layout paint` / `strict` to trap `position: fixed` overlays inside panels and isolate stacking/margins; ignoring it lets `fixed` elements escape to the viewport and causes clipping/z-index bugs.
+
+3. **[P1] CSS Grid `subgrid` limited to definite plain-length parent tracks (fails on `fr`, `auto`, `%`, `minmax`, auto-placement)**
+   - **Where:** `servo/components/layout/taffy/mod.rs:285-364` (`adopt_subgrid_tracks` / `compute_subgrid_adoption` returns `None` for any parent track that is not a plain definite `<px>` length or fixed `repeat(N, <px>)`, falling back to an independent grid); `servo/components/layout/taffy/stylo_taffy/wrapper.rs:383, 394` and `servo/components/layout/query.rs:536` (`// TODO: Implement subgrid`).
+   - **What Chrome does differently:** Blink's `GridLayoutAlgorithm` runs unified multi-pass track sizing where subgridded items contribute intrinsic sizes into the parent grid's `fr`/`auto`/`minmax()` tracks, inherit resolved parent track sizes and line names, and support auto-placed subgrid spans.
+   - **Fix shape:** Implement two-pass subgrid track sizing in the Taffy bridge (or upstream Taffy subgrid): feed subgrid item intrinsic contributions into parent track sizing before resolving `fr`/`auto`/`%` tracks, then propagate resolved parent track sizes and line names down to the subgrid.
+   - **Daily-driver impact:** Medium-High — almost all production `subgrid` layouts (aligned card footers, form grids, MDN, Stripe, Linear, Vercel) use `fr`/`auto`/`minmax()` parent tracks; phase-1 silently degrades them into misaligned standalone grids.
+
+4. **[P1] CSS Multi-column layout (`column-count` / `column-width`) completely unimplemented**
+   - **Where:** `servo/components/layout/style_ext.rs:753` is the sole reference to `is_multicol()` in `components/layout/` (only returning `true` for establishing a BFC); no column-box generation or fragmentation exists in `components/layout/flow/`.
+   - **What Chrome does differently:** Blink's `ColumnLayoutAlgorithm` fragments flow content into balanced column boxes of computed `column-width`/`column-count` separated by `column-gap` and `column-rule`, honoring `column-span: all` and `break-inside: avoid`.
+   - **Fix shape:** Add a multicol formatting context in `components/layout/flow/` that lays out children at the computed column inline-size, balances/breaks fragments into N column boxes with `column-gap`, and paints `column-rule`.
+   - **Daily-driver impact:** Medium — Wikipedia reference lists, footer link grids, editorial/news layouts (NYTimes, Guardian), and mega-menus render as a single tall column instead of multi-column layouts.
+
+5. **[P1] Taffy Grid drops `min-`/`max-` sizing constraints & Flexbox misses `column`-flex / `visibility: collapse` intrinsic sizes**
+   - **Where:** `servo/components/layout/taffy/layout.rs:200-213` (`// TODO: pass min- and max- size` in `tentative_block_size` and `inline_content_sizes`); `servo/components/layout/flexbox/layout.rs:473-475, 502-504` (`TODO: calculate intrinsic cross sizes when container is a column`, `TODO: Collapsed flex items need to be skipped for intrinsic size calculation`, `TODO: For the max-content size we should distribute items into lines`).
+   - **What Chrome does differently:** Blink forwards full min/max sizing constraints through grid item measurement (essential for `aspect-ratio` + `min-height`/`max-height` items) and computes accurate intrinsic sizes for `flex-direction: column` containers and `visibility: collapse` flex items.
+   - **Fix shape:** Pass resolved `min_size`/`max_size` into `ConstraintSpace` in `taffy/layout.rs:200-213`, and implement column-flex intrinsic cross-size calculation and collapsed-item skipping in `flexbox/layout.rs:473-504`.
+   - **Daily-driver impact:** Medium — causes distorted grid cards combining `aspect-ratio` with `max-height`, and wrong widths on shrink-wrapped (`width: fit-content`) `flex-direction: column` sidebars, menus, and popovers.
+
+6. **[P2] CSS Anchor Positioning (`position-anchor`, `anchor()`, `position-area`) and `::backdrop` unimplemented**
+   - **Where:** `servo/components/layout/positioned.rs` (zero anchor-positioning resolution; `flip_anchor` at lines 690, 901 is only for RTL alignment); `servo/components/layout/stylesheets/user-agent.css:77, 103` (`/* FIXME: support ::backdrop */` for `<dialog>` and fullscreen).
+   - **What Chrome does differently:** Chrome renders `::backdrop` in the top layer for modal `<dialog>` and fullscreen elements, and resolves CSS Anchor Positioning (`anchor-name`, `position-anchor`, `anchor()`, `position-area`, `position-try-fallbacks`) for native popovers/tooltips/menus.
+   - **Fix shape:** Generate top-layer `::backdrop` boxes for modal `<dialog>` / fullscreen, and complete anchor-positioning resolution in `positioned.rs` (evaluate existing `position-anchor-wip` branch).
+   - **Daily-driver impact:** Low-Medium today, growing rapidly — modal `<dialog>` dimmers are missing on modern sites, and Chrome-first popover/tooltip UIs using `anchor()` misposition to `(0, 0)`.
+
+## Audit (d): Networking / Cache / Scheduling (`sec-audit4`, 2026-11-30)
+
+Scope: `servo@fbf5390da2f` (`components/net/`, `components/script/`) + `feather@f2fe10f` (`shell-new/`) networking, caching, and request scheduling vs Chrome. (Excludes already-merged PR #116 byte-weighted in-memory HTTP cache.)
+
+1. **[P0] HTTP disk cache is disabled in Feather, AND its SQLite backend blocks Tokio worker threads under a single mutex + deletes on read**
+   - **Where:** `feather/shell-new/` (never sets `network_http_disk_cache`, so `servo/components/net/disk_cache.rs:84-105` `storage_dir()` returns `None` and every Feather launch starts with a completely cold HTTP cache); `servo/components/net/disk_cache.rs:58, 197-247` (`get()` holds a single `TokioMutex<DiskCacheInner>`, executes synchronous `rusqlite` `SELECT` + `DELETE` + `SUM(size)` directly on the Tokio worker thread, and linearly scans `VecDeque` metadata).
+   - **What Chrome does differently:** Chrome's `SimpleCache` is enabled by default in the profile directory, uses per-entry files on a dedicated disk-I/O thread pool (never blocking network threads), does not delete entries on read, and supports range-request caching + `stale-while-revalidate`.
+   - **Fix shape:** (1) Set `network_http_disk_cache` in `feather/shell-new` to `engine::data_dir().join("http_cache.sqlite3")`; (2) move `rusqlite` work in `disk_cache.rs` onto `tokio::task::spawn_blocking` (or a dedicated I/O thread) with WAL mode, replace the `VecDeque::position` scan with an indexed LRU map, and stop deleting entries on `get()`.
+   - **Daily-driver impact:** Very high — every Feather restart currently re-downloads 100% of JS bundles, CSS, fonts, and images from scratch (+1–3 s cold page loads on Gmail/YouTube/GitHub/X).
+
+2. **[P0] No HTML speculative preload scanner (parser-blocking `<script>` stalls all downstream subresource discovery)**
+   - **Where:** `servo/components/script/dom/servoparser/mod.rs:164, 516, 803, 2347-2352` (`// TODO: if we had speculative parsing, we could do this when speculatively`; no lookahead tokenizer exists).
+   - **What Chrome does differently:** Blink's `HTMLPreloadScanner` scans buffered HTML chunks whenever the main parser blocks on a synchronous `<script>`, immediately fetching downstream `<link rel="stylesheet">`, `<script>`, `<img>`/`srcset`, and `<link rel="preload">` in parallel.
+   - **Fix shape:** Add a lightweight lookahead scanner over buffered HTML chunks in `servoparser` when blocked on a script, queuing discovered stylesheets, scripts, and images into `PreloadedResources`.
+   - **Daily-driver impact:** Very high on SSR/traditional sites (Wikipedia, Amazon, GitHub, news, e-commerce) — eliminates serialized 200–1000 ms waterfall stalls while `<head>` scripts download and execute.
+
+3. **[P0] Zero fetch prioritization (`fetchpriority`, resource-type priority, H2 stream weights, active per-host connection cap)**
+   - **Where:** `servo/components/net/fetch/methods.rs:294-297` (`// TODO: figure out what a Priority object is.`); `servo/components/net/connector.rs:696-701` (`pool_max_idle_per_host(6)` only caps *idle* sockets; comment admits hyper does not cap active connections/host); `htmlscriptelement.rs:776, 1359` parses `fetchpriority` but never wires it into network scheduling.
+   - **What Chrome does differently:** Chrome's `ResourceScheduler` + `net::RequestPriority` assigns 5 priority tiers (`Highest` for HTML/CSS/fonts, `High` for blocking JS/LCP images, `Low`/`Lowest` for off-screen images/beacons), sends RFC 9218 `Priority` headers / H2 stream weights, and throttles low-priority requests until critical resources finish.
+   - **Fix shape:** Add a `RequestPriority` tier to `Request` (from `Destination` + `fetchpriority`), emit RFC 9218 `Priority` headers, and gate low-priority requests behind a per-origin scheduler semaphore in `http_loader` while critical HTML/CSS/JS are in flight.
+   - **Daily-driver impact:** High — prevents 30+ off-screen images or analytics beacons from competing with critical CSS, fonts, and interactive JS bundles (direct FCP/LCP/TTI win).
+
+4. **[P1] Happy Eyeballs (RFC 8305) explicitly disabled + no in-process DNS cache**
+   - **Where:** `servo/components/net/connector.rs:62-65` (`inner.set_happy_eyeballs_timeout(None);` disables `hyper_util`'s built-in IPv6/IPv4 race; uses default `GaiResolver` with no in-process TTL DNS cache).
+   - **What Chrome does differently:** Chrome runs RFC 8305 Happy Eyeballs (250 ms IPv6 head-start before racing IPv4) and maintains an async in-process `HostCache` with TTL and negative caching.
+   - **Fix shape:** Set `inner.set_happy_eyeballs_timeout(Some(Duration::from_millis(250)))` at `connector.rs:64` (1-line immediate win) and wrap `GaiResolver` with a TTL-bounded in-process DNS cache.
+   - **Daily-driver impact:** Medium-High — prevents multi-second connection hangs on dual-stack Wi-Fi/VPN/corporate networks where IPv6 packets are slow or blackholed.
+
+5. **[P1] `<link rel="preconnect">` and `<link rel="dns-prefetch">` parsed as tokens but completely no-op**
+   - **Where:** `servo/components/script/dom/html/links/relations.rs:48, 90, 233, 269` and `htmllinkelement.rs:1197` advertise `"preconnect"` in `relList.supports()`, but `htmllinkelement.rs` has zero handlers for `LinkRelations::PRECONNECT` or `LinkRelations::DNS_PREFETCH` (unlike `PRELOAD` at lines 340, 388, 411).
+   - **What Chrome does differently:** Immediately warms TCP+TLS connections (`preconnect`) or DNS cache (`dns-prefetch`) into the pool, saving 1–3 RTTs (50–300 ms) before the first third-party CDN/font/API fetch.
+   - **Fix shape:** Send `CoreResourceMsg::Preconnect(url, cors_mode)` / `DnsPrefetch(host)` from `HTMLLinkElement` to `resource_thread` to warm an idle pooled socket or DNS entry.
+   - **Daily-driver impact:** Medium — nearly every major site (`YouTube`, `Google`, `GitHub`, `Shopify`, `fonts.googleapis.com`) relies on `rel="preconnect"` to hide third-party CDN handshake latency.
+
+6. **[P2] No HTTP/3 (QUIC) transport support**
+   - **Where:** `servo/components/net/connector.rs:678-685` (`HttpsConnectorBuilder` enables only `.enable_http1().enable_http2()` over TCP; zero `quinn`/`h3` or `Alt-Svc` support in `components/net/`).
+   - **What Chrome does differently:** Negotiates HTTP/3 over QUIC via `Alt-Svc`/HTTPS DNS records for 0-RTT resumption, independent stream loss recovery (no TCP head-of-line blocking), and network migration.
+   - **Fix shape:** Add `Alt-Svc` tracking plus a `quinn` + `h3` transport path with TCP/QUIC Happy-Eyeballs fallback.
+   - **Daily-driver impact:** Medium on lossy Wi-Fi/mobile networks and Google/YouTube/Cloudflare sites; lower on clean wired connections.
+
+## Audit (e): Memory Retention Beyond Worker-GC Fix (`sec-audit5`, 2026-11-30)
+
+Scope: `servo@fbf5390da2f` (`components/constellation/`, `components/net/`, `components/paint/`, `components/fonts/`, `components/script/`) + `feather@f2fe10f` (`shell-new/`) memory retention vs Chrome. (Excludes already-merged PR #112 DOM memory-pressure GC, PR #116 byte-weighted HTTP cache, and PR #121 worker `JS_MaybeGC`.)
+
+1. **[P0] Session history BFCache keeps up to 20 past + 20 future FULL live pipelines per tab**
+   - **Where:** `servo/components/config/prefs.rs:688` (`session_history_max_length: 20`), enforced in `servo/components/constellation/constellation.rs:6070-6111` (`trim_history` skips `20` past AND `20` future alive pipelines per `WebView` before calling `close_pipeline`).
+   - **What Chrome does differently:** Chrome's `BackForwardCache` caps cached pages at 6 per tab (fewer under RAM pressure), applies a 3-minute TTL, and evicts immediately on memory pressure or backgrounding.
+   - **Fix shape:** Lower `session_history_max_length` default from `20` to `2-3`, add a global cross-tab BFCache pipeline cap, and evict BFCached pipelines when a tab is hidden or under memory pressure.
+   - **Daily-driver impact:** Massive — browsing 10-15 pages in one tab currently retains up to 20 full SpiderMonkey heaps, DOM trees, layout fragment trees, and image caches simultaneously (500 MB–1.5 GB of zombie RAM per tab).
+
+2. **[P0] Decoded raster-image byte eviction (`enforce_resident_byte_budget`) is gated behind opt-in env var `FEATHER_IMGMEM` (OFF by default)**
+   - **Where:** `servo/components/net/image_cache.rs:951-956` (`static ENABLED = std::env::var("FEATHER_IMGMEM").is_ok(); if !*ENABLED { return; }`); without it, `enforce_completed_load_budget()` (`image_cache.rs:919-942`) skips any `Arc::strong_count > 1` image pinned by DOM/layout, and `GLOBAL_COMPLETED_LOADS_BUDGET` (`image_cache.rs:90`) is 384 MiB (128 MiB/pipeline at line 79).
+   - **What Chrome does differently:** Blink's `ImageDecodeCache` is always-on with a tight decoded-bitmap budget (64-128 MiB GPU / 32-64 MiB SW), discarding off-screen decoded pixels even while `<img>` elements stay in the DOM and re-decoding on scroll-back.
+   - **Fix shape:** Flip `enforce_resident_byte_budget()` (`image_cache.rs:951`) to **default-ON** (opt-out via `FEATHER_IMGMEM=0`), keeping the existing geometric viewport protection (`image_cache.rs:984-995`), and lower the default budget from 256 MiB to ~96-128 MiB.
+   - **Daily-driver impact:** Very high — on infinite-scroll feeds (Reddit, X, YouTube, Instagram, Amazon), decoded RGBA bitmaps accumulate unboundedly until tab close because DOM pins defeat structural eviction.
+
+3. **[P0] Zero WebRender `notify_memory_pressure()` or background-tab GPU/texture/glyph cache trimming**
+   - **Where:** `servo/components/paint/painter.rs:1887-1896` (`set_webview_hidden` only toggles `webview_renderer.hidden`; zero calls to `webrender_api.notify_memory_pressure()` anywhere in `components/paint/`).
+   - **What Chrome does differently:** Invokes Viz/Skia `PurgeUnlockedResources` and discardable-memory pressure callbacks on tab hide, idle, and OS memory pressure, reclaiming GPU texture atlases, glyph caches, and decoded image uploads.
+   - **Fix shape:** Call `webrender_api.notify_memory_pressure()` when a tab becomes hidden (`painter.rs:1887`), when pipelines close, and on memory-pressure signals.
+   - **Daily-driver impact:** High on multi-tab sessions — stops hidden tabs from retaining tens to hundreds of MB of stale WebRender picture-cache tiles, image uploads, and glyph atlases.
+
+4. **[P1] No background-tab discarding / Memory Saver in Feather shell**
+   - **Where:** `feather/shell-new/src/` (lazy restore exists on startup, but once a tab is visited its `WebView` + Servo pipeline + JS runtime + layout tree stay live forever; zero idle tab-discard / auto-sleep logic).
+   - **What Chrome does differently:** Chrome's Memory Saver discards inactive background tabs after an idle threshold (or under RAM pressure), freeing 100% of renderer memory while preserving URL/title/favicon for lazy reload on activation.
+   - **Fix shape:** Track `last_active: Instant` per tab in `feather/shell-new`; after idle timeout (e.g. 30 min) or RSS threshold, destroy inactive background `WebView`s (excluding pinned/audible/split tabs) and reload lazily on click.
+   - **Daily-driver impact:** Very high for multi-tab users (10-30+ tabs) — single largest lever for keeping long-session Feather RSS bounded.
+
+5. **[P1] Unbounded font, glyph, and fallback caches in `components/fonts/`**
+   - **Where:** `servo/components/fonts/font.rs:187-195, 773-776` (`glyph_advances`, `glyph_bounds`, `glyph_indices`, `fallbacks: RwLock<HashMap<FallbackKey, FontRef>>` — comment notes `can grow indefinitely`); `servo/components/fonts/system_font_service_proxy.rs:72-74` (`templates`, `skrifa_fonts`); `servo/components/fonts/font_context.rs:88, 137, 149, 153, 157` (`web_fonts`, `fonts`, `webrender_font_keys`, `webrender_font_instance_keys`, `font_data` — never evicted).
+   - **What Chrome does differently:** Blink's `FontCache` purges unused `SimpleFontData` / `SkTypeface` / `ShapeCache` entries on memory pressure and navigation, with strict LRU bounds.
+   - **Fix shape:** Put LRU bounds on `fallbacks`, `glyph_*`, `skrifa_fonts`, and `web_fonts`, and release unused `font_data` + `webrender_font_keys` on document teardown and memory pressure.
+   - **Daily-driver impact:** Medium — prevents monotonic RSS bloat across multi-hour browsing on web-font/CJK/emoji/variable-font-heavy sites.
+
+6. **[P2] No unified `MemoryPressure` broadcast to SpiderMonkey GC, WebRender, ImageCache, and BFCache**
+   - **Where:** `servo/components/script/event_loop/script_thread.rs:2102`, `window.rs:1113` (full `JS_GC` only runs on explicit API/test triggers or `JS_MaybeGC` heuristics; zero OS/embedder `MemoryPressure` fan-out across `constellation`, `script`, `paint`, `net`).
+   - **What Chrome does differently:** `MemoryPressureListener` broadcasts `MODERATE`/`CRITICAL` signals to V8 GC, Blink `MemoryCache`, `FontCache`, and Viz GPU caches simultaneously.
+   - **Fix shape:** Add `Servo::notify_memory_pressure(level)` (driven by Feather RSS polling + OS pressure notifications) fanning out to `JS_GC(MEM_PRESSURE)` on all script/worker threads, `webrender_api.notify_memory_pressure()`, `ImageCache` trim, and `constellation.trim_history`.
+   - **Daily-driver impact:** Medium-High — provides an active relief valve during RAM spikes before the OS starts swapping.
+
+---
+
+# Implementation-Ready P0 Specs (`sec-spec-p0-1` .. `sec-spec-p0-8`, 2026-11-30)
+
+Baseline: `servo@1b97b90bb1d` (`feather-engine`), `feather@f2fe10f`. Each spec gives exact files/functions, Chrome/spec target behavior, verification harness, and edge cases so implementation lanes can code directly without re-discovery.
+
+## Spec P0-1: HTML Speculative Preload Scanner Overhaul (`sec-spec-p0-1`)
+
+**Correction to `sec-audit4` #2:** Servo *does* have a basic `servoparser/prefetch.rs` (`PrefetchSink`) fed by `servoparser/mod.rs:638-643`, sending `FetchChannels::Prefetch` (`DiscardFetch` at `components/net/resource_thread.rs:450`). However, it has 6 critical gaps vs Blink's `HTMLPreloadScanner` that cause wasted bandwidth, missed preloads, and double fetches.
+
+### Exact Files & Functions to Change
+1. `servo/components/script/dom/servoparser/prefetch.rs`:
+   - `PrefetchSink` struct (`lines 91-109`): add `template_depth: Cell<u32>`, `noscript_depth: Cell<u32>`, `in_picture: Cell<bool>`, `picture_matched_src: RefCell<Option<ServoUrl>>`, `seen_urls: RefCell<FxHashSet<(Destination, ServoUrl)>>`, `viewport_width: f32`, `dpr: f32`, and `preloaded_resources: PreloadedResources` handle (or `Document` weak/channel) so preloads can coalesce with DOM fetches instead of fire-and-forget `DiscardFetch`.
+   - `PrefetchSink::process_token` (`lines 117-232`):
+     - Track `<template>` / `</template>` and `<noscript>` / `</noscript>` (when scripting is enabled) nesting depth; ignore all resource tags while `template_depth > 0 || noscript_depth > 0`.
+     - Return `TokenSinkResult::RawData(RawKind::RawText)` for `<style>`, `<xmp>`, `<iframe>`, `<noembed>`, `<noframes>`, and `RawKind::Rcdata` for `<title>`, `<textarea>` so fake tags inside raw text are never prefetched.
+     - `<meta name="referrer" content="...">`: update `self.referrer_policy` dynamically.
+     - `<script>` (`lines 123-157`): skip if `nomodule` attribute is present, or if `type` is present and neither empty/JS MIME type nor `"module"`; for `type="module"`, set `CorsSettings::Anonymous` (matching `HTMLScriptElement` module fetch so cache/preload keys match); parse `fetchpriority` (`high`/`low`/`auto`) into `ScriptFetchOptions.fetch_priority` instead of `Default::default()` (`line 143`).
+     - `<img>` (`lines 158-178`): **skip if `loading` attribute equals `"lazy"` (ASCII case-insensitive)**; parse `srcset` + `sizes` (using viewport width & DPR) before falling back to `src`, and honor `fetchpriority`.
+     - `<link>` (`lines 179-212`): in addition to `rel="stylesheet"` (skipping `media="print"` or non-matching media queries), handle:
+       - `rel="preload"` (map `as` attribute -> `Destination`: `script`, `style`, `image`, `font`, `fetch`, `audio`, `video`, matching `htmllinkelement.rs:handle_preload_url`);
+       - `rel="modulepreload"` (module CORS mode, `Destination::Script`);
+       - `rel="preconnect"` and `rel="dns-prefetch"` (once wired in `resource_thread`).
+     - Deduplicate via `seen_urls` per `(Destination, ServoUrl)`.
+2. `servo/components/net/http_loader.rs` & `components/net/resource_thread.rs:450`:
+   - Allow `FetchChannels::Prefetch` to coalesce with a subsequent real `Fetch` for the same `(CacheKey, CredentialsMode, CorsMode)` while **in-flight** (in `http_cache.rs` placeholder guard `PlaceholderGuard` — verify `DiscardFetch` populates the placeholder so the real DOM fetch awaits the in-flight response instead of starting a second TCP/H2 request, and caches `no-cache`/short-TTL responses for at least the navigation preload window).
+
+### Correct Behavior (Spec / Chrome Parity)
+- Per HTML §13.2.5 / Blink `HTMLPreloadScanner`:
+  - Never fetch inside `<template>`, `<noscript>` (with JS enabled), `<textarea>`, `<title>`, `<style>`, `<iframe>`.
+  - Never prefetch `<img loading="lazy">`, `<script nomodule>`, or non-JS `<script type="application/json|ld+json|importmap">`.
+  - `<link rel="preload" as="...">`, `<link rel="modulepreload">`, `<link rel="stylesheet">` (screen/all media), `<script src>` (sync/defer/async/module), and eager `<img>`/`<picture>` start fetching immediately on chunk arrival — even while the main parser is blocked on a `<head>` script — and attach cleanly to the DOM element without a duplicate network request.
+
+### Verification Harness
+- **Local HTTP test server harness** (Python `http.server` / Rust test in `components/net/tests/` + WPT `html/syntax/speculative-parsing/`):
+  1. Serve an HTML page with a 500 ms delayed `<script src="/slow.js"></script>` in `<head>`, followed by `<link rel="preload" as="font" href="/f.woff2">`, `<link rel="stylesheet" href="/a.css">`, `<script type="module" src="/m.js">`, `<img src="/hero.png">`, `<img loading="lazy" src="/lazy.png">`, `<template><img src="/tmpl.png"></template>`, `<noscript><img src="/ns.png"></noscript>`, and `<script nomodule src="/legacy.js"></script>`.
+  2. Assert server request timestamps & counts:
+     - `/f.woff2`, `/a.css`, `/m.js`, `/hero.png` are requested **before** `/slow.js` finishes AND each is requested **exactly once** (count == 1, no double-fetch).
+     - `/lazy.png`, `/tmpl.png`, `/ns.png`, `/legacy.js` have request count == **0** during initial load.
+- **Real-world benchmark:** Measure FCP/LCP and duplicate-request count on Wikipedia, GitHub, Amazon before vs after.
+
+### Edge Cases / What Can Go Wrong
+- **Cache-key mismatch causing double-fetch:** If `PrefetchSink` sends different `CredentialsMode`, `CorsSettings`, `ReferrerPolicy`, `Destination`, or `Accept` header than the real DOM element, `http_cache` / `PreloadedResources` will miss and fetch twice (especially for `<script type="module">` and `<link rel="preload" as="font" crossorigin>`).
+- **Dynamic `<base href>` or `document.write()`:** A `<base>` inserted by inline JS changes relative URLs; `PrefetchSink` already tracks the first `<base>` tag (`line 221`), which matches Chrome (speculative preloads invalidated by `document.write` are acceptable rare misses).
+- **CSP `<meta http-equiv="Content-Security-Policy">`:** If the page sets CSP via `<meta>`, `PrefetchSink` should either stop prefetching or apply the policy so it doesn't leak requests blocked by CSP.
+- **Unclosed `<template>` / `<noscript>`:** Bounded depth counter (`saturating_sub(1)`) prevents underflow on stray closing tags.
+
+## Spec P0-2: Fetch Prioritization & Per-Origin Resource Scheduler (`sec-spec-p0-2`)
+
+### Exact Files & Functions to Change
+1. `servo/components/shared/net/request.rs`:
+   - Add `#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, MallocSizeOf, Ord, PartialEq, PartialOrd, Serialize)] pub enum FetchPriorityHint { High, Low, #[default] Auto }` (for HTML `fetchpriority` attribute / `RequestInit.priority`) and `pub enum RequestPriority { Lowest = 0, Low = 1, Medium = 2, High = 3, Highest = 4 }` (internal priority matching Chrome's 5-tier model).
+   - Add `pub priority_hint: FetchPriorityHint` and `pub render_blocking: bool` to `RequestBuilder` (`lines 475-575`) and `Request` (`lines 850-865`, replacing `// TODO: priority object` at `line 857`), plus `pub internal_priority: Option<RequestPriority>` on `Request` and `.priority_hint(...)` / `.render_blocking(...)` builder methods.
+2. `servo/components/script/`:
+   - `dom/html/scripting/htmlscriptelement.rs:776`: pass parsed `fetchpriority` (`high`/`low`/`auto`) and `render_blocking` (`!async && !defer`) onto `RequestBuilder`.
+   - `dom/html/document_metadata/htmllinkelement.rs` & `dom/html/embedded_content/htmlimageelement.rs`: pass `fetchpriority` (and `render_blocking: true` for blocking `<link rel="stylesheet">`).
+   - `dom/fetch/request.rs`: parse `RequestInit.priority` into `RequestBuilder.priority_hint`.
+3. `servo/components/net/fetch/methods.rs:294-298` (`fetch()` Step 15):
+   - Replace `// TODO: figure out what a Priority object is.` with `compute_internal_priority(request.destination, request.priority_hint, request.render_blocking) -> RequestPriority`:
+     - Base tier by `Destination`: `Document`/`Style`/`Font` -> `Highest`; `Script` (`render_blocking`) -> `High`, `Script` (async/defer) -> `Low`; `Xhr`/`Fetch` (`Destination::None`) -> `High`; `Image` -> `Low`; `Audio`/`Video`/`Track` -> `Low`; `Report`/keepalive -> `Lowest`.
+     - Apply `FetchPriorityHint`: `High` promotes by +1 tier (capped at `Highest`; `Image`+`High` -> `High` for LCP hero images); `Low` demotes by -1 tier (floored at `Lowest`).
+4. `servo/components/net/http_loader.rs`:
+   - Add a `ResourceScheduler` struct on `HttpState` (`components/net/http_loader.rs` / `resource_thread.rs`) keyed by `(Option<PipelineId>, OriginKey)`:
+     - Tracks `in_flight_critical: usize` (`Highest`/`High` requests) and `in_flight_total: usize` per origin.
+     - Enforces Chrome-like concurrency gates before `obtain_response()` (`line 534`, `client.request(request)` at `line 682`):
+       - **Active per-origin cap (HTTP/1.1 fallback & burst protection):** max 6 active requests/origin for HTTP/1.1 (or 6 low-priority slots while any `in_flight_critical > 0`, unlimited/high cap for H2 `Highest`/`High` up to 64).
+       - **Priority queue (`BinaryHeap` / `tokio::sync::Notify`):** When gated, `Lowest`/`Low` requests await a permit while `Highest`/`High` requests bypass immediately and wake first when a slot frees.
+   - Emit RFC 9218 `Priority` HTTP header on outgoing requests in `obtain_response()` (if not already set by caller): `Highest` -> `u=0`, `High` -> `u=1` (or `u=2` for non-blocking), `Medium` -> `u=3`, `Low` -> `u=4, i`, `Lowest` -> `u=5, i` (matches Chrome 124+ RFC 9218 mapping so CDNs like Cloudflare/Fastly/Google prioritize streams server-side over H2).
+
+### Correct Behavior (Spec / Chrome Parity)
+- Matches Fetch §4.5 Step 15 + RFC 9218 + Chrome's `ResourceScheduler`:
+  - Render-blocking CSS, web fonts, and `<head>` scripts always dispatch ahead of queued `Low`/`Lowest` images and beacons.
+  - `<img fetchpriority="high">` (LCP hero image) gets promoted to `High` (`u=1`/`u=2`) and bypasses the low-priority throttle.
+  - Background/keepalive/analytics beacons never starve interactive API `fetch()` calls.
+  - Servers/CDNs receive standard RFC 9218 `Priority: u=..., i` headers for HTTP/2 stream scheduling.
+
+### Verification Harness
+- **Unit tests in `components/net/tests/fetch.rs`:**
+  1. Test `compute_internal_priority` matrix across all `Destination` × `FetchPriorityHint` × `render_blocking` combinations.
+  2. Test RFC 9218 `Priority` header emission (and verify explicit caller-set `Priority` header is preserved, not overwritten).
+  3. **Scheduler ordering test:** Against a local mock server with 200 ms response delay, fire 20 `Destination::Image` (`Low`) requests followed 5 ms later by 1 `Destination::Style` (`Highest`) request to the same origin; assert the `Style` request arrives at the server **before** the tail of the `Image` batch (and completes <300 ms, not >800 ms).
+- **WPT:** `fetch/priority/` suite.
+
+### Edge Cases / What Can Go Wrong
+- **CORS preflight:** Never attach a custom `Priority` header in a way that triggers a CORS preflight — RFC 9218 `Priority` is set in `http_network_fetch` (after CORS preflight decision, like `Accept-Encoding`), never in author-visible `Request.headers`.
+- **Deadlock on synchronous XHR or redirect chains:** Always release the `ResourceScheduler` permit via an RAII drop guard as soon as response headers arrive (or body finishes / future is cancelled/dropped) — never hold a permit across redirect re-entry.
+- **Starvation of `Low` requests on long-lived SSE / streaming `fetch()`:** Release the `in_flight_critical` counter once response headers (`200 OK`) arrive (not waiting for infinite SSE/WebSocket/chunked stream EOF), otherwise a single EventSource would throttle all images forever!
+- **H2 vs H1 detection:** Do not throttle `Highest`/`High` requests to 6/origin on HTTP/2 origins (like YouTube/GitHub), only gate `Low`/`Lowest` while `in_flight_critical > 0` and cap total active low-priority bursts.
+
+## Spec P0-3: HTTP Disk Cache Enablement + Non-Blocking SQLite Overhaul (`sec-spec-p0-3`)
+
+Deep-read of `servo/components/net/disk_cache.rs` uncovered **4 live bugs** in the existing SQLite backend that must be fixed *before* turning it on in Feather (otherwise enabling it will cause Tokio stalls, LIFO self-eviction, and potential infinite loops).
+
+### Exact Files & Functions to Change
+1. `servo/components/net/disk_cache.rs`:
+   - **Move SQLite off Tokio worker threads:** Replace `inner: TokioMutex<DiskCacheInner>` (`line 58`) with a dedicated background I/O thread (or `std::sync::Mutex<DiskCacheInner>` accessed exclusively via `tokio::task::spawn_blocking`) so SQLite disk I/O and `postcard` serialization never stall Tokio network I/O workers.
+   - **`DiskCache::new` (`lines 111-192`):**
+     - Add `PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA busy_timeout = 2000;` alongside `PRAGMA journal_mode = WAL;` (`line 129`) to eliminate per-write `fsync` stalls.
+     - Order initial metadata load by `ORDER BY insertion_timestamp ASC` (`lines 152-155`) so the oldest entries are at the front of the eviction queue.
+     - Replace `entries: VecDeque<DiskCacheMetadata>` with an ordered LRU structure (e.g. `IndexMap<CacheKey, usize>` or `HashMap<CacheKey, usize>` + LRU list) so lookup/update/eviction is `O(1)` instead of `O(N)` (`lines 233-239`) and `ON CONFLICT` updates don't duplicate entries.
+   - **`DiskCache::get` (`lines 197-256`):**
+     - **Stop deleting entries on read (`lines 209-226`)** — keep the row on disk and bump `insertion_timestamp` (or touch LRU) so a browser crash or unclean exit doesn't wipe every resource hit during the session.
+     - Drop the per-read full-table `SELECT SUM(size)` (`line 228`); track `inner.size` incrementally.
+   - **`DiskCache::store` (`lines 260-317`):**
+     - Fix duplicate column `DiskCacheTable::Data` (`lines 290-291`).
+     - Reject single entries larger than `self.max_size / 4` (prevents a single huge video/ISO blob from wiping the entire disk cache).
+     - Update `inner.size` incrementally (subtract old size on overwrite, add `data_size`) instead of `SELECT SUM(size)` (`line 312`).
+   - **`DiskCache::delete_until_cache_size` (`lines 321-344`):**
+     - **Fix LIFO bug (`line 325`):** change `inner.entries.pop_back()` to `pop_front()` (oldest/LRU first, NOT the entry just inserted!).
+     - **Fix infinite loop (`lines 324-329`):** `break` if `entries` is empty (`let Some(metadata) = ... else { inner.size = 0; break; }`), and return early without running SQL if `keys_to_delete.is_empty()` (`line 331`, currently executes `DELETE ... WHERE key IN ()` on every `store()`!).
+     - Use `saturating_sub` for `inner.size`.
+2. `feather/shell-new/src/engine.rs:552-600`:
+   - Set `preferences.set_value("network_http_disk_cache", PrefValue::Str(cache_path))` pointing to `data_dir().join("http_cache.sqlite3")` (creating parent dir if needed) and `network_http_disk_cache_size` to `256 * 1024 * 1024` (256 MiB, or configurable).
+   - Ensure private/incognito sessions keep `HttpCacheAssignment::Private` (already respected by `disk_cache.rs:118`).
+
+### Correct Behavior (Spec / Chrome Parity)
+- Cacheable static assets (`Cache-Control: max-age=...`, `immutable`, `ETag`/`Last-Modified` 304 revalidation) persist across Feather restarts and return warm disk hits in <5 ms without blocking concurrent HTTP/2 network sockets.
+- Eviction is strictly LRU/FIFO (oldest evicted first) and bounded to `max_disk_cache_size`.
+- Unclean exit/SIGKILL preserves previously cached entries (because `get()` no longer deletes rows on read, and WAL mode keeps the SQLite DB consistent).
+
+### Verification Harness
+- **Unit tests in `components/net/tests/http_cache.rs` (or new `disk_cache.rs` test):**
+  1. **Eviction order test:** Set `max_size = 1000`, insert `k1` (400B), `k2` (400B), `k3` (400B); assert `k1` is evicted and `k2`/`k3` remain (fails today due to `pop_back()`!).
+  2. **Crash-persistence test:** `store(k1)`, `get(k1)` (do NOT call `drain_to_disk`), reopen `DiskCache` on the same file, assert `get(k1)` still returns `Some(...)` (fails today because `get()` deletes the row!).
+  3. **Size-drift / empty-queue termination test:** Force `inner.size > max_size` with empty `entries`, call `delete_until_cache_size()`, assert it terminates immediately (hangs forever today!).
+  4. **Overwrite dedup test:** `store(k1)` 10 times, assert `entries.len() == 1` and `inner.size == data.len()`.
+- **End-to-end Feather test:** Launch Feather -> load GitHub + Wikipedia -> quit (`Ctrl+Q` and also `SIGKILL`) -> relaunch -> reload same pages -> verify `http_cache.sqlite3` exists, is non-empty, and network requests drop by >70% on second launch.
+
+### Edge Cases / What Can Go Wrong
+- **Multi-instance DB lock:** Two Feather instances opening the same `http_cache.sqlite3` concurrently will hit `SQLITE_BUSY` if `busy_timeout` is unset; `busy_timeout = 2000` + WAL mode prevents errors (and gracefully returns `None` on busy instead of panicking).
+- **Corrupt / schema-changed DB on upgrade:** If `rusqlite::Connection::open` or `postcard::from_bytes` fails on an old cache schema, delete & recreate `http_cache.sqlite3` rather than failing startup or panicking on `.unwrap()` (fix `.unwrap()` at `disk_cache.rs:164-165`!).
+- **Huge video/MSE segments:** Without a per-entry size cap (e.g. `<= 8 MiB` or `max_size / 4`), a single 50 MiB video chunk would evict hundreds of JS/CSS/font files.
+---
+
+# Big Efficiency Audits (`sec-eff-1` .. `sec-eff-6`, 2026-11-30)
+
+Baseline: `servo@09a2fa43b43` (`feather-engine`), `feather@f2fe10f`. Structural analysis of the 6 core efficiency gaps vs Chrome: idle RAM, startup time, heavy-site time-to-content, heavy-site structural memory ceiling, cache architecture, and idle CPU/energy.
+
+## Efficiency (1): Idle RAM Breakdown — What Feather+Servo Burns Sitting Still (`sec-eff-1`)
+
+### Measured Baseline (from prior Feather Linux/Windows runs)
+- **Feather+Servo 1 active blank/simple tab (Linux):** ~312–322 MB RSS (down from 387 MB initial; ~215–280 MB with lazy-restored multi-tab sessions; stripped binary ~89 MB; Feather README target: `<150 MB` idle).
+- **Chrome 1 idle tab (Linux/Windows):** ~120–180 MB total across browser + GPU + 1 renderer process (much of binary text shared COW; renderer idle tab ~25–45 MB).
+
+### Structural Buckets (Where Every MB Goes & Exact `file:line`)
+1. **WebRender + Dual GL Contexts + Triple Full-Viewport Surfaces (~60–110 MB HW GL; +80–120 MB extra on llvmpipe/swgl):**
+   - `feather/shell-new/src/engine.rs:512-529`: creates `WindowRenderingContext` (egui + swapchain) **and** `OffscreenRenderingContext` (full-window RGBA FBO).
+   - `servo/components/paint/painter.rs:359-395` & `paint_thread.rs:374-401`: WebRender preallocates RGBA8/R8/BGRA8 texture-cache slabs, glyph atlases, picture-cache tiles, and async `PaintThread` surfaces (3 full-viewport RGBA buffers).
+   - **Chrome:** Single Viz compositor owns the swapchain directly (no extra offscreen FBO copy for browser UI), shrinks tile/texture caches on idle via `PurgeUnlockedResources`.
+   - **Gap closure:** Eliminate the redundant offscreen FBO blit where possible (composite directly or share surfman surface), tune WebRender texture-cache slab sizes down for idle/single-tab, and call `webrender_api.notify_memory_pressure()` on idle/tab-hide.
+
+2. **Monolithic Binary Text/Data + Bundled Static Assets (~50–70 MB resident):**
+   - ~89 MB stripped binary packs Servo + SpiderMonkey + Stylo + WebRender + GStreamer glue + egui + 4 bundled TTF fonts (`feather/shell-new/src/theme.rs:186-189`: `Inter-Regular.ttf`, `Inter-SemiBold.ttf`, `Borel-Regular.ttf`, `lucide.ttf` loaded via `include_bytes!` and decoded into egui `FontDefinitions` + GPU font atlas).
+   - **Chrome:** Splits optional features into lazy-loaded components/utility processes; OS demand-pages only executed code; browser UI uses system fonts (zero bundled TTF duplication).
+   - **Gap closure:** Use system UI font stack (keep only icon font subset), lazy-load optional crates (media/WebGPU/WebXR/DevTools), and strip unused features (`bluetooth`, `webxr` when unused).
+
+3. **Eager GStreamer Runtime + Plugin Registry Loaded on Launch (~30–50 MB RSS, even with zero `<video>`/`<audio>`):**
+   - `servo/components/servo/servo.rs:1076-1078, 140-156`: `media_platform::init()` runs `GStreamerBackend::init_with_plugins(...)` unconditionally in `Servo::new()`, mapping `libgstreamer`, `libgstbase`, `libgstvideo`, `libgstaudio`, `libgstgl`, `glib`, `gobject` and scanning plugins into RAM on every launch.
+   - **Chrome:** Media decoding runs in lazy GPU/utility processes; zero media codec RAM on a text/idle tab.
+   - **Gap closure:** Lazy-initialize `ServoMedia` (`OnceLock`) on first `HTMLMediaElement` / `AudioContext` / `MediaDevices` construction instead of in `Servo::new()`.
+
+4. **Duplicate Public + Private Network & Storage Stacks Spawned Unconditionally (~25–40 MB):**
+   - `servo/components/servo/servo.rs:1137-1153`: `new_resource_threads(...)` and `new_storage_threads(...)` eagerly spawn **both** `public_*` AND `private_*` stacks (2× `CoreResourceManager`, 2× `FileManager`, 2× `HttpCache`, 2× `CookieStorage`, 2× `ServoClient` TLS/H2 pools, 2× IndexedDB/LocalStorage threads) even when zero private tabs exist.
+   - **Chrome:** Incognito `Profile` / `NetworkContext` is created **only** when the user opens an Incognito window and torn down immediately when the last Incognito window closes.
+   - **Gap closure:** Lazy-spawn `private_resource_threads` and `private_storage_threads` on first private `WebView` creation and tear them down when the last private `WebView` closes.
+
+5. **Thread Explosion (~30–38 Idle OS Threads -> Stack + TLS + Jemalloc Arena Overhead, ~25–45 MB):**
+   - Eager pools at startup: `tokio-runtime-0..5` (6 threads, `components/net/async_runtime.rs:48-53`, `prefs.rs:692`), `WRWorker#0..3` (4 threads, `painter.rs:341-356`, `prefs.rs:697`), `WRSceneBuilder` + `WRSceneBuilderLP` + `WRRenderBackend` + `PaintThread` (4 threads), `StyleThreadPool` (up to 4 threads, `prefs.rs:691`), `Canvas` workers (3 threads, `prefs.rs:696`), `Constellation`, `SystemFontService` (`servo.rs:1463`), `BluetoothThread` (`servo.rs:1458`), `WebGLThread` (`servo.rs:1488`), `TimeProfiler`, `MemProfiler` (`servo.rs:1095-1099`), `Public/Private CoreResource + FileManager + Storage` (~6 threads), `ScriptThread` + `BHM`, `net-state-persist` (`resource_thread.rs:279`), Feather `UI watchdog` (`main.rs:398`).
+   - **Chrome:** Shares a single `ThreadPool` (scaled dynamically on demand, threads retire after 30 s idle) and configures PartitionAlloc with aggressive dirty-page purging.
+   - **Gap closure:** Lazy-spawn `BluetoothThread`, `WebGLThread`, `Canvas` workers, and `StyleThreadPool`; reduce idle `tokio` workers from 6 to 2 (scale on demand); enable jemalloc `dirty_decay_ms:1000,muzzy_decay_ms:0,narenas:2` so idle threads don't hoard dirty arenas.
+
+6. **SpiderMonkey JS Runtime + Non-Compacting GC + High Thresholds (~25–45 MB for 1 `ScriptThread`):**
+   - `servo/components/config/prefs.rs:622, 629, 632, 633` & `script_runtime.rs:789-855`: `js_mem_gc_compacting_enabled: false`, `js_mem_gc_incremental_enabled: false`, `js_mem_gc_per_zone_enabled: false`, `js_mem_gc_malloc_threshold_base_mb: 38`.
+   - **Chrome (V8):** Pointer compression (32-bit compressed pointers inside 4 GB cage = ~40% smaller JS objects), compacting GC, and idle `MemoryReducer` that compacts & uncommits unused heap pages after 1–8 s idle.
+   - **Gap closure:** Audit and enable `js_mem_gc_compacting_enabled` + `js_mem_gc_per_zone_enabled` (once pre-barriers/rooting are verified), lower `js_mem_gc_malloc_threshold_base_mb` (38 -> 16 MB), and trigger idle-GC + `JS::PrepareForFullGC` / `JS_GC(IDLE)` after 5 s of tab inactivity.
+
+**Estimated achievable idle RAM (HW GL, 1 tab) if all 6 buckets are addressed:** ~315 MB -> **~135–165 MB** (within striking distance of Feather's `<150 MB` target).
+
+---
+
+## Efficiency (2): Startup Time — Process Launch to First Content Paint (`sec-eff-2`)
+
+### Target vs Reality
+- **Feather README target:** Cold start -> first paint `<300 ms`.
+- **Chrome (warm profile, SSD):** ~150–300 ms to browser chrome visible, ~350–600 ms to first content paint on cached/local page (overlaps UI init, GPU init, and speculative network/disk-cache fetch in parallel).
+- **Feather+Servo today:** Strictly serialized synchronous chain in `main.rs::resumed()` -> `Engine::new()` -> `Servo::new()` -> `EguiGlow::new()` -> `FeatherApp::new()` -> first `WebView::load()`, easily **600–1500+ ms** cold (and +500–2000 ms for first content paint due to disabled HTTP disk cache).
+
+### Exact Synchronous Critical Path (`file:line` & Estimated Cost)
+1. **Synchronous GStreamer Init + Plugin Registry Scan (~80–400 ms, worst on cold Windows/macOS):**
+   - `servo/components/servo/servo.rs:1076-1078` -> `GStreamerBackend::init_with_plugins` (`servo.rs:140-156`) runs synchronously on the main thread inside `Servo::new()` *before* `Paint`, `Constellation`, or any network request exists.
+   - **Chrome:** Zero media init on startup; lazy on first `<video>`/`<audio>`.
+   - **Fix:** Defer `media_platform::init()` behind a `OnceLock` triggered only when a media player/context is requested.
+
+2. **WebRender Creation + Uncached Runtime GLSL Shader Compilation (~100–350 ms):**
+   - `servo/components/paint/painter.rs:359-395` & `paint_thread.rs:374-401`: `create_webrender_instance(..., None /* cached_programs */)` compiles GLSL shaders from scratch on every launch (no disk shader cache; see `sec-audit2` #4).
+   - **Chrome:** Disk-persisted ANGLE/Skia/Dawn shader binary cache (`GrShaderCache`); warm shader load is <5 ms.
+   - **Fix:** Persist WebRender `ProgramCache` binaries to `data_dir()/shader_cache` keyed by GL renderer/version.
+
+3. **Synchronous `SystemFontService::refresh_local_families()` OS Font Enumeration (~50–250 ms):**
+   - `servo/components/servo/servo.rs:1463` -> `components/fonts/system_font_service.rs:106, 228-235`: enumerates every installed OS font family immediately on startup; first layout font lookup blocks until enumeration completes.
+   - **Chrome:** Caches font family/DirectWrite/CoreText index on disk or resolves common families (`sans-serif`, `Arial`, `Segoe UI`, `SF Pro`) lazily without blocking first paint on full system font scan.
+   - **Fix:** Cache family list on disk (invalidated by font-dir mtime) or lazily resolve requested families before scanning the entire system font catalog.
+
+4. **Synchronous GL Context + `gl_media` + Offscreen FBO + Disk Write Before First Window Frame (~50–150 ms):**
+   - `feather/shell-new/src/main.rs:378-383` -> `engine.rs:512-550`: creates `WindowRenderingContext`, `make_current`, `setup_gl_accelerated_media`, `offscreen_context`, queries GL strings, and synchronously writes `logs/gpu-info.txt` before `EguiGlow::new` (`main.rs:450`) can paint the window chrome.
+   - **Chrome:** Presents the native window frame immediately while GPU process & compositor initialize asynchronously in parallel with initial navigation.
+   - **Fix:** Paint initial chrome frame immediately (or defer `gl_media` + `gpu-info.txt` off the critical path), and kick off the startup URL's DNS/TCP/TLS fetch *before* `EguiGlow` / `FeatherApp` finish initializing.
+
+5. **Synchronous `script::init()` + Dual Public/Private Stacks + Ad-Block `filters.txt` Parse + Bundled Font Decode (~70–200 ms):**
+   - `servo/components/servo/servo.rs:1113` (`script::init()` single-threaded before `Constellation`), `servo.rs:1137-1153` (spawning both public & private resource/storage stacks), `servo.rs:1173` (`prewarm_tls()` runs *after* `create_constellation` instead of at process start).
+   - `feather/shell-new/src/engine.rs:745-756`: synchronously reads & parses `filters.txt` and builds cosmetic CSS user stylesheet before `Engine::new` returns.
+   - `feather/shell-new/src/app.rs:52-56` -> `theme.rs:181-194`: decodes 4 bundled TTF fonts synchronously before creating the first `WebView`.
+   - **Fix:** Run `prewarm_tls()` on a background thread at `main()` entry; lazy-spawn private stacks; compile/cache `filters.txt` as a binary snapshot or load on a background thread; start initial `WebView` navigation before non-essential UI state finishes loading.
+
+6. **Disabled HTTP Disk Cache (+500–2000 ms on Repeat Launch Content Paint):**
+   - `feather/shell-new/src/engine.rs:552` never sets `network_http_disk_cache` (see `sec-spec-p0-3`), so repeat launches re-download all HTML/CSS/JS/fonts cold.
+   - **Chrome:** Overlaps speculative HTTP disk-cache lookup + network fetch with window creation.
+   - **Fix:** Land `sec-spec-p0-3` (non-blocking SQLite disk cache enabled in `engine.rs`).
+
+**Estimated achievable cold-start -> first content paint:** Removing synchronous GStreamer (80–400 ms) + caching WebRender shaders (100–350 ms) + caching font list (50–250 ms) + parallelizing `filters.txt`/TLS/navigation + enabling HTTP disk cache brings cold start into the **200–350 ms** range on hardware GL.
+
+## Efficiency (3): Time-to-Content on Heavy Sites Beyond Layout-Query Storms (`sec-eff-3`, 2026-11-30)
+
+Scope: What dominates FCP/LCP/TTI on heavy SPAs (YouTube, Gmail, GitHub, Reddit, X, Amazon) in `servo@09a2fa43b43` + `feather@f2fe10f` after PR #111/#115 layout-query fixes.
+
+1. **Zero JS Bytecode Disk Cache & Limited Off-Thread Script Compilation (`components/script/scripting/script_execution.rs:95-165`):**
+   - `ClassicScript::from_stencil` (`line 95`) instantiates SpiderMonkey `Stencil` (`InstantiateGlobalStencil` at `line 120`), and `htmlscriptelement.rs:447` is the sole caller — **zero `JS::EncodeStencil` / `DecodeStencil` bytecode disk cache** exists anywhere in `components/script/`. Every visit to Gmail/YouTube/GitHub re-parses and re-compiles 5–20 MB of JS bundles from UTF-8 text on CPU.
+   - **Chrome (V8):** Streams JS parsing/compilation off-thread as network chunks arrive (`ScriptStreamer`) and persists V8 `CodeCache` (compiled bytecode) in the HTTP disk cache (`CachedMetadata`), skipping 70–90% of JS parse/compile time on repeat visits.
+   - **Gap closure:** Store serialized SpiderMonkey `Stencil` XDR bytes alongside HTTP disk-cache entries (keyed by URL + ETag/Last-Modified + SpiderMonkey build ID) and decode via `DecodeStencil` on repeat loads; stream-compile large external scripts off-thread on the worker pool before execution.
+
+2. **Non-Incremental, Non-Per-Zone Stop-the-World GC During SPA Hydration (`components/config/prefs.rs:622, 629, 633`):**
+   - `js_mem_gc_incremental_enabled: false` (`line 629`), `js_mem_gc_per_zone_enabled: false` (`line 633`), `js_mem_gc_compacting_enabled: false` (`line 622`). During heavy React/Polymer/YouTube boot, 50–150 MB of short-lived JS objects trigger full stop-the-world GC pauses (30–150 ms each) that block the entire `ScriptThread` (stalling script execution, DOM hydration, and first paint).
+   - **Chrome (V8):** Concurrent marking + parallel sweeping + incremental young-generation Scavenge (<1–3 ms pauses) keep the main thread responsive during hydration.
+   - **Gap closure:** Audit DOM/SpiderMonkey pre-barriers so `js_mem_gc_incremental_enabled` (10 ms slice budget already wired at `script_runtime.rs:811`) and `js_mem_gc_per_zone_enabled` can be turned on safely.
+
+3. **Un-Yielded Synchronous HTML Parsing + No Speculative Preload Coalescing (`servoparser/mod.rs:665-712`, `prefetch.rs:122-231`):**
+   - `parse_sync` (`servoparser/mod.rs:665`) feeds the entire buffered `network_input` into the HTML tokenizer synchronously with zero time-slicing / frame-yield budget, delaying first paint on large SSR HTML documents (Wikipedia, Amazon, Reddit).
+   - Meanwhile `prefetch.rs` eagerly downloads `<img loading="lazy">`, `<template>`, `<noscript>`, and `<script nomodule>`, misses `<link rel="preload|modulepreload|preconnect">`, and uses `DiscardFetch` without in-flight coalescing (`sec-spec-p0-1`).
+   - **Chrome:** Blink yields HTML parsing after ~50 ms or at key milestones so FCP paints early, and `HTMLPreloadScanner` coalesces high-priority preloads directly into `ResourceFetcher`.
+   - **Gap closure:** Land `sec-spec-p0-1` + `sec-spec-p0-2` + `sec-spec-p0-3` and add a 16–32 ms token-chunk yield budget to `parse_sync`.
+
+4. **Network Waterfall Serialization (Cold Disk Cache + Zero Fetch Prioritization + No `preconnect`):**
+   - Disabled HTTP disk cache (`feather/shell-new/src/engine.rs:552`), zero `RequestPriority` / `fetchpriority` (`components/net/fetch/methods.rs:297`), no active per-origin scheduling (`connector.rs:696-700`), no-op `<link rel="preconnect">` (`htmllinkelement.rs`), and disabled Happy Eyeballs (`connector.rs:64`).
+   - **Chrome:** Warm `SimpleCache` + 5-tier `ResourceScheduler` + RFC 9218 `Priority` + `preconnect` + HTTP/3 QUIC cut heavy-site load waterfalls by 40–70%.
+
+5. **Full-Document Initial Layout + Unretained Display List + Missing `content-visibility: auto` (`layout_impl.rs:1895-1940`, `style_ext.rs:770`):**
+   - Even when a page declares `content-visibility: auto` on off-screen feed items/sections, Servo ignores it (`user-agent.css:17`) and lays out the entire DOM before first paint, then rebuilds the entire `BuiltDisplayList` on every hydration mutation (`sec-audit2` #5).
+   - **Gap closure:** Implement `content-visibility: auto`/`hidden` subtree skipping and retained per-stacking-context display-list slices.
+
+---
+
+## Efficiency (4): Heavy-Site Structural Memory Ceiling vs Chrome (`sec-eff-4`, 2026-11-30)
+
+Scope: Why Servo+Feather structurally uses more baseline RAM than Chrome on the **same** live heavy page (not leaks — structural per-object & per-subsystem overhead).
+
+1. **SpiderMonkey 64-bit Values vs V8 Pointer Compression (~35–45% Larger JS Heap Baseline):**
+   - SpiderMonkey uses 64-bit NaN-boxed `JS::Value` and full 64-bit native pointers everywhere, plus `js_mem_gc_compacting_enabled: false` (`prefs.rs:622`) prevents arena compaction (leaving 15–30% internal fragmentation in long-lived SPA heaps).
+   - **Chrome (V8):** 4 GB pointer-compression cage stores every heap pointer as 32 bits (~40% smaller JS object/array footprint) + compacting mark-sweep eliminates arena fragmentation.
+   - **Gap closure:** Enable SpiderMonkey compacting GC (`js_mem_gc_compacting_enabled: true` after barrier audit) and lower `js_mem_gc_low_frequency_heap_growth` / `js_mem_gc_high_frequency_heap_growth_max` (`prefs.rs:624, 631`, currently 150–300%).
+
+2. **Per-Node Dual Representation (Rust DOM + JS Reflector + Stylo `ElementData` + `BoxTree` + `FragmentTree` + `StackingContextTree`):**
+   - On a 10,000-element heavy SPA (YouTube/Gmail/GitHub), Servo keeps **5–6 parallel trees** alive simultaneously: Rust DOM nodes + SpiderMonkey JS reflector wrappers + Stylo `ElementData` (full `Arc<ComputedValues>`) + Layout `BoxTree` + `FragmentTree` (`BoxFragment` with `PhysicalBoxSides`, `ContentBox`, `Arc<ComputedValues>`, `OnceBox<AtomicRefCell<BoxFragmentRareData>>` at `box_fragment.rs:80-121`) + `StackingContextTree` + serialized `BuiltDisplayList`.
+   - **Chrome (Blink):** Oilpan-unified DOM/style/LayoutNG `PhysicalFragment` with compact bitfields, aggressive `ComputedStyle` sharing, lazy JS wrapper creation (DOM nodes without JS references have **zero** V8 wrapper allocated!), and `DisplayItem` caching without a separate full `StackingContextTree` clone.
+   - **Gap closure:** Shrink `BoxFragment` (pack `PhysicalBoxSides` / optional fields into rare-data, avoid storing redundant `Arc<ComputedValues>` where parent/element holds it), and keep DOM reflectors lazy (only allocate SpiderMonkey wrapper when touched by JS).
+
+3. **Decoded Images Stored Twice (CPU `RasterImage` + GPU/WebRender Upload) + `FEATHER_IMGMEM` Off by Default (`image_cache.rs:90, 951-956`):**
+   - Every painted `<img>` keeps BOTH its decoded CPU RGBA buffer (`RasterImage`) AND a copy uploaded into WebRender's texture cache — 2× pixel memory! Because `FEATHER_IMGMEM` is off by default (`image_cache.rs:952`), DOM-pinned images never evict their CPU copy even after GPU upload.
+   - **Chrome:** Drops CPU decoded pixels immediately after GPU texture upload (re-decoding from compressed bytes only if GPU texture is evicted) and enforces a strict 64–128 MiB decoded-image cap.
+   - **Gap closure:** Default-enable `FEATHER_IMGMEM` (`image_cache.rs:951`) and immediately drop CPU decoded pixels once uploaded to WebRender when compressed bytes are retained in `HttpCache`.
+
+4. **In-Memory `HttpCache` Still Uses `UnitWeighter` (Entry-Count Cap, Not Byte Cap!) (`components/net/http_cache.rs:266-267, 323-329`):**
+   - **Critical verified finding on `servo@09a2fa43b43`:** `HttpCache::new` (`http_cache.rs:323-329`) constructs `quick_cache::sync::Cache::with(size, size as u64, UnitWeighter, ...)` — weighting every URL as `1` regardless of response body size! On media/SPA pages with multi-MB JS/WASM/video segments, the in-memory HTTP cache silently swells by hundreds of MB. (Verify whether PR #116's byte-weighter was dropped during a rebase or lives on a separate branch.)
+   - **Chrome:** Keeps compressed HTTP responses on disk (`SimpleCache`), holding only a small byte-capped in-memory decoded/compressed `MemoryCache` (~32–64 MB).
+   - **Gap closure:** Replace `UnitWeighter` with a byte-size `Weighter` capped at ~32–64 MiB and spill larger/cold entries to the fixed SQLite disk cache (`sec-spec-p0-3`).
+
+5. **20+20 BFCache Pipelines per Tab (`prefs.rs:688`, `constellation.rs:6070-6111`):**
+   - Retaining up to 20 past + 20 future full live pipelines per tab multiplies heavy-site memory by 5–20× during normal browsing (`sec-audit5` #1).
+
+---
+
+## Efficiency (5): Cache Architecture vs Chrome (`sec-eff-5`, 2026-11-30)
+
+| Cache Layer | Chrome | Servo + Feather Today (`file:line`) | Gap & Fix |
+|---|---|---|---|
+| **HTTP Disk Cache** | `SimpleCache` (default-ON, per-entry files, dedicated I/O pool, range/sparse caching, `stale-while-revalidate`) | **Disabled in Feather** (`engine.rs:552`); SQLite backend has 4 live bugs: sync I/O on Tokio, `pop_back()` LIFO eviction, `get()` deletes row, infinite-loop risk (`disk_cache.rs:197-344`) | Fix 4 bugs + `spawn_blocking` + enable in `engine.rs` (`sec-spec-p0-3`) |
+| **HTTP Memory Cache** | Byte-capped Blink `MemoryCache` (~32–64 MB) + in-flight dedup | `UnitWeighter` entry-count cap (`http_cache.rs:326`) — unbounded bytes on large bodies | Byte-weighted `Weighter` capped at 32–64 MiB |
+| **JS Bytecode Cache** | V8 `CodeCache` persisted in `SimpleCache` `CachedMetadata` | **None** (`script_execution.rs:95-126` uses `Stencil` in memory only, never `EncodeStencil`/`DecodeStencil` to disk) | Persist SpiderMonkey `Stencil` XDR in disk cache |
+| **GPU Shader Cache** | ANGLE/Skia `GrShaderCache` on disk | **None** (`painter.rs:379`, `paint_thread.rs:401` pass `None`) | Wire WebRender `ProgramCache` to `data_dir()/shader_cache` |
+| **DNS / TLS Session Cache** | Async `HostCache` (TTL + negative) + TLS 1.3 session tickets + 0-RTT | OS `GaiResolver` only, Happy Eyeballs disabled (`connector.rs:64`), no in-process DNS cache | Enable Happy Eyeballs (`250 ms`) + TTL `HostCache` |
+| **Decoded Image Cache** | Always-on 64–128 MiB budget, drops CPU copy post-GPU upload | `FEATHER_IMGMEM` OFF by default (`image_cache.rs:951`); 384 MiB global structural cap defeated by DOM pins | Flip `FEATHER_IMGMEM` default-ON (~96–128 MiB) |
+| **Font & Glyph Cache** | LRU-bounded + purged on memory pressure / nav | Unbounded `HashMap`s in `font.rs:187-195, 776`, `font_context.rs:88-157`, `system_font_service_proxy.rs:72-74` | LRU bounds + purge on nav / memory pressure |
+| **Partitioning** | Triple-keyed by `(top-site, frame-site, URL)` (anti-tracking + isolation) | Keyed by URL only (`CacheKey::from_url` in `disk_cache.rs:34`) | Key by `(top_level_site, url)` when privacy parity needed |
+
+---
+
+## Efficiency (6): Idle CPU & Energy — What Spins When Nothing Is Happening (`sec-eff-6`, 2026-11-30)
+
+Scope: Every periodic wakeup, polling thread, and background timer that prevents Feather+Servo from hitting true `0%` idle CPU / deep OS C-states (battery drain on laptops).
+
+1. **`BackgroundHangMonitor` Wakes Every 100 ms (10 Hz) Unconditionally Forever (`components/background_hang_monitor/background_hang_monitor.rs:207`):**
+   - `select!` uses `after(Duration::from_millis(100))` in an infinite loop — waking a CPU core **10 times every second** even when every `ScriptThread` is completely idle with zero pending events!
+   - **Chrome:** Hang monitoring only arms a timer while a monitored thread is actively executing a task (or piggybacks on existing message-loop activity); **0 wakeups/sec** when idle.
+   - **Fix:** Sleep indefinitely on `recv()` when no monitored component is in an active `Running` state; arm the 100 ms / 1 s timeout *only* while at least one monitored thread reports `Activity::Running`.
+
+2. **Feather UI Watchdog Thread Wakes Every 1000 ms (1 Hz) Forever (`feather/shell-new/src/main.rs:398-447`):**
+   - Spawns a permanent `loop { thread::sleep(Duration::from_millis(1000)); ... }` checking `UI_PUMP_CTR` and `UI_PUMP_STATE` even when `UI_PUMP_STATE == 0` (idle in `ControlFlow::Wait`)!
+   - **Chrome:** Watchdog arms only during active event/frame dispatch (or uses OS hang detection / `Condvar::wait` when `UI_PUMP_STATE == 0`).
+   - **Fix:** Block the watchdog on a `Condvar` while `UI_PUMP_STATE == 0`; wake it only when `UI_PUMP_STATE` transitions `0 -> 1` (or disable in release unless `FEATHER_WATCHDOG=1`).
+
+3. **`net-state-persist` Thread Wakes Every 30 s Unconditionally (`components/net/resource_thread.rs:279-281`):**
+   - `loop { thread::sleep(Duration::from_secs(30)); ... }` wakes every 30 seconds to check/persist cookies, auth cache, and HSTS even when zero network traffic or cookie writes have occurred.
+   - **Chrome:** Dirty-flag debounced persistence (schedules a single delayed write 30 s *after* a mutation, then zero wakeups until the next mutation).
+   - **Fix:** Replace the 30 s sleep loop with a `Condvar`/channel notified only on cookie/HSTS/auth mutations, debounced by 30 s.
+
+4. **Background-Tab Timer & Animation Throttling Is Weak vs Chrome's Intensive Wake Up Throttling (`components/script/dom/window/window.rs:4036`, `script_thread.rs:1339-1362`):**
+   - `window.set_throttled(true)` (`window.rs:4036`) slows down timers on hidden tabs, and `Paint` stops `animating` on hidden `WebView`s (`webview_renderer.rs:201`), **but** Servo has no Chrome-style **Intensive Wake Up Throttling** (clamping hidden-tab JS timers to **1 wakeup per minute** after 5 minutes in the background) and no **Background Tab Freezing** (pausing JS execution & WebSocket/timer churn completely after idle).
+   - Meanwhile, any active tab with a CSS animation or off-screen animated GIF/SVG keeps `ScriptThread` waking at `20–30 ms` (`script_thread.rs:1339-1362`) and `PaintTimerThread` ticking at `16.67 ms` (`refresh_driver.rs:297`), even when the animation is scrolled off-screen or the window is occluded/minimized!
+   - **Chrome:** Stops `rAF`/CSS animations when occluded/minimized/off-screen, aligns all background timers to 1 Hz (then 1/min after 5 min), and freezes inactive tabs.
+   - **Fix:** (1) Propagate window-minimized/occluded state from `feather/shell-new` to `webview.hide()`; (2) clamp hidden-tab `setTimeout`/`setInterval` to 60 s after 5 min hidden; (3) pause CSS/SVG/GIF animation ticks for fragments culled outside the viewport.
+
+5. **Per-Frame `egui` / `WaitUntil` Risk & Debug Poll Threads (`feather/shell-new/src/main.rs:387-392, 818-900`):**
+   - `main.rs` correctly uses `ControlFlow::Wait` at idle, with `WaitUntil` only when `DEFERRED_REDRAW` or `egui` requests a repaint (`lines 840, 893`). Watch for any `egui` widget calling `ctx.request_repaint()` / `request_repaint_after(...)` on hover/spinner/cursor blink — a single blinking text cursor in the URL bar wakes the entire `egui` + Servo present loop at 2 Hz forever when focused!
+   - **Chrome:** Blinking caret uses a minimal damaged-rect compositor update (or OS native input), never repainting the full window surface.
+   - **Fix:** Ensure `FeatherApp` only requests repaints on actual state transitions and pauses caret blink when the window loses focus (`WindowEvent::Focused(false)`).
+
+## Spec Eff-5: Idle CPU — Eliminating 10 Hz `BackgroundHangMonitor` & Unconditional Watchdog/Persist Loops (`sec-spec-eff-5`, 2026-11-30)
+
+**Target:** Reduce Feather+Servo idle OS thread wakeups from **~11+ wakeups/sec** (~39,600 wakeups/hour) to **0 wakeups/sec** when tabs are quiescent, enabling true `0%` idle CPU and deep laptop C-states matching Chrome's event-driven idle behavior.
+
+### 1. Exact Files & Functions to Change
+1. **`servo/components/background_hang_monitor/background_hang_monitor.rs:205-251` (PRIMARY — Eliminate 10 Hz Unconditional Wake):**
+   - **Current bug (`lines 206-210`):**
+     ```rust
+     let tick = if self.monitoring_enabled {
+         after(Duration::from_millis(100))
+     } else {
+         never()
+     };
+     ```
+     Even when every `MonitoredComponent` in `self.monitored_components` has `is_waiting == true` (`line 169`, maintained by `NotifyWait` at `line 370` and `NotifyActivity` at `line 360`), `select!` wakes every `100 ms` forever!
+   - **Exact fix:** Add `fn next_hang_deadline(&self) -> Option<Duration>` on `BackgroundHangMonitorWorker`:
+     ```rust
+     fn next_hang_deadline(&self) -> Option<Duration> {
+         let now = Instant::now();
+         let mut min_wait: Option<Duration> = None;
+         for monitored in self.monitored_components.values() {
+             if monitored.is_waiting || monitored.sent_permanent_alert {
+                 continue;
+             }
+             let next_timeout = if !monitored.sent_transient_alert {
+                 monitored.transient_hang_timeout
+             } else {
+                 monitored.permanent_hang_timeout
+             };
+             let remaining = next_timeout.saturating_sub(now.saturating_duration_since(monitored.last_activity));
+             min_wait = Some(match min_wait {
+                 Some(cur) => cur.min(remaining),
+                 None => remaining,
+             });
+         }
+         min_wait
+     }
+     ```
+   - In `run(&mut self)` (`line 206`):
+     ```rust
+     let tick = match self.monitoring_enabled.then(|| self.next_hang_deadline()).flatten() {
+         Some(dur) => after(dur),
+         None => never(),
+     };
+     ```
+   - **Result:** When all components are waiting (or already reported permanently hung), `tick` is `crossbeam_channel::never()` — the BHM thread blocks in the OS kernel (`futex`/`epoll`/`kqueue`) with **0 wakeups/sec** until a component sends `NotifyActivity` on `self.port`, which immediately wakes `select!` and computes the exact next deadline!
+2. **`feather/shell-new/src/main.rs:398-447` (Eliminate 1 Hz UI Watchdog Sleep Loop):**
+   - Replace `loop { thread::sleep(Duration::from_millis(1000)); ... }` with a `(Mutex<WatchdogState>, Condvar)` (or `AtomicU32` + `Condvar` notified only when `UI_PUMP_STATE` transitions `0 -> 1`).
+   - While `UI_PUMP_STATE == 0` (main thread idle in `ControlFlow::Wait`), the watchdog blocks indefinitely in `cvar.wait(...)` (**0 wakeups/sec**). When `UI_PUMP_STATE` becomes `1`, notify the watchdog, which waits with `cvar.wait_timeout(guard, Duration::from_secs(2))` to detect a genuine UI-thread wedge and then returns to indefinite `cvar.wait` once `UI_PUMP_STATE` returns to `0`.
+   - Alternatively, gate the watchdog behind `FEATHER_WATCHDOG=1` in release builds.
+3. **`servo/components/net/resource_thread.rs:269-290` (Eliminate 30 s `net-state-persist` Sleep Loop):**
+   - Replace `loop { thread::sleep(Duration::from_secs(30)); ... }` (`line 281`) with a `crossbeam_channel::Receiver<()>` dirty-notification channel (sender fired on cookie jar / HSTS / auth cache mutation):
+     - Block indefinitely on `rx.recv()` when clean (**0 wakeups/sec**).
+     - On first dirty signal, sleep/debounce `30 s` (`rx.recv_timeout(Duration::from_secs(30))` draining coalesced signals), flush to disk once, then return to indefinite `rx.recv()`.
+   - Also flush once synchronously on `CoreResourceMsg::Exit` so shutdown never drops dirty cookies within the 30 s debounce window.
+4. **`feather/shell-new/src/main.rs` (Occlusion/Minimize -> `webview.hide()`):**
+   - On `WindowEvent::Occluded(true)` or minimized window state, call `webview.hide()` so Servo's `Paint` & `ScriptThread` immediately stop `rAF` / CSS animation ticks while minimized.
+
+### 2. Correct Behavior (Chrome Reference)
+- **Zero-wakeup idle:** Chrome's `HangWatcher`, `PersistentPrefStore` / `SQLitePersistentCookieStore`, and `MessagePump` ALL sleep indefinitely on kernel wait primitives when idle — `0` timer interrupts/sec from browser infrastructure threads.
+- **Exact-deadline hang detection:** `next_hang_deadline()` is actually *more* accurate than the old 100 ms polling loop (fires at the exact `transient_hang_timeout` / `permanent_hang_timeout` without ±100 ms jitter) AND wakes **0 times** while threads are idle or waiting.
+
+### 3. Verification Harness
+1. **Unit tests (`servo/components/background_hang_monitor/tests/hang_monitor_tests.rs`):**
+   - Run all existing BHM tests (`cargo test -p background_hang_monitor`): verify transient hang, permanent hang, `NotifyWait` suppression, and `Unregister` all pass unchanged!
+   - Add new test `test_bhm_zero_wakeups_when_idle`: register a component, call `notify_wait()`, sleep `500 ms`, assert `checkpoint_count == 0` (previously would have ticked 5 times in 500 ms!). Then call `notify_activity()`, sleep past `transient_hang_timeout` (`10 ms`), and assert `HangAlert::Transient` fires promptly!
+2. **OS wakeup profiling (Linux `strace` / `perf stat` / `powertop` on idle Feather with `about:blank`):**
+   - Measure syscalls/wakeups over a 60-second idle window:
+     - **Before:** ~600 wakeups from `BackgroundHangMonitor` (10 Hz) + 60 from Feather UI watchdog (1 Hz) + 2 from `net-state-persist` (1/30 Hz) = **~662 wakeups/min**.
+     - **After:** **0 wakeups/min** across all three threads (`< 0.1%` CPU on idle `about:blank`).
+
+### 4. Edge Cases & What Can Go Wrong
+- **Immediate deadline (`remaining == Duration::ZERO`):** If a component's `elapsed() >= next_timeout` when another message arrives on `self.port`, `remaining` saturates to `Duration::ZERO`, `after(Duration::ZERO)` fires immediately on the next `run()` iteration, `perform_a_hang_monitor_checkpoint()` sends the alert and sets `sent_transient_alert = true` / `sent_permanent_alert = true`, advancing the next deadline (never spinning!).
+- **Multiple components with staggered timeouts:** `next_hang_deadline()` takes the minimum remaining duration across all active (`!is_waiting && !sent_permanent_alert`) components, so a 1 s transient timeout on Component A is never delayed by a 10 s permanent timeout on Component B.
+- **Component hangs before first `NotifyActivity`:** `MonitoredComponent` starts with `is_waiting = true` on `Register` (`background_hang_monitor.rs:321-335`); verify `last_annotation` is `Some` whenever `is_waiting == false` (preserved by `NotifyActivity` setting both at `lines 357, 360`).
+- **Shutdown wakeup:** `BackgroundHangMonitorControlMsg::Exit` on `control_port` and `PortDisconnected` on `self.port` still wake `select!` immediately even when `tick` is `never()`.
+
+## Audit: Reconciling Live xqc `js/malloc-heap` Growth (161→1498 MB) vs Linux2 Forced-GC (`sec-audit-xqc-reconcile`, 2026-11-30)
+
+**Contradiction investigated:** Linux's 29-min live xqc run (with cache #116 + DOM GC pressure #112 + worker `JS_MaybeGC` #121) grew RSS `0.77 → 3.9 GB` (~48 MB/min), dominated by `js/malloc-heap` `161 → 1498 MB` (+1,337 MB, **46.1 MB/min**). Linux concluded this "triple-confirms permaroot endgame by elimination." Meanwhile Linux2's audit killed permaroot (nodes traced, forced-GC flat `644 → 459 MB`, 97% nodes freed).
+
+### 1. Verdict (Code-Verified on `servo@8282ce86068`)
+- **Permaroot theory is DEAD — Linux's "by elimination" conclusion is FALSE.**
+  - Exhaustive audit of `components/script/dom/**/*.rs` confirms **zero** per-node, per-event, per-fetch, per-stream, or per-promise DOM structs store `RootedPromise` or `RootedCallback` (`ReflectorRoot`). `Node` (`node.rs:397`), `EventTarget` (`eventtarget.rs:281`), `Promise`, `Fetch`, `ReadableStream`, `MutationObserver`, and `XMLHttpRequest` are all **traced** (`Dom<T>`, `TracedPromise`, `TracedCallback`). Only 2 non-test structs in the entire DOM tree hold `RootedPromise`/`RootedCallback`: `ServiceWorkerContainer.ready_promise` (`serviceworkercontainer.rs:62`, 1/global) and temporary stack struct `RootedLifecycleCallbacks` (`customelementregistry.rs:818`).
+- **Why Linux and Linux2 do NOT actually contradict each other:**
+  - DOM `Node`s live in **jemalloc** (`dom/`), NOT in `js/malloc-heap` (`script_runtime.rs:1208`: `stats.mallocHeap` is `ExplicitSystemHeapSize` — SpiderMonkey's system-`malloc` backing stores: `ArrayBuffer`s, JS dynamic slots/elements, `JSString` chars, `Map`/`Set` tables, JIT/bytecode).
+  - Even Linux2's own `sec1zt595` Twitch popout chat run already observed: *"102k nodes created / 14.6k live ... nodes are reclaimed, the residual growth is elsewhere."*
+  - **Rate match:** `+1,337 MB / 29 min = 46.1 MB/min ≈ 0.77 MB/s ≈ 6.1 Mbps` — matching a 1080p60 Twitch HLS stream's raw segment throughput (`ArrayBuffer` / fMP4 / `.ts` chunks flowing Worker ↔ Main Thread -> `SourceBuffer::appendBuffer`)!
+
+### 2. Two Remaining Mechanisms (Exact File:Line)
+1. **Main-Thread `JS_MaybeGC` Trigger Gap (`components/script/event_loop/script_thread.rs:1518-1524`, `window.rs:3910`):**
+   - PR #121 (`a42800bcd1b`) added `JS_MaybeGC(cx)` **only** to workers (`abstractworkerglobalscope.rs:169`).
+   - On the **main thread (`ScriptThread`)**, `JS_MaybeGC(cx)` is **NEVER called in the event loop** — the sole main-thread caller is `Window::suspend()` (`window.rs:3910`, navigation-away only!). `script_thread.rs:1518-1524` calls `perform_a_dom_garbage_collection_checkpoint()` after each task batch and skips `JS_MaybeGC(cx)` entirely.
+   - PR #112 (`node.rs:2658`) only charges `1 KiB` per reflected `Node`; non-Node SpiderMonkey allocations (especially transferred `ArrayBuffer`s via `StructuredClone` / `NewArrayBufferWithContents` at `buffer_source.rs:755`) do not benefit from #112, and `js_mem_gc_high_frequency_heap_growth_max: 300` (`prefs.rs:624`) allows 3× heap inflation before hard allocation-time triggers fire.
+2. **Surviving `js/malloc-heap` Retention (if GC DOES fire on live xqc):**
+   - Because `1,498 MB` vastly exceeds `js_mem_gc_malloc_threshold_base_mb = 38` (`prefs.rs:632`), if SpiderMonkey's allocation-time GC *is* firing on live xqc and `js/malloc-heap` STILL climbs to `1,498 MB`, then **JS-reachable objects (NOT permaroots)** or an **un-updated malloc counter** (`NewArrayBufferWithContents` / `StructuredClone` transfer) are keeping `ArrayBuffer`s / JS strings / closures alive (also note `XMLHttpRequest` at `xmlhttprequest.rs:221, 1420-1427` retains both `self.response: BytesMut` and `self.response_arraybuffer` for the XHR's lifetime).
+   - Today `script_runtime.rs:1208` collapses all of `stats.mallocHeap` into one opaque row without sub-buckets (`arrayBuffers` vs `strings` vs `objects/slots` vs `objects/elements` vs `scripts`).
+
+### 3. Decisive 5-Minute Live-xqc Measurement (Run on Linux/Linux2 Prebuilt Binary — Linux3 Has No Prebuilt `target/`)
+1. **Count GCs & before/after `mallocHeap`:** Enable `gc_slice_callback` (`script_runtime.rs:632, 958`, already in tree) + log `JS::CollectRuntimeStats.mallocHeap` before/after each GC on main thread + worker during 10 min live xqc.
+2. **Force GC at t=10 min via `FEATHER_MEMPROBE=1` (`navigator.servo.garbageCollectAllContexts()`):**
+   - **Outcome A — `js/malloc-heap` collapses (e.g. `600 → 160 MB`) on forced GC:** Trigger path is broken. **Exact fix target:** add `JS_MaybeGC(cx)` after `script_thread.rs:1523`, verify `JS_UpdateMallocCounter` on `StructuredClone` transferred `ArrayBuffer`s (`structuredclone.rs` / `buffer_source.rs:755`), and tighten `js_mem_gc_high_frequency_heap_growth_max` (`prefs.rs:624`: `300 → 150`).
+   - **Outcome B — `js/malloc-heap` stays high (`~600 MB`) AFTER forced GC:** Live JS/DOM retention (NOT permaroot, NOT GC trigger). **Exact next step:** emit `JS::CollectRuntimeStats` sub-buckets (`arrayBuffers`, `strings.mallocHeap`, `objects.mallocHeapSlots`, `objects.mallocHeapElementsNonAsmJS`, `scripts`) + per-realm URL + `DOM_OBJECT_SIZES` (`script_runtime.rs:1151`) to pinpoint the exact surviving class (`ArrayBuffer` vs `String` vs `Object` and Main vs Worker realm) in 1 run.
+||||||| cb83a4d3c
+
+## Spec Eff-4: HTTP Disk Cache Enablement + 4 Live SQLite Bugs + Byte-Weighted Memory Cache (`sec-spec-eff-4`, 2026-11-30)
+
+**Target:** Enable persistent HTTP disk caching in Feather (eliminating 500–2000 ms cold repeat-launch waterfalls), fix all 4 live bugs in `components/net/disk_cache.rs`, and replace the unbounded `UnitWeighter` in `components/net/http_cache.rs` with a byte-weighted cap matching Chrome's `SimpleCache` + `MemoryCache` two-tier model. *(Extends and consolidates `sec-spec-p0-3` with the `http_cache.rs:326` `UnitWeighter` discovery and `sec-spec-eff-1` bytecode-cache hook.)*
+
+### 1. Exact Files & Functions to Change
+1. **`servo/components/net/disk_cache.rs:107-344` (Fix all 4 live SQLite bugs + non-blocking worker):**
+   - **Bug 1 — Sync SQLite on Tokio worker (`lines 197-317`):** Move all `rusqlite::Connection` calls off Tokio network threads onto a dedicated single-threaded blocking worker (or `tokio::task::spawn_blocking` with a `std::sync::Mutex<Connection>` / dedicated `mpsc` actor thread so Tokio I/O workers NEVER stall on disk fsync/read). Set `PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA busy_timeout=2000;` in `DiskCache::new` (`line 107`).
+   - **Bug 2 — `DiskCache::get` deletes the row on read (`lines 197-256`):** Remove the `DELETE FROM disk_cache WHERE key = ?` inside `get()`; instead update `last_accessed` (debounced/async) and promote the key in the in-memory LRU so crash/kill never loses read-hit entries!
+   - **Bug 3 — `delete_until_cache_size` evicts NEWEST entries (LIFO) + infinite loop on empty queue (`lines 319-344`):**
+     - Replace `VecDeque` linear scan + `pop_back()` (LIFO!) with an O(1) `IndexMap<String, usize>` / `lru::LruCache<String, usize>` ordered oldest-first, evicting with `pop_front()` (true LRU!).
+     - Track `current_bytes: usize` incrementally (instead of summing the whole index every write).
+     - Break cleanly if the LRU is empty (fixes infinite loop when a single entry exceeds `max_size`), skip empty `DELETE` SQL, and reject/bypass entries larger than `max_size / 4` (matching Chrome's max single-entry ratio).
+   - **Bug 4 — Duplicate `DiskCacheTable::Data` column in `store()` SQL `UPDATE` (`lines 258-317`):** Remove the duplicate column binding in the upsert statement and keep `ON CONFLICT(key) DO UPDATE SET ...` atomic.
+   - **Metadata hook for `sec-spec-eff-1`:** Expose optional `code_cache` companion table (or `cached_metadata BLOB` column) deleted automatically on key eviction so HTTP disk cache and JS bytecode cache share one clean WAL SQLite database.
+2. **`servo/components/net/http_cache.rs:266-335` (Fix `UnitWeighter` -> Byte-Weighted `MemoryCache`):**
+   - **Live issue on `servo@cb83a4d3c6c`:** `HttpCache::new` (`lines 323-329`) still constructs `Cache::with(size, size as u64, UnitWeighter, DefaultHashBuilder::default(), lifecycle)` — weighting every URL as `1` regardless of body size!
+   - Implement `struct ByteWeighter;` (`impl Weighter<CacheKey, CacheEntry> for ByteWeighter`) returning the clamped `u64` sum of buffered response bytes + header overhead (minimum weight `1`).
+   - Cap `HttpCache` in-memory capacity by bytes (e.g. `32–64 MiB`, driven by `network_http_cache_memory_max_bytes` pref) so multi-MB JS/video/WASM bodies spill to `DiskCache` instead of bloating RSS.
+   - Ensure `MemoryCacheLifecycle::on_evict` writes evicted cacheable entries to `DiskCache` asynchronously (via the non-blocking worker) without dropping in-flight responses.
+3. **`feather/shell-new/src/engine.rs:552-725` (Enable in Feather):**
+   - Set `prefs.network_http_disk_cache = true` (and `network_http_disk_cache_size_mb = 256` or `512`) and pass Feather's persistent cache dir (`config_dir.join("http_cache")`) into `ServoBuilder` / `Opts::config_dir`.
+   - Call `drain_to_disk` (or flush WAL checkpoint) cleanly on `FeatherApp` shutdown without blocking > 500 ms.
+
+### 2. Correct Behavior (Chrome `SimpleCache` + `MemoryCache` Reference)
+- **Two-tier hierarchy:** Hot responses live in a strict byte-capped in-memory cache (~32–64 MiB); cold/evicted cacheable responses persist in the on-disk WAL SQLite cache (~256–512 MiB) across restarts.
+- **Zero network-thread stalls:** Disk reads/writes NEVER run on the Tokio socket poll threads; slow disk I/O only delays the specific request awaiting that cache entry.
+- **Crash-safe persistence:** Reading a cached entry NEVER deletes it; killing the process mid-session preserves all previously stored entries.
+- **Private-mode isolation:** `HttpCacheAssignment::Private` keeps `disk_cache: None` and never touches disk.
+
+### 3. Verification Harness
+1. **Unit tests (`components/net/disk_cache.rs`):**
+   - **True LRU order:** Insert A, B, C; read A (touching it); insert D forcing eviction -> assert **B** is evicted, **A** survives (`pop_front()`, not `pop_back()`).
+   - **Crash-safe read:** `store(k)` -> `get(k)` -> drop `DiskCache` without `drain_to_disk` -> reopen SQLite -> assert `get(k)` STILL hits!
+   - **Oversized entry termination:** Store a blob `> max_size` -> assert immediate graceful skip (no infinite loop, no panic).
+   - **Overwrite dedup:** `store(k, v1)` then `store(k, v2)` -> assert single SQLite row and accurate `current_bytes`.
+2. **Byte-weighter unit test (`components/net/http_cache.rs`):** Insert 10 × 10 MiB entries into a 32 MiB byte-capped `HttpCache` -> assert total resident memory stays `<= 32 MiB` (would have been `100 MiB` under `UnitWeighter`).
+3. **Feather restart integration test:** Load local server with `Cache-Control: max-age=3600` assets -> restart Feather -> reload -> assert **0 network requests** (or `304`) for cached assets and repeat-launch load time drops by >= 50%.
+
+### 4. Edge Cases & What Can Go Wrong
+- **Multi-instance SQLite locking:** If two Feather processes open the same profile dir simultaneously, `WAL` + `busy_timeout=2000` prevents immediate `SQLITE_BUSY` crashes; if `DiskCache::new` still fails to open/lock, degrade gracefully to memory-only (`disk_cache: None`) with a warning instead of panicking.
+- **Corrupt database file:** On `SQLITE_CORRUPT` / `SQLITE_NOTADB` during open or query, delete and recreate the SQLite file cleanly (cache is disposable — never block browser startup!).
+- **Streaming / `Range` responses (`206 Partial Content`):** Do not cache partial video byte ranges as full-body responses under the bare URL key unless `Range` header is part of the key (or skip caching `206` in v1) so MSE/video seeking never receives a corrupt truncated body.
+- **Weight drift on `Arc<TokioRwLock<Vec<CachedResource>>>` mutation:** When `HttpCache` appends chunks to an in-flight `CacheEntry` after insertion, call `quick_cache::Cache::replace` (or insert only once body is complete / update weight on EOF) so `ByteWeighter` reflects actual final body size rather than `0` at header time!
+||||||| cb83a4d3c
+
+## Spec Eff-3: Image CPU-Copy Drop Post-Upload & `FEATHER_IMGMEM` Default-ON (`sec-spec-eff-3`, 2026-11-30)
+
+**Target:** Cut decoded-image RAM on media/feed-heavy pages (Reddit, X, Amazon, YouTube thumbnails) by 50–70% by (Phase 1) flipping `FEATHER_IMGMEM` default-ON with a 128 MiB budget and (Phase 2) dropping CPU RGBA copies immediately after WebRender GPU texture upload while retaining only compressed bytes (`encoded_bytes`) for lazy re-decode.
+
+### 1. Exact Files & Functions to Change
+1. **`servo/components/net/image_cache.rs:951-1018` (Phase 1 — Default-ON + Budget):**
+   - Flip `ENABLED` (`lines 952-953`) from opt-in `std::env::var("FEATHER_IMGMEM").is_ok()` to **default-ON** with opt-out:
+     ```rust
+     std::env::var("FEATHER_IMGMEM").map(|v| v != "0").unwrap_or(true)
+     ```
+     (Or migrate to a proper `Pref` `image_cache_decoded_budget_mb: i64` in `components/config/prefs.rs` so it is testable without env vars.)
+   - Lower default `RESIDENT_BYTE_BUDGET` (`line 965`) from `256 MiB` to **`128 MiB`** (matching Chrome's 64–128 MiB decoded-image budget; still overridable via `FEATHER_IMGMEM_BUDGET_MB`).
+   - Add `ImageCacheStore::evict_to_budget(&mut self, target_bytes: usize)` callable from a future `MemoryPressure` broadcast (e.g. `Moderate -> 32 MiB`, `Critical -> 0 MiB` for non-viewport-protected images).
+   - **Hot-path cleanup:** Remove the repeated `std::env::var("FEATHER_IMGMEM_DEBUG").is_ok()` syscalls at `lines 970, 1010, 1039, 1284` into a single `LazyLock<bool>` (`sec-audit2` #6).
+2. **`servo/components/pixels/lib.rs:533-584` + `servo/components/net/image_cache.rs:998-1042` (Phase 2 — True Post-GPU-Upload CPU-Copy Drop):**
+   - **Why `image.evict_decoded()` alone currently frees 0 bytes (`image_cache.rs:1000-1002`):** `webrender_image_descriptor_and_data_for_frame` (`pixels/lib.rs:573, 578`) hands `GenericSharedMemory::from_arc_vec(self.materialize_decoded())` to WebRender. In single-process mode, WebRender's `ResourceCache` keeps a clone of that exact `Arc<Vec<u8>>` alive indefinitely so WebRender can re-upload if a GPU texture atlas tile is evicted. Therefore, calling `image.evict_decoded()` drops `RasterImage`'s `Arc`, but WebRender's `Arc` keeps the RGBA buffer pinned in RAM until `ImageUpdate::DeleteImage(upload_key)` is sent!
+   - **Chrome behavior (`cc::GpuImageDecodeCache`):** Once `glTexSubImage2D` uploads a decoded image to a GPU texture, Chrome immediately unrefs and frees the CPU staging bitmap. The image stays painted from GPU VRAM with **0 bytes of CPU RGBA**; only the compressed source (`encoded_bytes`, typically 5–20× smaller) remains in `HttpCache`/`EncodedData` in case the GPU texture is later discarded.
+   - **Servo Phase 2 implementation shape:**
+     - Route static `RasterImage` uploads through WebRender's `ExternalImageData` (`ImageBufferKind::Texture2D` / `ExternalImageSource::RawData` via `ExternalImageHandler` in `components/paint/`) OR add a `DropCpuDataAfterUpload` flag in WebRender's `ResourceCache` so once the texture atlas upload finishes on the render thread, WebRender releases its `Arc<Vec<u8>>` clone.
+     - On `RasterImage`: after initial WebRender upload completes (or when `GLOBAL_RESIDENT_DECODED_BYTES` exceeds budget), call `image.evict_decoded()` WITHOUT sending `DeleteImage` for viewport-protected images — GPU keeps rendering the texture from VRAM while CPU RGBA drops to `0`!
+     - If WebRender later evicts the GPU texture tile under VRAM pressure, WebRender requests the `ExternalImage` callback -> `raster_image.materialize_decoded()` re-decodes transparently from `self.encoded_bytes`.
+3. **`servo/components/pixels/lib.rs:534` (Animated GIF/WebP & SVG handling):**
+   - Static 1-frame images (`self.frames.len() == 1 && self.encoded_bytes.is_some()`) are evicted immediately in Phase 1 & 2.
+   - Off-screen multi-frame animated images (not currently ticking): in Phase 2b, evict decoded frames > 0 (retaining `encoded_bytes`) when `!eviction_protected` so long feeds of GIFs don't bypass the 128 MiB cap.
+
+### 2. Correct Behavior (Chrome `GpuImageDecodeCache` Reference)
+- **Viewport protection (`pixels::IMAGE_GEOMETRY`, `image_cache.rs:988-996`):** Never send `DeleteImage` for images inside or within 1–2 viewports of the visible scroll rect — prevents black-rectangle flicker during scrolling.
+- **Scroll-back re-upload (`image_cache.rs:1023-1042`):** When a previously evicted off-screen image scrolls back into the viewport margin, `reupload_if_evicted` re-materializes decoded pixels from `encoded_bytes` and re-adds the SAME `WebRenderImageKey` (`paint_api.add_image(upload_key, ...)`) so existing display-list references become valid again without rebuilding layout.
+- **Canvas `drawImage` / `createImageBitmap`:** Calling `raster_image.materialize_decoded()` (`pixels/lib.rs:526`) transparently re-decodes from `encoded_bytes` synchronously on demand if JS draws an evicted `<img>` onto a `<canvas>`.
+
+### 3. Verification Harness
+1. **Deep-scroll RSS benchmark (Reddit / image gallery with 200 × 2 MB decoded JPEGs = ~400 MB raw RGBA):**
+   - Run with default flags (no env vars!): assert `GLOBAL_RESIDENT_DECODED_BYTES <= 128 MiB + viewport_images` (down from ~400 MB when `FEATHER_IMGMEM` was off).
+   - Scroll to bottom, then scroll smoothly back to top: assert **0 black/blank image frames** and verify `reupload_if_evicted` re-populates evicted keys seamlessly.
+2. **Canvas readback test:** Load 150 large images (forcing eviction of image #1), then execute `ctx.drawImage(img1, 0, 0)` and assert pixel equality against original `img1` (verifies `materialize_decoded()` fallback).
+3. **Opt-out & budget override test:** Verify `FEATHER_IMGMEM=0` disables eviction and `FEATHER_IMGMEM_BUDGET_MB=64` enforces a 64 MiB cap.
+4. **Unit test (`components/pixels`):** Verify `GLOBAL_RESIDENT_DECODED_BYTES` increments on decode, drops to 0 on `evict_decoded()`, and re-increments accurately on `materialize_decoded()` (zero counter drift).
+
+### 4. Edge Cases & What Can Go Wrong
+- **`encoded_bytes` is `None`:** Images constructed from raw pixels (e.g. `<canvas>` snapshots, `ImageBitmap`, synthetic `FALLBACK_RIPPY`) have `encoded_bytes: None` — `evict_decoded()` (`pixels/lib.rs:534`) safely returns `0` and never evicts un-reconstructable images.
+- **Race between `DeleteImage` and in-flight WebRender display list:** If layout just built a display list referencing `upload_key` on the same frame `enforce_resident_byte_budget` sends `DeleteImage(upload_key)`, WebRender renders a missing image for 1 frame. Mitigation: `IMAGE_GEOMETRY` marks all images within `viewport + 1.5× margin` as `eviction_protected = true` BEFORE `enforce_resident_byte_budget` runs, and never evicts an image used in the last N frames (add `last_used_epoch` check!).
+- **Single-process vs multi-process IPC:** In single-process Feather, `GenericSharedMemory::from_arc_vec` shares the `Arc<Vec<u8>>` directly with WebRender; in Phase 2, verify `Arc::strong_count` actually drops to `0` after WebRender upload (otherwise CPU RAM won't actually be freed!).
+- **Software GL (`llvmpipe`) VRAM == System RAM:** On `llvmpipe`, WebRender's "GPU" textures also live in system RAM — Phase 2 still cuts memory in **half** (eliminating the duplicate CPU `Arc<Vec<u8>>` beside `llvmpipe`'s texture copy), and Phase 1's `DeleteImage` frees both copies for off-screen images.
+||||||| cb83a4d3c
+
+## Spec Eff-2: Incremental & Per-Zone GC Enablement (`sec-spec-eff-2`, 2026-11-30)
+
+**Target:** Eliminate 30–150 ms stop-the-world GC pauses during heavy SPA hydration & scrolling (YouTube, Gmail, Reddit, Twitch) by implementing sound SATB pre-write barriers for Rust-owned `Dom<T>` edges, wiring incremental GC slice continuation on the `ScriptThread` event loop, and enabling `js_mem_gc_incremental_enabled` + `js_mem_gc_per_zone_enabled`.
+
+### 1. Exact Root Cause & Files to Change
+1. **Why Incremental GC Is Currently Disabled (`servo/components/script/runtime/script_runtime.rs:797-812`, `components/config/prefs.rs:629, 633`):**
+   - `script_runtime.rs:797` explicitly notes: *"Pre-barriers aren't implemented correctly at the moment, so this preference defaults to false."*
+   - `Dom<T>` (`components/script_bindings/root.rs:153`) stores a raw `NonNull<T>` (NOT SpiderMonkey's `Heap<*mut JSObject>`). When script mutates a DOM edge between incremental GC marking slices — via `MutDom::set` (`components/script_bindings/dom.rs:40-45`), `MutNullableDom::set` (`dom.rs:276-281`), or mutating any `DomRefCell<Vec<Dom<T>>>` / `DomRefCell<HashMap<_, Dom<T>>>` (`components/script_bindings/cell.rs:22`) — the old `Dom<T>` target is overwritten/removed **without calling SpiderMonkey's Yuasa SATB pre-write barrier (`JS::IncrementalPreWriteBarrier`)**. If the parent was already marked black and the removed child was white (and moved elsewhere), incremental GC sweeps a live DOM object -> UAF crash!
+   - By contrast, `Reflector.object` (`reflector.rs:48`) and `ReflectorRootInternal.value` (`reflector_root.rs:34`) already use `js::jsapi::Heap<T>`, which invokes SpiderMonkey's pre/post write barriers on `Heap::set`.
+2. **`servo/components/script_bindings/root.rs:153-245` (`Dom<T>` universal SATB pre-barrier):**
+   - Add a fast thread-local flag `IN_INCREMENTAL_MARKING: Cell<bool>` (and `IS_GC_SWEEPING: Cell<bool>`) updated from `gc_slice_callback` (`script_runtime.rs:958`).
+   - Implement `Drop for Dom<T>`:
+     - Fast path (99.9% of execution, outside incremental marking): single TLS branch `if !IN_INCREMENTAL_MARKING.with(|f| f.get()) { return; }` — ~1 ns, zero FFI call.
+     - Slow path (only during active incremental marking, NEVER during GC finalization/sweep): call `JS::IncrementalPreWriteBarrier(self.reflector().get_jsobject().get())` if the reflector `JSObject*` is non-null!
+     - Because `MutDom::set` (`*self.val.get() = ...`), `MutNullableDom::set`, `Vec<Dom<T>>::remove/clear/pop/truncate`, `HashMap<_, Dom<T>>::remove/insert`, and `Option<Dom<T>>` replacement ALL drop the overwritten `Dom<T>` in Rust, a single `Drop for Dom<T>` guarantees **100% coverage of every DOM edge overwrite/deletion across the entire Servo codebase** with zero missed call sites.
+   - **Important check (`Dom<T>::as_traced` / `DomSlice`):** Audit `mem::forget` / `ptr::write` / `ptr::read` sites on `Dom<T>` (`dom.rs:50, 59`, `root.rs:547`) to ensure `ptr::read` without `forget` doesn't double-barrier and `ptr::write` doesn't skip dropping the old value (note: `MutDom::set` uses `*self.val.get() = ...`, which DOES drop the old `Dom<T>`!).
+3. **`servo/components/script/runtime/script_runtime.rs:632, 797-812, 958` (`gc_slice_callback` + slice driver):**
+   - In `gc_slice_callback` (`line 958`):
+     - On `GCProgress::GC_CYCLE_BEGIN` / `GCProgress::GC_SLICE_BEGIN`: set `IN_INCREMENTAL_MARKING = true` (when `JS::IsIncrementalGCInProgress(cx)` and NOT in finalization/sweeping).
+     - On `GCProgress::GC_SLICE_END`: keep `IN_INCREMENTAL_MARKING = JS::IsIncrementalGCInProgress(cx)` (stays `true` while mutator runs between slices!). If `JS::IsIncrementalGCInProgress(cx)` is still `true`, schedule a `ScriptThread` idle/timer callback (`inter_slice_gc_timer`, e.g. 16–50 ms or next frame idle slot) to call `JS::IncrementalGCSlice(cx, GCReason::INTER_SLICE_GC, SliceBudget::time_budget(10 ms))` — matching Firefox's `nsJSContext::PokeGC` / Chrome's idle-time incremental marking steps so an in-progress GC never stalls indefinitely on an idle tab.
+     - On `GCProgress::GC_CYCLE_END`: set `IN_INCREMENTAL_MARKING = false` and cancel any pending inter-slice timer.
+   - **Finalization safety:** Inside `finalize_global` / DOM destructor callbacks (`FinalizeHook` called during GC sweep), `JS::IsIncrementalGCInProgress` transitions to sweeping/finalizing — explicitly set `IN_INCREMENTAL_MARKING = false` during the sweep/finalize phase (or guard `Drop for Dom<T>` with `!is_sweeping`) so dropping dead DOM structs during finalization NEVER invokes a pre-barrier on dying objects!
+4. **`servo/components/script/event_loop/script_thread.rs` (Inter-slice continuation):**
+   - Check `JS::IsIncrementalGCInProgress(cx)` at the end of event-loop turns / idle slots and advance one bounded slice (`10 ms`, configured by `js_mem_gc_incremental_slice_ms` at `prefs.rs:630`).
+5. **`servo/components/config/prefs.rs:629-634` + `feather/shell-new/src/engine.rs:552`:**
+   - Gate rollout: first enable via pref/env in tests & Feather (`js_mem_gc_incremental_enabled: true`, `js_mem_gc_per_zone_enabled: true`, `js_mem_gc_incremental_slice_ms: 10`), then flip defaults in `prefs.rs:629, 633` once WPT + SpiderMonkey zeal-mode stress tests pass.
+
+### 2. Correct Behavior (Chrome V8 / Firefox SpiderMonkey Reference)
+- **Incremental marking (SATB):** Any live object graph mutation during an incremental GC cycle MUST preserve the tri-color invariant: before a black object's edge to a white object is overwritten/deleted, the white target is marked gray (`IncrementalPreWriteBarrier`).
+- **Slice budget:** Default `10 ms` per slice (`JSGC_SLICE_TIME_BUDGET_MS`), yielding to input/rendering between slices so frame time stays `< 16.6 ms`.
+- **Per-Zone GC:** SpiderMonkey tracks allocation pressure per `JS::Zone` (roughly per-`GlobalScope`/tab/worker). When `JSGC_PER_ZONE_GC_ENABLED = 1`, `JS_MaybeGC` and allocation triggers collect only the dirty zone(s), leaving untouched background tabs' zones un-traversed. Cross-zone wrappers (`WindowProxy`, `CrossCompartmentWrapper`) are tracked by SpiderMonkey's `CrossCompartmentKey` table automatically.
+
+### 3. Verification Harness
+1. **SpiderMonkey GC Zeal stress test (THE gold standard for barrier bugs!):**
+   - Enable SpiderMonkey `JS_SetGCZeal(cx, 10, 100)` (Mode 10 = IncrementalMultipleSlices, triggering incremental slices every 100 allocations!) and `JS_SetGCZeal(cx, 25, 100)` (Mode 25 = YieldBeforeSweeping) + `JS_SetGCZeal(cx, 14, ...)` (CheckHeapAfterGC).
+   - Run a heavy DOM-churn script (create 50,000 `<div>`s, reparent them across `DocumentFragment`s, attach/detach `MutationObserver` + `EventListener` closures, remove/re-insert into `WeakMap`s, navigate `<iframe>`s) — **any missing pre-barrier crashes deterministically within seconds under Zeal 10 + 25**.
+2. **Pause-time benchmark (YouTube / synthetic 100 MB SPA hydration):**
+   - Record max single-slice pause in `gc_slice_callback` (`script_runtime.rs:958`): assert p99 GC pause drops from **30–150 ms** (baseline) to **<= 12 ms** (`js_mem_gc_incremental_slice_ms = 10`).
+3. **Per-zone isolation test:** Open 2 tabs in one `ScriptThread` (Tab A with 50 MB static DOM, Tab B churning 10 MB/s); verify Tab B's `JS_MaybeGC` collects only Tab B's zone without scanning Tab A's 50 MB graph.
+4. **WPT regression:** Full `dom/` + `html/` WPT subset with `js_mem_gc_incremental_enabled=true` and `js_mem_gc_per_zone_enabled=true`.
+
+### 4. Edge Cases & What Can Go Wrong
+- **Barrier during DOM finalization (UAF / assertion failure):** If `Dom<T>::drop` calls `IncrementalPreWriteBarrier` while SpiderMonkey is sweeping dead DOM objects, SpiderMonkey asserts (`!isSweeping`). Guard with `IN_INCREMENTAL_MARKING` set ONLY during marking slices (cleared before `finalize` runs).
+- **Layout thread touching `Dom<T>`:** Layout never owns/drops `Dom<T>` (only borrows via `DomRefCell::borrow_for_layout`), and `assert_in_script()` guards script-thread TLS; still ensure `Dom<T>::drop` never touches TLS on non-script threads (e.g. if a `Dom<T>` were ever dropped off-thread — already impossible by `!Send`, but worth noting).
+- **`CustomTraceable` containers holding raw `*mut JSObject` or `Heap<JSVal>`:** Audit `components/script_bindings/trace.rs` and `components/script/dom/` for any raw `*mut JSObject` field NOT wrapped in `Heap<*mut JSObject>` or `Dom<T>` (e.g. `utils.rs:744`, `structuredclone.rs:35`) — raw `*mut JSObject` writes bypass barriers!
+- **Explicit `JS_GC(cx, GCReason::API)` (`script_thread.rs:2141`, `window.rs:1113`):** Full non-incremental `JS_GC` finishes any in-progress incremental GC synchronously before starting; `gc_slice_callback` must handle nested/reset transitions (`GC_CYCLE_END` without intervening `GC_SLICE_END`) cleanly.
+- **Compacting GC (`js_mem_gc_compacting_enabled`, `prefs.rs:622`):** Keep `false` in Phase 1 — moving GC requires `JS_CallObjectTracer` to update every moved `JSObject*` in place (verify `Reflector.object` and `Heap<*mut JSObject>` pointer stability before enabling compacting in Phase 2).
+||||||| cb83a4d3c
+
+---
+
+# Implementation-Ready Efficiency Specs (`sec-spec-eff-1` .. `sec-spec-eff-5`)
+
+## Spec Eff-1: JS Bytecode Disk Cache + Off-Thread Stencil Compilation (`sec-spec-eff-1`, 2026-11-30)
+
+**Target:** Skip 70–90% of CPU JS parse + bytecode-compile time on repeat loads of heavy SPAs (YouTube, Gmail, GitHub, Reddit) by (a) enabling off-thread SpiderMonkey Stencil compilation (`dom_script_asynch`) and (b) persisting serialized SpiderMonkey XDR `Stencil` bytecode alongside HTTP disk-cache entries, matching Chrome V8 `CodeCache` (`CachedMetadata`) semantics.
+
+### 1. Exact Files & Functions to Change
+1. **`servo/components/config/prefs.rs:251, 547`:**
+   - Add `pub network_http_bytecode_cache_enabled: bool` (default `true` when `network_http_disk_cache` is enabled; or `dom_script_bytecode_cache_enabled: bool`, default `true`).
+   - Flip `dom_script_asynch: false` (`line 547`) -> `true` (or enable explicitly in `feather/shell-new/src/engine.rs:552`) so `htmlscriptelement.rs:425` routes external classic scripts through `compile_to_stencil_offthread` (`line 443`) by default.
+2. **`servo/components/net/disk_cache.rs` (builds on `sec-spec-p0-3`):**
+   - Extend SQLite `disk_cache` schema (or add a companion table `code_cache(key TEXT PRIMARY KEY, validator TEXT NOT NULL, build_id BLOB NOT NULL, stencil_xdr BLOB NOT NULL, size INTEGER NOT NULL, last_accessed INTEGER NOT NULL)` with `FOREIGN KEY` or key-matched eviction):
+     - `key`: normalized `CacheKey` URL string.
+     - `validator`: response `ETag` (if present) else `Last-Modified` + `Content-Length` + SHA-256 of source bytes (fallback when origin sends neither).
+     - `build_id`: SpiderMonkey `JS::GetBuildId` / `BuildIdCharVector` (invalidates cache automatically on any `mozjs` upgrade!).
+   - Add `DiskCache::get_code_cache(key, validator, build_id) -> Option<Vec<u8>>` and `DiskCache::put_code_cache(key, validator, build_id, bytes)` running on `tokio::task::spawn_blocking` (same non-blocking SQLite worker as `sec-spec-p0-3`), with a separate size cap (e.g. 64–128 MiB) or shared budget.
+3. **`servo/components/shared/net/lib.rs:794, 1143`:**
+   - Add `cached_code_metadata: Option<Vec<u8>>` (or `Option<IpcBytes>`) to `Metadata` (`line 1143`) so `http_loader.rs` attaches cached XDR bytes directly onto the script response `Metadata` on a disk-cache hit (zero extra IPC round trip!).
+   - Add `CoreResourceMsg::StoreCachedMetadata { url: ServoUrl, validator: String, data: Vec<u8> }` to `CoreResourceMsg` (`line 794`) so `ScriptThread` fires-and-forgets newly encoded XDR bytes back to `ResourceThread` -> `DiskCache::put_code_cache`.
+4. **`servo/components/net/http_loader.rs` + `components/net/resource_thread.rs`:**
+   - When serving an HTTP response whose destination is `Destination::Script` (or `Worker`/`SharedWorker`) from disk cache (or `304 Not Modified` revalidation), look up `code_cache` by `(key, validator, build_id)` and populate `metadata.cached_code_metadata`.
+   - Handle `CoreResourceMsg::StoreCachedMetadata` by forwarding to `disk_cache.put_code_cache(...)` (no-op for private/incognito `HttpCacheAssignment::Private`!).
+5. **`mozjs` / `servo/components/script/scripting/script_execution.rs:95-165` + `components/script/dom/html/scripting/htmlscriptelement.rs:395-481`:**
+   - Expose thin FFI wrappers around SpiderMonkey's existing Stencil XDR API (`js/experimental/JSStencil.h`):
+     - `JS::EncodeStencil(cx, stencil, &mut transcode_buf) -> TranscodeResult`
+     - `JS::DecodeStencil(cx, decode_opts, transcode_range, &mut stencil) -> TranscodeResult` (or off-thread `DecodeStencilOffThread` on the Stencil worker pool!)
+   - In `htmlscriptelement.rs:425-464` (`ScriptContext::process_response_eof`):
+     - **Fast path (cache hit):** If `metadata.cached_code_metadata` is `Some(xdr_bytes)` AND `source_text.len() >= MIN_CODE_CACHE_BYTES` (e.g. 1 KiB, matching Chrome's 1 KiB threshold) AND no `local_script_source` override:
+       - Decode `xdr_bytes` via `DecodeStencil` (off-thread if `dom_script_asynch` is on) into `CompilationResult` and instantiate via `ClassicScript::from_stencil` (`script_execution.rs:95`).
+       - On any `TranscodeResult` error/mismatch (corrupt bytes, build-ID mismatch, strict/options mismatch), silently delete the stale cache entry and fall back to compiling `source_text` normally.
+     - **Cold path (cache miss):** Compile `source_text` to `Stencil` (via `compile_to_stencil_offthread`), instantiate via `ClassicScript::from_stencil`, and if the script is cacheable (HTTP/HTTPS, `>= 1 KiB`, no `Cache-Control: no-store`, public/non-private context, and either seen twice or `>= 16 KiB` — Chrome's warm-run heuristic), encode `Stencil` to XDR bytes on a background thread and send `CoreResourceMsg::StoreCachedMetadata`.
+     - **Module scripts (`htmlscriptelement.rs` module fetch path):** Same flow using `JS::CompileModuleScriptToStencil` + `EncodeStencil`/`DecodeStencil` (Phase 2 after classic scripts).
+
+### 2. Correct Behavior (Chrome V8 `CodeCache` Reference)
+- **Two-tier heuristic (Chrome `V8CodeCache`):**
+  - Scripts `< 1 KiB`: never cached (decode overhead exceeds parse time).
+  - First visit to a cacheable script (`1 KiB..16 KiB`): mark "seen" (metadata timestamp); on 2nd load within cache window, generate & store bytecode ("warm" cache — avoids polluting disk with one-off analytics scripts). Large bundles (`>= 16 KiB`) may cache on 1st load (or after first execution, capturing eager bytecode for hot top-level functions — SpiderMonkey's `CompileOptions::setForceFullParse` / `StartIncrementalEncoding` equivalent).
+- **Strict invalidation:** Cache key MUST bind `(normalized_url, validator [ETag/Last-Modified/body-hash], script_options [muted_errors, is_module, charset], spidermonkey_build_id)`. Any mismatch forces clean fallback re-compile, never a crash or stale execution.
+- **Zero private-mode leakage:** `HttpCacheAssignment::Private` NEVER reads from or writes to `code_cache`.
+- **Source maps / `Function.prototype.toString()`:** SpiderMonkey `Stencil` XDR does NOT require re-parsing source to instantiate, but `ScriptSource` still retains UTF-8/UTF-16 source text (passed alongside `DecodeStencil` via `SourceText`) so `fn.toString()` and stack traces remain 100% spec-compliant.
+
+### 3. Verification Harness
+1. **Unit test (`components/script` / `mozjs`):** Compile a 100 KiB JS fixture to `Stencil` -> `EncodeStencil` -> `DecodeStencil` -> `InstantiateGlobalStencil` -> execute and assert identical return value, `fn.toString()` output, and line/column numbers in `new Error().stack`.
+2. **Invalidation & corruption test:** Mutate 1 byte of XDR blob, change `build_id`, and change `ETag` — verify all 3 gracefully fall back to source compile without panicking or JS exceptions.
+3. **End-to-end benchmark (local HTTP server serving a 3 MB bundle, e.g. React + app bundle, with `Cache-Control: max-age=3600`, `ETag: "v1"`):**
+   - Load 1 (cold): record `parse+compile` duration via `Instant::now()` / profiler trace; assert `code_cache` row written to SQLite.
+   - Restart Feather process -> Load 2 (warm): assert `code_cache` hit (`DecodeStencil` path taken), zero `CompileGlobalScriptToStencil` calls for the bundle, and **>= 60% reduction** in script compile CPU time.
+4. **WPT regression:** Run `tests/wpt/tests/html/semantics/scripting-1/the-script-element/` with `dom_script_asynch=true` and bytecode cache enabled — zero regressions.
+
+### 4. Edge Cases & What Can Go Wrong
+- **CSP / SRI (`integrity="..."`):** SRI hash check MUST still run on the raw network/HTTP-cache response bytes BEFORE `DecodeStencil` is trusted (never bypass SRI using cached bytecode).
+- **Encoding mismatch:** Same URL served with different `Content-Type: charset=...` or BOM must include resolved encoding in the validator key so `SourceText` offsets match XDR bytecode offsets.
+- **Off-thread race on document unload / `Window` destruction:** `compile_to_stencil_offthread` / off-thread `DecodeStencil` callbacks post back via `dom_manipulation_task_source` (`htmlscriptelement.rs:438`); verify `script_element` / `Document` is still alive and not detached/aborted before instantiating `Stencil` onto `cx`.
+- **SpiderMonkey `Stencil` lifetime & GC safety:** `Stencil` is refcounted (`RefPtr<JS::Stencil>`) and heap-independent (safe to encode on a background thread BEFORE or AFTER `InstantiateGlobalStencil`), whereas `JSScript` is GC-owned and main-thread only — ALWAYS encode the `Stencil`, never a `JSScript` off-thread.
+- **Disk bloat on query-string cache-busted scripts:** Enforce a dedicated LRU byte cap (e.g. 64 MiB) on `code_cache` and delete orphaned `code_cache` rows whenever the parent HTTP `disk_cache` entry is evicted.

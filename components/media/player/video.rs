@@ -27,6 +27,28 @@ pub trait Buffer: Send + Sync + MallocSizeOf {
     fn to_vec(&self) -> Option<VideoFrameData>;
 }
 
+pub static LIVE_FRAMES: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+pub static LIVE_FRAME_BYTES: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+pub struct FrameGuard {
+    bytes: i64,
+}
+
+impl FrameGuard {
+    fn new(bytes: i64) -> Self {
+        LIVE_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        LIVE_FRAME_BYTES.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+        FrameGuard { bytes }
+    }
+}
+
+impl Drop for FrameGuard {
+    fn drop(&mut self) {
+        LIVE_FRAMES.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        LIVE_FRAME_BYTES.fetch_sub(self.bytes, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 #[derive(Clone, MallocSizeOf)]
 pub struct VideoFrame {
     width: i32,
@@ -34,16 +56,24 @@ pub struct VideoFrame {
     data: VideoFrameData,
     #[ignore_malloc_size_of = "Difficult"]
     _buffer: Arc<dyn Buffer>,
+    #[ignore_malloc_size_of = "Difficult"]
+    _guard: Arc<FrameGuard>,
 }
 
 impl VideoFrame {
     pub fn new(width: i32, height: i32, buffer: Arc<dyn Buffer>) -> Option<Self> {
         let data = buffer.to_vec()?;
+        let bytes = match &data {
+            VideoFrameData::Raw(v) => v.len() as i64,
+            VideoFrameData::NV12 { y, uv } => (y.len() + uv.len()) as i64,
+            _ => 0,
+        };
         Some(VideoFrame {
             width,
             height,
             data,
             _buffer: buffer,
+            _guard: Arc::new(FrameGuard::new(bytes)),
         })
     }
 

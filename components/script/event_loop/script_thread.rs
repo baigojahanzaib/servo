@@ -425,6 +425,12 @@ pub struct ScriptThread {
     /// change that requires a rendering update.
     needs_rendering_update: Arc<AtomicBool>,
 
+    /// Non-input messages deferred when a single `handle_messages` turn exceeds
+    /// the 6 ms time-slice budget so newly arriving discrete input events can
+    /// preempt queued timer/network/script backlogs.
+    #[no_trace]
+    deferred_messages: RefCell<std::collections::VecDeque<MixedMessage>>,
+
     #[cfg(feature = "devtools")]
     debugger_global: Option<Dom<DebuggerGlobalScope>>,
 
@@ -1018,6 +1024,7 @@ impl ScriptThread {
                     layout_factory,
                     scheduled_update_the_rendering: Default::default(),
                     needs_rendering_update: Arc::new(AtomicBool::new(false)),
+                    deferred_messages: RefCell::new(std::collections::VecDeque::new()),
                     #[cfg(feature = "devtools")]
                     debugger_global: debugger_global
                         .map(|debugger_global| debugger_global.as_traced()),
@@ -1342,9 +1349,10 @@ impl ScriptThread {
             // renderer-based ticks to arrive first.
             Duration::from_millis(30)
         } else {
-            // 20 milliseconds (50 FPS) is used here in order to allow any renderer-based
-            // animation ticks to arrive first.
-            Duration::from_millis(20)
+            // 16.67 milliseconds (60 FPS) aligns the fallback timer with the
+            // display refresh interval instead of artificially delaying updates
+            // to 50 Hz.
+            Duration::from_micros(16_667)
         };
 
         let time_since_last_rendering_opportunity = self
@@ -1401,24 +1409,31 @@ impl ScriptThread {
             static PROF_RENDER_NS: Cell<u128> = Cell::new(0);
             static PROF_WINDOW_START: Cell<Option<Instant>> = Cell::new(None);
         }
-        // Prioritize rendering tasks and others, and gather all other events as `sequential`.
-        let mut sequential: SmallVec<[MixedMessage; 10]> = SmallVec::new();
-
-        // Notify the background-hang-monitor we are waiting for an event.
-        self.background_hang_monitor.notify_wait();
-
-        // Receive at least one message so we don't spinloop.
-        debug!("Waiting for event.");
+        // Prioritize input events ahead of queued timer/network/script tasks,
+        // and time-slice the non-input queue so discrete clicks/keystrokes can
+        // preempt long backlogs without waiting for the entire FIFO to drain.
+        let mut priority_input: SmallVec<[MixedMessage; 4]> = SmallVec::new();
         let fully_active = self.get_fully_active_document_ids();
-        let prof_wait_start = Instant::now();
-        let mut event = self.receivers.recv(
-            &self.task_queue,
-            &self.timer_scheduler.borrow(),
-            &fully_active,
-        );
-        PROF_WAIT_NS.with(|c| c.set(c.get() + prof_wait_start.elapsed().as_nanos()));
 
-        loop {
+        let mut next_event = if self.deferred_messages.borrow().is_empty() {
+            // Notify the background-hang-monitor we are waiting for an event.
+            self.background_hang_monitor.notify_wait();
+            debug!("Waiting for event.");
+            let prof_wait_start = Instant::now();
+            let ev = self.receivers.recv(
+                &self.task_queue,
+                &self.timer_scheduler.borrow(),
+                &fully_active,
+            );
+            PROF_WAIT_NS.with(|c| c.set(c.get() + prof_wait_start.elapsed().as_nanos()));
+            Some(ev)
+        } else {
+            self.receivers.try_recv(&self.task_queue, &fully_active)
+        };
+
+        const MAX_DRAIN_PER_TURN: usize = 64;
+        let mut drained = 0usize;
+        while let Some(event) = next_event {
             debug!("Handling event: {event:?}");
 
             // Dispatch any completed timers, so that their tasks can be run below.
@@ -1438,25 +1453,27 @@ impl ScriptThread {
                 },
                 MixedMessage::FromScript(MainThreadScriptMsg::Inactive) => {
                     // An event came-in from a document that is not fully-active, it has been stored by the task-queue.
-                    // Continue without adding it to "sequential".
+                    // Continue without adding it to "deferred_messages".
+                },
+                MixedMessage::FromConstellation(ScriptThreadMessage::SendInputEvent(..)) => {
+                    priority_input.push(event);
                 },
                 _ => {
-                    sequential.push(event);
+                    self.deferred_messages.borrow_mut().push_back(event);
                 },
             }
 
-            // If any of our input sources has an event pending, we'll perform another
-            // iteration and check for events. If there are no events pending, we'll move
-            // on and execute the sequential events.
-            match self.receivers.try_recv(&self.task_queue, &fully_active) {
-                Some(new_event) => event = new_event,
-                None => break,
+            drained += 1;
+            if drained >= MAX_DRAIN_PER_TURN {
+                break;
             }
+            next_event = self.receivers.try_recv(&self.task_queue, &fully_active);
         }
 
-        debug!("Processing {} messages", sequential.len());
         let prof_msgs_start = Instant::now();
-        for message in sequential.drain(..) {
+        // Always dispatch incoming input events first (preserving arrival order
+        // across MouseMove + MouseButton/Keyboard) before draining non-input tasks.
+        for message in priority_input.drain(..) {
             let result = match message
                 .pipeline_id()
                 .and_then(|id| self.documents.borrow().find_global(id))
@@ -1473,6 +1490,28 @@ impl ScriptThread {
                 return result;
             }
         }
+
+        const TASK_SLICE_BUDGET: Duration = Duration::from_millis(6);
+        while let Some(message) = self.deferred_messages.borrow_mut().pop_front() {
+            let result = match message
+                .pipeline_id()
+                .and_then(|id| self.documents.borrow().find_global(id))
+            {
+                Some(global) => {
+                    let mut realm = enter_auto_realm(cx, &*global);
+                    let cx = &mut realm.current_realm();
+                    self.handle_message(cx, message)
+                },
+                None => self.handle_message(cx, message),
+            };
+
+            if result.is_break() {
+                return result;
+            }
+            if prof_msgs_start.elapsed() >= TASK_SLICE_BUDGET {
+                break;
+            }
+        }
         PROF_MSGS_NS.with(|c| c.set(c.get() + prof_msgs_start.elapsed().as_nanos()));
         debug!("Done processing messages");
 
@@ -1481,6 +1520,18 @@ impl ScriptThread {
             window
                 .upcast::<GlobalScope>()
                 .perform_a_dom_garbage_collection_checkpoint();
+        }
+        // Give SpiderMonkey an opportunity to run an eager/requested GC
+        // between event-loop turns while the JS stack is empty — the same
+        // trigger workers already have (abstractworkerglobalscope.rs).
+        // Without it the main thread never calls JS_MaybeGC at all: GC only
+        // fires at enormous heap sizes, and short-lived garbage owning large
+        // external allocations (transmuxed media ArrayBuffers arriving from
+        // workers get owned by the main realm) accumulates unbounded.
+        // MaybeGC internally respects the js_mem_gc_high_frequency_heap_growth
+        // thresholds, so per-turn cost is nil when pressure is low.
+        unsafe {
+            js::rust::wrappers2::JS_MaybeGC(cx);
         }
 
         let prof_render_start = Instant::now();
@@ -2012,7 +2063,7 @@ impl ScriptThread {
                 self.handle_media_session_action(cx, pipeline_id, action)
             },
             ScriptThreadMessage::SendInputEvent(webview_id, id, event) => {
-                self.handle_input_event(webview_id, id, event)
+                self.handle_input_event(cx, webview_id, id, event)
             },
             #[cfg(feature = "webgpu")]
             ScriptThreadMessage::SetWebGPUPort(port) => {
@@ -4050,9 +4101,13 @@ impl ScriptThread {
         }
     }
 
-    /// Queue input events for later dispatching as part of a `update_the_rendering` task.
+    /// Queue continuous input events (MouseMove, Wheel, Touch) for vsync-aligned
+    /// coalescing in `update_the_rendering`, while dispatching discrete input events
+    /// (Keyboard, MouseButton, Ime, EditingAction) immediately so clicks and
+    /// keystrokes never wait behind the rendering timer gate.
     fn handle_input_event(
         &self,
+        cx: &mut JSContext,
         webview_id: WebViewId,
         pipeline_id: PipelineId,
         event: ConstellationInputEvent,
@@ -4071,7 +4126,17 @@ impl ScriptThread {
                 ));
             return;
         };
+        let is_discrete = matches!(
+            event.event.event,
+            embedder_traits::InputEvent::Keyboard(..) |
+                embedder_traits::InputEvent::MouseButton(..) |
+                embedder_traits::InputEvent::Ime(..) |
+                embedder_traits::InputEvent::EditingAction(..)
+        );
         document.event_handler().note_pending_input_event(event);
+        if is_discrete {
+            document.event_handler().handle_pending_input_events(cx);
+        }
     }
 
     /// See the docs for [`ScriptThreadMessage::SetAccessibilityActive`].

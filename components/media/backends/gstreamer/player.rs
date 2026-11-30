@@ -127,6 +127,9 @@ fn metadata_from_media_info(media_info: &gstreamer_play::PlayMediaInfo) -> Resul
     })
 }
 
+
+static NEXT_PLAYER_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub struct GStreamerAudioChunk(gstreamer::buffer::MappedBuffer<gstreamer::buffer::Readable>);
 impl AsRef<[f32]> for GStreamerAudioChunk {
     fn as_ref(&self) -> &[f32] {
@@ -662,6 +665,10 @@ impl PlayerInner {
             // most fragile moment. Backward seeks keep the refeed path:
             // re-presenting discarded frames genuinely requires it.
             if fwd_delta >= 0.0 {
+                // Supersede any in-flight backward-seek worker so a delayed
+                // seek_reset from an earlier backward seek cannot fire after
+                // this forward seek and drop live-edge buffers.
+                self.mse_seek_gen.fetch_add(1, Ordering::SeqCst);
                 eprintln!(
                     "[mse] forward-seek passthrough target={} delta={:.3} — no reset",
                     time, fwd_delta
@@ -704,6 +711,7 @@ impl PlayerInner {
                 let my_gen = gen_counter.fetch_add(1, Ordering::SeqCst) + 1;
                 eprintln!("[mse] seek target={} gen={}", time, my_gen);
                 if std::env::var("SERVO_MSE_NORESET").is_err() {
+                    source.advance_push_generation();
                     std::thread::spawn(move || {
                         let _guard = serial.lock().unwrap();
                         if gen_counter.load(Ordering::SeqCst) != my_gen {
@@ -731,6 +739,10 @@ impl PlayerInner {
                                 break;
                             }
                             std::thread::sleep(std::time::Duration::from_millis(50));
+                        }
+                        if gen_counter.load(Ordering::SeqCst) != my_gen {
+                            eprintln!("[mse] seek gen={} superseded after settle, skipping reset", my_gen);
+                            return;
                         }
                         source.seek_reset(time, 0);
                         // No-cycle is the default (sec1zt537, twitch-verified):
@@ -819,6 +831,16 @@ impl PlayerInner {
                 .map_err(|_| PlayerError::BufferPushFailed);
         }
         self.push_data(data)
+    }
+
+    pub fn resequence_track(&mut self, track: u64) -> Result<(), PlayerError> {
+        if let Some(PlayerSource::Mse(ref source)) = self.source {
+            eprintln!("[mse] player resequence track={} — source present", track);
+            source.resequence_track(track);
+        } else {
+            eprintln!("[mse] player resequence track={} — NO MSE SOURCE", track);
+        }
+        Ok(())
     }
 
     pub fn set_src(&mut self, source: PlayerSource) {
@@ -1918,6 +1940,9 @@ impl GStreamerPlayer {
                     .borrow()
                     .as_ref()
                     .map(|i| Arc::downgrade(i));
+                let player_gen = NEXT_PLAYER_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let player_id = self.inner.borrow().as_ref().map(|i| Arc::as_ptr(i) as usize).unwrap_or(0);
+                eprintln!("[mse] presenter SPAWN gen={} player={:#x}", player_gen, player_id);
                 std::thread::spawn(move || {
                     let mut n_presented = 0u64;
                     let mut n_ticks = 0u64;
@@ -1925,14 +1950,16 @@ impl GStreamerPlayer {
                     std::thread::sleep(std::time::Duration::from_millis(8));
                     n_ticks += 1;
                     if weak_video_renderer.upgrade().is_none() {
+                        eprintln!("[mse] presenter EXIT gen={}", player_gen);
                         break;
                     }
                     if n_ticks % 250 == 0 {
                         let stash_len = stash.lock().unwrap().len();
                         let now = clock.lock().unwrap().now();
                         let front = stash.lock().unwrap().front().map(|(p, _, _)| *p);
-                        eprintln!("[mse] presenter tick stash={} now={:.2} front={:?} presented={}", stash_len, now, front, n_presented);
+                        eprintln!("[mse] presenter tick gen={} stash={} now={:.2} front={:?} presented={} liveframes={} liveframeMB={}", player_gen, stash_len, now, front, n_presented, servo_media_player::video::LIVE_FRAMES.load(std::sync::atomic::Ordering::Relaxed), servo_media_player::video::LIVE_FRAME_BYTES.load(std::sync::atomic::Ordering::Relaxed) / 1048576);
                     }
+                    let mut latest_frame = None;
                     loop {
                         let next = stash
                             .lock()
@@ -1951,56 +1978,54 @@ impl GStreamerPlayer {
                         if pts - shift - now > 0.01 {
                             break;
                         }
-                        let popped = stash.lock().unwrap().pop_front();
-                        if let (Some((frame_pts, _frame_shift, frame)), Some(renderer)) =
-                            (popped, weak_video_renderer.upgrade())
-                        {
-                            renderer.lock().unwrap().render(frame);
-                            // Position truth inversion (sec-win14): the frame
-                            // hitting the screen IS the position. Record its
-                            // media time (stream pts minus the continuation
-                            // shift) so position reporting can derive from
-                            // what presented instead of what the seek
-                            // machinery hoped would present.
-                            let media_time = frame_pts - _frame_shift;
-                            if let Some(inner) = weak_inner_shift
-                                .as_ref()
-                                .and_then(|w| w.upgrade())
-                            {
-                                if let Ok(i) = inner.try_lock() {
-                                    i.mse_present_pos.set(media_time);
-                                }
-                            }
-                            // sec-win18: the clock anchors to presented
-                            // frames, never to seeks. Between frames it
-                            // advances at wall rate — that IS the pacing —
-                            // but every presentation re-establishes the
-                            // stream namespace as the only truth. Seek
-                            // reanchors are gone for MSE: they were a
-                            // competing position truth player.js could
-                            // mutate, and the mutation feedback loop was
-                            // the divergence spiral (clock targets 2x the
-                            // content pts namespace within seconds).
-                            // Bounded correction (sec-win18c): the reanchor
-                            // corrects drift, it does not teleport. Frames
-                            // mis-captured across a rebase flip (decode is
-                            // async — in-flight frames carry pre-flip pts
-                            // with post-flip shift) would otherwise drag the
-                            // clock thousands of seconds negative and trap
-                            // everything correct in the future. Legitimate
-                            // discontinuities (backward refeed) re-anchor
-                            // explicitly in the seek path instead.
-                            let mut c = clock.lock().unwrap();
-                            let now = c.now();
-                            let delta = media_time - now;
-                            if delta.abs() > 0.02 {
-                                c.reanchor(now + delta.clamp(-0.5, 0.5));
-                            }
-                            let _ = notify!(presenter_observer, PlayerEvent::VideoFrameUpdated);
-                            n_presented += 1;
+                        // Coalescing composition (#147 + sec-win18): pop all
+                        // due frames but carry each frame's captured pts/shift
+                        // so the ONE frame actually rendered can still
+                        // establish the position truth in its own namespace.
+                        if let Some((frame_pts, frame_shift, frame)) = stash.lock().unwrap().pop_front() {
+                            latest_frame = Some((frame_pts, frame_shift, frame));
                         } else {
                             break;
                         }
+                    }
+                    // Coalesce multiple due frames within a single tick so
+                    // catch-up / duplicate-PTS bursts never flood WebRender
+                    // with >125 fps redundant VideoFrameUpdated repaints.
+                    if let (Some((frame_pts, frame_shift, frame)), Some(renderer)) =
+                        (latest_frame, weak_video_renderer.upgrade())
+                    {
+                        renderer.lock().unwrap().render(frame);
+                        // Position truth inversion (sec-win14): the frame
+                        // hitting the screen IS the position. Under #147
+                        // coalescing, skipped intermediate frames never hit
+                        // the screen, so only the rendered frame's media time
+                        // is recorded — latest-wins is exactly right.
+                        let media_time = frame_pts - frame_shift;
+                        if let Some(inner) = weak_inner_shift
+                            .as_ref()
+                            .and_then(|w| w.upgrade())
+                        {
+                            if let Ok(i) = inner.try_lock() {
+                                i.mse_present_pos.set(media_time);
+                            }
+                        }
+                        // sec-win18/18c: the clock anchors to presented
+                        // frames, never to seeks, with corrections bounded
+                        // to +-0.5s per frame — drift correction only, never
+                        // teleportation (async decode means in-flight frames
+                        // can carry pre-rebase pts with post-rebase shift;
+                        // unbounded reanchors dragged the clock thousands of
+                        // seconds negative and future-trapped everything).
+                        // Legitimate discontinuities (backward refeed)
+                        // re-anchor explicitly in the seek path instead.
+                        let mut c = clock.lock().unwrap();
+                        let now = c.now();
+                        let delta = media_time - now;
+                        if delta.abs() > 0.02 {
+                            c.reanchor(now + delta.clamp(-0.5, 0.5));
+                        }
+                        let _ = notify!(presenter_observer, PlayerEvent::VideoFrameUpdated);
+                        n_presented += 1;
                     }
                     }
                 });
@@ -2272,6 +2297,13 @@ impl Player for GStreamerPlayer {
         let inner = self.inner.borrow();
         let mut inner = inner.as_ref().unwrap().lock().unwrap();
         inner.push_data_track(track, total_tracks, data)
+    }
+
+    fn resequence_track(&self, track: u64) -> Result<(), PlayerError> {
+        self.setup()?;
+        let inner = self.inner.borrow();
+        let mut inner = inner.as_ref().unwrap().lock().unwrap();
+        inner.resequence_track(track)
     }
     inner_player_proxy!(seek, time, f64);
 

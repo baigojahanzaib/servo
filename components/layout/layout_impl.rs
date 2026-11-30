@@ -185,6 +185,11 @@ pub struct LayoutThread {
     /// layout trees remain the same.
     need_new_display_list: Cell<bool>,
 
+    /// If the most recently built display list culled off-screen fragments in the root
+    /// scroll frame, stores `(scroll_origin, threshold_x, threshold_y)` so we mark
+    /// `need_new_display_list` once scrolling moves past half the cull margin.
+    culled_display_list_origin: Cell<Option<(LayoutVector2D, f32, f32)>>,
+
     /// Whether or not cumulative containing blocks offsets have been set into the
     /// [`FragmentTree`]. This typically happens during [`StackingContextTree`]
     /// construction, but if a layout query needs these value beforehand, they are
@@ -787,6 +792,7 @@ impl Layout for LayoutThread {
             .paint_info
             .scroll_tree
             .set_all_scroll_offsets(scroll_states);
+        self.maybe_invalidate_culled_display_list_for_scroll(&stacking_context_tree.paint_info);
 
         if *pixels::IMGMEM_ENABLED {
             // Dominant-scroller approximation: the maximum vertical scroll offset
@@ -969,6 +975,7 @@ impl LayoutThread {
             device_has_changed: false,
             need_containing_block_calculation: Cell::new(false),
             need_new_display_list: Cell::new(false),
+            culled_display_list_origin: Cell::new(None),
             need_new_stacking_context_tree: Cell::new(false),
             box_tree: Default::default(),
             fragment_tree: Default::default(),
@@ -1888,7 +1895,7 @@ impl LayoutThread {
             },
         };
 
-        let built_display_list = DisplayListBuilder::build(
+        let (built_display_list, culled_origin) = DisplayListBuilder::build(
             stacking_context_tree,
             fragment_tree,
             image_resolver.clone(),
@@ -1898,8 +1905,12 @@ impl LayoutThread {
             paint_timing_handler,
             reflow_statistics,
             reflow_request.frame_focused,
+            &reflow_request.non_passive_wheel_nodes,
         );
+        self.culled_display_list_origin.set(culled_origin);
 
+        stacking_context_tree.paint_info.wheel_listener_generation =
+            reflow_request.wheel_listener_generation;
         stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
         stacking_context_tree.paint_info.paint_timing_report = paint_timing_handler
             .mark_paint_timing(
@@ -1942,6 +1953,26 @@ impl LayoutThread {
         true
     }
 
+    fn maybe_invalidate_culled_display_list_for_scroll(
+        &self,
+        paint_info: &paint_api::display_list::PaintDisplayListInfo,
+    ) {
+        let Some((origin, thresh_x, thresh_y)) = self.culled_display_list_origin.get() else {
+            return;
+        };
+        let Some(current) = paint_info
+            .scroll_tree
+            .get_node(paint_info.root_scroll_node_id)
+            .offset()
+        else {
+            return;
+        };
+        if (current.x - origin.x).abs() >= thresh_x || (current.y - origin.y).abs() >= thresh_y {
+            self.culled_display_list_origin.set(None);
+            self.need_new_display_list.set(true);
+        }
+    }
+
     fn set_scroll_offset_from_script(
         &self,
         external_scroll_id: ExternalScrollId,
@@ -1961,6 +1992,7 @@ impl LayoutThread {
                 ScrollType::Script,
             )
         {
+            self.maybe_invalidate_culled_display_list_for_scroll(&stacking_context_tree.paint_info);
             self.paint_api.scroll_node_by_delta(
                 self.webview_id,
                 self.id.into(),

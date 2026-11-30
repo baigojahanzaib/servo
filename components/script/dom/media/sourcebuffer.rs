@@ -86,6 +86,11 @@ pub(crate) struct SourceBuffer {
     /// Wall-clock anchor for the post-seek refeed settle window — set in
     /// handle_seek. Turn-counting cannot measure time on an idle event loop.
     seek_instant: script_bindings::cell::DomRefCell<Option<std::time::Instant>>,
+    /// Discontinuity resequence owed to the engine: set by abort()/new-init
+    /// detection, consumed on the next push — by then the player exists
+    /// (early aborts fire before registration, and the mark must precede
+    /// the new stream's init bytes).
+    pending_resequence: std::cell::Cell<bool>,
 }
 
 /// Cap on retained media bytes per track — mirrors the engine-side appsrc
@@ -117,6 +122,7 @@ impl SourceBuffer {
             retained: script_bindings::cell::DomRefCell::new(Vec::new()),
             refeed_queue: script_bindings::cell::DomRefCell::new(std::collections::VecDeque::new()),
             seek_instant: script_bindings::cell::DomRefCell::new(None),
+            pending_resequence: std::cell::Cell::new(false),
         }
     }
 
@@ -509,7 +515,12 @@ impl SourceBuffer {
                 .borrow()
                 .map(|t| t.elapsed().as_millis())
                 .unwrap_or(u128::MAX);
-            if elapsed < 1500 {
+            // The settle exists solely for the pipeline state cycle: with the
+            // no-cycle default the pipeline is never reset, pushes flow through
+            // live-edge seeks fine, and the 1.5s stall only delays real appends
+            // — at ad transitions this is directly user-visible (rank-3,
+            // sec1zt609). Gate it on the cycle mode it was designed for.
+            if elapsed < 1500 && std::env::var("SERVO_MSE_CYCLE").is_ok() {
                 let this = Trusted::new(self);
                 self.global()
                     .task_manager()
@@ -642,6 +653,9 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
         if self.updating.get() {
             return Err(Error::InvalidState(None));
         }
+        if let Some(ref ms) = *self.media_source.borrow() {
+            ms.reopen_if_ended();
+        }
         let mut bytes = crate::dom::bindings::buffer_source::get_buffer_source_copy((&data).into());
         if self.container_kind.get() == 0 && bytes.len() >= 8 {
             if bytes[..4] == [0x1A, 0x45, 0xDF, 0xA3] {
@@ -660,6 +674,31 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
             let init_len = webm_init_len(&bytes).or_else(|| fmp4_init_len(&bytes));
             if let Some(len) = init_len && len > 0 {
                 *self.init_cache.borrow_mut() = bytes[..len].to_vec();
+            }
+        } else {
+            // Mid-stream init segment: ad<->content transitions reuse the same
+            // SourceBuffer with a fresh init (new encoder config/timescales).
+            // The write-once cache left every downstream indexer on the first
+            // stream's parameters — scan/rewrite/indexing all corrupt (rank-1,
+            // sec1zt609). Refresh the cache and reset the parser timeline.
+            let init_len = webm_init_len(&bytes).or_else(|| fmp4_init_len(&bytes));
+            if let Some(len) = init_len && len > 0 {
+                let differs = self.init_cache.borrow().as_slice() != &bytes[..len];
+                if differs {
+                    eprintln!(
+                        "[mse] new-init track={} len={} — stream discontinuity, refreshing parser state",
+                        self.track_id.get(),
+                        len
+                    );
+                    *self.init_cache.borrow_mut() = bytes[..len].to_vec();
+                    self.webm_indexer.borrow_mut().reset();
+                    self.has_fmp4_start.set(false);
+                    self.seq_append_end.set(0.0);
+                    // Engine half of rank-1: the demuxer cannot adopt a
+                    // mid-stream init — mark the track for in-band resequence
+                    // so stream-start/caps/segment precede the new headers.
+                    self.pending_resequence.set(true);
+                }
             }
         }
         if self.needs_init_refeed.get() {
@@ -742,11 +781,18 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
                 self.refeed_queue.borrow_mut().push_back(bytes.clone());
                 // keep the delivery chain alive
                 self.refeed_retained(0.0, 1, 0);
-            } else if !ms.push_appended_data(self.track_id.get(), bytes.clone()) {
-                return Err(Error::QuotaExceeded {
-                    quota: None,
-                    requested: None,
-                });
+            } else {
+                if self.pending_resequence.get() {
+                    self.pending_resequence.set(false);
+                    eprintln!("[mse] firing owed resequence track={}", self.track_id.get());
+                    ms.resequence_track(self.track_id.get());
+                }
+                if !ms.push_appended_data(self.track_id.get(), bytes.clone()) {
+                    return Err(Error::QuotaExceeded {
+                        quota: None,
+                        requested: None,
+                    });
+                }
             }
         }
         self.updating.set(true);
@@ -882,6 +928,23 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
 
     /// <https://w3c.github.io/media-source/#dom-sourcebuffer-abort>
     fn Abort(&self) -> Fallible<()> {
+        // Spec discontinuity primitive: the next append starts a fresh media
+        // segment sequence (real players fire this at ad transitions). The
+        // no-op stub left indexer/retention state straddling two unrelated
+        // streams — corrupting sequence rebases and refeeds (rank-2, sec1zt609).
+        self.webm_indexer.borrow_mut().reset();
+        self.has_fmp4_start.set(false);
+        self.seq_append_end.set(0.0);
+        self.refeed_queue.borrow_mut().clear();
+        self.retained.borrow_mut().clear();
+        self.init_cache.borrow_mut().clear();
+        self.updating.set(false);
+        eprintln!("[mse] abort track={} — parser state reset", self.track_id.get());
+        // Abort declares a discontinuity: the next append is a new stream
+        // whose init the demuxer cannot adopt mid-flow — resequence in-band.
+        // Owed, not fired: the player may not be registered yet, and the mark
+        // must land immediately before the new stream's first bytes.
+        self.pending_resequence.set(true);
         Ok(())
     }
 

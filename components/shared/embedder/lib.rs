@@ -967,6 +967,10 @@ impl UntrustedNodeAddress {
     }
 }
 
+/// Hit-test item tag bit indicating that this element (or scroll container) has a
+/// non-passive `wheel` event listener that may call `preventDefault()`.
+pub const HIT_TEST_FLAG_NON_PASSIVE_WHEEL: u16 = 1 << 0;
+
 /// The result of a hit test in `Paint`.
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
 pub struct PaintHitTestResult {
@@ -978,6 +982,9 @@ pub struct PaintHitTestResult {
 
     /// The [`ExternalScrollId`] of the scroll tree node associated with this hit test item.
     pub external_scroll_id: ExternalScrollId,
+
+    /// Whether the hit-tested item has a non-passive `wheel` event listener.
+    pub has_non_passive_wheel_listener: bool,
 }
 
 /// For a given pipeline, whether any animations are currently running

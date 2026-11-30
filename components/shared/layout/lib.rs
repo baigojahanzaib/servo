@@ -186,6 +186,7 @@ pub struct HTMLCanvasData {
 pub struct SVGElementData<'dom> {
     /// The SVG's XML source represented as a base64 encoded `data:` url.
     pub source: Option<Result<ServoUrl, ()>>,
+    pub needs_serialization: bool,
     pub view_box_ratio: Option<f32>,
     pub width: Option<&'dom AttrValue>,
     pub height: Option<&'dom AttrValue>,
@@ -817,6 +818,11 @@ pub struct ReflowRequest {
     pub document_context: WebFontDocumentContext,
     /// If an accessibility tree update is necessary, all the information needed to do the update.
     pub accessibility: Option<ReflowRequestAccessibility>,
+    /// Connected DOM elements with non-passive `wheel` event listeners whose hit-test
+    /// items must be tagged so compositor wheel scrolling falls back to script.
+    pub non_passive_wheel_nodes: FxHashSet<OpaqueNode>,
+    /// Monotonic generation matching `non_passive_wheel_nodes`.
+    pub wheel_listener_generation: u64,
 }
 
 impl ReflowRequest {

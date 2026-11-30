@@ -396,6 +396,11 @@ fn paint_thread_main(
             render_backend_hooks: Some(Box::new(BoostWebRenderThread)),
             scene_builder_hooks: Some(Box::new(BoostWebRenderThread)),
             shared_font_namespace: Some(painter_id.into()),
+            compositor_config: webrender::CompositorConfig::Draw {
+                max_partial_present_rects: 1,
+                draw_previous_partial_present_regions: true,
+                partial_present: Some(Box::new(SwapChainPartialPresent)),
+            },
             ..Default::default()
         },
         None,
@@ -418,6 +423,11 @@ fn paint_thread_main(
     // Clear the initial surface, as `Painter::new` does for direct rendering.
     clear_background(&*rendering_context, &webrender_gl);
 
+    // Track the last frame index rendered into each swap-chain surface so we can
+    // pass an accurate `buffer_age` to WebRender for partial-present compositing.
+    let mut surface_last_frame: FxHashMap<usize, u64> = FxHashMap::default();
+    let mut frame_counter: u64 = 1;
+
     while let Ok(message) = receiver.recv() {
         match message {
             PaintThreadMessage::Render {
@@ -431,15 +441,27 @@ fn paint_thread_main(
                 }
                 rendering_context.prepare_for_rendering();
 
-                renderer.update();
-                clear_background(&*rendering_context, &webrender_gl);
-                renderer.render(size, 0 /* buffer_age */).ok();
+                let surface_id = rendering_context.current_surface_id().map(|id| id.0);
+                let buffer_age = surface_id
+                    .and_then(|id| surface_last_frame.get(&id))
+                    .map(|&last| (frame_counter - last) as usize)
+                    .unwrap_or(0);
 
-                // Ensure all GL work is complete before the surface is
-                // consumed on another thread. Correctness first: pipelining
-                // is a later optimization.
-                webrender_gl.finish();
+                renderer.update();
+                if buffer_age == 0 {
+                    clear_background(&*rendering_context, &webrender_gl);
+                }
+                renderer.render(size, buffer_age).ok();
+
+                // Synchronize rendered commands up to this frame boundary via a GL
+                // fence sync before publishing the surface to the consumer thread.
+                sync_producer_frame(&webrender_gl);
                 rendering_context.present();
+
+                if let Some(id) = surface_id {
+                    surface_last_frame.insert(id, frame_counter);
+                }
+                frame_counter += 1;
 
                 let epochs = epoch_pipelines
                     .into_iter()
@@ -462,14 +484,27 @@ fn paint_thread_main(
                 }
                 rendering_context.prepare_for_rendering();
 
-                renderer.update();
-                clear_background(&*rendering_context, &webrender_gl);
-                renderer.render(size, 0 /* buffer_age */).ok();
+                let surface_id = rendering_context.current_surface_id().map(|id| id.0);
+                let buffer_age = surface_id
+                    .and_then(|id| surface_last_frame.get(&id))
+                    .map(|&last| (frame_counter - last) as usize)
+                    .unwrap_or(0);
 
-                // Ensure all GL work is complete before the surface is
-                // consumed on another thread.
-                webrender_gl.finish();
+                renderer.update();
+                if buffer_age == 0 {
+                    clear_background(&*rendering_context, &webrender_gl);
+                }
+                renderer.render(size, buffer_age).ok();
+
+                // Synchronize rendered commands up to this frame boundary via a GL
+                // fence sync before publishing the surface to the consumer thread.
+                sync_producer_frame(&webrender_gl);
                 rendering_context.present();
+
+                if let Some(id) = surface_id {
+                    surface_last_frame.insert(id, frame_counter);
+                }
+                frame_counter += 1;
 
                 {
                     let mut epochs = shared.epochs.lock().expect("poisoned");
@@ -491,6 +526,7 @@ fn paint_thread_main(
                     error!("Failed to make the rendering context current: {error:?}");
                 }
                 rendering_context.resize(size);
+                surface_last_frame.clear();
                 let _ = reply.send(());
             },
             PaintThreadMessage::ToggleDebugFlags { option, reply } => {
@@ -522,6 +558,28 @@ fn paint_thread_main(
             },
         }
     }
+}
+
+/// Enables WebRender's `buffer_damage_tracker` partial-present path for
+/// `SoftwareRenderingContext` swap-chain surfaces.
+struct SwapChainPartialPresent;
+
+impl webrender::PartialPresentCompositor for SwapChainPartialPresent {
+    fn set_buffer_damage_region(&mut self, _rects: &[webrender_api::units::DeviceIntRect]) {}
+}
+
+/// Synchronize the paint thread's GL command stream up to this frame boundary
+/// using a GL fence sync (`glFenceSync` + `glClientWaitSync`) rather than a
+/// global `glFinish()` pipeline drain. Falls back to `glFinish()` if fence
+/// sync objects are unavailable.
+fn sync_producer_frame(gl: &Rc<dyn gleam::gl::Gl>) {
+    let sync = gl.fence_sync(gleam::gl::SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if sync.is_null() {
+        gl.finish();
+        return;
+    }
+    let _ = gl.client_wait_sync(sync, gleam::gl::SYNC_FLUSH_COMMANDS_BIT, 1_000_000_000);
+    gl.delete_sync(sync);
 }
 
 fn clear_background(rendering_context: &SoftwareRenderingContext, gl: &Rc<dyn gleam::gl::Gl>) {

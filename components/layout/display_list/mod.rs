@@ -13,7 +13,9 @@ use euclid::{Box2D, Point2D, Rect, Scale, SideOffsets2D, Size2D, UnknownUnit, Ve
 use fonts::{FontMetrics, ShapedTextSlice};
 use gradient::WebRenderGradient;
 use layout_api::ReflowStatistics;
+use paint_api::HIT_TEST_FLAG_NON_PASSIVE_WHEEL;
 use paint_api::display_list::{PaintDisplayListInfo, SpatialTreeNodeInfo};
+use rustc_hash::FxHashSet;
 use servo_arc::Arc as ServoArc;
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::id::{PipelineId, ScrollTreeNodeId};
@@ -154,6 +156,10 @@ pub(crate) struct DisplayListBuilder<'a> {
     /// Glyphs of the text fragment being built, reused across fragments to avoid
     /// an allocation per fragment.
     glyph_buffer: Vec<GlyphInstance>,
+
+    /// Connected DOM nodes with non-passive `wheel` listeners whose hit-test
+    /// items should be tagged with `HIT_TEST_FLAG_NON_PASSIVE_WHEEL`.
+    non_passive_wheel_nodes: &'a FxHashSet<OpaqueNode>,
 }
 
 struct InspectorHighlight {
@@ -206,7 +212,8 @@ impl DisplayListBuilder<'_> {
         paint_timing_handler: &mut PaintTimingHandler,
         reflow_statistics: &mut ReflowStatistics,
         frame_focused: bool,
-    ) -> BuiltDisplayList {
+        non_passive_wheel_nodes: &FxHashSet<OpaqueNode>,
+    ) -> (BuiltDisplayList, Option<(LayoutVector2D, f32, f32)>) {
         // Build the rest of the display list which inclues all of the WebRender primitives.
         let paint_info = &mut stacking_context_tree.paint_info;
         let pipeline_id = paint_info.pipeline_id;
@@ -252,6 +259,7 @@ impl DisplayListBuilder<'_> {
             shell_background_color,
             frame_focused,
             glyph_buffer: Vec::new(),
+            non_passive_wheel_nodes,
         };
 
         // Clear any caret color from previous display list constructions.
@@ -276,10 +284,52 @@ impl DisplayListBuilder<'_> {
             (0, 0), /* tag */
         );
 
-        PaintTraversal::traverse(&stacking_context_tree.root_stacking_context, &mut builder);
+        let root_scroll_node_id = builder.paint_info.root_scroll_node_id;
+        let viewport_layout_size = builder.paint_info.viewport_details.layout_size();
+        let cull_params = if highlighted_dom_node.is_none() &&
+            viewport_layout_size.width > 0.0 &&
+            viewport_layout_size.height > 0.0
+        {
+            let scroll_offset = builder
+                .paint_info
+                .scroll_tree
+                .get_node(root_scroll_node_id)
+                .offset()
+                .unwrap_or_default();
+            let margin_x = (viewport_layout_size.width * 1.0).max(800.0);
+            let margin_y = (viewport_layout_size.height * 2.0).max(1600.0);
+            let cull_rect = PhysicalRect::new(
+                PhysicalPoint::new(
+                    Au::from_f32_px(scroll_offset.x - margin_x),
+                    Au::from_f32_px(scroll_offset.y - margin_y),
+                ),
+                PhysicalSize::new(
+                    Au::from_f32_px(viewport_layout_size.width + margin_x * 2.0),
+                    Au::from_f32_px(viewport_layout_size.height + margin_y * 2.0),
+                ),
+            );
+            Some((
+                (root_scroll_node_id, cull_rect),
+                (scroll_offset, margin_x * 0.5, margin_y * 0.5),
+            ))
+        } else {
+            None
+        };
+
+        let culled_any = PaintTraversal::traverse_with_cull_rect(
+            &stacking_context_tree.root_stacking_context,
+            &mut builder,
+            cull_params.map(|(cull_info, _)| cull_info),
+        );
         builder.paint_dom_inspector_highlight();
 
-        webrender_display_list_builder.end().1
+        let culled_origin = if culled_any {
+            cull_params.map(|(_, origin_and_thresh)| origin_and_thresh)
+        } else {
+            None
+        };
+
+        (webrender_display_list_builder.end().1, culled_origin)
     }
 
     fn wr(&mut self) -> &mut wr::DisplayListBuilder {
@@ -1833,9 +1883,17 @@ impl<'a> BuilderForBoxFragment<'a> {
             .effective_overflow(self.fragment.base.flags);
         let scrolls_via_user_input =
             |overflow| matches!(overflow, ComputedOverflow::Scroll | ComputedOverflow::Auto);
-        if (scrolls_via_user_input(overflow.x) || scrolls_via_user_input(overflow.y)) &&
-            self.fragment.style().get_inherited_ui().pointer_events !=
-                style::computed_values::pointer_events::T::None
+        let is_non_passive_wheel_node = !builder.non_passive_wheel_nodes.is_empty() &&
+            self.fragment
+                .base
+                .tag
+                .is_some_and(|tag| builder.non_passive_wheel_nodes.contains(&tag.node));
+        let is_scroll_container =
+            scrolls_via_user_input(overflow.x) || scrolls_via_user_input(overflow.y);
+        if (is_scroll_container || is_non_passive_wheel_node) &&
+            (is_non_passive_wheel_node ||
+                self.fragment.style().get_inherited_ui().pointer_events !=
+                    style::computed_values::pointer_events::T::None)
         {
             let mut inner_state = state.clone();
             inner_state.spatial_id = self
@@ -1844,11 +1902,17 @@ impl<'a> BuilderForBoxFragment<'a> {
                 .unwrap_or(state.spatial_id);
             inner_state.clip_id = self.fragment.generated_clip_id().unwrap_or(state.clip_id);
 
+            let hit_rect = if is_scroll_container {
+                self.fragment.scrollable_overflow()
+            } else {
+                self.fragment
+                    .border_rect()
+                    .union(&self.fragment.scrollable_overflow())
+            };
             self.build_hit_test(
                 builder,
                 &inner_state,
-                self.fragment
-                    .scrollable_overflow()
+                hit_rect
                     .translate(self.containing_block_origin.to_vector())
                     .to_webrender(),
             );
@@ -1865,13 +1929,23 @@ impl<'a> BuilderForBoxFragment<'a> {
             .paint_info
             .external_scroll_id_for_scroll_tree_node(state.spatial_id);
 
+        let hit_flags = if !builder.non_passive_wheel_nodes.is_empty() &&
+            self.fragment
+                .base
+                .tag
+                .is_some_and(|tag| builder.non_passive_wheel_nodes.contains(&tag.node))
+        {
+            HIT_TEST_FLAG_NON_PASSIVE_WHEEL
+        } else {
+            0
+        };
         let common = builder.common_properties(state, rect, self.fragment.style());
         builder.wr().push_hit_test(
             common.clip_rect,
             common.clip_chain_id,
             common.spatial_id,
             common.flags,
-            (external_scroll_node_id.0, 0), /* tag */
+            (external_scroll_node_id.0, hit_flags), /* tag */
         );
     }
 

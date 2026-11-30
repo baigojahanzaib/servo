@@ -3018,6 +3018,8 @@ impl Window {
             paint_timing_info: document.paint_timing_info(),
             document_context,
             accessibility,
+            non_passive_wheel_nodes: document.non_passive_wheel_nodes(),
+            wheel_listener_generation: document.wheel_listener_generation(),
         };
 
         let Some(reflow_result) = self.layout.borrow_mut().reflow(reflow) else {
@@ -4258,8 +4260,9 @@ impl Window {
         for node in pending_svg_element_for_serialization.into_iter() {
             let node = unsafe { from_untrusted_node_address(node) };
             let svg = node.downcast::<SVGSVGElement>().unwrap();
-            svg.serialize_and_cache_subtree(cx);
-            node.dirty(cx.no_gc(), NodeDamage::Other);
+            if svg.serialize_and_cache_subtree(cx) {
+                node.dirty(cx.no_gc(), NodeDamage::Other);
+            }
         }
     }
 

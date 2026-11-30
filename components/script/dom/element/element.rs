@@ -5589,6 +5589,18 @@ impl VirtualMethods for Element {
             return;
         }
 
+        if context.tree_connected {
+            let count = self.upcast::<EventTarget>().non_passive_wheel_listener_count();
+            if count > 0 {
+                self.owner_document()
+                    .on_element_non_passive_wheel_connection_changed(
+                        self.upcast::<Node>(),
+                        count,
+                        true,
+                    );
+            }
+        }
+
         self.register_current_id_and_name_attribute(cx);
     }
 
@@ -5602,6 +5614,17 @@ impl VirtualMethods for Element {
         //
         // 1. Let document be removedNode's node document.
         let document = self.owner_document_unrooted(cx.no_gc());
+
+        if context.tree_connected {
+            let count = self.upcast::<EventTarget>().non_passive_wheel_listener_count();
+            if count > 0 {
+                document.on_element_non_passive_wheel_connection_changed(
+                    self.upcast::<Node>(),
+                    count,
+                    false,
+                );
+            }
+        }
 
         // 2. If document's focused area is removedNode, then set document's focused area to
         // document's viewport, and set document's relevant global object's navigation API's focus

@@ -52,6 +52,11 @@ pub(crate) struct SVGSVGElement {
     // on each layout and must be invalidated when the subtree changes.
     #[no_trace]
     cached_serialized_data_url: AtomicRefCell<Option<Result<ServoUrl, ()>>>,
+    /// Whether the cached serialization is stale and needs to be re-serialized
+    /// on the next layout pass. Keeping the previous URL intact while stale lets
+    /// layout keep painting the previous rasterization and skip re-rasterization
+    /// when the new serialization is identical.
+    needs_reserialization: Cell<bool>,
     /// Reentrancy guard: serialization reads computed styles, which can flush
     /// layout synchronously and re-enter serialization for the same element.
     serialization_in_progress: Cell<bool>,
@@ -68,6 +73,7 @@ impl SVGSVGElement {
             uuid: Uuid::new_v4(),
             viewbox_ratio: Default::default(),
             cached_serialized_data_url: Default::default(),
+            needs_reserialization: Cell::new(true),
             serialization_in_progress: Cell::new(false),
         }
     }
@@ -88,18 +94,20 @@ impl SVGSVGElement {
         )
     }
 
-    pub(crate) fn serialize_and_cache_subtree(&self, cx: &mut js::context::JSContext) {
+    pub(crate) fn serialize_and_cache_subtree(&self, cx: &mut js::context::JSContext) -> bool {
         if self.serialization_in_progress.get() {
             // A nested serialization triggered by a style-induced layout flush:
             // the outer serialization will complete and cache the result.
-            return;
+            return false;
         }
         self.serialization_in_progress.set(true);
-        self.serialize_and_cache_subtree_inner(cx);
+        let changed = self.serialize_and_cache_subtree_inner(cx);
         self.serialization_in_progress.set(false);
+        changed
     }
 
-    fn serialize_and_cache_subtree_inner(&self, cx: &mut js::context::JSContext) {
+    fn serialize_and_cache_subtree_inner(&self, cx: &mut js::context::JSContext) -> bool {
+        self.needs_reserialization.set(false);
         let document_fragment = self.owner_document().CreateDocumentFragment(cx);
         let cloned_node = Node::clone(
             cx,
@@ -114,8 +122,7 @@ impl SVGSVGElement {
             .is_err()
         {
             error!("Unable to clone SVG tree");
-            *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
-            return;
+            return self.replace_cached_serialized_data_url(Err(()));
         }
 
         // The serialized subtree is rasterized in isolation, without any of the
@@ -127,17 +134,37 @@ impl SVGSVGElement {
         self.process_use_elements(cx, &cloned_node);
 
         let Ok(xml_source) = cloned_node.xml_serialize(TraversalScope::IncludeNode) else {
-            *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
-            return;
+            return self.replace_cached_serialized_data_url(Err(()));
         };
 
         let xml_source: String = xml_source.into();
         let base64_encoded_source = base64::engine::general_purpose::STANDARD.encode(xml_source);
         let data_url = format!("data:image/svg+xml;base64,{base64_encoded_source}");
         match ServoUrl::parse(&data_url) {
-            Ok(url) => *self.cached_serialized_data_url.borrow_mut() = Some(Ok(url)),
-            Err(error) => error!("Unable to parse serialized SVG data url: {error}"),
-        };
+            Ok(url) => self.replace_cached_serialized_data_url(Ok(url)),
+            Err(error) => {
+                error!("Unable to parse serialized SVG data url: {error}");
+                false
+            },
+        }
+    }
+
+    fn replace_cached_serialized_data_url(&self, new_result: Result<ServoUrl, ()>) -> bool {
+        let prev = self.cached_serialized_data_url.borrow().clone();
+        if prev.as_ref() == Some(&new_result) {
+            return false;
+        }
+        if let Some(Ok(old_url)) = prev {
+            let owner_window = self.owner_window();
+            owner_window.layout_mut().remove_cached_image(&old_url);
+            owner_window.image_cache().evict_completed_image(
+                &old_url,
+                owner_window.origin().immutable(),
+                &None,
+            );
+        }
+        *self.cached_serialized_data_url.borrow_mut() = Some(new_result);
+        true
     }
 
     fn inline_computed_styles_into_clone(&self, cx: &mut JSContext, original: &Node, clone: &Node) {
@@ -364,25 +391,11 @@ impl SVGSVGElement {
         &self,
         no_gc: &NoGC,
     ) {
-        let owner_window = self.owner_window();
-        // Replace-when-ready: do NOT evict the rasterized image here. The old
-        // rasterization keeps rendering while the replacement is serialized,
-        // loaded and rasterized; the image cache evicts it only after the
-        // replacement's WebRender key is live. Deleting the key at invalidation
-        // time was the destructive-first step that made every mutation a
-        // visible blank-icon frame (the svg flicker mechanism). Elements
-        // removed from the tree are evicted explicitly in `unbind_from_tree`
-        // since no replacement will ever arrive for them.
-        if let Some(Ok(url)) = &*self.cached_serialized_data_url.borrow() {
-            owner_window.layout_mut().remove_cached_image(url);
-            owner_window.image_cache().evict_completed_image(
-                url,
-                owner_window.origin().immutable(),
-                &None,
-            );
-        }
-
-        *self.cached_serialized_data_url.borrow_mut() = None;
+        // Keep the previous serialized URL and rasterization alive until
+        // re-serialization produces a different URL and the replacement's
+        // WebRender key is live, preventing blank-icon frames on hover or
+        // ancestor attribute mutations.
+        self.needs_reserialization.set(true);
         self.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
     }
 
@@ -428,12 +441,16 @@ impl<'dom> LayoutDom<'dom, SVGSVGElement> {
         let width = element.get_attr_for_layout(&ns!(), &local_name!("width"));
         let height = element.get_attr_for_layout(&ns!(), &local_name!("height"));
         let view_box_ratio = self.unsafe_get().viewbox_ratio.get();
+        let source = self
+            .unsafe_get()
+            .cached_serialized_data_url
+            .borrow()
+            .clone();
+        let needs_serialization =
+            source.is_none() || self.unsafe_get().needs_reserialization.get();
         SVGElementData {
-            source: self
-                .unsafe_get()
-                .cached_serialized_data_url
-                .borrow()
-                .clone(),
+            source,
+            needs_serialization,
             width,
             height,
             view_box_ratio,
@@ -588,11 +605,20 @@ impl VirtualMethods for SVGSVGElement {
             s.unbind_from_tree(cx, context);
         }
 
-        self.invalidate_cached_serialized_subtree_and_rasterization_result(cx.no_gc());
+        let owner_window = self.owner_window();
+        if let Some(Ok(url)) = self.cached_serialized_data_url.borrow_mut().take() {
+            owner_window.layout_mut().remove_cached_image(&url);
+            owner_window.image_cache().evict_completed_image(
+                &url,
+                owner_window.origin().immutable(),
+                &None,
+            );
+        }
+        self.needs_reserialization.set(true);
         // A removed element never re-serializes, so the deferred replace-when-ready
         // eviction would never fire — its rasterizations would leak until budget
         // eviction. Evict immediately; nothing renders this element anymore anyway.
-        self.owner_window()
+        owner_window
             .image_cache()
             .evict_rasterized_image(&self.uuid);
         if context.tree_connected {

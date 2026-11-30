@@ -145,6 +145,15 @@ pub trait Player: Send + MediaInstance + MallocSizeOf {
     /// in a forward-monotonic continuation namespace; media time = stream
     /// pts - shift. Default no-op for non-MSE backends.
     fn set_mse_stream_shift(&self, _shift: f64) {}
+    /// Mark an MSE track for in-band re-sequencing: the next pushed bytes
+    /// carry a fresh init segment (ad<->content transitions reuse the
+    /// SourceBuffer), and the demuxer needs stream-start/caps/segment
+    /// re-injected to adopt the new stream headers. Default no-op for
+    /// backends without multi-track MSE.
+    fn resequence_track(&self, track: u64) -> Result<(), PlayerError> {
+        let _ = track;
+        Ok(())
+    }
     fn end_of_stream(&self) -> Result<(), PlayerError>;
     /// Get the list of time ranges in seconds that have been buffered.
     fn buffered(&self) -> Vec<Range<f64>>;

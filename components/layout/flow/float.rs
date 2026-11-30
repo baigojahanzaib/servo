@@ -227,6 +227,29 @@ impl<'a> PlacementAmongFloats<'a> {
     /// Run the placement algorithm for this [PlacementAmongFloats].
     pub(crate) fn place(&mut self) -> LogicalRect<Au> {
         debug_assert!(self.has_bands_or_at_end());
+
+        // If the object is wider than the full inline size of the float container,
+        // no amount of downward shifting can make it fit. In that case other browsers
+        // keep it at its original position beside the floats and let it overflow,
+        // rather than pointlessly dropping it below all floats (which would force
+        // a line break where none should be).
+        let full_float_container_inline_size = self.float_context.containing_block_info.inline_end -
+            self.float_context.containing_block_info.inline_start;
+        if self.object_size.inline > full_float_container_inline_size {
+            self.accumulate_enough_bands_for_block_size();
+            let (inline_start, _inline_end) = self.calculate_inline_start_and_end();
+            return LogicalRect {
+                start_corner: LogicalVec2 {
+                    inline: inline_start,
+                    block: self.top_of_bands().unwrap_or(self.ceiling),
+                },
+                size: LogicalVec2 {
+                    inline: self.calculate_viable_inline_size(),
+                    block: self.current_bands_height(),
+                },
+            };
+        }
+
         while !self.current_bands.is_empty() {
             if let Some(result) = self.try_place_once() {
                 return result;

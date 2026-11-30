@@ -76,6 +76,17 @@ pub(crate) struct PipelineDetails {
     /// Note: This does not manage animations and transitions from CSS or for user input
     /// interaction.
     pub animations: PipelineAnimations,
+
+    /// Whether `Window`, `Document`, `documentElement`, or `body` in this pipeline
+    /// currently has a non-passive `wheel` event listener.
+    pub has_document_non_passive_wheel: bool,
+
+    /// Latest element-level non-passive `wheel` listener generation reported by script.
+    pub expected_wheel_generation: u64,
+
+    /// Latest element-level non-passive `wheel` listener generation baked into the
+    /// WebRender display list for this pipeline.
+    pub applied_wheel_generation: u64,
 }
 
 impl PipelineDetails {
@@ -107,6 +118,9 @@ impl PipelineDetails {
             exited: PipelineExitSource::empty(),
             display_list_epoch: None,
             animations: Default::default(),
+            has_document_non_passive_wheel: false,
+            expected_wheel_generation: 0,
+            applied_wheel_generation: 0,
         }
     }
 

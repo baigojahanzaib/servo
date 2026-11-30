@@ -8,12 +8,13 @@ use std::collections::HashMap;
 use std::fmt::{Debug, Error, Formatter};
 
 use crossbeam_channel::Sender;
+pub use embedder_traits::HIT_TEST_FLAG_NON_PASSIVE_WHEEL;
 use embedder_traits::{AnimationState, EventLoopWaker};
 use euclid::{Rect, Scale, Size2D};
 use log::warn;
 use malloc_size_of_derive::MallocSizeOf;
 use parking_lot::RwLock;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use servo_base::Epoch;
 use servo_base::id::{PainterId, PipelineId, WebViewId};
 use smallvec::SmallVec;
@@ -26,6 +27,7 @@ pub mod display_list;
 pub mod rendering_context;
 pub mod viewport_description;
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bitflags::bitflags;
@@ -48,6 +50,170 @@ use webrender_api::{
 
 use crate::viewport_description::ViewportDescription;
 
+#[derive(Default)]
+struct CoalescingImageUpdateState {
+    pending: FxHashMap<(PainterId, ImageKey), (ImageDescriptor, SerializableImageData)>,
+    pending_adds: FxHashSet<(PainterId, ImageKey)>,
+    wakeup_pending: FxHashSet<PainterId>,
+}
+
+/// Per-image-key replacement queue for epoch-less `ImageUpdate::UpdateImage`
+/// payloads (e.g. video frames). When production outruns paint consumption,
+/// newer frames overwrite and immediately drop superseded payloads for the same
+/// `(PainterId, ImageKey)` instead of backing up in unbounded channels.
+#[derive(Default)]
+pub struct CoalescingImageUpdateQueue {
+    state: Mutex<CoalescingImageUpdateState>,
+    enqueued_updates: AtomicU64,
+    replaced_updates: AtomicU64,
+    flushed_updates: AtomicU64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CoalescingImageUpdateStats {
+    pub enqueued: u64,
+    pub replaced: u64,
+    pub flushed: u64,
+    pub pending_keys: usize,
+}
+
+impl CoalescingImageUpdateQueue {
+    /// Intercept an `UpdateImages` batch on the producer/router side.
+    ///
+    /// Epoch-less `UpdateImage` items are staged per `(PainterId, ImageKey)`
+    /// (replacing and dropping any prior unconsumed payload for that key).
+    /// Structural updates (`AddImage`, `DeleteImage`, epoch-gated canvas
+    /// updates, animation updates) are returned in `passthrough` to preserve
+    /// FIFO ordering in the main paint channel.
+    ///
+    /// Returns `(passthrough, need_wakeup)`.
+    pub fn intercept_updates(
+        &self,
+        painter_id: PainterId,
+        updates: SmallVec<[ImageUpdate; 1]>,
+    ) -> (SmallVec<[ImageUpdate; 1]>, bool) {
+        let mut passthrough = SmallVec::new();
+        let mut dropped_payloads: SmallVec<[SerializableImageData; 3]> = SmallVec::new();
+        let mut staged_any = false;
+        let need_wakeup;
+
+        {
+            let mut state = self.state.lock().expect("poisoned");
+            for update in updates {
+                match update {
+                    ImageUpdate::UpdateImage(key, desc, data, None) => {
+                        self.enqueued_updates.fetch_add(1, Ordering::Relaxed);
+                        if let Some((_, old_data)) =
+                            state.pending.insert((painter_id, key), (desc, data))
+                        {
+                            self.replaced_updates.fetch_add(1, Ordering::Relaxed);
+                            dropped_payloads.push(old_data);
+                        }
+                        staged_any = true;
+                    },
+                    ImageUpdate::AddImage(key, desc, data, is_animated) => {
+                        if let Some((_, old_data)) = state.pending.remove(&(painter_id, key)) {
+                            dropped_payloads.push(old_data);
+                        }
+                        state.pending_adds.insert((painter_id, key));
+                        passthrough.push(ImageUpdate::AddImage(key, desc, data, is_animated));
+                    },
+                    ImageUpdate::DeleteImage(key) => {
+                        if let Some((_, old_data)) = state.pending.remove(&(painter_id, key)) {
+                            self.replaced_updates.fetch_add(1, Ordering::Relaxed);
+                            dropped_payloads.push(old_data);
+                        }
+                        state.pending_adds.remove(&(painter_id, key));
+                        passthrough.push(ImageUpdate::DeleteImage(key));
+                    },
+                    ImageUpdate::UpdateImage(key, desc, data, Some(epoch)) => {
+                        if let Some((_, old_data)) = state.pending.remove(&(painter_id, key)) {
+                            dropped_payloads.push(old_data);
+                        }
+                        passthrough.push(ImageUpdate::UpdateImage(key, desc, data, Some(epoch)));
+                    },
+                    ImageUpdate::UpdateImageForAnimation(key, desc) => {
+                        if let Some((_, old_data)) = state.pending.remove(&(painter_id, key)) {
+                            dropped_payloads.push(old_data);
+                        }
+                        passthrough.push(ImageUpdate::UpdateImageForAnimation(key, desc));
+                    },
+                }
+            }
+            need_wakeup = staged_any && state.wakeup_pending.insert(painter_id);
+        }
+
+        // Drop replaced payloads outside the lock so deallocation never blocks producers/consumers.
+        drop(dropped_payloads);
+        (passthrough, need_wakeup)
+    }
+
+    /// Record that `Painter` has processed `AddImage(key)`, unblocking any
+    /// staged coalesced updates for `key`. Returns `true` if a staged update
+    /// is now ready for `key`.
+    pub fn mark_image_added(&self, painter_id: PainterId, key: ImageKey) -> bool {
+        let mut state = self.state.lock().expect("poisoned");
+        state.pending_adds.remove(&(painter_id, key));
+        state.pending.contains_key(&(painter_id, key))
+    }
+
+    /// Record that `Painter` has processed `DeleteImage(key)`, dropping any
+    /// staged update that may have arrived concurrently.
+    pub fn mark_image_deleted(&self, painter_id: PainterId, key: ImageKey) {
+        let dropped = {
+            let mut state = self.state.lock().expect("poisoned");
+            state.pending_adds.remove(&(painter_id, key));
+            state.pending.remove(&(painter_id, key))
+        };
+        drop(dropped);
+    }
+
+    /// Clear the pending wakeup flag for `painter_id` when `Paint` receives
+    /// `PaintMessage::FlushCoalescedImageUpdates`.
+    pub fn clear_wakeup(&self, painter_id: PainterId) {
+        let mut state = self.state.lock().expect("poisoned");
+        state.wakeup_pending.remove(&painter_id);
+    }
+
+    /// Atomically drain all ready coalesced updates for `painter_id` (skipping
+    /// any key whose `AddImage` is still in flight).
+    pub fn drain_ready(
+        &self,
+        painter_id: PainterId,
+    ) -> Vec<(ImageKey, ImageDescriptor, SerializableImageData)> {
+        let mut state = self.state.lock().expect("poisoned");
+        let ready_keys: Vec<ImageKey> = state
+            .pending
+            .keys()
+            .filter(|&&(pid, key)| pid == painter_id && !state.pending_adds.contains(&(pid, key)))
+            .map(|&(_, key)| key)
+            .collect();
+        if ready_keys.is_empty() {
+            return Vec::new();
+        }
+        state.wakeup_pending.remove(&painter_id);
+        let mut drained = Vec::with_capacity(ready_keys.len());
+        for key in ready_keys {
+            if let Some((desc, data)) = state.pending.remove(&(painter_id, key)) {
+                drained.push((key, desc, data));
+            }
+        }
+        self.flushed_updates
+            .fetch_add(drained.len() as u64, Ordering::Relaxed);
+        drained
+    }
+
+    pub fn stats(&self) -> CoalescingImageUpdateStats {
+        let pending_keys = self.state.lock().expect("poisoned").pending.len();
+        CoalescingImageUpdateStats {
+            enqueued: self.enqueued_updates.load(Ordering::Relaxed),
+            replaced: self.replaced_updates.load(Ordering::Relaxed),
+            flushed: self.flushed_updates.load(Ordering::Relaxed),
+            pending_keys,
+        }
+    }
+}
+
 /// Sends messages to `Paint`.
 #[derive(Clone)]
 pub struct PaintProxy {
@@ -57,6 +223,8 @@ pub struct PaintProxy {
     /// [`Self::sender`].
     pub cross_process_paint_api: CrossProcessPaintApi,
     pub event_loop_waker: Box<dyn EventLoopWaker>,
+    /// Shared per-image-key coalescing queue for epoch-less `UpdateImage` payloads.
+    pub coalesced_image_updates: Arc<CoalescingImageUpdateQueue>,
 }
 
 impl OpaqueSender<PaintMessage> for PaintProxy {
@@ -75,10 +243,41 @@ impl PaintProxy {
     /// This method is a temporary solution, and will be removed when migrating
     /// to `GenericChannel`.
     pub fn route_msg(&self, msg: Result<PaintMessage, SendError>) {
-        if let Err(err) = self.sender.send(msg) {
-            warn!("Failed to send response ({:?}).", err);
+        match msg {
+            Ok(PaintMessage::UpdateImages(painter_id, updates)) => {
+                let (passthrough, need_wakeup) = self
+                    .coalesced_image_updates
+                    .intercept_updates(painter_id, updates);
+                let mut woke = false;
+                if !passthrough.is_empty() {
+                    if let Err(err) = self
+                        .sender
+                        .send(Ok(PaintMessage::UpdateImages(painter_id, passthrough)))
+                    {
+                        warn!("Failed to send response ({:?}).", err);
+                    }
+                    woke = true;
+                }
+                if need_wakeup {
+                    if let Err(err) = self
+                        .sender
+                        .send(Ok(PaintMessage::FlushCoalescedImageUpdates(painter_id)))
+                    {
+                        warn!("Failed to send response ({:?}).", err);
+                    }
+                    woke = true;
+                }
+                if woke {
+                    self.event_loop_waker.wake();
+                }
+            },
+            other => {
+                if let Err(err) = self.sender.send(other) {
+                    warn!("Failed to send response ({:?}).", err);
+                }
+                self.event_loop_waker.wake();
+            },
         }
-        self.event_loop_waker.wake();
     }
 }
 
@@ -128,6 +327,18 @@ pub enum PaintMessage {
         /// The new [`Epoch`] value.
         epoch: Epoch,
     },
+    /// Update non-passive `wheel` event listener state for a pipeline so `Paint` can
+    /// decide whether compositor wheel scrolling can fast-path without waiting for script.
+    SetWheelListenerState {
+        /// The [`WebViewId`] that this pipeline belongs to.
+        webview_id: WebViewId,
+        /// The [`PipelineId`] of the `Pipeline` to update.
+        pipeline_id: PipelineId,
+        /// Whether `Window`, `Document`, `documentElement`, or `body` has a non-passive `wheel` listener.
+        has_document_non_passive_wheel: bool,
+        /// Monotonic generation of element-level non-passive `wheel` listener state.
+        generation: u64,
+    },
     /// Inform WebRender of a new display list for the given pipeline.
     SendDisplayList {
         /// The [`WebViewId`] that this display list belongs to.
@@ -150,6 +361,9 @@ pub enum PaintMessage {
     GenerateImageKeysForPipeline(WebViewId, PipelineId),
     /// Perform a resource update operation.
     UpdateImages(PainterId, SmallVec<[ImageUpdate; 1]>),
+    /// Wakeup signal indicating one or more epoch-less image updates are staged
+    /// in [`CoalescingImageUpdateQueue`] for the given [`PainterId`].
+    FlushCoalescedImageUpdates(PainterId),
     /// Pause all pipeline display list processing for the given pipeline until the
     /// following image updates have been received. This is used to ensure that canvas
     /// elements have had a chance to update their rendering and send the image update to
@@ -324,6 +538,24 @@ impl CrossProcessPaintApi {
             epoch,
         }) {
             warn!("Error updating epoch for pipeline: {error:?}");
+        }
+    }
+
+    /// Inform the renderer about non-passive `wheel` listener state for a pipeline.
+    pub fn set_wheel_listener_state(
+        &self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        has_document_non_passive_wheel: bool,
+        generation: u64,
+    ) {
+        if let Err(error) = self.0.send(PaintMessage::SetWheelListenerState {
+            webview_id,
+            pipeline_id,
+            has_document_non_passive_wheel,
+            generation,
+        }) {
+            warn!("Error updating wheel listener state for pipeline: {error:?}");
         }
     }
 
@@ -836,5 +1068,119 @@ impl PinchZoomInfos {
             zoom_factor: Scale::identity(),
             rect: Rect::from_size(size),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use smallvec::smallvec;
+    use webrender_api::{IdNamespace, ImageDescriptorFlags, ImageFormat};
+
+    use super::*;
+
+    fn test_desc() -> ImageDescriptor {
+        ImageDescriptor::new(4, 4, ImageFormat::R8, ImageDescriptorFlags::empty())
+    }
+
+    fn test_data(fill: u8) -> SerializableImageData {
+        SerializableImageData::Raw(GenericSharedMemory::from_vec(vec![fill; 16]))
+    }
+
+    fn test_key(id: u32) -> ImageKey {
+        ImageKey::new(IdNamespace(1), id)
+    }
+
+    #[test]
+    fn coalescing_queue_replaces_superseded_updates_in_place() {
+        let queue = CoalescingImageUpdateQueue::default();
+        let pid = PainterId::next();
+        let key_y = test_key(1);
+        let key_u = test_key(2);
+
+        let (pass1, wake1) = queue.intercept_updates(
+            pid,
+            smallvec![
+                ImageUpdate::UpdateImage(key_y, test_desc(), test_data(1), None),
+                ImageUpdate::UpdateImage(key_u, test_desc(), test_data(2), None),
+            ],
+        );
+        assert!(pass1.is_empty());
+        assert!(wake1);
+
+        // Second frame arrives before consumption: overwrites both keys with no extra wakeup.
+        let (pass2, wake2) = queue.intercept_updates(
+            pid,
+            smallvec![
+                ImageUpdate::UpdateImage(key_y, test_desc(), test_data(10), None),
+                ImageUpdate::UpdateImage(key_u, test_desc(), test_data(20), None),
+            ],
+        );
+        assert!(pass2.is_empty());
+        assert!(!wake2);
+
+        let stats = queue.stats();
+        assert_eq!(stats.enqueued, 4);
+        assert_eq!(stats.replaced, 2);
+        assert_eq!(stats.pending_keys, 2);
+
+        let drained = queue.drain_ready(pid);
+        assert_eq!(drained.len(), 2);
+        for (key, _, data) in drained {
+            let SerializableImageData::Raw(mem) = data else {
+                panic!("expected raw data");
+            };
+            if key == key_y {
+                assert_eq!(mem[0], 10);
+            } else if key == key_u {
+                assert_eq!(mem[0], 20);
+            } else {
+                panic!("unexpected key");
+            }
+        }
+        assert_eq!(queue.stats().pending_keys, 0);
+        assert_eq!(queue.stats().flushed, 2);
+    }
+
+    #[test]
+    fn coalescing_queue_respects_add_and_delete_ordering() {
+        let queue = CoalescingImageUpdateQueue::default();
+        let pid = PainterId::next();
+        let key = test_key(42);
+
+        // AddImage passes through and blocks draining until Painter marks it added.
+        let (pass_add, wake_add) = queue.intercept_updates(
+            pid,
+            smallvec![ImageUpdate::AddImage(key, test_desc(), test_data(1), false)],
+        );
+        assert_eq!(pass_add.len(), 1);
+        assert!(!wake_add);
+
+        let (pass_upd, wake_upd) = queue.intercept_updates(
+            pid,
+            smallvec![ImageUpdate::UpdateImage(key, test_desc(), test_data(2), None)],
+        );
+        assert!(pass_upd.is_empty());
+        assert!(wake_upd);
+
+        // While AddImage is in flight, drain_ready must not leak UpdateImage ahead of it.
+        assert!(queue.drain_ready(pid).is_empty());
+        assert_eq!(queue.stats().pending_keys, 1);
+
+        // Once Painter processes AddImage, the staged update is unblocked.
+        assert!(queue.mark_image_added(pid, key));
+        let drained = queue.drain_ready(pid);
+        assert_eq!(drained.len(), 1);
+
+        // DeleteImage drops any pending update immediately.
+        queue.intercept_updates(
+            pid,
+            smallvec![ImageUpdate::UpdateImage(key, test_desc(), test_data(3), None)],
+        );
+        assert_eq!(queue.stats().pending_keys, 1);
+        let (pass_del, _) =
+            queue.intercept_updates(pid, smallvec![ImageUpdate::DeleteImage(key)]);
+        assert_eq!(pass_del.len(), 1);
+        assert_eq!(queue.stats().pending_keys, 0);
+        assert!(queue.drain_ready(pid).is_empty());
     }
 }

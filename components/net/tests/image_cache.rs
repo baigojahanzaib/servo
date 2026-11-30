@@ -788,3 +788,86 @@ fn test_svg_rasterize_zero_size_fallback() {
         RasterizationResult::InvalidSvgParameters
     ));
 }
+
+#[test]
+fn test_svg_last_rasterized_fallback_shared_id() {
+    let (cache, key_receiver) = create_test_image_cache();
+    let origin = mock_origin();
+    let load_svg = |url_str: &str, bytes: &[u8]| {
+        let url = ServoUrl::parse(url_str).unwrap();
+        let id = match cache.get_cached_image_status(url.clone(), &origin, None) {
+            ImageCacheResult::ReadyForRequest(id) => id,
+            _ => panic!("Expected ReadyForRequest"),
+        };
+        let mut metadata = Metadata::default(url.clone());
+        metadata.set_content_type(Some(&mime::IMAGE_SVG));
+        cache.notify_pending_response(
+            id,
+            FetchResponseMsg::ProcessResponse(create_request_id(), Ok(FetchMetadata::Unfiltered(metadata))),
+        );
+        cache.notify_pending_response(
+            id,
+            FetchResponseMsg::ProcessResponseChunk(create_request_id(), bytes.to_vec().into()),
+        );
+        cache.notify_pending_response(
+            id,
+            FetchResponseMsg::ProcessResponseEOF(create_request_id(), Ok(()), create_timing()),
+        );
+        loop {
+            handle_pending_key_requests(&cache, &key_receiver);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            if let ImageCacheResult::Available(ImageOrMetadataAvailable::ImageAvailable {
+                image: net_traits::image_cache::Image::Vector(vec_img),
+                ..
+            }) = cache.get_cached_image_status(url.clone(), &origin, None)
+            {
+                break vec_img;
+            }
+        }
+    };
+
+    let red = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="red"/></svg>"#;
+    let blue = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="blue"/></svg>"#;
+    let red_vec = load_svg("http://example.com/red.svg", red);
+    let blue_vec = load_svg("http://example.com/blue.svg", blue);
+
+    let svg_a = uuid::Uuid::new_v4();
+    let svg_b = uuid::Uuid::new_v4();
+    let size = webrender_api::units::DeviceIntSize::new(40, 40);
+
+    // Two inline SVGs sharing the same PendingImageId both get a fallback after rasterization.
+    let _ = cache.rasterize_vector_image(red_vec.id, size, Some(svg_a));
+    let _ = cache.rasterize_vector_image(red_vec.id, size, Some(svg_b));
+    let red_key = loop {
+        handle_pending_key_requests(&cache, &key_receiver);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        if let RasterizationResult::Image(img) = cache.rasterize_vector_image(red_vec.id, size, Some(svg_a)) {
+            break img.id.unwrap();
+        }
+    };
+    assert_eq!(cache.last_rasterized_svg_image(&svg_a).and_then(|i| i.id), Some(red_key));
+    assert_eq!(cache.last_rasterized_svg_image(&svg_b).and_then(|i| i.id), Some(red_key));
+
+    // When svg_a transitions to blue_vec, its fallback is never None (either red_key
+    // while pending, or blue_key if the worker completed immediately).
+    let pending_result = cache.rasterize_vector_image(blue_vec.id, size, Some(svg_a));
+    if matches!(pending_result, RasterizationResult::PendingRasterization) {
+        assert!(cache.last_rasterized_svg_image(&svg_a).and_then(|i| i.id).is_some());
+    }
+    let blue_key = loop {
+        handle_pending_key_requests(&cache, &key_receiver);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        if let RasterizationResult::Image(img) = cache.rasterize_vector_image(blue_vec.id, size, Some(svg_a)) {
+            break img.id.unwrap();
+        }
+    };
+    assert_ne!(blue_key, red_key);
+    assert_eq!(cache.last_rasterized_svg_image(&svg_a).and_then(|i| i.id), Some(blue_key));
+    // svg_b was untouched and must still have red_key live.
+    assert_eq!(cache.last_rasterized_svg_image(&svg_b).and_then(|i| i.id), Some(red_key));
+
+    // Evicting svg_a clears only svg_a's fallback; svg_b stays intact.
+    cache.evict_rasterized_image(&svg_a);
+    assert!(cache.last_rasterized_svg_image(&svg_a).is_none());
+    assert_eq!(cache.last_rasterized_svg_image(&svg_b).and_then(|i| i.id), Some(red_key));
+}

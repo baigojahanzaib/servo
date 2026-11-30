@@ -165,10 +165,17 @@ impl RenderImport {
         // handles absence cleanly instead (extract_frame resolves the
         // type per call and returns None when unregistered — and by
         // the time any sample exists, vtdec has already registered it).
-        let enabled = std::env::var("SERVO_MEDIA_IMPORT").is_ok();
+        // Activation is default-ON (zero-copy production hardening
+        // verdict, feather#594): every failure mode degrades per-frame
+        // to the CPU mapping path, so enabling by default carries no
+        // regression surface. SERVO_MEDIA_IMPORT=0 is the kill-switch
+        // for A/B verification and field diagnosis.
+        let enabled = std::env::var("SERVO_MEDIA_IMPORT")
+            .map(|v| v != "0")
+            .unwrap_or(true);
         eprintln!(
             "[video-import] probe: cgl-context: true | vtdec: {plugin_ok} | \
-             enabled-via-env: {enabled}"
+             enabled: {enabled}"
         );
 
         if !enabled {
@@ -177,6 +184,26 @@ impl RenderImport {
         if !plugin_ok {
             eprintln!("[video-import] activation requested but vtdec missing — CPU path");
             return None;
+        }
+
+        // Software-renderer opt-out: the Apple Software Renderer (no
+        // GPU — VMs, headless) converts IOSurface imports through the
+        // glgProcessPixels async path, which is where the SIGSEGV
+        // crash class lives; the CPU-copy fallback costs nothing on a
+        // GPU-less machine anyway since there is no copy to avoid.
+        // Hardware macs keep zero-copy.
+        unsafe {
+            cgl::CGLSetCurrentContext(cgl_context);
+            let renderer_ptr = cgl::glGetString(cgl::GL_RENDERER);
+            cgl::CGLSetCurrentContext(std::ptr::null_mut());
+            if !renderer_ptr.is_null() {
+                let renderer = std::ffi::CStr::from_ptr(renderer_ptr).to_string_lossy().to_string();
+                eprintln!("[video-import] probe: GL renderer: {renderer}");
+                if renderer.contains("Software") {
+                    eprintln!("[video-import] software renderer — zero-copy disabled, CPU path (no GPU copy to avoid anyway)");
+                    return None;
+                }
+            }
         }
 
         eprintln!("[video-import] ACTIVATED: zero-copy IOSurface import path live");
@@ -713,6 +740,11 @@ impl RenderImport {
             cgl::glFlush();
         }
 
+        // Retain the backing surface for the composited frame's
+        // lifetime — see the ImportedBuffer field comment. Retention
+        // happens only after successful conversion so failure paths
+        // have nothing to release.
+        unsafe { CFRetain(frame.iosurface) };
         VideoFrame::new(
             width,
             height,
@@ -720,11 +752,19 @@ impl RenderImport {
                 texture: out_texture,
                 width,
                 height,
+                iosurface: frame.iosurface,
                 imports: Vec::new(),
                 destruction_queue: self.destruction_queue.clone(),
             }),
         )
     }
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRetain(cf: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+    fn CFRelease(cf: *mut std::ffi::c_void);
 }
 
 /// A converted frame: owns the output texture plus everything whose
@@ -735,6 +775,16 @@ struct ImportedBuffer {
     texture: u32,
     width: i32,
     height: i32,
+    /// macOS: the backing IOSurface, CFRetained at conversion time.
+    /// The GL driver's texture upload is asynchronous (crash evidence:
+    /// SIGSEGV inside libGLImage pixel processing on a dispatch worker
+    /// — the surface released with the gst sample while the driver was
+    /// still reading it), so the surface must outlive the texture, not
+    /// the sample. CFRelease is thread-agnostic, so releasing it in
+    /// Drop is sound; ordering vs texture deletion is irrelevant
+    /// because the texture cannot be sampled after the frame drops.
+    #[cfg(target_os = "macos")]
+    iosurface: *mut std::ffi::c_void,
     // Held for lifetime management — dropping them unbinds/destroys
     // the EGL pbuffers. EGL object destruction is thread-safe per the
     // EGL 1.5 spec (unlike GL calls), so destroying imports on
@@ -752,8 +802,18 @@ struct ImportedBuffer {
     destruction_queue: std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
 }
 
+// Soundness: the raw IOSurface pointer is only ever CFReleased (never
+// dereferenced) and CFRelease is thread-agnostic; the texture id is a
+// plain integer. The EGL imports field documents the same discipline.
+unsafe impl Send for ImportedBuffer {}
+unsafe impl Sync for ImportedBuffer {}
+
 impl Drop for ImportedBuffer {
     fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        if !self.iosurface.is_null() {
+            unsafe { CFRelease(self.iosurface) };
+        }
         if self.texture != 0 {
             if std::env::var("SERVO_MEDIA_IMPORT_DEBUG").is_ok() {
                 eprintln!("[video-import] frame drop: queuing texture {}", self.texture);
@@ -816,7 +876,20 @@ impl Render for RenderImport {
                 cgl::CGLSetCurrentContext(self.cgl_context);
             }
             let frame = unsafe { macos::extract_frame(&sample) }?;
-            return unsafe { self.convert_frame_cgl(&frame) };
+            let out = unsafe { self.convert_frame_cgl(&frame) };
+            // Vacate the context before releasing the lock — the same
+            // discipline the Windows path follows. A GL context may be
+            // current on only one thread at a time, and the driver's
+            // asynchronous pixel processing outlives the conversion:
+            // leaving the context permanently current on a gst
+            // callback thread while the next conversion (possibly a
+            // different pipeline's thread) claims it is a threading
+            // violation whose async window matches the libGLImage
+            // crash signature exactly.
+            unsafe {
+                cgl::CGLSetCurrentContext(std::ptr::null_mut());
+            }
+            return out;
         }
 
         #[cfg(target_os = "windows")]

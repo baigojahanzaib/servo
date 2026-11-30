@@ -6,6 +6,7 @@ use std::cell::{Cell, LazyCell, RefCell};
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 use dpi::PhysicalSize;
@@ -24,8 +25,9 @@ use paint_api::display_list::{
 use paint_api::rendering_context::RenderingContext;
 use paint_api::viewport_description::ViewportDescription;
 use paint_api::{
-    ImageUpdate, PipelineExitSource, SendableFrameTree, SerializableDisplayListPayload,
-    SerializableImageData, WebRenderExternalImageHandlers, WebRenderImageHandlerType, WebViewTrait,
+    CoalescingImageUpdateQueue, ImageUpdate, PipelineExitSource, SendableFrameTree,
+    SerializableDisplayListPayload, SerializableImageData, WebRenderExternalImageHandlers,
+    WebRenderImageHandlerType, WebViewTrait,
 };
 use profile_traits::time::{ProfilerCategory, ProfilerChan};
 use profile_traits::time_profile;
@@ -130,8 +132,19 @@ pub(crate) struct Painter {
     /// completed, because double-buffered embedder contexts swap the blitted
     /// content away on present.
     #[allow(clippy::type_complexity)]
-    pub(crate) parked_frame_texture:
-        RefCell<Option<(surfman::SurfaceTexture, u32, euclid::default::Size2D<i32>)>>,
+    pub(crate) parked_frame_texture: RefCell<
+        Option<(
+            surfman::SurfaceTexture,
+            u32,
+            euclid::default::Size2D<i32>,
+            gleam::gl::GLsync,
+        )>,
+    >,
+
+    /// Previously parked paint-thread textures awaiting their consumer-side GL
+    /// fence sync to signal before being destroyed and recycled back to the swap
+    /// chain. Eliminates synchronous `glFinish()` stalls on the UI thread.
+    retiring_frame_textures: RefCell<std::collections::VecDeque<(surfman::SurfaceTexture, gleam::gl::GLsync)>>,
 
     /// The GL bindings for webrender
     webrender_gl: Rc<dyn gleam::gl::Gl>,
@@ -161,6 +174,19 @@ pub(crate) struct Painter {
 
     /// A counter used to generate new property binding keys for [`WebView`]s.
     property_binding_key_counter: Cell<u64>,
+
+    /// Timestamp of the last `RenderAsync` dispatched to the paint thread, used to pace
+    /// async rasterization to the display frame interval (~60 Hz) instead of burning
+    /// back-to-back renders at 200-370 Hz.
+    last_async_render_start: Cell<Option<Instant>>,
+
+    /// Shared per-image-key replacement queue for epoch-less video/streaming image updates.
+    coalesced_image_updates: Arc<CoalescingImageUpdateQueue>,
+
+    /// True while a coalesced video-frame transaction is in flight in WebRender / PaintThread.
+    /// Cleared on frame render completion (consumption signal), ensuring at most one
+    /// coalesced video frame is ever queued inside WebRender at a time.
+    video_frame_in_flight: Cell<bool>,
 }
 
 impl Drop for Painter {
@@ -169,9 +195,19 @@ impl Drop for Painter {
         // chain before the paint thread is shut down, so that the surface is
         // properly destroyed with the paint thread's device and context rather
         // than panicking in the surfman renderbuffers drop handler.
-        if let Some((surface_texture, _, _)) = self.parked_frame_texture.borrow_mut().take() {
+        self.drain_retiring_frame_textures(true);
+
+        if let Some((surface_texture, _, _, sync)) = self.parked_frame_texture.borrow_mut().take() {
             if let Err(error) = self.rendering_context.make_current() {
                 error!("Failed to make the rendering context current: {error:?}");
+            }
+            if !sync.is_null() {
+                let _ = self.webrender_gl.client_wait_sync(
+                    sync,
+                    gleam::gl::SYNC_FLUSH_COMMANDS_BIT,
+                    100_000_000,
+                );
+                self.webrender_gl.delete_sync(sync);
             }
             if let Some(surface) = self.rendering_context.destroy_texture(surface_texture) {
                 if let Some(paint_thread) = self.paint_thread.borrow().as_ref() {
@@ -402,6 +438,7 @@ impl Painter {
             paint_thread_requested_generation: Cell::new(0),
             paint_thread_consumed_generation: Cell::new(0),
             parked_frame_texture: RefCell::new(None),
+            retiring_frame_textures: RefCell::new(std::collections::VecDeque::new()),
             webrender_api,
             webrender_document,
             webrender_gl,
@@ -413,6 +450,9 @@ impl Painter {
                 (*timer_refresh_driver).clone(),
             ),
             property_binding_key_counter: Default::default(),
+            last_async_render_start: Cell::new(None),
+            coalesced_image_updates: paint.paint_proxy.coalesced_image_updates.clone(),
+            video_frame_in_flight: Cell::new(false),
         };
         if painter.paint_thread.borrow().is_none() {
             painter.assert_gl_framebuffer_complete();
@@ -428,18 +468,28 @@ impl Painter {
         PropertyBindingKey::<T>::new(value)
     }
 
+    const MIN_ASYNC_RENDER_INTERVAL: Duration = Duration::from_millis(16);
+
     pub(crate) fn perform_updates(&mut self) {
+        let mut has_deferred_mouse_move = false;
         let mut need_zoom = false;
         let scroll_offset_updates: Vec<_> = self
             .webview_renderers
             .values_mut()
             .filter_map(|webview_renderer| {
+                if webview_renderer.flush_ready_pending_mouse_move(&self.webrender_api) {
+                    has_deferred_mouse_move = true;
+                }
                 let (zoom, scroll_result) = webview_renderer
                     .process_pending_scroll_and_pinch_zoom_events(&self.webrender_api);
                 need_zoom = need_zoom || (zoom == PinchZoomResult::DidPinchZoom);
                 scroll_result
             })
             .collect();
+
+        if has_deferred_mouse_move {
+            self.refresh_driver.wake_on_next_frame();
+        }
 
         let dynamic_properties_updated =
             self.web_content_animator.update(&self.webview_renderers) || need_zoom;
@@ -496,7 +546,28 @@ impl Painter {
             return false;
         }
 
-        !self.refresh_driver.wait_to_paint()
+        // Always allow newly completed paint-thread frames to be consumed immediately.
+        if repaint_reason.contains(RepaintReason::PaintThreadFrameReady) {
+            return true;
+        }
+
+        if self.refresh_driver.wait_to_paint() {
+            return false;
+        }
+
+        // In async paint-thread mode, pace new RenderAsync launches to the frame interval
+        // so rapid invalidations coalesce into one rasterization per display frame.
+        if self.paint_thread.borrow().is_some() &&
+            servo_config::pref!(gfx_async_paint_composite) &&
+            self.last_async_render_start
+                .get()
+                .is_some_and(|t| t.elapsed() < Self::MIN_ASYNC_RENDER_INTERVAL)
+        {
+            self.refresh_driver.wake_on_next_frame();
+            return false;
+        }
+
+        true
     }
 
     /// Returns true if any animation callbacks (ie `requestAnimationFrame`) are waiting for a response.
@@ -537,9 +608,12 @@ impl Painter {
         let refresh_driver = self.refresh_driver.clone();
         let notified_refresh_driver_observers = refresh_driver.notify_will_paint(self);
 
+        let mut deferred_async_repaint = RepaintReason::empty();
+        let is_async_paint_thread =
+            self.paint_thread.borrow().is_some() && servo_config::pref!(gfx_async_paint_composite);
         if self.paint_thread.borrow().is_some() {
-            if servo_config::pref!(gfx_async_paint_composite) {
-                self.render_on_paint_thread_async();
+            if is_async_paint_thread {
+                deferred_async_repaint = self.render_on_paint_thread_async();
             } else {
                 self.render_on_paint_thread(time_profiler_channel);
             }
@@ -572,8 +646,17 @@ impl Painter {
         }
 
         // We've painted the default target, which means that from the embedder's perspective,
-        // the scene no longer needs to be repainted.
-        self.needs_repaint.set(RepaintReason::empty());
+        // the scene no longer needs to be repainted — unless async render pacing deferred
+        // a new paint-thread launch to the next frame tick.
+        self.needs_repaint.set(deferred_async_repaint);
+
+        // In sync paint-thread and direct main-thread modes, rendering just completed
+        // synchronously — signal consumption and flush the latest coalesced video frame
+        // (if any arrived while rendering).
+        if !is_async_paint_thread {
+            self.video_frame_in_flight.set(false);
+            self.maybe_flush_coalesced_image_updates();
+        }
 
         if !notified_refresh_driver_observers {
             self.set_needs_repaint(RepaintReason::FrameStart);
@@ -620,12 +703,13 @@ impl Painter {
     /// render if no render is currently in flight and there is new content to
     /// render. Returns immediately in all cases — rasterization never blocks
     /// the calling thread.
-    fn render_on_paint_thread_async(&mut self) {
+    fn render_on_paint_thread_async(&mut self) -> RepaintReason {
         let mut consumed_nothing_new = false;
+        let mut consumed_completed_frame = false;
         {
             let paint_thread = self.paint_thread.borrow();
             let Some(paint_thread) = paint_thread.as_ref() else {
-                return;
+                return RepaintReason::empty();
             };
 
             // Consume a completed frame we have not consumed yet.
@@ -634,9 +718,16 @@ impl Painter {
                 *self.last_frame_epochs.borrow_mut() = paint_thread.completed_epochs();
                 self.paint_thread_consumed_generation.set(completed_generation);
                 self.consume_paint_thread_frame();
+                consumed_completed_frame = true;
             } else {
                 consumed_nothing_new = true;
             }
+        }
+        if consumed_completed_frame {
+            // Paint thread finished rendering the in-flight frame — signal
+            // consumption and flush the newest coalesced video frame (if any).
+            self.video_frame_in_flight.set(false);
+            self.maybe_flush_coalesced_image_updates();
         }
         if consumed_nothing_new {
             self.reblit_parked_frame();
@@ -647,20 +738,28 @@ impl Painter {
         // (`PaintThreadFrameReady`) consumes the frame but never starts a new
         // render — otherwise rendering would loop forever.
         let repaint_reason = self.needs_repaint.get();
-        let has_new_content =
-            !repaint_reason.difference(RepaintReason::PaintThreadFrameReady).is_empty();
-        if !has_new_content {
-            return;
+        let new_content_reason = repaint_reason.difference(RepaintReason::PaintThreadFrameReady);
+        if new_content_reason.is_empty() {
+            return RepaintReason::empty();
         }
 
         let paint_thread = self.paint_thread.borrow();
         let Some(paint_thread) = paint_thread.as_ref() else {
-            return;
+            return RepaintReason::empty();
         };
         if self.paint_thread_requested_generation.get() != paint_thread.completed_generation() {
-            // A render is already in flight; the new content will be rendered
-            // by the kick that happens when it completes.
-            return;
+            // A render is already in flight; preserve the pending content reason so
+            // it is rendered once the in-flight frame completes.
+            return new_content_reason;
+        }
+
+        if self
+            .last_async_render_start
+            .get()
+            .is_some_and(|t| t.elapsed() < Self::MIN_ASYNC_RENDER_INTERVAL)
+        {
+            self.refresh_driver.wake_on_next_frame();
+            return new_content_reason;
         }
 
         let size = self.rendering_context.size2d().to_i32();
@@ -673,7 +772,9 @@ impl Painter {
         if paint_thread.render_async(self.webrender_document, size, epoch_pipelines) {
             self.paint_thread_requested_generation
                 .update(|generation| generation + 1);
+            self.last_async_render_start.set(Some(Instant::now()));
         }
+        RepaintReason::empty()
     }
 
     /// Handle the notification that the paint thread finished rasterizing a
@@ -718,25 +819,109 @@ impl Painter {
             }
         }
 
-        // Park the newly imported frame and return the previously parked one
-        // to the swap chain. The frame stays available for re-bliting (see
-        // `render_on_paint_thread_async`).
+        self.drain_retiring_frame_textures(false);
+
+        // Fence the blit we just issued for the newly parked frame so when the
+        // next frame arrives (typically ~16 ms later) the fence is already
+        // signaled and we can recycle the previous surface immediately with
+        // zero CPU stall while keeping swap-chain depth <= 3 (`buffer_age <= 3`).
+        let new_sync = self
+            .webrender_gl
+            .fence_sync(gleam::gl::SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if !new_sync.is_null() {
+            self.webrender_gl.flush();
+        }
         let previous = self
             .parked_frame_texture
             .borrow_mut()
-            .replace((surface_texture, texture_id, texture_size));
-        if let Some((previous_texture, _, _)) = previous &&
-            let Some(surface) = self.rendering_context.destroy_texture(previous_texture)
-        {
-            // The recycled surface backs memory the consumer's in-flight
-            // blits may still sample: GL texture deletion defers object
-            // destruction, but the surface memory belongs to the swap chain,
-            // so re-rendering it on the paint thread races in-flight
-            // consumer reads — measured as horizontal-stripe corruption on
-            // video content with async compositing. Correctness first:
-            // drain this context's pipeline before the surface cycles.
-            self.webrender_gl.finish();
-            swap_chain.recycle_surface(surface);
+            .replace((surface_texture, texture_id, texture_size, new_sync));
+        if let Some((previous_texture, _, _, previous_sync)) = previous {
+            if previous_sync.is_null() {
+                if let Some(surface) = self.rendering_context.destroy_texture(previous_texture) {
+                    self.webrender_gl.finish();
+                    swap_chain.recycle_surface(surface);
+                }
+            } else {
+                let status = self.webrender_gl.client_wait_sync(previous_sync, 0, 0);
+                if status == gleam::gl::ALREADY_SIGNALED ||
+                    status == gleam::gl::CONDITION_SATISFIED
+                {
+                    self.webrender_gl.delete_sync(previous_sync);
+                    if let Some(surface) = self.rendering_context.destroy_texture(previous_texture)
+                    {
+                        swap_chain.recycle_surface(surface);
+                    }
+                } else {
+                    let mut retiring = self.retiring_frame_textures.borrow_mut();
+                    retiring.push_back((previous_texture, previous_sync));
+                    if retiring.len() >= 2 {
+                        if let Some((oldest_tex, oldest_sync)) = retiring.pop_front() {
+                            drop(retiring);
+                            let _ = self.webrender_gl.client_wait_sync(
+                                oldest_sync,
+                                gleam::gl::SYNC_FLUSH_COMMANDS_BIT,
+                                16_000_000,
+                            );
+                            self.webrender_gl.delete_sync(oldest_sync);
+                            if let Some(surface) =
+                                self.rendering_context.destroy_texture(oldest_tex)
+                            {
+                                swap_chain.recycle_surface(surface);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Poll (or wait for, when `wait_all` is true) consumer-side GL fence syncs
+    /// on retired paint-thread textures and recycle completed surfaces back into
+    /// the swap chain.
+    fn drain_retiring_frame_textures(&self, wait_all: bool) {
+        use surfman::chains::SwapChainAPI;
+
+        if self.retiring_frame_textures.borrow().is_empty() {
+            return;
+        }
+        if let Err(error) = self.rendering_context.make_current() {
+            error!("Failed to make the rendering context current: {error:?}");
+        }
+        let paint_thread = self.paint_thread.borrow();
+        let swap_chain = paint_thread.as_ref().map(|pt| pt.swap_chain());
+
+        loop {
+            let entry = {
+                let mut retiring = self.retiring_frame_textures.borrow_mut();
+                let Some(&(_, sync)) = retiring.front() else {
+                    break;
+                };
+                let status = if wait_all {
+                    self.webrender_gl.client_wait_sync(
+                        sync,
+                        gleam::gl::SYNC_FLUSH_COMMANDS_BIT,
+                        100_000_000,
+                    )
+                } else {
+                    self.webrender_gl.client_wait_sync(sync, 0, 0)
+                };
+                if wait_all ||
+                    status == gleam::gl::ALREADY_SIGNALED ||
+                    status == gleam::gl::CONDITION_SATISFIED
+                {
+                    retiring.pop_front()
+                } else {
+                    break;
+                }
+            };
+            if let Some((texture, sync)) = entry {
+                self.webrender_gl.delete_sync(sync);
+                if let Some(surface) = self.rendering_context.destroy_texture(texture) {
+                    if let Some(ref swap_chain) = swap_chain {
+                        swap_chain.recycle_surface(surface);
+                    }
+                }
+            }
         }
     }
 
@@ -746,8 +931,9 @@ impl Painter {
     /// without this, the frame target reverts to empty content one present
     /// after each consumed frame.
     fn reblit_parked_frame(&self) {
-        let parked = self.parked_frame_texture.borrow();
-        let Some(&(_, texture_id, texture_size)) = parked.as_ref() else {
+        self.drain_retiring_frame_textures(false);
+        let mut parked = self.parked_frame_texture.borrow_mut();
+        let Some(&mut (_, texture_id, texture_size, ref mut sync)) = parked.as_mut() else {
             return;
         };
         if let Err(error) = self.rendering_context.make_current() {
@@ -755,6 +941,16 @@ impl Painter {
         }
         self.rendering_context
             .blit_texture_to_frame(texture_id, texture_size);
+        let new_sync = self
+            .webrender_gl
+            .fence_sync(gleam::gl::SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if !new_sync.is_null() {
+            if !sync.is_null() {
+                self.webrender_gl.delete_sync(*sync);
+            }
+            *sync = new_sync;
+            self.webrender_gl.flush();
+        }
     }
 
     fn clear_background(&self) {
@@ -939,10 +1135,13 @@ impl Painter {
             .map(|item| {
                 let pipeline_id = item.pipeline.into();
                 let external_scroll_id = ExternalScrollId(item.tag.0, item.pipeline);
+                let has_non_passive_wheel_listener =
+                    (item.tag.1 & paint_api::HIT_TEST_FLAG_NON_PASSIVE_WHEEL) != 0;
                 PaintHitTestResult {
                     pipeline_id,
                     point_in_viewport: Point2D::from_untyped(item.point_in_viewport.to_untyped()),
                     external_scroll_id,
+                    has_non_passive_wheel_listener,
                 }
             })
             .collect()
@@ -1344,6 +1543,21 @@ impl Painter {
             .display_list_epoch = Some(Epoch(epoch.0));
     }
 
+    pub(crate) fn set_wheel_listener_state(
+        &mut self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        has_document_non_passive_wheel: bool,
+        generation: u64,
+    ) {
+        let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
+            return;
+        };
+        let details = webview_renderer.ensure_pipeline_details(pipeline_id);
+        details.has_document_non_passive_wheel = has_document_non_passive_wheel;
+        details.expected_wheel_generation = details.expected_wheel_generation.max(generation);
+    }
+
     #[servo_tracing::instrument(skip_all)]
     pub(crate) fn handle_new_display_list(
         &mut self,
@@ -1383,6 +1597,9 @@ impl Painter {
             display_list_info.iframes,
         );
         details.viewport_scale = Some(display_list_info.viewport_details.hidpi_scale_factor);
+        details.applied_wheel_generation = details
+            .applied_wheel_generation
+            .max(display_list_info.wheel_listener_generation);
 
         let epoch = display_list_info.epoch.into();
         let first_reflow = display_list_info.first_reflow;
@@ -1478,6 +1695,41 @@ impl Painter {
         }
     }
 
+    /// Flush the newest coalesced epoch-less image updates for this painter into
+    /// a single WebRender transaction, gated by `video_frame_in_flight` so at most
+    /// one coalesced video frame is ever queued inside WebRender at a time.
+    pub(crate) fn maybe_flush_coalesced_image_updates(&mut self) {
+        if self.video_frame_in_flight.get() {
+            return;
+        }
+        let drained = self.coalesced_image_updates.drain_ready(self.painter_id);
+        if drained.is_empty() {
+            return;
+        }
+
+        let mut txn = Transaction::new();
+        for (key, desc, data) in drained {
+            txn.update_image(key, desc, data.into(), &DirtyRect::All);
+        }
+
+        self.set_needs_repaint(RepaintReason::NewWebRenderFrame);
+        self.generate_frame(&mut txn, RenderReasons::SCENE);
+        self.send_transaction(txn);
+        self.video_frame_in_flight.set(true);
+
+        if std::env::var("FEATHER_PAINTQ_PROF").is_ok() || std::env::var("FEATHER_VPROF").is_ok() {
+            static FLUSH_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = FLUSH_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if n % 60 == 1 {
+                let stats = self.coalesced_image_updates.stats();
+                eprintln!(
+                    "[paintq] flush={} enqueued={} replaced={} flushed={} pending_keys={}",
+                    n, stats.enqueued, stats.replaced, stats.flushed, stats.pending_keys
+                );
+            }
+        }
+    }
+
     pub(crate) fn update_images(&mut self, updates: SmallVec<[ImageUpdate; 1]>) {
         let mut txn = Transaction::new();
         // Image content updates (video frames in particular) must produce a new
@@ -1486,6 +1738,7 @@ impl Painter {
         // into WebRender but only become visible when some unrelated event
         // (input, layout damage) happens to generate a frame.
         let mut content_updated = false;
+        let mut unblocked_coalesced = false;
         for update in updates {
             match update {
                 ImageUpdate::AddImage(key, description, data, is_animated_image) => {
@@ -1499,8 +1752,16 @@ impl Painter {
                         ),
                         None,
                     );
+                    if self
+                        .coalesced_image_updates
+                        .mark_image_added(self.painter_id, key)
+                    {
+                        unblocked_coalesced = true;
+                    }
                 },
                 ImageUpdate::DeleteImage(key) => {
+                    self.coalesced_image_updates
+                        .mark_image_deleted(self.painter_id, key);
                     txn.delete_image(key);
                     self.frame_delayer.delete_image(key);
                     self.animation_image_cache.remove(&key);
@@ -1565,6 +1826,10 @@ impl Painter {
         }
 
         self.send_transaction(txn);
+
+        if unblocked_coalesced {
+            self.maybe_flush_coalesced_image_updates();
+        }
     }
 
     pub(crate) fn delay_new_frames_for_canvas(
@@ -1807,7 +2072,15 @@ impl Painter {
                     _ => {},
                 }
 
-                webview_renderer.notify_input_event(&self.webrender_api, &self.needs_repaint, event)
+                let sent = webview_renderer.notify_input_event(
+                    &self.webrender_api,
+                    &self.needs_repaint,
+                    event,
+                );
+                if webview_renderer.has_pending_mouse_move() {
+                    self.refresh_driver.wake_on_next_frame();
+                }
+                sent
             })
     }
 

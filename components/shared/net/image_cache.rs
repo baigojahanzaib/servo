@@ -279,6 +279,12 @@ pub trait ImageCache: Sync + Send {
     /// Removes the rasterized image from the image_cache, identified by the id of the SVG
     fn evict_rasterized_image(&self, svg_id: &Uuid);
 
+    /// Returns the most recently completed rasterization for an inline SVG element,
+    /// so layout can keep painting it while a replacement is in flight.
+    fn last_rasterized_svg_image(&self, _svg_id: &Uuid) -> Option<RasterImage> {
+        None
+    }
+
     /// Re-upload images whose WebRender keys were deleted by memory eviction and
     /// which have scrolled back near the viewport (FEATHER_IMGMEM stage 2b).
     /// No-op for caches without eviction support.

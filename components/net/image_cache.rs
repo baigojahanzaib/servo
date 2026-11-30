@@ -578,6 +578,19 @@ struct ImageCacheStore {
     /// (the svg flicker mechanism). Drained in `complete_load_svg`.
     pending_svg_replacements: Vec<(PendingImageId, PendingImageId)>,
 
+    /// Most recently completed rasterization for each inline SVG element (`svg_id`),
+    /// returned as a fallback while a re-serialization or re-rasterization is in flight.
+    last_rasterized_svg_images: FxHashMap<Uuid, (PendingImageId, RasterImage)>,
+
+    /// Reverse map from rasterized vector `PendingImageId` to all inline SVG element
+    /// `Uuid`s sharing that image id (identical inline SVGs deduplicate to one URL/id).
+    image_id_to_svg_ids: FxHashMap<PendingImageId, Vec<Uuid>>,
+
+    /// Superseded SVG image ids whose replacement rasterization has completed,
+    /// held for one cycle so WebRender does not delete the old ImageKey while
+    /// the currently displayed scene still references it.
+    retired_svg_image_ids: Vec<PendingImageId>,
+
     /// The [`RasterImage`] used for the broken image icon, initialized lazily, only when necessary.
     #[conditional_malloc_size_of]
     broken_image_icon_image: OnceCell<Option<Arc<RasterImage>>>,
@@ -602,6 +615,9 @@ struct ImageCacheStore {
     /// the shared image object is needed.
     evicted_upload_keys: std::collections::HashSet<WebRenderImageKey>,
 }
+
+static IMGMEM_DEBUG: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var("FEATHER_IMGMEM_DEBUG").is_ok());
 
 impl ImageCacheStore {
     #[cfg(feature = "test-util")]
@@ -733,11 +749,28 @@ impl ImageCacheStore {
             self.rasterized_vector_images
                 .get_mut(&(pending_image_id, requested_size))
                 .map(|task| {
-                    task.result = Some(rasterized_image);
+                    task.result = Some(rasterized_image.clone());
                     std::mem::take(&mut task.listeners)
                 })
                 .unwrap_or_default()
         };
+
+        let mut superseded_ids = Vec::new();
+        let completed_svg_ids = self
+            .image_id_to_svg_ids
+            .get(&pending_image_id)
+            .cloned()
+            .unwrap_or_default();
+        for svg_id in &completed_svg_ids {
+            if let Some((prev_live_id, _)) = self
+                .last_rasterized_svg_images
+                .insert(*svg_id, (pending_image_id, rasterized_image.clone())) &&
+                prev_live_id != pending_image_id &&
+                !superseded_ids.contains(&prev_live_id)
+            {
+                superseded_ids.push(prev_live_id);
+            }
+        }
 
         for (pipeline_id, callback) in listeners {
             callback(ImageCacheResponseMessage::VectorImageRasterizationComplete(
@@ -753,26 +786,60 @@ impl ImageCacheStore {
         // image id is now fully live (its WebRender key was set before this
         // completion, so the key-add strictly precedes the key-deletes below in
         // the paint update stream — no frame ever sees neither image). Evict
-        // every superseded rasterization recorded against this id.
+        // every superseded rasterization recorded against this id, unless
+        // another inline SVG still displays it.
         let mut remaining = Vec::new();
         for (new_id, old_id) in std::mem::take(&mut self.pending_svg_replacements) {
             if new_id == pending_image_id {
-                self.vector_images.remove(&old_id);
-                self.svg_rasterization_task_store.remove_all_for_id(old_id);
-                let images_to_remove = self
-                    .rasterized_vector_images
-                    .keys()
-                    .filter(|(id, _size)| *id == old_id)
-                    .cloned()
-                    .collect::<Vec<_>>();
-                for (id, size) in images_to_remove {
-                    self.remove_rasterized_vector_image(&id, &size);
+                if !superseded_ids.contains(&old_id) {
+                    superseded_ids.push(old_id);
                 }
             } else {
                 remaining.push((new_id, old_id));
             }
         }
         self.pending_svg_replacements = remaining;
+
+        // First evict ids retired on an earlier completion (their display lists
+        // have since been superseded by newer frames).
+        self.evict_retired_svg_images(pending_image_id);
+
+        // Defer deleting this cycle's superseded keys until the next completion
+        // (or element unbind / cache clear) so the active WebRender display list
+        // never references a deleted ImageKey before layout publishes the new one.
+        for old_id in superseded_ids {
+            if old_id != pending_image_id && !self.retired_svg_image_ids.contains(&old_id) {
+                self.retired_svg_image_ids.push(old_id);
+            }
+        }
+    }
+
+    fn evict_retired_svg_images(&mut self, keep_id: PendingImageId) {
+        let to_evict_now = std::mem::take(&mut self.retired_svg_image_ids);
+        for old_id in to_evict_now {
+            if old_id == keep_id {
+                continue;
+            }
+            if self
+                .last_rasterized_svg_images
+                .values()
+                .any(|(live_id, _)| *live_id == old_id)
+            {
+                continue;
+            }
+            self.image_id_to_svg_ids.remove(&old_id);
+            self.vector_images.remove(&old_id);
+            self.svg_rasterization_task_store.remove_all_for_id(old_id);
+            let images_to_remove = self
+                .rasterized_vector_images
+                .keys()
+                .filter(|(id, _size)| *id == old_id)
+                .cloned()
+                .collect::<Vec<_>>();
+            for (id, size) in images_to_remove {
+                self.remove_rasterized_vector_image(&id, &size);
+            }
+        }
     }
 
     /// The rest of complete load. This requires that images have a valid `WebRenderImageKey`.
@@ -885,8 +952,11 @@ impl ImageCacheStore {
     /// pinned by DOM/layout (unevictable structurally) still release their memory.
     /// Painting is unaffected for already-uploaded static images (WebRender copy).
     fn enforce_resident_byte_budget(&mut self) {
-        static ENABLED: std::sync::LazyLock<bool> =
-            std::sync::LazyLock::new(|| std::env::var("FEATHER_IMGMEM").is_ok());
+        static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+            std::env::var("FEATHER_IMGMEM")
+                .map(|v| v != "0")
+                .unwrap_or(true)
+        });
         if !*ENABLED {
             return;
         }
@@ -894,16 +964,16 @@ impl ImageCacheStore {
             std::env::var("FEATHER_IMGMEM_BUDGET_MB")
                 .ok()
                 .and_then(|v| v.parse::<usize>().ok())
-                // 256MB production default: 2x the 100MB verified zero-corruption
-                // on deep-scroll reddit, with headroom for image-dense viewports.
-                // With geometric protection in place the budget is a backstop —
+                // 128MB production default, matching Chrome's 64-128MB decoded
+                // image budget. 100MB was verified zero-corruption on deep-scroll
+                // reddit; geometric protection makes the budget a backstop —
                 // far-offscreen eviction only happens under pressure past it.
-                .unwrap_or(256)
+                .unwrap_or(128)
                 * 1024 * 1024
         });
         let mut resident_total =
             pixels::GLOBAL_RESIDENT_DECODED_BYTES.load(std::sync::atomic::Ordering::Relaxed);
-        if std::env::var("FEATHER_IMGMEM_DEBUG").is_ok() {
+        if *IMGMEM_DEBUG {
             eprintln!("IMGMEM probe: enforcement entered, global resident={}MB", resident_total / (1024*1024));
         }
         if resident_total <= *RESIDENT_BYTE_BUDGET {
@@ -926,7 +996,11 @@ impl ImageCacheStore {
                             .unwrap()
                             .get(&upload_key)
                             .map(|record| record.eviction_protected)
-                            .unwrap_or(false);
+                            // No geometry record means the image has not been
+                            // laid out yet (e.g. decode completing during initial
+                            // load) — we cannot prove it is far offscreen, so
+                            // treat it as protected.
+                            .unwrap_or(true);
                         if protected {
                             continue;
                         }
@@ -943,7 +1017,7 @@ impl ImageCacheStore {
                             );
                             self.evicted_upload_keys.insert(upload_key);
                         }
-                        if std::env::var("FEATHER_IMGMEM_DEBUG").is_ok() {
+                        if *IMGMEM_DEBUG {
                             eprintln!("IMGMEM evicted {freed} decoded bytes for key {:?}", image.id);
                         }
                         resident_total = resident_total.saturating_sub(freed);
@@ -972,7 +1046,7 @@ impl ImageCacheStore {
             should_be_cached,
         );
         self.evicted_upload_keys.remove(&upload_key);
-        if std::env::var("FEATHER_IMGMEM_DEBUG").is_ok() {
+        if *IMGMEM_DEBUG {
             eprintln!("IMGMEM re-uploaded image key {upload_key:?}");
         }
     }
@@ -1155,6 +1229,9 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
             evicted_upload_keys: std::collections::HashSet::new(),
                 svg_rasterization_task_store: SvgRasterizationTaskStore::default(),
                 pending_svg_replacements: Vec::new(),
+                last_rasterized_svg_images: FxHashMap::default(),
+                image_id_to_svg_ids: FxHashMap::default(),
+                retired_svg_image_ids: Vec::new(),
             })),
             svg_id_image_id_map: Arc::new(Mutex::new(FxHashMap::default())),
             broken_image_icon_data: self.broken_image_icon_data.clone(),
@@ -1214,7 +1291,7 @@ impl ImageCache for ImageCacheImpl {
                 reuploaded += 1;
             }
         }
-        if reuploaded > 0 && std::env::var("FEATHER_IMGMEM_DEBUG").is_ok() {
+        if reuploaded > 0 && *IMGMEM_DEBUG {
             eprintln!("IMGMEM scroll-triggered re-upload batch: {reuploaded} images");
         }
     }
@@ -1403,34 +1480,51 @@ impl ImageCache for ImageCacheImpl {
             return RasterizationResult::InvalidSvgParameters;
         };
 
+        let mut replaced_old_image_id = None;
+        if let Some(svg_id) = svg_id {
+            let ids = store.image_id_to_svg_ids.entry(image_id).or_default();
+            if !ids.contains(&svg_id) {
+                ids.push(svg_id);
+            }
+            if let Some(old_mapped_image_id) =
+                self.svg_id_image_id_map.lock().insert(svg_id, image_id) &&
+                old_mapped_image_id != image_id
+            {
+                if let Some(old_ids) = store.image_id_to_svg_ids.get_mut(&old_mapped_image_id) {
+                    old_ids.retain(|id| id != &svg_id);
+                    if old_ids.is_empty() {
+                        store.image_id_to_svg_ids.remove(&old_mapped_image_id);
+                    }
+                }
+                replaced_old_image_id = Some(old_mapped_image_id);
+            }
+        }
+
         // This early return relies on the fact that the result of image rasterization cannot
         // ever be `None`. If that were the case we would need to check whether the entry
         // in the `HashMap` was `Occupied` or not.
-        let entry = store
+        let cached_result = store
             .rasterized_vector_images
             .entry((image_id, requested_size))
-            .or_default();
-        if let Some(result) = entry.result.as_ref() {
-            return RasterizationResult::Image(result.clone());
+            .or_default()
+            .result
+            .clone();
+        if let Some(result) = cached_result {
+            if let Some(svg_id) = svg_id {
+                store
+                    .last_rasterized_svg_images
+                    .insert(svg_id, (image_id, result.clone()));
+            }
+            if let Some(old_id) = replaced_old_image_id {
+                store.evict_retired_svg_images(image_id);
+                if old_id != image_id && !store.retired_svg_image_ids.contains(&old_id) {
+                    store.retired_svg_image_ids.push(old_id);
+                }
+            }
+            return RasterizationResult::Image(result);
         }
-
-        if let Some(svg_id) = svg_id &&
-            let Some(old_mapped_image_id) =
-                self.svg_id_image_id_map.lock().insert(svg_id, image_id) &&
-            old_mapped_image_id != image_id
-        {
-            // Replace-when-ready: do NOT evict the superseded rasterization here.
-            // The old image's WebRender keys stay alive and keep rendering while
-            // the replacement is serialized, loaded and rasterized — closing the
-            // blank-icon gap that made svg mutations visible as flicker. The
-            // eviction happens in `complete_load_svg`, after the replacement's
-            // own key is live. The old vector image source tree is the bulk of
-            // the memory and is only needed for re-rasterization of the old
-            // image, which no longer happens — but dropping it is deferred too,
-            // keeping this path a pure reordering with no behavioral removal.
-            store
-                .pending_svg_replacements
-                .push((image_id, old_mapped_image_id));
+        if let Some(old_id) = replaced_old_image_id {
+            store.pending_svg_replacements.push((image_id, old_id));
         }
 
         let natural_size = vector_image.svg_tree.size().to_int_size();
@@ -1609,19 +1703,68 @@ impl ImageCache for ImageCacheImpl {
 
     fn evict_rasterized_image(&self, svg_id: &Uuid) {
         let mut store = self.store.lock();
-        if let Some(mapped_image_id) = self.svg_id_image_id_map.lock().remove(svg_id) {
-            store.pending_loads.remove(&mapped_image_id);
-            store.vector_images.remove(&mapped_image_id);
+        let mut ids_to_check = Vec::new();
+        let mapped_still_in_use = {
+            let mut map = self.svg_id_image_id_map.lock();
+            if let Some(mapped_image_id) = map.remove(svg_id) {
+                ids_to_check.push(mapped_image_id);
+            }
+            if let Some((live_id, _)) = store.last_rasterized_svg_images.remove(svg_id) &&
+                !ids_to_check.contains(&live_id)
+            {
+                ids_to_check.push(live_id);
+            }
+            ids_to_check
+                .iter()
+                .map(|id| (*id, map.values().any(|mapped| mapped == id)))
+                .collect::<Vec<_>>()
+        };
+        if mapped_still_in_use.is_empty() {
+            return;
+        }
+        for (image_id, in_svg_map) in mapped_still_in_use {
+            if let Some(svg_ids) = store.image_id_to_svg_ids.get_mut(&image_id) {
+                svg_ids.retain(|id| id != svg_id);
+                if svg_ids.is_empty() {
+                    store.image_id_to_svg_ids.remove(&image_id);
+                }
+            }
+            let in_last_rasterized = store
+                .last_rasterized_svg_images
+                .values()
+                .any(|(live_id, _)| *live_id == image_id);
+            if in_svg_map || in_last_rasterized {
+                continue;
+            }
+            store
+                .pending_svg_replacements
+                .retain(|(new_id, old_id)| *new_id != image_id && *old_id != image_id);
+            store
+                .retired_svg_image_ids
+                .retain(|retired_id| *retired_id != image_id);
+            store.pending_loads.remove(&image_id);
+            store.vector_images.remove(&image_id);
+            store
+                .svg_rasterization_task_store
+                .remove_all_for_id(image_id);
             let images_to_remove = store
                 .rasterized_vector_images
                 .keys()
-                .filter(|(id, _size)| *id == mapped_image_id)
+                .filter(|(id, _size)| *id == image_id)
                 .cloned()
                 .collect::<Vec<_>>();
             for (id, requested_size) in images_to_remove {
                 store.remove_rasterized_vector_image(&id, &requested_size);
             }
         }
+    }
+
+    fn last_rasterized_svg_image(&self, svg_id: &Uuid) -> Option<RasterImage> {
+        self.store
+            .lock()
+            .last_rasterized_svg_images
+            .get(svg_id)
+            .map(|(_, image)| image.clone())
     }
 
     /// Inform the image cache about a response for a pending request.
@@ -1830,6 +1973,10 @@ impl ImageCacheStore {
         self.vector_images = Default::default();
         self.rasterized_vector_images = Default::default();
         self.svg_rasterization_task_store = Default::default();
+        self.pending_svg_replacements = Default::default();
+        self.last_rasterized_svg_images = Default::default();
+        self.image_id_to_svg_ids = Default::default();
+        self.retired_svg_image_ids = Default::default();
         self.pending_loads = Default::default();
         self.key_cache = Default::default();
 
@@ -1870,6 +2017,16 @@ impl ImageCacheStore {
         self.completed_loads_bytes = 0;
         self.completed_loads_lru = Default::default();
         self.rasterized_vector_images = Default::default();
+        self.last_rasterized_svg_images.clear();
+        self.image_id_to_svg_ids.clear();
+        for (_, old_id) in std::mem::take(&mut self.pending_svg_replacements) {
+            self.vector_images.remove(&old_id);
+            self.svg_rasterization_task_store.remove_all_for_id(old_id);
+        }
+        for old_id in std::mem::take(&mut self.retired_svg_image_ids) {
+            self.vector_images.remove(&old_id);
+            self.svg_rasterization_task_store.remove_all_for_id(old_id);
+        }
     }
 }
 

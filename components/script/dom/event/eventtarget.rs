@@ -23,7 +23,9 @@ use rustc_hash::{FxBuildHasher, FxHashSet};
 use script_bindings::callback::{HasCallbackHolder, OwnerWindow, RootedCallback, TracedCallback};
 use script_bindings::cell::DomRefCell;
 use script_bindings::cformat;
-use script_bindings::reflector::{DomObject, Reflector, reflect_dom_object_with_proto};
+use script_bindings::reflector::{
+    AssociatedMemory, DomObject, Reflector, reflect_dom_object_with_proto,
+};
 use script_bindings::trace::RootedTraceableBox;
 use servo_constellation_traits::ConstellationInterest;
 use servo_url::ServoUrl;
@@ -119,7 +121,7 @@ pub(crate) enum ListenerPhase {
 /// <https://html.spec.whatwg.org/multipage/#internal-raw-uncompiled-handler>
 #[derive(Clone, JSTraceable, MallocSizeOf, PartialEq)]
 struct InternalRawUncompiledHandler {
-    source: DOMString,
+    source: String,
     #[no_trace]
     url: ServoUrl,
     line: usize,
@@ -438,7 +440,7 @@ type EventListenerMap = HashMapTracedValues<Atom, EventListeners, FxBuildHasher>
 
 #[dom_struct]
 pub struct EventTarget {
-    reflector_: Reflector,
+    reflector_: Reflector<AssociatedMemory>,
     handlers: DomRefCell<Option<Box<EventListenerMap>>>,
 }
 
@@ -473,6 +475,41 @@ impl EventTarget {
             return Some(ConstellationInterest::StorageEvent);
         }
         None
+    }
+
+    fn is_wheel_event_type(ty: &Atom) -> bool {
+        let event_type = ty.trim_matches(HTML_SPACE_CHARACTERS);
+        event_type.eq_ignore_ascii_case("wheel") || event_type.eq_ignore_ascii_case("mousewheel")
+    }
+
+    pub(crate) fn non_passive_wheel_listener_count(&self) -> u32 {
+        let handlers = self.handlers.borrow();
+        let Some(handlers) = handlers.as_ref() else {
+            return 0;
+        };
+        let mut count = 0u32;
+        for (ty, entries) in handlers.iter() {
+            if Self::is_wheel_event_type(ty) {
+                count += entries.iter().filter(|e| !e.borrow().passive).count() as u32;
+            }
+        }
+        count
+    }
+
+    fn notify_non_passive_wheel_listener(&self, ty: &Atom, delta: i32) {
+        if delta == 0 || !Self::is_wheel_event_type(ty) {
+            return;
+        }
+        if let Some(window) = self.downcast::<Window>() {
+            if window.has_document() {
+                window
+                    .Document()
+                    .record_non_passive_wheel_listener(self, delta);
+            }
+        } else if let Some(node) = self.downcast::<Node>() {
+            node.owner_document()
+                .record_non_passive_wheel_listener(self, delta);
+        }
     }
 
     /// Notify the global about a listener being added for a given event type.
@@ -520,10 +557,18 @@ impl EventTarget {
         };
 
         for (ty, entries) in handlers.iter() {
-            entries
-                .iter()
-                .for_each(|entry| entry.borrow_mut().removed = true);
+            let mut removed_non_passive_wheel = 0i32;
+            entries.iter().for_each(|entry| {
+                let mut e = entry.borrow_mut();
+                if !e.passive && Self::is_wheel_event_type(ty) {
+                    removed_non_passive_wheel += 1;
+                }
+                e.removed = true;
+            });
             self.notify_listener_removed(ty);
+            if removed_non_passive_wheel > 0 {
+                self.notify_non_passive_wheel_listener(ty, -removed_non_passive_wheel);
+            }
         }
     }
 
@@ -582,22 +627,35 @@ impl EventTarget {
                         listener.take().expect("Guaranteed above").into(),
                     );
                 } else {
-                    entries.remove(idx).borrow_mut().removed = true;
+                    let removed = entries.remove(idx);
+                    let was_non_passive = !removed.borrow().passive;
+                    removed.borrow_mut().removed = true;
+                    drop(handlers);
                     self.notify_listener_removed(&ty);
+                    if was_non_passive {
+                        self.notify_non_passive_wheel_listener(&ty, -1);
+                    }
+                    return;
                 }
             },
             None => {
                 if listener.is_some() {
+                    let passive = self.default_passive_value(&ty);
                     entries.push(Rc::new(RefCell::new(EventListenerEntry {
                         phase: ListenerPhase::Bubbling,
                         listener: EventListenerType::Inline(
                             listener.take().expect("Guaranteed above").into(),
                         ),
                         once: false,
-                        passive: self.default_passive_value(&ty),
+                        passive,
                         removed: false,
                     })));
-                    self.notify_listener_added(&ty)
+                    drop(handlers);
+                    self.notify_listener_added(&ty);
+                    if !passive {
+                        self.notify_non_passive_wheel_listener(&ty, 1);
+                    }
+                    return;
                 }
             },
         }
@@ -606,12 +664,23 @@ impl EventTarget {
     pub(crate) fn remove_listener(&self, ty: &Atom, entry: &Rc<RefCell<EventListenerEntry>>) {
         let mut handlers = self.handlers.borrow_mut();
 
+        let mut removed_non_passive = false;
+        let mut did_remove = false;
         if let Some(handlers) = handlers.as_mut() &&
             let Some(entries) = handlers.get_mut(ty) &&
             let Some(position) = entries.iter().position(|e| *e == *entry)
         {
-            entries.remove(position).borrow_mut().removed = true;
+            let removed = entries.remove(position);
+            removed_non_passive = !removed.borrow().passive;
+            removed.borrow_mut().removed = true;
+            did_remove = true;
+        }
+        drop(handlers);
+        if did_remove {
             self.notify_listener_removed(ty);
+            if removed_non_passive {
+                self.notify_non_passive_wheel_listener(ty, -1);
+            }
         }
     }
 
@@ -667,7 +736,7 @@ impl EventTarget {
         };
 
         let handler = InternalRawUncompiledHandler {
-            source: DOMString::from(source),
+            source: source.to_owned(),
             line,
             url,
         };
@@ -699,7 +768,7 @@ impl EventTarget {
         }
 
         // Step 3.3
-        let body: Vec<u16> = handler.source.str().encode_utf16().collect();
+        let body: Vec<u16> = handler.source.encode_utf16().collect();
 
         // Step 3.4 is handler.line
 
@@ -983,7 +1052,11 @@ impl EventTarget {
                 passive,
                 removed: false,
             })));
+            drop(handlers);
             self.notify_listener_added(&ty);
+            if !passive {
+                self.notify_non_passive_wheel_listener(&ty, 1);
+            }
         }
     }
 
@@ -999,22 +1072,34 @@ impl EventTarget {
             return;
         };
         let ty_atom = Atom::from(ty);
-        let mut handlers = self.handlers.borrow_mut();
-        if let Some(handlers) = handlers.as_mut() &&
-            let Some(entries) = handlers.get_mut(&ty_atom)
+        let mut did_remove = false;
+        let mut was_non_passive = false;
         {
-            let phase = if options.capture {
-                ListenerPhase::Capturing
-            } else {
-                ListenerPhase::Bubbling
-            };
-            if let Some(position) = entries
-                .iter()
-                .position(|entry| entry.borrow().matches_additive(phase, listener))
+            let mut handlers = self.handlers.borrow_mut();
+            if let Some(handlers) = handlers.as_mut() &&
+                let Some(entries) = handlers.get_mut(&ty_atom)
             {
-                // Step 2. Set listener’s removed to true and remove listener from eventTarget’s event listener list.
-                entries.remove(position).borrow_mut().removed = true;
-                self.notify_listener_removed(&ty_atom);
+                let phase = if options.capture {
+                    ListenerPhase::Capturing
+                } else {
+                    ListenerPhase::Bubbling
+                };
+                if let Some(position) = entries
+                    .iter()
+                    .position(|entry| entry.borrow().matches_additive(phase, listener))
+                {
+                    // Step 2. Set listener’s removed to true and remove listener from eventTarget’s event listener list.
+                    let removed = entries.remove(position);
+                    was_non_passive = !removed.borrow().passive;
+                    removed.borrow_mut().removed = true;
+                    did_remove = true;
+                }
+            }
+        }
+        if did_remove {
+            self.notify_listener_removed(&ty_atom);
+            if was_non_passive {
+                self.notify_non_passive_wheel_listener(&ty_atom, -1);
             }
         }
     }

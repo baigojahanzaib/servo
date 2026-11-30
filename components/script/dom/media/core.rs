@@ -27,6 +27,11 @@ pub(crate) struct MediaSourceCore {
     /// The media element's push player, installed by the attach path on the
     /// element's thread. Worker-side appends lock and push directly.
     pub(crate) player: Mutex<Option<Arc<Mutex<dyn Player>>>>,
+    /// Resequence marks owed to tracks, requested before the player was
+    /// registered (early ad transitions). Drained on the next push — the
+    /// mark must precede the new stream's init bytes, and pushes only
+    /// exist once the player does.
+    pub(crate) pending_resequence: Mutex<Vec<u64>>,
     /// Task source of the script thread that owns the MediaSource object —
     /// used by the element thread to post attach/detach/seek notifications
     /// back into the owner's event loop, where the DOM state machine lives.
@@ -44,6 +49,7 @@ impl MediaSourceCore {
         MediaSourceCore {
             id,
             player: Mutex::new(None),
+            pending_resequence: Mutex::new(Vec::new()),
             owner_task_source: Mutex::new(None),
             duration_bits: AtomicU64::new(f64::NAN.to_bits()),
             buffered: Mutex::new(Vec::new()),
@@ -68,6 +74,11 @@ impl MediaSourceCore {
     pub(crate) fn push_data(&self, track: u64, total_tracks: u64, bytes: Vec<u8>) -> bool {
         let player = self.player.lock().unwrap();
         if let Some(ref player) = *player {
+            let owed: Vec<u64> = self.pending_resequence.lock().unwrap().drain(..).collect();
+            for t in owed {
+                eprintln!("[mse] firing queued resequence track={} ahead of push", t);
+                let _ = player.lock().unwrap().resequence_track(t);
+            }
             return player
                 .lock()
                 .unwrap()
@@ -83,6 +94,18 @@ impl MediaSourceCore {
         let player = self.player.lock().unwrap();
         if let Some(ref player) = *player {
             player.lock().unwrap().set_mse_stream_shift(shift);
+        }
+    }
+
+    pub(crate) fn resequence_track(&self, track: u64) {
+        let player = self.player.lock().unwrap();
+        if let Some(ref player) = *player {
+            eprintln!("[mse] core resequence track={} — forwarding to player", track);
+            let _ = player.lock().unwrap().resequence_track(track);
+        } else {
+            eprintln!("[mse] core resequence track={} — player not yet registered, queueing", track);
+            drop(player);
+            self.pending_resequence.lock().unwrap().push(track);
         }
     }
 

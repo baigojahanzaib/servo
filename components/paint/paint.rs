@@ -513,6 +513,21 @@ impl Paint {
                     painter.update_epoch(webview_id, pipeline_id, epoch);
                 }
             },
+            PaintMessage::SetWheelListenerState {
+                webview_id,
+                pipeline_id,
+                has_document_non_passive_wheel,
+                generation,
+            } => {
+                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
+                    painter.set_wheel_listener_state(
+                        webview_id,
+                        pipeline_id,
+                        has_document_non_passive_wheel,
+                        generation,
+                    );
+                }
+            },
             PaintMessage::SendDisplayList {
                 webview_id,
                 display_list_descriptor,
@@ -544,6 +559,14 @@ impl Paint {
             PaintMessage::UpdateImages(painter_id, updates) => {
                 if let Some(mut painter) = self.maybe_painter_mut(painter_id) {
                     painter.update_images(updates);
+                }
+            },
+            PaintMessage::FlushCoalescedImageUpdates(painter_id) => {
+                self.paint_proxy
+                    .coalesced_image_updates
+                    .clear_wakeup(painter_id);
+                if let Some(mut painter) = self.maybe_painter_mut(painter_id) {
+                    painter.maybe_flush_coalesced_image_updates();
                 }
             },
             PaintMessage::DelayNewFrameForCanvas(

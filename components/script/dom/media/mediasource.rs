@@ -53,6 +53,21 @@ pub(crate) struct MediaSource {
 }
 
 impl MediaSource {
+    /// Per the MSE spec's append algorithm, appending to a SourceBuffer whose
+    /// MediaSource is `ended` transitions it back to `open` — post-EOS
+    /// continuation (ad transitions, playlist concatenation) must not leave
+    /// the source permanently rejecting appends (rank-4, sec1zt609).
+    pub(crate) fn resequence_track(&self, track: u64) {
+        self.core.resequence_track(track);
+    }
+
+    pub(crate) fn reopen_if_ended(&self) {
+        if self.ready_state.get() == MediaSourceReadyState::Ended {
+            eprintln!("[mse] mediasource Ended -> Open on append");
+            self.ready_state.set(MediaSourceReadyState::Open);
+        }
+    }
+
     fn new_inherited(
         source_buffers: &SourceBufferList,
         active_source_buffers: &SourceBufferList,
@@ -336,6 +351,7 @@ impl MediaSourceMethods<crate::DomTypeHolder> for MediaSource {
         self.signal_end_of_stream();
         Ok(())
     }
+
 
     /// <https://w3c.github.io/media-source/#dom-mediasource-setliveseekablerange>
     fn SetLiveSeekableRange(&self, _start: Finite<f64>, _end: Finite<f64>) -> Fallible<()> {
