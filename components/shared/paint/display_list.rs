@@ -638,6 +638,9 @@ impl ScrollTree {
         offsets: &FxHashMap<ExternalScrollId, LayoutVector2D>,
     ) -> FxHashMap<ExternalScrollId, LayoutVector2D> {
         let mut result = FxHashMap::default();
+        if offsets.is_empty() {
+            return result;
+        }
         for node in self.nodes.iter_mut() {
             if let SpatialTreeNodeInfo::Scroll(ref mut scroll_info) = node.info &&
                 let Some(offset) = offsets.get(&scroll_info.external_id) &&
@@ -671,6 +674,20 @@ impl ScrollTree {
     pub fn scroll_offsets(&self) -> FxHashMap<ExternalScrollId, LayoutVector2D> {
         HashMap::from_iter(self.nodes.iter().filter_map(|node| match node.info {
             SpatialTreeNodeInfo::Scroll(ref scroll_info) => {
+                Some((scroll_info.external_id, scroll_info.offset))
+            },
+            _ => None,
+        }))
+    }
+
+    /// Collect only non-zero scroll offsets for preserving scroll state onto a freshly built
+    /// [`ScrollTree`] (where every node starts at zero offset). Avoids allocating and probing
+    /// thousands of zero-offset entries on pages with many `overflow: hidden` boxes.
+    pub fn non_zero_scroll_offsets(&self) -> FxHashMap<ExternalScrollId, LayoutVector2D> {
+        HashMap::from_iter(self.nodes.iter().filter_map(|node| match node.info {
+            SpatialTreeNodeInfo::Scroll(ref scroll_info)
+                if scroll_info.offset != LayoutVector2D::zero() =>
+            {
                 Some((scroll_info.external_id, scroll_info.offset))
             },
             _ => None,

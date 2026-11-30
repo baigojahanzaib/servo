@@ -129,7 +129,7 @@ impl PipelineDetails {
         new_scroll_tree: ScrollTree,
         iframes: FxHashMap<WebRenderPipelineId, (ScrollTreeNodeId, LayoutRect)>,
     ) {
-        let old_scroll_offsets = self.scroll_tree.scroll_offsets();
+        let old_scroll_offsets = self.scroll_tree.non_zero_scroll_offsets();
         self.scroll_tree = new_scroll_tree;
         self.scroll_tree.set_all_scroll_offsets(&old_scroll_offsets);
         self.iframes = iframes;

@@ -1166,6 +1166,23 @@ impl BoxFragmentWithStyle<'_> {
             parent_clip_id,
         );
 
+        // `overflow: hidden` never responds to user scroll input, and when its scrollable
+        // overflow fits entirely within its padding box (`scroll_range == (0, 0)`), it
+        // cannot be scrolled programmatically either. Skip creating a ScrollTreeNode so
+        // thousands of clipped labels/cells don't bloat the ScrollTree on every rebuild.
+        if overflow.x == ComputedOverflow::Hidden &&
+            overflow.y == ComputedOverflow::Hidden &&
+            scroll_frame_content_rect.min.x >= scroll_frame_rect.min.x &&
+            scroll_frame_content_rect.min.y >= scroll_frame_rect.min.y &&
+            scroll_frame_content_rect.max.x <= scroll_frame_rect.max.x &&
+            scroll_frame_content_rect.max.y <= scroll_frame_rect.max.y
+        {
+            return Some(OverflowFrameData {
+                clip_id,
+                scroll_frame_data: None,
+            });
+        }
+
         let tag = self.base.tag?;
         let external_scroll_id = wr::ExternalScrollId(
             tag.to_display_list_fragment_id(),

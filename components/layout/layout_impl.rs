@@ -1831,7 +1831,7 @@ impl LayoutThread {
         let mut stacking_context_tree = self.stacking_context_tree.borrow_mut();
         let old_scroll_offsets = stacking_context_tree
             .as_ref()
-            .map(|tree| tree.paint_info.scroll_tree.scroll_offsets());
+            .map(|tree| tree.paint_info.scroll_tree.non_zero_scroll_offsets());
 
         // This will be done during `StackingContextTree::new` below
         self.need_containing_block_calculation.set(false);
