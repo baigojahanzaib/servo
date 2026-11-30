@@ -202,11 +202,36 @@ impl BackgroundHangMonitorWorker {
         }
     }
 
+    fn next_hang_deadline(&self) -> Option<Duration> {
+        let now = Instant::now();
+        let mut min_wait: Option<Duration> = None;
+        for monitored in self.monitored_components.values() {
+            if monitored.is_waiting || monitored.sent_permanent_alert {
+                continue;
+            }
+            let next_timeout = if !monitored.sent_transient_alert {
+                monitored.transient_hang_timeout
+            } else {
+                monitored.permanent_hang_timeout
+            };
+            let remaining = next_timeout
+                .saturating_sub(now.saturating_duration_since(monitored.last_activity));
+            min_wait = Some(match min_wait {
+                Some(cur) => cur.min(remaining),
+                None => remaining,
+            });
+        }
+        min_wait
+    }
+
     fn run(&mut self) -> bool {
-        let tick = if self.monitoring_enabled {
-            after(Duration::from_millis(100))
-        } else {
-            never()
+        let tick = match self
+            .monitoring_enabled
+            .then(|| self.next_hang_deadline())
+            .flatten()
+        {
+            Some(dur) => after(dur),
+            None => never(),
         };
 
         // Helper enum to collect messages from different ports depending
