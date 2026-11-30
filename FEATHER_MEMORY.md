@@ -13068,6 +13068,31 @@ Measured after all four smoothness levers (#122, #123, #124, #126) and both inpu
 
 ---
 
+## Competitive Analysis Part 7: Security Architecture & Sandboxing vs Chrome `sec-comp-07-security-sandbox`
+- **Audited revisions:** `baigojahanzaib/servo@cfa444aab75` (`feather-engine`), `baigojahanzaib/feather@4acd88c` (`main`).
+- **Headline Structural Verdict:** Rust gives Servo a genuine memory-safety advantage over C++ Blink/Skia (~70% fewer DOM/layout/style UAF/OOB bugs), **but Feather ships 100% single-process and unsandboxed today** (`opts.rs:249, 254`: `multiprocess: false`, `sandbox: false`; 0 `run_content_process` wiring in `feather/shell-new/`). Because SpiderMonkey (C++), GStreamer/FFmpeg/libvpx (C/C++), ANGLE/GPU drivers (C/C++), and HarfBuzz/FreeType are all C/C++ attack surfaces in the **same privileged address space**, a single JS/WASM or media-decoder RCE grants **instant full-user filesystem, credential, and cross-tab access**.
+
+### Security & Sandboxing Matrix vs Chrome
+
+| Dimension | Chrome Security Architecture | Servo + Feather Implementation | Gap Severity |
+|---|---|---|---|
+| **Renderer OS Sandbox** | Windows AppContainer + Restricted Token + Job Objects + Win32k lockdown; macOS Seatbelt (`sandbox-exec` / `sandbox_init_with_parameters`); Linux seccomp-bpf + user/PID/net namespaces. | **0% active in Feather.** Even with `--multiprocess --sandbox`: **Windows** calls `process::exit(1)` (`sandboxing.rs:130-144`); **macOS Apple Silicon (`aarch64`)** is excluded from `gaol` and forced `Process::Unsandboxed` (`sandboxing.rs:151, 186`); **Linux x86_64** uses unmaintained `gaol` (`sandboxing.rs:94-126`) with unimplemented `wait()` (`process_manager.rs:30-33`). | **P0** (structural) |
+| **Site Isolation & Spectre Defense** | Strict per-site process isolation (including OOPIFs — out-of-process cross-origin `<iframe>`s), CORB/ORB, COOP/COEP process swaps, V8 Sandbox (4 GB pointer-compressed heap cage). | **0% process-level Site Isolation.** All tabs and cross-origin iframes share 1 OS process & address space. A single SpiderMonkey/Spectre read can steal cookies/OAuth tokens from every open tab (banking, email, GitHub). | **P0** (structural) |
+| **Attack-Surface Privilege Separation** | Separate sandboxed **GPU process**, **Network service process**, **Audio/Media decoder process**, **Storage service**, and **Utility/CDM processes** communicating strictly via typed Mojo IPC. | **All C/C++ attack surfaces live in the privileged browser process:** SpiderMonkey JIT/WASM, GStreamer C/C++ demuxers/decoders, OpenGL/ANGLE/D3D11 drivers, networking, cookies/SQLite, and egui shell share 1 process. | **P0** (structural) |
+| **Memory Safety of Core Engine** | C++ Blink/Skia/V8 (mitigated by MiraclePtr/PartitionAlloc, Oilpan, V8 Sandbox). | **Servo Advantage:** Rust layout, Stylo, DOM, networking, and WebRender eliminate most C++ UAF/OOB bugs in those layers (excluding `unsafe` FFI to SpiderMonkey/GStreamer/GL). | **Strength** |
+| **Web Platform Security Controls** | CSP, CORS, TrustedTypes, SameSite cookies, Mixed-Content blocking, Safe Browsing (phishing/malware URL check), Certificate Transparency, strict Permission UI prompts. | Implements CSP, CORS, `TrustedTypes`, `SameSite` cookies, and origin validation (`constellation.rs:2262`). **Missing:** Safe Browsing / phishing protection, Certificate Transparency enforcement, per-origin Permission prompt UI in Feather shell. | **P1** |
+| **Crash-Handler Security** | Out-of-process Crashpad handler; never overwrites JS/WASM trap handlers. | `feather/shell-new/src/main.rs:98-142` runs a 5 s rearm thread overwriting SpiderMonkey/WASM `SIGSEGV` guard-page handlers and calling async-signal-unsafe `format!()`. | **P0** |
+
+### Ranked Priority Roadmap (Part 7)
+1. **[P0-1] Wire `--content-process` (`run_content_process`) in Feather Shell + Enable Per-Origin Multiprocess Mode (`opts.multiprocess = true`):** Prerequisite for every OS sandbox and crash-isolation boundary.
+2. **[P0-2] Implement Real Cross-Platform Content Sandboxes (Replacing `gaol`):** Windows AppContainer/Restricted Token (`CreateRestrictedToken` + Job Object + `PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`), macOS `aarch64` Seatbelt (`sandboxing.rs:151`), and Linux seccomp-bpf + `nix::waitpid` (`process_manager.rs:30`).
+3. **[P0-3] Isolate GStreamer C/C++ Media Decoders & GPU/WebRender into Dedicated Sandboxed Processes:** Closes the highest-risk C/C++ exploit surfaces (untrusted network video/audio bitstreams + GPU drivers).
+4. **[P1-4] Enforce Site Isolation (1 Content Process per eTLD+1 Origin + OOPIFs) & COOP/COEP Process Boundaries.**
+5. **[P1-5] Add Per-Origin Permission Prompts in Feather Shell & Safe Browsing (Google Safe Browsing v4 / PhishTank local hash-prefix list).**
+
+||||||| cfa444aab
+---
+
 ## Competitive Analysis Part 6: Media & Codecs vs Chrome `sec-comp-06-media-codecs`
 - **Audited revision:** `baigojahanzaib/servo@cfa444aab75` (`feather-engine`).
 - **Architectural Comparison Table:**
