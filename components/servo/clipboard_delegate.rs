@@ -87,6 +87,42 @@ impl Drop for ClipboardItemsRequest {
     }
 }
 
+pub struct ClipboardWriteRequest {
+    pub(crate) result_sender: GenericCallback<Result<(), String>>,
+    response_sent: bool,
+}
+
+impl ClipboardWriteRequest {
+    pub fn success(mut self) {
+        let _ = self.result_sender.send(Ok(()));
+        self.response_sent = true;
+    }
+
+    pub fn failure(mut self, message: String) {
+        let _ = self.result_sender.send(Err(message));
+        self.response_sent = true;
+    }
+}
+
+impl From<GenericCallback<Result<(), String>>> for ClipboardWriteRequest {
+    fn from(result_sender: GenericCallback<Result<(), String>>) -> Self {
+        Self {
+            result_sender,
+            response_sent: false,
+        }
+    }
+}
+
+impl Drop for ClipboardWriteRequest {
+    fn drop(&mut self) {
+        if !self.response_sent {
+            let _ = self
+                .result_sender
+                .send(Err("No response sent to request.".into()));
+        }
+    }
+}
+
 /// A delegate that is responsible for accessing the system clipboard. On Mac, Windows, and
 /// Linux if the `clipboard` feature is enabled, a default delegate is automatically used
 /// that implements clipboard support. An embedding application can override this delegate
@@ -111,7 +147,12 @@ pub trait ClipboardDelegate {
 
     /// A request to set rich contents (`text/plain`, `text/html`, `image/png`) on the system
     /// clipboard.
-    fn set_items(&self, webview: WebView, items: Vec<ClipboardPayload>) {
+    fn set_items(
+        &self,
+        webview: WebView,
+        items: Vec<ClipboardPayload>,
+        request: ClipboardWriteRequest,
+    ) {
         if let Some(text) = items.iter().find_map(|item| match item {
             ClipboardPayload::Text(s) => Some(s.clone()),
             ClipboardPayload::Html {
@@ -123,6 +164,7 @@ pub trait ClipboardDelegate {
             self.set_text(webview, text);
         }
         fallback_clipboard::set_items(items);
+        request.success();
     }
 }
 
@@ -145,8 +187,13 @@ impl ClipboardDelegate for DefaultClipboardDelegate {
         clipboard::get_items(request);
     }
 
-    fn set_items(&self, _webview: WebView, items: Vec<ClipboardPayload>) {
-        clipboard::set_items(items);
+    fn set_items(
+        &self,
+        _webview: WebView,
+        items: Vec<ClipboardPayload>,
+        request: ClipboardWriteRequest,
+    ) {
+        clipboard::set_items(items, request);
     }
 }
 
@@ -218,6 +265,8 @@ mod fallback_clipboard {
 ))]
 mod clipboard {
     use std::borrow::Cow;
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -227,7 +276,9 @@ mod clipboard {
     use image::{ColorType, ImageEncoder, ImageFormat};
     use parking_lot::Mutex;
 
-    use super::{ClipboardItemsRequest, MAX_CLIPBOARD_IMAGE_DIM, StringRequest};
+    use super::{
+        ClipboardItemsRequest, ClipboardWriteRequest, MAX_CLIPBOARD_IMAGE_DIM, StringRequest,
+    };
     use crate::clipboard_delegate::fallback_clipboard;
 
     /// Clipboard operations silently degrade to an in-process store when the
@@ -240,6 +291,76 @@ mod clipboard {
     /// round-trips while the OS clipboard text remains unchanged, and invalidates automatically
     /// if external apps overwrite the clipboard.
     static LAST_HTML_ENTRY: OnceLock<Mutex<Option<(Option<String>, String)>>> = OnceLock::new();
+
+    struct CachedImageCompanions {
+        width: usize,
+        height: usize,
+        rgba_hash: u64,
+        plain_text: Option<String>,
+        html: Option<(String, Option<String>)>,
+    }
+
+    /// Companion text/HTML formats written alongside an `image/png` in a single
+    /// `ClipboardItem`. `arboard` writes one format at a time, so we keep the
+    /// companion formats keyed by `(width, height, rgba_hash)` and invalidate
+    /// automatically when the OS clipboard image changes externally.
+    static LAST_IMAGE_COMPANIONS: OnceLock<Mutex<Option<CachedImageCompanions>>> = OnceLock::new();
+
+    fn hash_rgba(rgba: &[u8]) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        rgba.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn set_last_image_companions(entry: Option<CachedImageCompanions>) {
+        let mutex = LAST_IMAGE_COMPANIONS.get_or_init(|| Mutex::new(None));
+        *mutex.lock() = entry;
+    }
+
+    fn get_matching_image_companions(
+        width: usize,
+        height: usize,
+        rgba: &[u8],
+    ) -> (Option<String>, Option<(String, Option<String>)>) {
+        let mutex = LAST_IMAGE_COMPANIONS.get_or_init(|| Mutex::new(None));
+        let mut guard = mutex.lock();
+        if let Some(ref entry) = *guard {
+            if entry.width == width && entry.height == height && entry.rgba_hash == hash_rgba(rgba)
+            {
+                return (entry.plain_text.clone(), entry.html.clone());
+            }
+            *guard = None;
+        }
+        (None, None)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn try_read_external_html() -> Option<String> {
+        use std::process::Command;
+
+        let output = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            Command::new("wl-paste")
+                .args(["--no-newline", "--type", "text/html"])
+                .output()
+                .ok()
+        } else if std::env::var_os("DISPLAY").is_some() {
+            Command::new("xclip")
+                .args(["-o", "-selection", "clipboard", "-t", "text/html"])
+                .output()
+                .ok()
+        } else {
+            None
+        }?;
+        if !output.status.success() || output.stdout.is_empty() {
+            return None;
+        }
+        String::from_utf8(output.stdout).ok()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn try_read_external_html() -> Option<String> {
+        None
+    }
 
     fn set_last_html(entry: Option<(Option<String>, String)>) {
         let mutex = LAST_HTML_ENTRY.get_or_init(|| Mutex::new(None));
@@ -319,6 +440,7 @@ mod clipboard {
 
     pub(super) fn clear() {
         set_last_html(None);
+        set_last_image_companions(None);
         if let Err(error) = with_shared_clipboard(|clipboard| clipboard.clear()) {
             warn_fallback_once("clear", &error);
             fallback_clipboard::clear();
@@ -338,6 +460,7 @@ mod clipboard {
 
     pub(super) fn set_text(new_contents: String) {
         set_last_html(None);
+        set_last_image_companions(None);
         if let Err(error) = with_shared_clipboard(|clipboard| clipboard.set_text(&new_contents)) {
             warn_fallback_once("set_text", &error);
             fallback_clipboard::set_text(new_contents);
@@ -353,6 +476,11 @@ mod clipboard {
                 Ok(text) => {
                     if let Some((html, alt_text)) = get_matching_html(&text) {
                         payloads.push(ClipboardPayload::Html { html, alt_text });
+                    } else if let Some(external_html) = try_read_external_html() {
+                        payloads.push(ClipboardPayload::Html {
+                            html: external_html,
+                            alt_text: Some(text.clone()),
+                        });
                     }
                     payloads.push(ClipboardPayload::Text(text));
                 },
@@ -362,6 +490,27 @@ mod clipboard {
 
             match clipboard.get_image() {
                 Ok(image) => {
+                    let (companion_text, companion_html) = get_matching_image_companions(
+                        image.width,
+                        image.height,
+                        image.bytes.as_ref(),
+                    );
+                    if let Some((html, alt_text)) = companion_html {
+                        if !payloads
+                            .iter()
+                            .any(|p| matches!(p, ClipboardPayload::Html { .. }))
+                        {
+                            payloads.push(ClipboardPayload::Html { html, alt_text });
+                        }
+                    }
+                    if let Some(text) = companion_text {
+                        if !payloads
+                            .iter()
+                            .any(|p| matches!(p, ClipboardPayload::Text(_)))
+                        {
+                            payloads.push(ClipboardPayload::Text(text));
+                        }
+                    }
                     if let Some(png_bytes) =
                         encode_rgba_to_png(image.width, image.height, image.bytes.as_ref())
                     {
@@ -393,9 +542,11 @@ mod clipboard {
         }
     }
 
-    pub(super) fn set_items(items: Vec<ClipboardPayload>) {
+    pub(super) fn set_items(items: Vec<ClipboardPayload>, request: ClipboardWriteRequest) {
         if items.is_empty() {
+            set_last_image_companions(None);
             clear();
+            request.success();
             return;
         }
 
@@ -412,25 +563,50 @@ mod clipboard {
             _ => None,
         });
 
+        let decoded_image = if let Some(png_bytes) = image_item {
+            let Some((width, height, rgba)) = decode_png_to_rgba(&png_bytes) else {
+                request.failure("Invalid or oversized PNG image".to_owned());
+                return;
+            };
+            Some((width, height, rgba))
+        } else {
+            None
+        };
+
         let os_result = with_shared_clipboard(|clipboard| {
-            if let Some(png_bytes) = image_item {
-                let Some((width, height, rgba)) = decode_png_to_rgba(&png_bytes) else {
-                    return Err(arboard::Error::ConversionFailure);
-                };
+            if let Some((width, height, rgba)) = decoded_image {
+                let rgba_hash = hash_rgba(&rgba);
                 set_last_html(None);
-                clipboard.set_image(ImageData {
+                let res = clipboard.set_image(ImageData {
                     width,
                     height,
                     bytes: Cow::Owned(rgba),
-                })
+                });
+                if res.is_ok() {
+                    if plain_text.is_some() || html_item.is_some() {
+                        set_last_image_companions(Some(CachedImageCompanions {
+                            width,
+                            height,
+                            rgba_hash,
+                            plain_text,
+                            html: html_item,
+                        }));
+                    } else {
+                        set_last_image_companions(None);
+                    }
+                }
+                res
             } else if let Some((html, alt_text)) = html_item {
+                set_last_image_companions(None);
                 let effective_alt = alt_text.or(plain_text);
                 set_last_html(Some((effective_alt.clone(), html.clone())));
                 clipboard.set_html(html.as_str(), effective_alt.as_deref())
             } else if let Some(text) = plain_text {
+                set_last_image_companions(None);
                 set_last_html(None);
                 clipboard.set_text(&text)
             } else {
+                set_last_image_companions(None);
                 set_last_html(None);
                 clipboard.clear()
             }
@@ -440,6 +616,7 @@ mod clipboard {
             warn_fallback_once("set_items", &error);
             fallback_clipboard::set_items(items);
         }
+        request.success();
     }
 }
 
@@ -447,15 +624,15 @@ mod clipboard {
 mod clipboard {
     use embedder_traits::ClipboardPayload;
 
-    use super::{ClipboardItemsRequest, StringRequest};
+    use super::{ClipboardItemsRequest, ClipboardWriteRequest, StringRequest};
     use crate::clipboard_delegate::fallback_clipboard;
 
     pub(super) fn clear() {
+        fallback_clipboard::clear();
         if let Err(error) = ohos_pasteboard::clear() {
             log::warn!(
                 "OHOS pasteboard clear failed ({error}); using in-memory fallback_clipboard"
             );
-            fallback_clipboard::clear();
         }
     }
 
@@ -473,26 +650,46 @@ mod clipboard {
     }
 
     pub(super) fn set_text(new_contents: String) {
+        fallback_clipboard::set_text(new_contents.clone());
         if let Err(error) = ohos_pasteboard::set_text(&new_contents) {
             log::warn!(
                 "OHOS pasteboard set_text failed ({error}); using in-memory fallback_clipboard"
             );
-            fallback_clipboard::set_text(new_contents);
         }
     }
 
     pub(super) fn get_items(request: ClipboardItemsRequest) {
-        fallback_clipboard::get_items(request);
+        match ohos_pasteboard::get_text() {
+            Ok(text) => {
+                let mut payloads = Vec::new();
+                if !text.is_empty() {
+                    payloads.push(ClipboardPayload::Text(text));
+                }
+                request.success(payloads);
+            },
+            Err(ohos_pasteboard::Error::NoText) => request.success(Vec::new()),
+            Err(error) => {
+                log::warn!(
+                    "OHOS pasteboard get_items failed ({error}); using in-memory fallback_clipboard"
+                );
+                fallback_clipboard::get_items(request);
+            },
+        }
     }
 
-    pub(super) fn set_items(items: Vec<ClipboardPayload>) {
+    pub(super) fn set_items(items: Vec<ClipboardPayload>, request: ClipboardWriteRequest) {
         if let Some(text) = items.iter().find_map(|item| match item {
             ClipboardPayload::Text(s) => Some(s.clone()),
+            ClipboardPayload::Html {
+                alt_text: Some(alt),
+                ..
+            } => Some(alt.clone()),
             _ => None,
         }) {
             set_text(text);
         }
         fallback_clipboard::set_items(items);
+        request.success();
     }
 }
 
@@ -503,7 +700,7 @@ mod clipboard {
 mod clipboard {
     use embedder_traits::ClipboardPayload;
 
-    use super::{ClipboardItemsRequest, StringRequest};
+    use super::{ClipboardItemsRequest, ClipboardWriteRequest, StringRequest};
     use crate::clipboard_delegate::fallback_clipboard;
 
     pub(super) fn clear() {
@@ -522,7 +719,8 @@ mod clipboard {
         fallback_clipboard::get_items(request);
     }
 
-    pub(super) fn set_items(items: Vec<ClipboardPayload>) {
+    pub(super) fn set_items(items: Vec<ClipboardPayload>, request: ClipboardWriteRequest) {
         fallback_clipboard::set_items(items);
+        request.success();
     }
 }

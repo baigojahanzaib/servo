@@ -531,7 +531,11 @@ pub enum EmbedderMsg {
         GenericCallback<Result<Vec<ClipboardPayload>, String>>,
     ),
     /// Sets rich system clipboard items (text/plain, text/html, image/png)
-    SetClipboardItems(WebViewId, Vec<ClipboardPayload>),
+    SetClipboardItems(
+        WebViewId,
+        Vec<ClipboardPayload>,
+        GenericCallback<Result<(), String>>,
+    ),
     /// Changes the cursor.
     SetCursor(WebViewId, Cursor),
     /// Inform the embedder that a new favicon was set for the current top-level frame. In the case

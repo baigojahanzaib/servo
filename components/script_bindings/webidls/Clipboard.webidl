@@ -6,9 +6,13 @@
 
 typedef sequence<ClipboardItem> ClipboardItems;
 
+dictionary ClipboardUnsanitizedFormats {
+  sequence<DOMString> unsanitized;
+};
+
 [SecureContext, Exposed=Window, Pref="dom_async_clipboard_enabled"]
 interface Clipboard : EventTarget {
-  Promise<ClipboardItems> read();
+  Promise<ClipboardItems> read(optional ClipboardUnsanitizedFormats formats = {});
   Promise<DOMString> readText();
   Promise<undefined> write(ClipboardItems data);
   Promise<undefined> writeText(DOMString data);

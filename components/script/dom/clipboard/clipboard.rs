@@ -17,8 +17,9 @@ use servo_constellation_traits::BlobImpl;
 
 use super::clipboarditem::{ClipboardItem, Representation};
 use crate::dom::bindings::codegen::Bindings::ClipboardBinding::{
-    ClipboardMethods, PresentationStyle,
+    ClipboardMethods, ClipboardUnsanitizedFormats, PresentationStyle,
 };
+use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::conversions::{
     ConversionResult, FromJSValConvertible, StringificationBehavior,
 };
@@ -81,6 +82,7 @@ struct PendingClipboardWrite {
 #[derive(Clone, JSTraceable, MallocSizeOf)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 struct WriteRepresentationFulfillmentHandler {
+    clipboard: DomRoot<Clipboard>,
     promise: TracedPromise,
     mime_essence: String,
     #[no_trace]
@@ -164,11 +166,17 @@ impl Callback for WriteRepresentationFulfillmentHandler {
         if let Some(payloads) = ready_payloads {
             let global = self.promise.global();
             let window = global.as_window();
+            let rooted = self.promise.root(cx);
+            let callback = callback_promise(
+                &rooted,
+                &*self.clipboard,
+                global.task_manager().clipboard_task_source(),
+            );
             window.send_to_embedder(EmbedderMsg::SetClipboardItems(
                 window.webview_id(),
                 payloads,
+                callback,
             ));
-            self.promise.resolve_native(cx, &());
         }
     }
 }
@@ -216,15 +224,30 @@ impl Clipboard {
     pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope) -> DomRoot<Clipboard> {
         reflect_dom_object(cx, Box::new(Clipboard::new_inherited()), global)
     }
+
+    fn has_clipboard_access(window: &Window) -> bool {
+        let document = window.Document();
+        document.is_fully_active() &&
+            document.focus_handler().has_focus() &&
+            window.has_transient_activation()
+    }
 }
 
 impl ClipboardMethods<crate::DomTypeHolder> for Clipboard {
     /// <https://w3c.github.io/clipboard-apis/#dom-clipboard-read>
-    fn Read(&self, realm: &mut CurrentRealm) -> RootedPromise {
+    fn Read(
+        &self,
+        realm: &mut CurrentRealm,
+        _formats: &ClipboardUnsanitizedFormats,
+    ) -> RootedPromise {
         let global = self.global();
         let p = Promise::new_in_realm(realm);
 
         let window = global.as_window();
+        if !Self::has_clipboard_access(window) {
+            p.reject_error(realm, Error::NotAllowed(None));
+            return p;
+        }
         let callback = callback_promise(&p, self, global.task_manager().clipboard_task_source());
         window.send_to_embedder(EmbedderMsg::GetClipboardItems(
             window.webview_id(),
@@ -254,36 +277,47 @@ impl ClipboardMethods<crate::DomTypeHolder> for Clipboard {
     fn Write(&self, realm: &mut CurrentRealm, data: Vec<DomRoot<ClipboardItem>>) -> RootedPromise {
         let global = self.global();
         let p = Promise::new_in_realm(realm);
+        let window = global.as_window();
+
+        if !Self::has_clipboard_access(window) {
+            p.reject_error(realm, Error::NotAllowed(None));
+            return p;
+        }
+
+        if data.len() > 1 {
+            p.reject_error(realm, Error::NotAllowed(None));
+            return p;
+        }
 
         if data.is_empty() {
-            let window = global.as_window();
+            let callback =
+                callback_promise(&p, self, global.task_manager().clipboard_task_source());
             window.send_to_embedder(EmbedderMsg::SetClipboardItems(
                 window.webview_id(),
                 Vec::new(),
+                callback,
             ));
-            p.resolve_native(realm, &());
             return p;
         }
 
         let mut entries = Vec::new();
-        for item in &data {
-            for (mime_type, is_custom, data_promise) in item.representation_entries(realm) {
-                if is_custom || !ClipboardItem::is_supported_mime_type(&mime_type) {
-                    p.reject_error(realm, Error::NotAllowed(None));
-                    return p;
-                }
-                let essence = format!("{}/{}", mime_type.type_, mime_type.subtype);
-                entries.push((essence, data_promise));
+        for (mime_type, is_custom, data_promise) in data[0].representation_entries(realm) {
+            if is_custom || !ClipboardItem::is_supported_mime_type(&mime_type) {
+                p.reject_error(realm, Error::NotAllowed(None));
+                return p;
             }
+            let essence = format!("{}/{}", mime_type.type_, mime_type.subtype);
+            entries.push((essence, data_promise));
         }
 
         if entries.is_empty() {
-            let window = global.as_window();
+            let callback =
+                callback_promise(&p, self, global.task_manager().clipboard_task_source());
             window.send_to_embedder(EmbedderMsg::SetClipboardItems(
                 window.webview_id(),
                 Vec::new(),
+                callback,
             ));
-            p.resolve_native(realm, &());
             return p;
         }
 
@@ -295,6 +329,7 @@ impl ClipboardMethods<crate::DomTypeHolder> for Clipboard {
 
         for (mime_essence, data_promise) in entries {
             rooted!(&in(realm) let mut fulfillment_handler = Some(WriteRepresentationFulfillmentHandler {
+                clipboard: DomRoot::from_ref(self),
                 promise: p.to_traced(),
                 mime_essence,
                 state: Rc::clone(&state),
@@ -352,6 +387,20 @@ impl ClipboardMethods<crate::DomTypeHolder> for Clipboard {
         );
 
         p
+    }
+}
+
+impl RoutedPromiseListener<crate::DomTypeHolder, Result<(), String>> for Clipboard {
+    fn handle_response(
+        &self,
+        cx: &mut js::context::JSContext,
+        response: Result<(), String>,
+        promise: &RootedPromise,
+    ) {
+        match response {
+            Ok(()) => promise.resolve_native(cx, &()),
+            Err(_) => promise.reject_error(cx, Error::Data(None)),
+        }
     }
 }
 
