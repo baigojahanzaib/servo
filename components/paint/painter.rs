@@ -375,6 +375,20 @@ impl Painter {
                             .expect("Unable to initialize WebRender worker pool."),
                     ));
 
+                    // sec-spec-comp-1: on-disk shader cache — skips 150-600ms
+                    // of runtime GLSL compilation on warm starts. Software
+                    // WebRender uses build-time transpiled shaders, so the
+                    // cache is skipped there.
+                    let cached_programs = if is_software_webrender {
+                        None
+                    } else {
+                        use gleam::gl::{RENDERER as GL_RENDERER, VENDOR as GL_VENDOR, VERSION as GL_VERSION};
+                        crate::shader_cache::load_or_create(
+                            &webrender_gl.get_string(GL_VENDOR),
+                            &webrender_gl.get_string(GL_RENDERER),
+                            &webrender_gl.get_string(GL_VERSION),
+                        )
+                    };
                     let (mut webrender_renderer, webrender_api_sender) =
                         webrender::create_webrender_instance(
                             webrender_gl.clone(),
@@ -385,6 +399,7 @@ impl Painter {
                                 // issue in the emulator's OpenGL emulation layer.
                                 // See: https://github.com/servo/servo/issues/31726
                                 use_optimized_shaders: true,
+            cached_programs,
                                 resource_override_path: opts::get().shaders_path.clone(),
                                 debug_flags: webrender::DebugFlags::empty(),
                                 precache_flags: if pref!(gfx_precache_shaders) {
