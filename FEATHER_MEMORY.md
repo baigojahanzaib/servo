@@ -11425,3 +11425,10 @@ VERIFIED (real but zeal-weaker): incremental GC slicing genuinely active during 
 - **Local script override consistency**: classic scripts exclude caching when `window.local_script_source()` is active (substituted_local flag) — any new script-cache consumer must mirror this or it fingerprints the HTTP body while executing substituted source.
 - **`<picture>` source selection is first-match**: real selection stops at the FIRST source whose media matches AND type is supported (srcset.rs is_supported_image_mime_type). Preload scanners queuing every overlapping match download bytes the picture never uses.
 - **Validator mod-bit already prevents cross-type stencil confusion**: classic/module share the URL key but validator embeds mod:0/1, so worst case is recompile churn, never wrong-type decode.
+
+## sec1zt624 — cache durability + seen-set persistence (2026-11-30)
+
+- **update_awaiting_consumers is the fetch-completion hook**: fires at spec step 24 for every network fetch, exactly the resources that are new cache data — the correct durability hook point, no iteration or dirty-scanning needed. Cache-served responses never reach it (they short-circuit before the network path).
+- **Crash-durability evidence pattern**: kill -9 with no graceful exit → rows present in disk_cache → restart reload issues zero network requests for cached assets. WAL autocommit makes each upsert durable at write time.
+- **Trailing-edge write-behind for tiny state**: one timer thread per dirty burst, full-set write 2s after first sighting, atomic write+rename — never flush on the latency-sensitive thread, never lose bursts to a fixed-interval debounce (the first-sighting-flushes-empty trap: interval debounce without trailing edge loses every sighting after the first in a burst).
+- **pkill self-match variant 3**: `pgrep -f X` inside a shell command whose own cmdline contains X kills the invoking shell — even in a for-loop over pids. Match on exact pids or use a pattern not present in the command itself.
