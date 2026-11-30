@@ -11488,6 +11488,138 @@ Scope: `servo@fbf5390da2f` (`components/constellation/`, `components/net/`, `com
    - **Fix shape:** Add `Servo::notify_memory_pressure(level)` (driven by Feather RSS polling + OS pressure notifications) fanning out to `JS_GC(MEM_PRESSURE)` on all script/worker threads, `webrender_api.notify_memory_pressure()`, `ImageCache` trim, and `constellation.trim_history`.
    - **Daily-driver impact:** Medium-High — provides an active relief valve during RAM spikes before the OS starts swapping.
 
+---
+
+# Implementation-Ready P0 Specs (`sec-spec-p0-1` .. `sec-spec-p0-8`, 2026-11-30)
+
+Baseline: `servo@1b97b90bb1d` (`feather-engine`), `feather@f2fe10f`. Each spec gives exact files/functions, Chrome/spec target behavior, verification harness, and edge cases so implementation lanes can code directly without re-discovery.
+
+## Spec P0-1: HTML Speculative Preload Scanner Overhaul (`sec-spec-p0-1`)
+
+**Correction to `sec-audit4` #2:** Servo *does* have a basic `servoparser/prefetch.rs` (`PrefetchSink`) fed by `servoparser/mod.rs:638-643`, sending `FetchChannels::Prefetch` (`DiscardFetch` at `components/net/resource_thread.rs:450`). However, it has 6 critical gaps vs Blink's `HTMLPreloadScanner` that cause wasted bandwidth, missed preloads, and double fetches.
+
+### Exact Files & Functions to Change
+1. `servo/components/script/dom/servoparser/prefetch.rs`:
+   - `PrefetchSink` struct (`lines 91-109`): add `template_depth: Cell<u32>`, `noscript_depth: Cell<u32>`, `in_picture: Cell<bool>`, `picture_matched_src: RefCell<Option<ServoUrl>>`, `seen_urls: RefCell<FxHashSet<(Destination, ServoUrl)>>`, `viewport_width: f32`, `dpr: f32`, and `preloaded_resources: PreloadedResources` handle (or `Document` weak/channel) so preloads can coalesce with DOM fetches instead of fire-and-forget `DiscardFetch`.
+   - `PrefetchSink::process_token` (`lines 117-232`):
+     - Track `<template>` / `</template>` and `<noscript>` / `</noscript>` (when scripting is enabled) nesting depth; ignore all resource tags while `template_depth > 0 || noscript_depth > 0`.
+     - Return `TokenSinkResult::RawData(RawKind::RawText)` for `<style>`, `<xmp>`, `<iframe>`, `<noembed>`, `<noframes>`, and `RawKind::Rcdata` for `<title>`, `<textarea>` so fake tags inside raw text are never prefetched.
+     - `<meta name="referrer" content="...">`: update `self.referrer_policy` dynamically.
+     - `<script>` (`lines 123-157`): skip if `nomodule` attribute is present, or if `type` is present and neither empty/JS MIME type nor `"module"`; for `type="module"`, set `CorsSettings::Anonymous` (matching `HTMLScriptElement` module fetch so cache/preload keys match); parse `fetchpriority` (`high`/`low`/`auto`) into `ScriptFetchOptions.fetch_priority` instead of `Default::default()` (`line 143`).
+     - `<img>` (`lines 158-178`): **skip if `loading` attribute equals `"lazy"` (ASCII case-insensitive)**; parse `srcset` + `sizes` (using viewport width & DPR) before falling back to `src`, and honor `fetchpriority`.
+     - `<link>` (`lines 179-212`): in addition to `rel="stylesheet"` (skipping `media="print"` or non-matching media queries), handle:
+       - `rel="preload"` (map `as` attribute -> `Destination`: `script`, `style`, `image`, `font`, `fetch`, `audio`, `video`, matching `htmllinkelement.rs:handle_preload_url`);
+       - `rel="modulepreload"` (module CORS mode, `Destination::Script`);
+       - `rel="preconnect"` and `rel="dns-prefetch"` (once wired in `resource_thread`).
+     - Deduplicate via `seen_urls` per `(Destination, ServoUrl)`.
+2. `servo/components/net/http_loader.rs` & `components/net/resource_thread.rs:450`:
+   - Allow `FetchChannels::Prefetch` to coalesce with a subsequent real `Fetch` for the same `(CacheKey, CredentialsMode, CorsMode)` while **in-flight** (in `http_cache.rs` placeholder guard `PlaceholderGuard` — verify `DiscardFetch` populates the placeholder so the real DOM fetch awaits the in-flight response instead of starting a second TCP/H2 request, and caches `no-cache`/short-TTL responses for at least the navigation preload window).
+
+### Correct Behavior (Spec / Chrome Parity)
+- Per HTML §13.2.5 / Blink `HTMLPreloadScanner`:
+  - Never fetch inside `<template>`, `<noscript>` (with JS enabled), `<textarea>`, `<title>`, `<style>`, `<iframe>`.
+  - Never prefetch `<img loading="lazy">`, `<script nomodule>`, or non-JS `<script type="application/json|ld+json|importmap">`.
+  - `<link rel="preload" as="...">`, `<link rel="modulepreload">`, `<link rel="stylesheet">` (screen/all media), `<script src>` (sync/defer/async/module), and eager `<img>`/`<picture>` start fetching immediately on chunk arrival — even while the main parser is blocked on a `<head>` script — and attach cleanly to the DOM element without a duplicate network request.
+
+### Verification Harness
+- **Local HTTP test server harness** (Python `http.server` / Rust test in `components/net/tests/` + WPT `html/syntax/speculative-parsing/`):
+  1. Serve an HTML page with a 500 ms delayed `<script src="/slow.js"></script>` in `<head>`, followed by `<link rel="preload" as="font" href="/f.woff2">`, `<link rel="stylesheet" href="/a.css">`, `<script type="module" src="/m.js">`, `<img src="/hero.png">`, `<img loading="lazy" src="/lazy.png">`, `<template><img src="/tmpl.png"></template>`, `<noscript><img src="/ns.png"></noscript>`, and `<script nomodule src="/legacy.js"></script>`.
+  2. Assert server request timestamps & counts:
+     - `/f.woff2`, `/a.css`, `/m.js`, `/hero.png` are requested **before** `/slow.js` finishes AND each is requested **exactly once** (count == 1, no double-fetch).
+     - `/lazy.png`, `/tmpl.png`, `/ns.png`, `/legacy.js` have request count == **0** during initial load.
+- **Real-world benchmark:** Measure FCP/LCP and duplicate-request count on Wikipedia, GitHub, Amazon before vs after.
+
+### Edge Cases / What Can Go Wrong
+- **Cache-key mismatch causing double-fetch:** If `PrefetchSink` sends different `CredentialsMode`, `CorsSettings`, `ReferrerPolicy`, `Destination`, or `Accept` header than the real DOM element, `http_cache` / `PreloadedResources` will miss and fetch twice (especially for `<script type="module">` and `<link rel="preload" as="font" crossorigin>`).
+- **Dynamic `<base href>` or `document.write()`:** A `<base>` inserted by inline JS changes relative URLs; `PrefetchSink` already tracks the first `<base>` tag (`line 221`), which matches Chrome (speculative preloads invalidated by `document.write` are acceptable rare misses).
+- **CSP `<meta http-equiv="Content-Security-Policy">`:** If the page sets CSP via `<meta>`, `PrefetchSink` should either stop prefetching or apply the policy so it doesn't leak requests blocked by CSP.
+- **Unclosed `<template>` / `<noscript>`:** Bounded depth counter (`saturating_sub(1)`) prevents underflow on stray closing tags.
+
+## Spec P0-2: Fetch Prioritization & Per-Origin Resource Scheduler (`sec-spec-p0-2`)
+
+### Exact Files & Functions to Change
+1. `servo/components/shared/net/request.rs`:
+   - Add `#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, MallocSizeOf, Ord, PartialEq, PartialOrd, Serialize)] pub enum FetchPriorityHint { High, Low, #[default] Auto }` (for HTML `fetchpriority` attribute / `RequestInit.priority`) and `pub enum RequestPriority { Lowest = 0, Low = 1, Medium = 2, High = 3, Highest = 4 }` (internal priority matching Chrome's 5-tier model).
+   - Add `pub priority_hint: FetchPriorityHint` and `pub render_blocking: bool` to `RequestBuilder` (`lines 475-575`) and `Request` (`lines 850-865`, replacing `// TODO: priority object` at `line 857`), plus `pub internal_priority: Option<RequestPriority>` on `Request` and `.priority_hint(...)` / `.render_blocking(...)` builder methods.
+2. `servo/components/script/`:
+   - `dom/html/scripting/htmlscriptelement.rs:776`: pass parsed `fetchpriority` (`high`/`low`/`auto`) and `render_blocking` (`!async && !defer`) onto `RequestBuilder`.
+   - `dom/html/document_metadata/htmllinkelement.rs` & `dom/html/embedded_content/htmlimageelement.rs`: pass `fetchpriority` (and `render_blocking: true` for blocking `<link rel="stylesheet">`).
+   - `dom/fetch/request.rs`: parse `RequestInit.priority` into `RequestBuilder.priority_hint`.
+3. `servo/components/net/fetch/methods.rs:294-298` (`fetch()` Step 15):
+   - Replace `// TODO: figure out what a Priority object is.` with `compute_internal_priority(request.destination, request.priority_hint, request.render_blocking) -> RequestPriority`:
+     - Base tier by `Destination`: `Document`/`Style`/`Font` -> `Highest`; `Script` (`render_blocking`) -> `High`, `Script` (async/defer) -> `Low`; `Xhr`/`Fetch` (`Destination::None`) -> `High`; `Image` -> `Low`; `Audio`/`Video`/`Track` -> `Low`; `Report`/keepalive -> `Lowest`.
+     - Apply `FetchPriorityHint`: `High` promotes by +1 tier (capped at `Highest`; `Image`+`High` -> `High` for LCP hero images); `Low` demotes by -1 tier (floored at `Lowest`).
+4. `servo/components/net/http_loader.rs`:
+   - Add a `ResourceScheduler` struct on `HttpState` (`components/net/http_loader.rs` / `resource_thread.rs`) keyed by `(Option<PipelineId>, OriginKey)`:
+     - Tracks `in_flight_critical: usize` (`Highest`/`High` requests) and `in_flight_total: usize` per origin.
+     - Enforces Chrome-like concurrency gates before `obtain_response()` (`line 534`, `client.request(request)` at `line 682`):
+       - **Active per-origin cap (HTTP/1.1 fallback & burst protection):** max 6 active requests/origin for HTTP/1.1 (or 6 low-priority slots while any `in_flight_critical > 0`, unlimited/high cap for H2 `Highest`/`High` up to 64).
+       - **Priority queue (`BinaryHeap` / `tokio::sync::Notify`):** When gated, `Lowest`/`Low` requests await a permit while `Highest`/`High` requests bypass immediately and wake first when a slot frees.
+   - Emit RFC 9218 `Priority` HTTP header on outgoing requests in `obtain_response()` (if not already set by caller): `Highest` -> `u=0`, `High` -> `u=1` (or `u=2` for non-blocking), `Medium` -> `u=3`, `Low` -> `u=4, i`, `Lowest` -> `u=5, i` (matches Chrome 124+ RFC 9218 mapping so CDNs like Cloudflare/Fastly/Google prioritize streams server-side over H2).
+
+### Correct Behavior (Spec / Chrome Parity)
+- Matches Fetch §4.5 Step 15 + RFC 9218 + Chrome's `ResourceScheduler`:
+  - Render-blocking CSS, web fonts, and `<head>` scripts always dispatch ahead of queued `Low`/`Lowest` images and beacons.
+  - `<img fetchpriority="high">` (LCP hero image) gets promoted to `High` (`u=1`/`u=2`) and bypasses the low-priority throttle.
+  - Background/keepalive/analytics beacons never starve interactive API `fetch()` calls.
+  - Servers/CDNs receive standard RFC 9218 `Priority: u=..., i` headers for HTTP/2 stream scheduling.
+
+### Verification Harness
+- **Unit tests in `components/net/tests/fetch.rs`:**
+  1. Test `compute_internal_priority` matrix across all `Destination` × `FetchPriorityHint` × `render_blocking` combinations.
+  2. Test RFC 9218 `Priority` header emission (and verify explicit caller-set `Priority` header is preserved, not overwritten).
+  3. **Scheduler ordering test:** Against a local mock server with 200 ms response delay, fire 20 `Destination::Image` (`Low`) requests followed 5 ms later by 1 `Destination::Style` (`Highest`) request to the same origin; assert the `Style` request arrives at the server **before** the tail of the `Image` batch (and completes <300 ms, not >800 ms).
+- **WPT:** `fetch/priority/` suite.
+
+### Edge Cases / What Can Go Wrong
+- **CORS preflight:** Never attach a custom `Priority` header in a way that triggers a CORS preflight — RFC 9218 `Priority` is set in `http_network_fetch` (after CORS preflight decision, like `Accept-Encoding`), never in author-visible `Request.headers`.
+- **Deadlock on synchronous XHR or redirect chains:** Always release the `ResourceScheduler` permit via an RAII drop guard as soon as response headers arrive (or body finishes / future is cancelled/dropped) — never hold a permit across redirect re-entry.
+- **Starvation of `Low` requests on long-lived SSE / streaming `fetch()`:** Release the `in_flight_critical` counter once response headers (`200 OK`) arrive (not waiting for infinite SSE/WebSocket/chunked stream EOF), otherwise a single EventSource would throttle all images forever!
+- **H2 vs H1 detection:** Do not throttle `Highest`/`High` requests to 6/origin on HTTP/2 origins (like YouTube/GitHub), only gate `Low`/`Lowest` while `in_flight_critical > 0` and cap total active low-priority bursts.
+
+## Spec P0-3: HTTP Disk Cache Enablement + Non-Blocking SQLite Overhaul (`sec-spec-p0-3`)
+
+Deep-read of `servo/components/net/disk_cache.rs` uncovered **4 live bugs** in the existing SQLite backend that must be fixed *before* turning it on in Feather (otherwise enabling it will cause Tokio stalls, LIFO self-eviction, and potential infinite loops).
+
+### Exact Files & Functions to Change
+1. `servo/components/net/disk_cache.rs`:
+   - **Move SQLite off Tokio worker threads:** Replace `inner: TokioMutex<DiskCacheInner>` (`line 58`) with a dedicated background I/O thread (or `std::sync::Mutex<DiskCacheInner>` accessed exclusively via `tokio::task::spawn_blocking`) so SQLite disk I/O and `postcard` serialization never stall Tokio network I/O workers.
+   - **`DiskCache::new` (`lines 111-192`):**
+     - Add `PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA busy_timeout = 2000;` alongside `PRAGMA journal_mode = WAL;` (`line 129`) to eliminate per-write `fsync` stalls.
+     - Order initial metadata load by `ORDER BY insertion_timestamp ASC` (`lines 152-155`) so the oldest entries are at the front of the eviction queue.
+     - Replace `entries: VecDeque<DiskCacheMetadata>` with an ordered LRU structure (e.g. `IndexMap<CacheKey, usize>` or `HashMap<CacheKey, usize>` + LRU list) so lookup/update/eviction is `O(1)` instead of `O(N)` (`lines 233-239`) and `ON CONFLICT` updates don't duplicate entries.
+   - **`DiskCache::get` (`lines 197-256`):**
+     - **Stop deleting entries on read (`lines 209-226`)** — keep the row on disk and bump `insertion_timestamp` (or touch LRU) so a browser crash or unclean exit doesn't wipe every resource hit during the session.
+     - Drop the per-read full-table `SELECT SUM(size)` (`line 228`); track `inner.size` incrementally.
+   - **`DiskCache::store` (`lines 260-317`):**
+     - Fix duplicate column `DiskCacheTable::Data` (`lines 290-291`).
+     - Reject single entries larger than `self.max_size / 4` (prevents a single huge video/ISO blob from wiping the entire disk cache).
+     - Update `inner.size` incrementally (subtract old size on overwrite, add `data_size`) instead of `SELECT SUM(size)` (`line 312`).
+   - **`DiskCache::delete_until_cache_size` (`lines 321-344`):**
+     - **Fix LIFO bug (`line 325`):** change `inner.entries.pop_back()` to `pop_front()` (oldest/LRU first, NOT the entry just inserted!).
+     - **Fix infinite loop (`lines 324-329`):** `break` if `entries` is empty (`let Some(metadata) = ... else { inner.size = 0; break; }`), and return early without running SQL if `keys_to_delete.is_empty()` (`line 331`, currently executes `DELETE ... WHERE key IN ()` on every `store()`!).
+     - Use `saturating_sub` for `inner.size`.
+2. `feather/shell-new/src/engine.rs:552-600`:
+   - Set `preferences.set_value("network_http_disk_cache", PrefValue::Str(cache_path))` pointing to `data_dir().join("http_cache.sqlite3")` (creating parent dir if needed) and `network_http_disk_cache_size` to `256 * 1024 * 1024` (256 MiB, or configurable).
+   - Ensure private/incognito sessions keep `HttpCacheAssignment::Private` (already respected by `disk_cache.rs:118`).
+
+### Correct Behavior (Spec / Chrome Parity)
+- Cacheable static assets (`Cache-Control: max-age=...`, `immutable`, `ETag`/`Last-Modified` 304 revalidation) persist across Feather restarts and return warm disk hits in <5 ms without blocking concurrent HTTP/2 network sockets.
+- Eviction is strictly LRU/FIFO (oldest evicted first) and bounded to `max_disk_cache_size`.
+- Unclean exit/SIGKILL preserves previously cached entries (because `get()` no longer deletes rows on read, and WAL mode keeps the SQLite DB consistent).
+
+### Verification Harness
+- **Unit tests in `components/net/tests/http_cache.rs` (or new `disk_cache.rs` test):**
+  1. **Eviction order test:** Set `max_size = 1000`, insert `k1` (400B), `k2` (400B), `k3` (400B); assert `k1` is evicted and `k2`/`k3` remain (fails today due to `pop_back()`!).
+  2. **Crash-persistence test:** `store(k1)`, `get(k1)` (do NOT call `drain_to_disk`), reopen `DiskCache` on the same file, assert `get(k1)` still returns `Some(...)` (fails today because `get()` deletes the row!).
+  3. **Size-drift / empty-queue termination test:** Force `inner.size > max_size` with empty `entries`, call `delete_until_cache_size()`, assert it terminates immediately (hangs forever today!).
+  4. **Overwrite dedup test:** `store(k1)` 10 times, assert `entries.len() == 1` and `inner.size == data.len()`.
+- **End-to-end Feather test:** Launch Feather -> load GitHub + Wikipedia -> quit (`Ctrl+Q` and also `SIGKILL`) -> relaunch -> reload same pages -> verify `http_cache.sqlite3` exists, is non-empty, and network requests drop by >70% on second launch.
+
+### Edge Cases / What Can Go Wrong
+- **Multi-instance DB lock:** Two Feather instances opening the same `http_cache.sqlite3` concurrently will hit `SQLITE_BUSY` if `busy_timeout` is unset; `busy_timeout = 2000` + WAL mode prevents errors (and gracefully returns `None` on busy instead of panicking).
+- **Corrupt / schema-changed DB on upgrade:** If `rusqlite::Connection::open` or `postcard::from_bytes` fails on an old cache schema, delete & recreate `http_cache.sqlite3` rather than failing startup or panicking on `.unwrap()` (fix `.unwrap()` at `disk_cache.rs:164-165`!).
+- **Huge video/MSE segments:** Without a per-entry size cap (e.g. `<= 8 MiB` or `max_size / 4`), a single 50 MiB video chunk would evict hundreds of JS/CSS/font files.
 ## Efficiency (3): Time-to-Content on Heavy Sites Beyond Layout-Query Storms (`sec-eff-3`, 2026-11-30)
 
 Scope: What dominates FCP/LCP/TTI on heavy SPAs (YouTube, Gmail, GitHub, Reddit, X, Amazon) in `servo@09a2fa43b43` + `feather@f2fe10f` after PR #111/#115 layout-query fixes.
