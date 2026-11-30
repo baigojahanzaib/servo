@@ -184,11 +184,21 @@ impl AnimationManager {
 
         let sets = self.sets.sets.read();
         let rooted_nodes = self.rooted_animation_nodes.borrow();
-        for node in sets
-            .keys()
-            .filter_map(|key| rooted_nodes.get(&NoTrace(key.node)))
-        {
-            node.dirty(no_gc, NodeDamage::Style);
+        // Only dirty elements whose animations actually need ticking.
+        // Finished (including fill-mode: forwards/both) and paused animations
+        // hold a static style — re-dirtying their elements every tick forced
+        // a full restyle of each such subtree on every animation frame
+        // forever, a major restyle-amplifier on animation-heavy pages
+        // (measured: styling is 70-80% of saturated layout cost). Any later
+        // state change (play/reverse/cancel) arrives as a script input,
+        // which re-dirties the element through the script_inputs path.
+        for (key, set) in sets.iter() {
+            if !set.needs_animation_ticks() {
+                continue;
+            }
+            if let Some(node) = rooted_nodes.get(&NoTrace(key.node)) {
+                node.dirty(no_gc, NodeDamage::Style);
+            }
         }
 
         true
