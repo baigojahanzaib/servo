@@ -12957,3 +12957,66 @@ Measured after all four smoothness levers (#122, #123, #124, #126) and both inpu
    - **Fix shape:** Hook `FontContext` into `notify_memory_pressure()` / tab hide to clear `previous_shaped_text` and shrink `shaped_text` caches on background tabs, and share fallback resolution per `FontContext`.
    - **Impact:** Reclaims 10–40 MB of shaping/glyph cache RAM in long multi-tab sessions.
 
+---
+
+## Feather Shell (`baigojahanzaib/feather/shell-new`) Audit `sec-audit-feather-shell`
+- **Audited revision:** `baigojahanzaib/feather@4acd88c` (`main`).
+- **Executive Verdict:**
+  - **Idle event loop:** **EVENT-DRIVEN** (`ControlFlow::Wait` at `main.rs:230, 872`, `RedrawRequested` repaint-loop fixed at `main.rs:724-730`, wake coalescing `SERVO_WAKE_PENDING` at `engine.rs:49-66`) — **but** 2 background threads still wake at 1 Hz / 0.2 Hz forever at idle, and `CursorMoved` over web content still triggers full egui+blit redraw storms.
+  - **Compositing:** **EXTRA FULL-VIEWPORT GPU COPY EVERY FRAME** (`OffscreenRenderingContext` FBO -> `egui::PaintCallback` `render_to_parent` blit -> `paint_corner_covers` -> `present()`), plus single shared FBO breaks split-view.
+  - **Tab lifecycle:** Closed tabs DO drop the Servo `WebView` (`engine.rs:1129-1131`), **but** shell metadata maps + GPU `favicon_tex` leak unboundedly, and switching workspaces destroys every live WebView in the previous workspace!
+  - **Input latency:** Direct pre-egui forwarding (`window_event` -> `forward_page_input` -> `notify_input_event`) is low-latency, **but** `scale_factor` is stale across DPI monitor changes and `WheelEvent` drops modifiers.
+  - **Startup:** PR `#599` early `sync_engine` is good, **but** `startup_loads` spawns *after* `Engine::new()` instead of at the top of `main()`, and synchronous UI-thread disk writes (`favicons.bin`, `session.json`, `history`) cause frame hitches.
+
+### Ranked Findings
+
+1. **[P0 — LIVE CRASH/STABILITY BUG] `crash-handler-ream` Overwrites SpiderMonkey/WASM `SIGSEGV` Trap Handler Every 5 s + Async-Signal-Unsafe `format!()`**
+   - **Where:** `feather/shell-new/src/main.rs:98-142` (`crash_handler` & `crash-handler-ream` thread).
+   - **What:** Every 5 s (forever, even when idle), `crash-handler-ream` calls `libc::signal(libc::SIGSEGV, crash_handler)`. SpiderMonkey/WASM relies on its own `SIGSEGV` guard-page trap handler for linear-memory bounds checks and JIT guards; overwriting it turns recoverable WASM/JS traps into instant `libc::_exit(128 + SIGSEGV)` whole-browser crashes! Moreover, `crash_handler` calls `format!()` (heap alloc — not async-signal-safe, can deadlock in `malloc`).
+   - **Chrome:** Uses out-of-process Crashpad/Breakpad exception ports / chained `sigaction` that always lets V8's trap handler run first.
+   - **Fix shape:** Remove the 5 s re-arm loop; chain via `sigaction` (`SA_ONSTACK`) so SpiderMonkey's handler executes first, and format only with stack-allocated byte slices (0 heap allocs).
+   - **Impact:** Prevents spurious hard crashes on any WASM-heavy site (Figma, Google Meet, Photoshop Web, Discord) and eliminates a permanent idle timer wakeup.
+
+2. **[P0 — COMPOSITING EXTRA COPY] Full-Viewport Offscreen FBO + `render_to_parent` Blit Copy on Every Frame**
+   - **Where:** `feather/shell-new/src/engine.rs:4-7, 71, 73`, `feather/shell-new/src/app.rs:1756-1806`, `feather/shell-new/src/main.rs:825-832`.
+   - **What:** Every `WebView` renders into one shared `OffscreenRenderingContext` FBO; then `egui::PaintCallback` (`app.rs:1783-1792`) executes `render_to_parent(painter.gl(), r)` to copy/blit the entire viewport into `WindowRenderingContext`, followed by `paint_corner_covers` (`app.rs:1804-1806`) and `present()`. At 4K/2× HiDPI that is ~64 MB/frame of extra VRAM read+write bandwidth (and 10–30 ms/frame on software GL). Sharing one FBO at `(0,0)` also prevents true split-view (`app.rs:1756-1762`).
+   - **Chrome:** Composites browser chrome and web content in one unified Viz/DirectComposition/CoreAnimation pass with zero intermediate full-screen FBO copy.
+   - **Fix shape:** Composite WebRender directly into the window backbuffer clipped to the content rect (`glScissor`/viewport) with egui chrome painted around it (0 extra FBO, 0 blit copy), or migrate to per-webview OS surfaces (DirectComposition/IOSurface).
+   - **Impact:** Eliminates 1 full-screen GPU copy per frame across all scrolling, video, and animations; unblocks real split-view.
+
+3. **[P0 — INPUT-DRIVEN REDRAW STORM] Every `CursorMoved` (120–1000 Hz) Over Web Content Triggers Full `egui` Frame + Blit + `present()`**
+   - **Where:** `feather/shell-new/src/main.rs:694-730`, `feather/shell-new/src/app.rs:1735-1741`.
+   - **What:** Even when the mouse moves strictly inside the web content rect (no egui chrome touched), `main.rs:719` passes every `CursorMoved` into `gui.on_window_event(window, &event)`, which returns `response.repaint = true` -> calls `window.request_redraw()` -> executes full `gui.run()` + `sync_engine()` + `render_to_parent` blit + `present()` at mouse polling rate! Additionally, `app.rs:1735-1741` invokes `wv.show()`/`wv.hide()` on **every** webview on **every** frame (not just on tab switch).
+   - **Chrome:** Routes in-page pointer moves directly to Blink/cc without invalidating or repainting browser chrome unless hover UI changes.
+   - **Fix shape:** When `forward_page_input` consumed `CursorMoved` inside the webview rect (and no egui foreground overlay is open), skip `gui.on_window_event` (or suppress `response.repaint`); move `wv.show()`/`wv.hide()` inside the `self.last_paint_active != Some(cur_active)` guard (`app.rs:1728-1741`).
+   - **Impact:** Cuts CPU/GPU usage during mouse movement over static pages from 20–50% of a core down to ~0%.
+
+4. **[P1 — TAB LIFECYCLE & WORKSPACE BUGS] Unbounded Shell Maps + GPU `favicon_tex` Leak + Workspace Switch Kills All Other Workspaces' WebViews**
+   - **Where:** `feather/shell-new/src/app.rs:21-22, 568-595, 1882-1895, 1942-1960, 1996-2002`, `engine.rs:1129-1131`.
+   - **What:** (a) Closing a tab drops the Servo `WebView` (`engine.rs:1130`), **but** `touched_tabs`, `renav_guard`, `zoom_levels`, `history_seen`, and `aux_keys` are never pruned on user close (only on `window.close` at `app.rs:1875-1877`). (b) `favicon_data` + `favicon_tex` (GPU textures) grow without bound across all visited origins, and `app.rs:568` clones every key `Vec<String>` on **every frame**. (c) `app.rs:1882` builds `wanted` from `self.browser.tabset().tabs` (active workspace only!), so switching workspaces immediately calls `engine.close_webview(tab_id)` on **every** tab in the previous workspace, destroying live pages/forms/audio!
+   - **Fix shape:** Prune per-tab maps in the close path; cap `favicon_data`/`favicon_tex` with a 256-entry LRU and a dirty upload queue (0 per-frame key clones); iterate all workspaces when building `wanted` (or explicitly hibernate background workspaces).
+   - **Impact:** Stops unbounded GPU texture/RAM growth in long sessions and fixes destructive workspace switching.
+
+5. **[P1 — IDLE CPU / BACKGROUND WAKEUPS] 1 Hz UI Watchdog + 500 ms `downloads_open` Repaint Timer While Idle**
+   - **Where:** `feather/shell-new/src/main.rs:453-502` (watchdog thread sleeps 1 s forever even when `UI_PUMP_STATE == 0`), `feather/shell-new/src/ui/toolbar.rs:370-372` (`cx.ui.downloads_open || has_active` requests 500 ms repaint forever while downloads drawer is open with 0 active downloads), `ui/web_page.rs:26` (500 ms repaint while placeholder visible).
+   - **Fix shape:** Park the watchdog on a `Condvar` when `UI_PUMP_STATE == 0` (0 wakeups at idle) and gate `toolbar.rs:370` repaint strictly on `has_active`.
+   - **Impact:** True 0 Hz idle wakeup floor for laptop battery life.
+
+6. **[P1 — UI-THREAD SYNCHRONOUS DISK I/O] `save_favicon_cache` (~3 MB), `save_session`, and `history.record` Block `RedrawRequested`**
+   - **Where:** `feather/shell-new/src/app.rs:598-602` (`save_favicon_cache` inside `ui()`), `app.rs:2036, 2042` (`history.record` + `save_session` inside `sync_engine()` before `present()`).
+   - **What:** Every navigation writes history + full `session.json` synchronously on the UI thread before `present()`, and every 5 s after a new favicon arrives, `save_favicon_cache` writes the entire multi-MB `favicons.bin` synchronously on the UI thread (5–40 ms frame hitches on Windows Defender/NTFS).
+   - **Fix shape:** Offload all three writes to a single background persistence thread via a coalescing channel.
+   - **Impact:** Eliminates navigation and favicon-save frame hitches on Windows.
+
+7. **[P2 — STARTUP SEQUENCE ORDERING] `startup_loads` Spawns After `Engine::new()` & Blocks Before First `sync_engine`**
+   - **Where:** `feather/shell-new/src/main.rs:438, 505, 513, 524`, `feather/shell-new/src/app.rs:56-62, 97-99`.
+   - **What:** `startup_loads` (3 MB `favicons.bin` + full history log parse) is spawned inside `FeatherApp::new()` *after* `Engine::new()` (150–400 ms) and `EguiGlow::new()` complete, and `startup_loads.join()` blocks `resumed()` before `sync_engine` can create the first `WebView`.
+   - **Fix shape:** Spawn `load_favicon_cache` + `History::open/read_all` + `Prefs::load` at the top of `main()` (before `EventLoop::build()` / `Engine::new()`) so profile I/O completes for free in parallel with Servo/GL init, and defer `favicon_tex` GPU uploads until after first webview paint.
+   - **Impact:** Shaves 20–60 ms off cold-start time-to-first-navigation.
+
+8. **[P2 — INPUT PATH EDGE CASES] Stale `scale_factor` Across Multi-DPI Monitors + Missing `WheelEvent` Modifiers + Per-Move `MouseLeftViewport`**
+   - **Where:** `feather/shell-new/src/app.rs:100, 2076, 2121, 2230`, `feather/shell-new/src/main.rs:738-749`.
+   - **What:** `self.scale_factor` is captured once at boot and never updated on `WindowEvent::ScaleFactorChanged` (misaligns clicks/scrolls after moving between 100%/150%/200% Windows monitors); `WheelEvent` hardcodes `servo::Modifiers::empty()` (`app.rs:2230`, breaking `Ctrl+Wheel` zoom and Figma/Maps/Sheets); cursor over chrome emits `MouseLeftViewport` on every single `CursorMoved` (`app.rs:2121`) instead of once on exit.
+   - **Fix shape:** Handle `WindowEvent::ScaleFactorChanged` to update `self.scale_factor` + `webview.set_hidpi_scale_factor`; pass `self.modifiers` into `WheelEvent`; track `pointer_in_page: bool` to emit `MouseLeftViewport` once on transition.
+   - **Impact:** Fixes multi-monitor Windows HiDPI clicks and `Ctrl+Wheel` zoom.
+
