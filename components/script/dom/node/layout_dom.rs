@@ -5,6 +5,7 @@
 //! Methods for layout of node
 
 use atomic_refcell::AtomicRef;
+use html5ever::{local_name, ns};
 use layout_api::{
     GenericLayoutData, HTMLCanvasData, HTMLMediaData, LayoutElementType, LayoutNodeType,
     SVGElementData,
@@ -292,10 +293,40 @@ impl<'dom> LayoutDom<'dom, Node> {
                     .is_some_and(|selection| selection.paints_caret_for_layout()))
     }
 
+    pub(crate) fn is_editable_or_editing_host_for_layout(&self) -> bool {
+        let mut current = Some(*self);
+        while let Some(node) = current {
+            if let Some(element) = node.downcast::<Element>() &&
+                matches!(
+                    node.type_id_for_layout(),
+                    NodeTypeId::Element(ElementTypeId::HTMLElement(_))
+                )
+            {
+                if let Some(attr) =
+                    element.get_attr_for_layout(&ns!(), &local_name!("contenteditable"))
+                {
+                    let value: &str = attr;
+                    if value.is_empty() ||
+                        value.eq_ignore_ascii_case("true") ||
+                        value.eq_ignore_ascii_case("plaintext-only")
+                    {
+                        return true;
+                    }
+                    if value.eq_ignore_ascii_case("false") {
+                        return false;
+                    }
+                }
+            }
+            current = node.parent_node_ref();
+        }
+        self.owner_doc_for_layout().unsafe_get().design_mode_enabled()
+    }
+
     pub(crate) fn text_node_needs_caret_placeholder(&self) -> bool {
-        // TODO: Add support for `contenteditable`.
-        self.parent_node_ref()
-            .is_some_and(|parent| parent.is_text_container_of_single_line_input())
+        self.parent_node_ref().is_some_and(|parent| {
+            parent.is_text_container_of_single_line_input() ||
+                parent.is_editable_or_editing_host_for_layout()
+        })
     }
 
     pub(crate) fn replaced_is_selected(&self) -> bool {

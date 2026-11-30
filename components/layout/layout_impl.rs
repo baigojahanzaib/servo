@@ -185,10 +185,10 @@ pub struct LayoutThread {
     /// layout trees remain the same.
     need_new_display_list: Cell<bool>,
 
-    /// If the most recently built display list culled off-screen fragments in the root
-    /// scroll frame, stores `(scroll_origin, threshold_x, threshold_y)` so we mark
-    /// `need_new_display_list` once scrolling moves past half the cull margin.
-    culled_display_list_origin: Cell<Option<(LayoutVector2D, f32, f32)>>,
+    /// If the most recently built display list culled off-screen fragments in one or more
+    /// scroll frames, stores `(culled_scroll_origins, threshold_x, threshold_y)` so we mark
+    /// `need_new_display_list` once any culled scroll node moves past half the cull margin.
+    culled_display_list_origins: RefCell<Option<(Vec<(servo_base::id::ScrollTreeNodeId, LayoutVector2D)>, f32, f32)>>,
 
     /// Whether or not cumulative containing blocks offsets have been set into the
     /// [`FragmentTree`]. This typically happens during [`StackingContextTree`]
@@ -259,6 +259,11 @@ pub struct LayoutThread {
 
     /// A callback to run whenever a web font from a `@font-face` rule finishes loading.
     web_font_finished_loading_callback: StylesheetWebFontLoadFinishedCallback,
+
+    /// Whether the document may currently contain any element with a size-containment
+    /// `container-type`. Set when style traversal sees a size container and cleared
+    /// only when `collect_container_sizes` observes none remaining.
+    has_size_containers: Cell<bool>,
 }
 
 pub struct LayoutFactoryImpl();
@@ -815,9 +820,19 @@ impl Layout for LayoutThread {
             {
                 let mut registry = pixels::IMAGE_GEOMETRY.write().unwrap();
                 for (key, record) in registry.iter_mut() {
+                    // Records are per-pipeline: a scrolling iframe must not
+                    // rewrite verdicts for the parent document's images
+                    // (different content space, different scroll offset),
+                    // which exposed on-screen parent images to eviction.
+                    if record.pipeline_id != stacking_context_tree.paint_info.pipeline_id {
+                        continue;
+                    }
                     let near = record.content_rect[3] > scroll_y - tight &&
                         record.content_rect[1] < scroll_y + viewport_h + tight;
-                    if near && !record.near_viewport {
+                    // Level-triggered, not edge-triggered (see the other
+                    // scroll-update site): mid-scroll reflows mark records
+                    // near without changing eviction state.
+                    if near {
                         reupload_keys.push(*key);
                     }
                     record.near_viewport = near;
@@ -970,12 +985,13 @@ impl LayoutThread {
             image_cache: config.image_cache,
             font_context: config.font_context,
             have_added_user_agent_stylesheets: false,
+            has_size_containers: Cell::new(false),
             have_ever_generated_display_list: Cell::new(false),
             last_display_list_was_empty: Cell::new(true),
             device_has_changed: false,
             need_containing_block_calculation: Cell::new(false),
             need_new_display_list: Cell::new(false),
-            culled_display_list_origin: Cell::new(None),
+            culled_display_list_origins: RefCell::new(None),
             need_new_stacking_context_tree: Cell::new(false),
             box_tree: Default::default(),
             fragment_tree: Default::default(),
@@ -1373,37 +1389,40 @@ impl LayoutThread {
             let mut previous_container_sizes: Vec<(OpaqueNode, euclid::default::Size2D<Option<Au>>)> =
                 Vec::new();
             let mut iteration = 0;
-            loop {
-                let mut container_sizes = Vec::new();
-                Self::collect_container_sizes(root_element.as_node(), &mut container_sizes);
-                if container_sizes.is_empty() ||
-                    container_sizes == previous_container_sizes ||
-                    iteration >= 4
-                {
-                    break;
-                }
-                previous_container_sizes = container_sizes;
-                iteration += 1;
-                if iteration > 1 {
-                    // Re-running because container sizes keep changing; log so
-                    // oscillating layouts are visible in diagnostics.
-                    debug!(
-                        "layout: container-query restyle iteration {}",
-                        iteration
+            if self.has_size_containers.get() {
+                loop {
+                    let mut container_sizes = Vec::new();
+                    Self::collect_container_sizes(root_element.as_node(), &mut container_sizes);
+                    if container_sizes.is_empty() {
+                        self.has_size_containers.set(false);
+                        break;
+                    }
+                    if container_sizes == previous_container_sizes || iteration >= 4 {
+                        break;
+                    }
+                    previous_container_sizes = container_sizes;
+                    iteration += 1;
+                    if iteration > 1 {
+                        // Re-running because container sizes keep changing; log so
+                        // oscillating layouts are visible in diagnostics.
+                        debug!(
+                            "layout: container-query restyle iteration {}",
+                            iteration
+                        );
+                    }
+                    let dangerous_root_element = unsafe { root_element.dangerous_style_element() };
+                    if let Some(mut data) = dangerous_root_element.mutate_data() {
+                        data.hint.insert(RestyleHint::restyle_subtree());
+                    }
+                    self.need_new_display_list.set(true);
+                    result = self.restyle_and_build_trees(
+                        &mut reflow_request,
+                        document,
+                        root_element,
+                        &image_resolver,
+                        accessibility_damage.as_mut(),
                     );
                 }
-                let dangerous_root_element = unsafe { root_element.dangerous_style_element() };
-                if let Some(mut data) = dangerous_root_element.mutate_data() {
-                    data.hint.insert(RestyleHint::restyle_subtree());
-                }
-                self.need_new_display_list.set(true);
-                result = self.restyle_and_build_trees(
-                    &mut reflow_request,
-                    document,
-                    root_element,
-                    &image_resolver,
-                    accessibility_damage.as_mut(),
-                );
             }
             result
         };
@@ -1613,6 +1632,7 @@ impl LayoutThread {
             parallelism_job_count_minimum: pref!(layout_parallelism_job_count_minimum) as usize,
             parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
             device_size: reflow_request.viewport_details.device_size.cast_unit(),
+            saw_size_container: std::sync::atomic::AtomicBool::new(false),
         };
 
         let restyle = reflow_request
@@ -1646,6 +1666,12 @@ impl LayoutThread {
             }
 
             dirty_root = driver::traverse_dom(&recalc_style_traversal, token, rayon_pool).as_node();
+            if layout_context
+                .saw_size_container
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                self.has_size_containers.set(true);
+            }
         }
 
         let root_node = root_element.as_node();
@@ -1805,7 +1831,7 @@ impl LayoutThread {
         let mut stacking_context_tree = self.stacking_context_tree.borrow_mut();
         let old_scroll_offsets = stacking_context_tree
             .as_ref()
-            .map(|tree| tree.paint_info.scroll_tree.scroll_offsets());
+            .map(|tree| tree.paint_info.scroll_tree.non_zero_scroll_offsets());
 
         // This will be done during `StackingContextTree::new` below
         self.need_containing_block_calculation.set(false);
@@ -1895,7 +1921,7 @@ impl LayoutThread {
             },
         };
 
-        let (built_display_list, culled_origin) = DisplayListBuilder::build(
+        let (built_display_list, culled_origins) = DisplayListBuilder::build(
             stacking_context_tree,
             fragment_tree,
             image_resolver.clone(),
@@ -1907,7 +1933,7 @@ impl LayoutThread {
             reflow_request.frame_focused,
             &reflow_request.non_passive_wheel_nodes,
         );
-        self.culled_display_list_origin.set(culled_origin);
+        *self.culled_display_list_origins.borrow_mut() = culled_origins;
 
         stacking_context_tree.paint_info.wheel_listener_generation =
             reflow_request.wheel_listener_generation;
@@ -1957,18 +1983,22 @@ impl LayoutThread {
         &self,
         paint_info: &paint_api::display_list::PaintDisplayListInfo,
     ) {
-        let Some((origin, thresh_x, thresh_y)) = self.culled_display_list_origin.get() else {
+        let mut culled = self.culled_display_list_origins.borrow_mut();
+        let Some((origins, thresh_x, thresh_y)) = culled.as_ref() else {
             return;
         };
-        let Some(current) = paint_info
-            .scroll_tree
-            .get_node(paint_info.root_scroll_node_id)
-            .offset()
-        else {
-            return;
-        };
-        if (current.x - origin.x).abs() >= thresh_x || (current.y - origin.y).abs() >= thresh_y {
-            self.culled_display_list_origin.set(None);
+        let exceeded = origins.iter().any(|(node_id, origin)| {
+            if node_id.index >= paint_info.scroll_tree.nodes.len() {
+                return true;
+            }
+            let current = DisplayListBuilder::cumulative_scroll_offset(
+                &paint_info.scroll_tree,
+                *node_id,
+            );
+            (current.x - origin.x).abs() >= *thresh_x || (current.y - origin.y).abs() >= *thresh_y
+        });
+        if exceeded {
+            *culled = None;
             self.need_new_display_list.set(true);
         }
     }
@@ -2029,9 +2059,19 @@ impl LayoutThread {
                 {
                     let mut registry = pixels::IMAGE_GEOMETRY.write().unwrap();
                     for (key, record) in registry.iter_mut() {
+                        // Per-pipeline records: only this pipeline's entries
+                        // are recomputed on its scroll (see site above).
+                        if record.pipeline_id != stacking_context_tree.paint_info.pipeline_id {
+                            continue;
+                        }
                         let near = record.content_rect[3] > scroll_y - tight &&
                             record.content_rect[1] < scroll_y + viewport_h + tight;
-                        if near && !record.near_viewport {
+                        // Level-triggered, not edge-triggered: reflows that
+                        // happen mid-scroll already mark records near
+                        // without the eviction state changing, so an
+                        // edge-only trigger leaves those images blank.
+                        // reupload_evicted_images no-ops for resident keys.
+                        if near {
                             reupload_keys.push(*key);
                         }
                         record.near_viewport = near;

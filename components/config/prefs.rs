@@ -101,6 +101,10 @@ pub fn set(preferences: Preferences) {
         preferences.layout_css_text_overflow_enabled
     );
     stylo_static_prefs::set_pref!(
+        "layout.css.line-clamp.enabled",
+        preferences.layout_css_line_clamp_enabled
+    );
+    stylo_static_prefs::set_pref!(
         "layout.css.webkit-text-fill-color.enabled",
         preferences.layout_css_webkit_text_fill_color_enabled
     );
@@ -283,6 +287,8 @@ pub struct Preferences {
     // feature: WebGL2 | #41394 | Web/API/WebGL2RenderingContext
     pub dom_webgl2_enabled: bool,
     // feature: WebRTC | #41396 | Web/API/WebRTC_API
+    pub dom_mediacapabilities_enabled: bool,
+    pub dom_weblocks_enabled: bool,
     pub dom_webrtc_enabled: bool,
     // feature: WebRTC Transceiver | #41396 | Web/API/RTCRtpTransceiver
     pub dom_webrtc_transceiver_enabled: bool,
@@ -386,6 +392,7 @@ pub struct Preferences {
     // feature: Variable fonts | #38800 | Web/CSS/Guides/Fonts/Variable_fonts
     pub layout_css_font_variations_enabled: bool,
     pub layout_css_text_overflow_enabled: bool,
+    pub layout_css_line_clamp_enabled: bool,
     pub layout_css_webkit_text_fill_color_enabled: bool,
     // feature: CSS writing modes | #2560 | Web/CSS/Guides/Writing_modes
     pub layout_css_writing_mode_enabled: bool,
@@ -448,6 +455,10 @@ pub struct Preferences {
     /// The weight of the http memory cache
     /// Notice that this is not equal to the number of different urls in the cache.
     pub network_http_cache_size: u64,
+    /// Byte budget for the in-memory HTTP cache (sec-spec-eff-4) —
+    /// the legacy entry-count `network_http_cache_size` no longer
+    /// weights anything under the byte-weighted cache.
+    pub network_http_cache_memory_max_bytes: u64,
     pub network_local_directory_listing_enabled: bool,
     /// Force the use of `rust-webpki` verification for CA roots. If this is false (the
     /// default), then `rustls-platform-verifier` will be used, except on Android where
@@ -459,11 +470,16 @@ pub struct Preferences {
     /// and/or priority of critical servo threads to optimize performance.
     #[doc(hidden)]
     pub perf_thread_boost_enabled: bool,
-    /// The length of the session history, in navigations, for each `WebView. Back-forward
-    /// cache entries that are more than `session_history_max_length` steps in the future or
-    /// `session_history_max_length` steps in the past will be discarded. Navigating forward
-    /// or backward to that entry will cause the entire page to be reloaded.
+    /// Maximum combined number of live back-forward cache (BFCache) pipelines (`past + future`)
+    /// retained per `WebView`. Entries beyond this budget are evicted and converted to
+    /// reload-on-demand. Negative values disable the per-`WebView` cap.
     pub session_history_max_length: i64,
+    /// Maximum time in seconds a suspended BFCache pipeline is retained before being evicted
+    /// on the next navigation or history trim. Non-positive values disable TTL eviction.
+    pub session_history_bfcache_ttl_secs: i64,
+    /// Global LRU cap on total suspended top-level BFCache pipelines across all `WebView`s.
+    /// Negative values disable the global cap; `0` evicts all suspended BFCache entries.
+    pub session_history_global_max_pipelines: i64,
     /// The background color of shell's viewport. This will be used by OpenGL's `glClearColor`.
     pub shell_background_color_rgba: [f64; 4],
     pub webgl_testing_context_creation_error: bool,
@@ -523,7 +539,7 @@ impl Preferences {
             dom_document_dblclick_dist: 1,
             dom_document_dblclick_timeout: 300,
             dom_entries_api_enabled: false,
-            dom_exec_command_enabled: false,
+            dom_exec_command_enabled: true,
             dom_fontface_enabled: false,
             dom_fullscreen_test: false,
             dom_gamepad_enabled: true,
@@ -575,6 +591,8 @@ impl Preferences {
             dom_webgl2_enabled: false,
             dom_webgpu_enabled: false,
             dom_webgpu_wgpu_backend: String::new(),
+            dom_mediacapabilities_enabled: true,
+            dom_weblocks_enabled: true,
             dom_webrtc_enabled: false,
             dom_webrtc_transceiver_enabled: false,
             dom_webxr_enabled: true,
@@ -660,6 +678,7 @@ impl Preferences {
             layout_css_ellipse_corners_enabled: false,
             layout_css_font_variations_enabled: false,
             layout_css_text_overflow_enabled: true,
+            layout_css_line_clamp_enabled: true,
             layout_css_webkit_text_fill_color_enabled: false,
             layout_css_writing_mode_enabled: false,
             layout_css_writing_mode_text_orientation_enabled: false,
@@ -683,11 +702,14 @@ impl Preferences {
             network_https_proxy_uri: String::new(),
             network_http_no_proxy: String::new(),
             network_http_cache_size: 5000,
+            network_http_cache_memory_max_bytes: 64 * 1024 * 1024,
             network_local_directory_listing_enabled: true,
             network_use_webpki_roots: false,
             network_max_content_length: 5 * 1024 * 1024,
             perf_thread_boost_enabled: true,
-            session_history_max_length: 20,
+            session_history_max_length: 3,
+            session_history_bfcache_ttl_secs: 600,
+            session_history_global_max_pipelines: 6,
             shell_background_color_rgba: [1.0, 1.0, 1.0, 1.0],
             log_filter: String::new(),
             thread_pool_workers_max: 4,

@@ -24,33 +24,36 @@ pub(crate) struct PaintTraversal<'a, Handler: PaintTraversalHandler> {
     handler: &'a mut Handler,
     outlines: Vec<(TraversalState, Arc<BoxFragment>)>,
     floats: Vec<(TraversalState, Arc<BoxFragment>)>,
-    /// Optional `(root_scroll_node_id, cull_rect)` in root-scroll content coordinates.
-    /// Non-stacking-context `BoxFragment` subtrees in `root_scroll_node_id` whose
-    /// `border_rect U scrollable_overflow` is completely disjoint from `cull_rect`
-    /// are skipped during display-list construction.
-    cull_info: Option<(ScrollTreeNodeId, PhysicalRect<Au>)>,
-    culled_any: bool,
+    /// Optional per-`ScrollTreeNodeId` cull rects (indexed by `ScrollTreeNodeId::index`)
+    /// in each scroll node's content coordinate space. Non-stacking-context `BoxFragment`
+    /// subtrees whose `border_rect U scrollable_overflow` is completely disjoint from their
+    /// spatial node's cull rect are skipped during display-list construction.
+    cull_rects: Vec<Option<PhysicalRect<Au>>>,
+    /// Parallel flags indexed by `ScrollTreeNodeId::index` recording which scroll nodes
+    /// actually had at least one box culled during this traversal.
+    culled_nodes: Vec<bool>,
 }
 
 impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
     pub(crate) fn traverse(root_stacking_context: &StackingContext, handler: &'a mut Handler) {
-        let _ = Self::traverse_with_cull_rect(root_stacking_context, handler, None);
+        let _ = Self::traverse_with_cull_rects(root_stacking_context, handler, Vec::new());
     }
 
-    pub(crate) fn traverse_with_cull_rect(
+    pub(crate) fn traverse_with_cull_rects(
         root_stacking_context: &StackingContext,
         handler: &'a mut Handler,
-        cull_info: Option<(ScrollTreeNodeId, PhysicalRect<Au>)>,
-    ) -> bool {
+        cull_rects: Vec<Option<PhysicalRect<Au>>>,
+    ) -> Vec<bool> {
+        let culled_nodes = vec![false; cull_rects.len()];
         let mut traversal = Self {
             handler,
             outlines: Vec::new(),
             floats: Vec::new(),
-            cull_info,
-            culled_any: false,
+            cull_rects,
+            culled_nodes,
         };
         traversal.traverse_stacking_context(&TraversalState::default(), root_stacking_context);
-        traversal.culled_any
+        traversal.culled_nodes
     }
 
     #[inline]
@@ -62,12 +65,13 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
         if self.handler.should_skip_box(state, box_fragment) {
             return true;
         }
-        let Some((cull_spatial_id, cull_rect)) = self.cull_info else {
+        let Some(cull_rect) = self
+            .cull_rects
+            .get(state.spatial_id.index)
+            .and_then(|rect| *rect)
+        else {
             return false;
         };
-        if state.spatial_id != cull_spatial_id {
-            return false;
-        }
         let bounds = box_fragment
             .border_rect()
             .union(&box_fragment.scrollable_overflow())
@@ -77,7 +81,7 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
             bounds.max_y() >= cull_rect.min_y() &&
             bounds.min_y() <= cull_rect.max_y();
         if !intersects {
-            self.culled_any = true;
+            self.culled_nodes[state.spatial_id.index] = true;
             true
         } else {
             false

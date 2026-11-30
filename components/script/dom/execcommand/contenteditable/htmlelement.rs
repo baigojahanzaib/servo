@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use embedder_traits::{EmbedderControlRequest, InputMethodRequest, InputMethodType};
 use html5ever::local_name;
 use js::context::JSContext;
 use script_bindings::codegen::GenericBindings::RangeBinding::RangeMethods;
@@ -14,7 +15,8 @@ use crate::dom::bindings::codegen::Bindings::HTMLElementBinding::HTMLElementMeth
 use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 use crate::dom::bindings::codegen::Bindings::SelectionBinding::SelectionMethods;
 use crate::dom::bindings::inheritance::{ElementTypeId, HTMLElementTypeId, NodeTypeId};
-use crate::dom::bindings::root::DomRoot;
+use crate::dom::bindings::root::{Dom, DomRoot};
+use crate::dom::document::document_embedder_controls::ControlElement;
 use crate::dom::element::Element;
 use crate::dom::execcommand::basecommand::{CommandName, CssPropertyName};
 use crate::dom::execcommand::contenteditable::node::move_preserving_ranges;
@@ -174,6 +176,26 @@ impl HTMLElement {
     /// There is no specification for this implementation. Instead, it is
     /// reverse-engineered based on the WPT test
     /// /selection/contenteditable/initial-selection-on-focus.tentative.html
+    pub(crate) fn show_ime_for_contenteditable(&self, cx: &mut JSContext) {
+        if !self.is_editing_host() {
+            return;
+        }
+        self.owner_document()
+            .embedder_controls()
+            .show_embedder_control(
+                cx,
+                ControlElement::Ime(Dom::from_ref(self)),
+                EmbedderControlRequest::InputMethod(InputMethodRequest {
+                    input_method_type: InputMethodType::Text,
+                    text: String::new(),
+                    insertion_point: None,
+                    multiline: true,
+                    allow_virtual_keyboard: self.owner_window().has_sticky_activation(),
+                }),
+                None,
+            );
+    }
+
     pub(crate) fn handle_focus_state_for_contenteditable(&self, cx: &mut JSContext) {
         if !self.is_editing_host() {
             return;
@@ -190,10 +212,13 @@ impl HTMLElement {
         // is lost and regained, but selection was changed beforehand. In that
         // case, we should maintain the selection as it were, by not creating
         // a new range.
-        if selection
-            .active_range(cx)
-            .is_some_and(|active| active == range)
-        {
+        if selection.active_range(cx).is_some_and(|active| {
+            active == range ||
+                (active.start_container().editing_host_of().as_deref() ==
+                    Some(self.upcast::<Node>()) &&
+                    active.end_container().editing_host_of().as_deref() ==
+                        Some(self.upcast::<Node>()))
+        }) {
             return;
         }
         let node = self.upcast::<Node>();
@@ -264,6 +289,7 @@ impl HTMLElement {
         }
         let _ = range.SetStart(cx.no_gc(), &selected_node, selected_offset);
         let _ = range.SetEnd(cx.no_gc(), &selected_node, selected_offset);
+        selection.RemoveAllRanges(cx.no_gc());
         selection.AddRange(cx.no_gc(), &range);
     }
 }

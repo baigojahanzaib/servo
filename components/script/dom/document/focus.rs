@@ -609,6 +609,17 @@ impl DocumentFocusHandler {
                 blur_event_target,
                 related_blur_target,
             );
+
+            if let Some(html_element) = entry
+                .element()
+                .and_then(|element| element.downcast::<HTMLElement>())
+                && html_element.is_editing_host()
+            {
+                self.window
+                    .Document()
+                    .embedder_controls()
+                    .hide_embedder_control_for_element(html_element.upcast());
+            }
         }
 
         if !for_system_focus_change {
@@ -692,6 +703,16 @@ impl DocumentFocusHandler {
                 focus_event_target,
                 related_focus_target,
             );
+
+            if let Some(html_element) = entry
+                .element()
+                .and_then(|element| element.downcast::<HTMLElement>())
+                && html_element.is_editing_host()
+                && self.focused_area().element().as_deref() ==
+                    Some(html_element.upcast::<Element>())
+            {
+                html_element.show_ime_for_contenteditable(cx);
+            }
         }
     }
 
