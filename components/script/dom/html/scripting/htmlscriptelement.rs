@@ -15,17 +15,17 @@ use dom_struct::dom_struct;
 use encoding_rs::Encoding;
 use html5ever::{LocalName, Prefix, local_name};
 use js::context::JSContext;
-use js::offthread::compile_to_stencil_offthread;
 use js::rust::HandleObject;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{
     CorsSettings, Destination, ParserMetadata, Referrer, RequestBuilder, RequestId,
 };
-use net_traits::{FetchMetadata, Metadata, NetworkError, ResourceFetchTiming};
+use net_traits::{CoreResourceMsg, FetchMetadata, Metadata, NetworkError, ResourceFetchTiming};
 use pixels::CorsStatus;
 use script_bindings::cell::DomRefCell;
 use script_bindings::domstring::{DOMString, TracedDOMString};
 use script_bindings::trace::RootedTraceableBox;
+use servo_base::generic_channel::GenericSend;
 use servo_base::id::WebViewId;
 use servo_config::pref;
 use servo_url::ServoUrl;
@@ -66,7 +66,11 @@ use crate::dom::window::Window;
 use crate::event_loop::document_loader::{LoadBlocker, LoadType};
 use crate::fetch::fetch::{RequestWithGlobalScope, create_a_potential_cors_request_with_claim};
 use crate::fetch::network_listener::{self, FetchResponseListener, ResourceTimingListener};
-use crate::runtime::script_runtime::IntroductionType;
+use crate::runtime::script_runtime::{IntroductionType, servo_js_build_id};
+use crate::scripting::bytecode_cache::{
+    MIN_CODE_CACHE_BYTES, build_code_cache_validator, compile_to_stencil_offthread_and_cache,
+    decode_stencil_offthread, response_has_no_store, should_cache_script,
+};
 use crate::scripting::fetching_options::ScriptFetchOptions;
 use crate::scripting::import_map::{ImportMap, parse_an_import_map_string, register_import_map};
 use crate::scripting::script_execution::{
@@ -394,6 +398,8 @@ impl FetchResponseListener for ClassicContext {
 
         let metadata = self.metadata.take().unwrap();
         let final_url = metadata.final_url;
+        let cached_code_metadata = metadata.cached_code_metadata;
+        let response_headers = metadata.headers.as_ref().map(|h| &h.0);
 
         // Step 5.3. Let potentialMIMETypeForEncoding be the result of extracting a MIME type given response's header list.
         // Step 5.4. Set encoding to the result of legacy extracting an encoding given potentialMIMETypeForEncoding and encoding.
@@ -407,10 +413,12 @@ impl FetchResponseListener for ClassicContext {
 
         let global = elem.global();
 
+        let mut substituted_local = false;
         if let Some(window) = global.downcast::<Window>() &&
             let Some(script_source) = window.local_script_source()
         {
             substitute_with_local_script(script_source, &mut source_text, &final_url);
+            substituted_local = true;
         }
 
         // Step 5.6. Let mutedErrors be true if response was CORS-cross-origin, and false otherwise.
@@ -422,7 +430,7 @@ impl FetchResponseListener for ClassicContext {
 
         let fetch_options = self.fetch_options.clone();
 
-        if pref!(dom_script_asynch) {
+        if pref!(dom_script_asynch) && global.unminified_js_dir().is_none() {
             let options = fill_compile_options(
                 cx,
                 final_url.as_str(),
@@ -439,26 +447,129 @@ impl FetchResponseListener for ClassicContext {
                 .to_sendable();
 
             let trusted = self.elem.clone();
+            let kind = self.kind;
 
-            let _offthread_token = compile_to_stencil_offthread(options.ptr, src, move |result| {
-                task_source.queue(task!(instantiate_stencil: move |cx| {
-                    let script_element = trusted.root();
+            let persistent_disk_cache_active = !pref!(network_http_disk_cache).is_empty() &&
+                !servo_config::opts::get().temporary_storage;
 
-                    let script = ClassicScript::from_stencil(
-                        cx,
-                        result,
-                        final_url,
-                        script_options,
-                        fetch_options,
-                    );
+            let bytecode_cache_eligible = pref!(dom_script_bytecode_cache_enabled) &&
+                persistent_disk_cache_active &&
+                !substituted_local &&
+                self.data.len() >= MIN_CODE_CACHE_BYTES &&
+                matches!(final_url.scheme(), "http" | "https") &&
+                !response_has_no_store(response_headers);
 
-                    let load = Script::Classic(script);
-                    *script_element.result.borrow_mut() = Some(Ok(load.into()));
-                    script_element.finish_fetching_a_script(cx, self.kind);
-                }));
-
+            let expected_validator = if bytecode_cache_eligible {
+                Some(build_code_cache_validator(
+                    response_headers,
+                    &self.data,
+                    encoding.name(),
+                    script_options,
+                    false,
+                ))
+            } else {
                 None
-            });
+            };
+
+            let resource_sender = global.resource_threads().clone();
+            let url_for_log = final_url.as_str().to_owned();
+            let build_id = servo_js_build_id();
+
+            // Spec Eff-1 Fast Path: decode persisted SpiderMonkey Stencil XDR if validator & build ID match.
+            if let (Some(cached), Some(validator)) =
+                (cached_code_metadata, expected_validator.as_ref())
+            {
+                if cached.build_id.as_slice() == build_id && cached.validator == *validator {
+                    let delete_sender = resource_sender.clone();
+                    let delete_url = final_url.clone();
+                    let store_sender = resource_sender.clone();
+                    let store_url = final_url.clone();
+                    let store_validator = validator.clone();
+
+                    let _offthread_token = decode_stencil_offthread(
+                        options.ptr,
+                        cached.data,
+                        src,
+                        IntroductionType::SRC_SCRIPT.as_ptr(),
+                        url_for_log,
+                        move || {
+                            let _ = delete_sender
+                                .send(CoreResourceMsg::DeleteCachedMetadata { url: delete_url });
+                        },
+                        Some(move |xdr_bytes: Vec<u8>| {
+                            let _ = store_sender.send(CoreResourceMsg::StoreCachedMetadata {
+                                url: store_url,
+                                validator: store_validator,
+                                build_id: servo_js_build_id().to_vec(),
+                                data: xdr_bytes,
+                            });
+                        }),
+                        move |result| {
+                            task_source.queue(task!(instantiate_stencil: move |cx| {
+                                let script_element = trusted.root();
+                                let script = ClassicScript::from_stencil(
+                                    cx,
+                                    result,
+                                    final_url,
+                                    script_options,
+                                    fetch_options,
+                                );
+                                let load = Script::Classic(script);
+                                *script_element.result.borrow_mut() = Some(Ok(load.into()));
+                                script_element.finish_fetching_a_script(cx, kind);
+                            }));
+                            None
+                        },
+                    );
+                    return;
+                } else {
+                    // Validator or SpiderMonkey build-ID mismatch: purge stale disk entry.
+                    let _ = resource_sender.send(CoreResourceMsg::DeleteCachedMetadata {
+                        url: final_url.clone(),
+                    });
+                }
+            }
+
+            // Spec Eff-1 Cold Path: compile off-thread to Stencil and encode XDR in background if warm/large.
+            let on_encoded = expected_validator
+                .filter(|_| should_cache_script(final_url.as_str(), self.data.len()))
+                .map(|validator| {
+                    let store_url = final_url.clone();
+                    move |xdr_bytes: Vec<u8>| {
+                        let _ = resource_sender.send(CoreResourceMsg::StoreCachedMetadata {
+                            url: store_url,
+                            validator,
+                            build_id: servo_js_build_id().to_vec(),
+                            data: xdr_bytes,
+                        });
+                    }
+                });
+
+            let _offthread_token = compile_to_stencil_offthread_and_cache(
+                options.ptr,
+                src,
+                url_for_log,
+                on_encoded,
+                move |result| {
+                    task_source.queue(task!(instantiate_stencil: move |cx| {
+                        let script_element = trusted.root();
+
+                        let script = ClassicScript::from_stencil(
+                            cx,
+                            result,
+                            final_url,
+                            script_options,
+                            fetch_options,
+                        );
+
+                        let load = Script::Classic(script);
+                        *script_element.result.borrow_mut() = Some(Ok(load.into()));
+                        script_element.finish_fetching_a_script(cx, kind);
+                    }));
+
+                    None
+                },
+            );
 
             return;
         }

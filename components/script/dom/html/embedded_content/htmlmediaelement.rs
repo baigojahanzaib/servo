@@ -2565,9 +2565,42 @@ impl HTMLMediaElement {
             );
             self.last_backward_reset.set(Some(std::time::Instant::now()));
         }
+        let prev_position = self.current_playback_position.get();
+
+        // Step 10. Queue a media element task given the media element to fire an event named
+        // seeking at the element.
+        self.queue_media_element_task_to_fire_event(atom!("seeking"));
+
+        // Step 11. Set the current playback position to the new playback position.
+        self.current_playback_position.set(time);
+
+        // Seek the player BEFORE notifying MediaSource / SourceBuffer refeed so
+        // `advance_push_generation()` increments the MSE push generation first
+        // and the initial replay chunk is never invalidated as pre-seek data.
+        // Direction coherence (sec-win13): the forward/backward decision is
+        // made exactly once here against the position truth the page
+        // observes and passed down — the player layer's own re-computation
+        // used mse_last_reported, which lags across seeks, and the layers
+        // disagreeing produced reset-without-refeed / refeed-without-reset
+        // pairings that wedge playback. Suppressed backward seeks skip the
+        // player entirely (sec-win17): even the passthrough reanchor was
+        // poison for namespace-hopping live seeks. Suppression implies
+        // microseek_passthrough, so the refeed notifications below are
+        // skipped consistently — the seek is a complete no-op and playback
+        // rides the live edge undisturbed.
+        if !backward_suppressed &&
+            let Some(ref player) = *self.player.borrow() &&
+            let Err(error) = player
+                .lock()
+                .unwrap()
+                .seek_with_direction(time, !microseek_passthrough)
+        {
+            error!("Could not seek player: {error:?}");
+        }
+
         if !microseek_passthrough {
             if let Some(ref ms) = *self.media_source.borrow() {
-                ms.notify_seek_from(time, self.current_playback_position.get());
+                ms.notify_seek_from(time, prev_position);
             }
         }
         if let Some(ref core) = *self.mse_core.borrow() &&
@@ -2587,39 +2620,6 @@ impl HTMLMediaElement {
                     }
                 }));
             }
-        }
-
-        // Step 10. Queue a media element task given the media element to fire an event named
-        // seeking at the element.
-        self.queue_media_element_task_to_fire_event(atom!("seeking"));
-
-        // Step 11. Set the current playback position to the new playback position.
-        self.current_playback_position.set(time);
-
-        // The forward/backward decision MUST be made exactly once, here,
-        // against the position truth the page observes — the player layer's
-        // own re-computation used mse_last_reported, which lags behind the
-        // element position across seeks, and the two layers disagreeing
-        // produced reset-without-refeed / refeed-without-reset pairings that
-        // wedge playback into the player's recovery-seek spiral
-        // (FEATHER_MEMORY sec-win13).
-        // Suppressed backward seeks skip the player entirely (sec-win17):
-        // routing them through the passthrough still reanchored the media
-        // clock to the target — a backward jump of thousands of seconds
-        // treated as forward meant the clock landed near zero while the
-        // pipeline kept decoding live-edge pts, leaving every frame
-        // permanently in the future (measured: stash=4 front=Some(8696)
-        // vs now=1233, terminal). A suppressed backward seek is a no-op:
-        // playback continues undisturbed and the inverted position truth
-        // reports where playback actually is.
-        if !backward_suppressed &&
-            let Some(ref player) = *self.player.borrow() &&
-            let Err(error) = player
-                .lock()
-                .unwrap()
-                .seek_with_direction(time, !microseek_passthrough)
-        {
-            error!("Could not seek player: {error:?}");
         }
 
         if is_mse {
