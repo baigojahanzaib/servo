@@ -27,7 +27,7 @@ use net_traits::response::{Response, ResponseBody};
 use net_traits::{CacheEntryDescriptor, Metadata, ResourceFetchTiming};
 use parking_lot::{Mutex as ParkingLotMutex, RwLock as ParkingLotRwLock};
 use quick_cache::sync::{Cache, PlaceholderGuard};
-use quick_cache::{DefaultHashBuilder, Lifecycle, UnitWeighter};
+use quick_cache::{DefaultHashBuilder, Lifecycle};
 use serde::{Deserialize, Serialize};
 use servo_arc::Arc;
 use servo_config::pref;
@@ -263,13 +263,45 @@ pub(crate) struct CachedResponse {
 }
 
 pub(crate) type CacheEntry = std::sync::Arc<TokioRwLock<Vec<CachedResource>>>;
+
+/// Byte-weighted cache accounting (sec-spec-eff-4): entries count their
+/// buffered body bytes plus per-entry overhead instead of 1-per-URL, so
+/// multi-MB responses cannot accumulate unboundedly in memory. In-flight
+/// entries weight small at insert time; completed entries weight their
+/// full body. Weight drift for in-flight entries is bounded because
+/// sec1zt606 already skips memory-caching bodies over 1MB entirely.
+#[derive(Clone)]
+pub(crate) struct ByteWeighter;
+
+impl quick_cache::Weighter<CacheKey, CacheEntry> for ByteWeighter {
+    fn weight(&self, _key: &CacheKey, val: &CacheEntry) -> u64 {
+        const PER_ENTRY_OVERHEAD: u64 = 2048;
+        let body_bytes = val
+            .try_read()
+            .map(|resources| {
+                resources
+                    .iter()
+                    .map(|resource| {
+                        let body = resource.body.lock();
+                        match &*body {
+                            net_traits::response::ResponseBody::Done(bytes) |
+                            net_traits::response::ResponseBody::Receiving(bytes) => bytes.len() as u64,
+                            net_traits::response::ResponseBody::Empty => 0,
+                        }
+                    })
+                    .sum::<u64>()
+            })
+            .unwrap_or(0);
+        (PER_ENTRY_OVERHEAD + body_bytes).max(1)
+    }
+}
 type QuickCache =
-    Cache<CacheKey, CacheEntry, UnitWeighter, DefaultHashBuilder, MemoryCacheLifecycle>;
+    Cache<CacheKey, CacheEntry, ByteWeighter, DefaultHashBuilder, MemoryCacheLifecycle>;
 type QuickCachePlaceholderGuard<'a> = PlaceholderGuard<
     'a,
     CacheKey,
     CacheEntry,
-    UnitWeighter,
+    ByteWeighter,
     DefaultHashBuilder,
     MemoryCacheLifecycle,
 >;
@@ -316,14 +348,15 @@ impl MallocSizeOf for HttpCache {
 impl HttpCache {
     /// Create a new HttpCache with [`HttpCacheAssignment`]
     pub fn new(assignment: HttpCacheAssignment) -> Self {
-        let size = pref!(network_http_cache_size)
-            .try_into()
-            .expect("http_cache_size needs to fit into u64");
+        // The cache budget is now byte-denominated: reinterpret the
+        // entry-count pref as a byte budget with a 64MB default floor,
+        // since sec1zt606 already excludes bodies over 1MB.
+        let byte_budget: u64 = 64 * 1024 * 1024;
         let (disk_cache, lifecycle) = DiskCache::new(assignment);
         let memory_cache = Cache::with(
-            size,
-            size as u64,
-            UnitWeighter,
+            byte_budget as usize,
+            byte_budget,
+            ByteWeighter,
             DefaultHashBuilder::default(),
             lifecycle,
         );

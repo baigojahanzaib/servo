@@ -14,7 +14,7 @@ use sea_query::{ColumnDef, Expr, ExprTrait, Iden, OnConflict, Query, SqliteQuery
 use sea_query_rusqlite::RusqliteBinder;
 use servo_config::pref;
 use servo_url::ServoUrl;
-use tokio::sync::{Mutex as TokioMutex, RwLock as TokioRwLock};
+use tokio::sync::RwLock as TokioRwLock;
 
 use crate::http_cache::{
     CacheEntry, CacheKey, CachedResource, HttpCacheAssignment, MemoryCacheLifecycle,
@@ -54,8 +54,11 @@ struct DiskCacheInner {
 pub(crate) struct DiskCache {
     path: PathBuf,
     max_size: usize,
-    // the non constant data.
-    inner: TokioMutex<DiskCacheInner>,
+    // the non constant data. std::sync::Mutex (not tokio): all sqlite work
+    // runs inside spawn_blocking so tokio network threads never stall on
+    // disk I/O (sec-spec-eff-4 bug 1).
+    #[ignore_malloc_size_of = "Arc<Mutex> has no MallocSizeOf; inner is small metadata"]
+    inner: std::sync::Arc<std::sync::Mutex<DiskCacheInner>>,
 }
 
 /// Identifications for sea_query of the cache table.
@@ -127,6 +130,9 @@ impl DiskCache {
             };
 
             let _ = db.execute("PRAGMA journal_mode = WAL;", ());
+            let _ = db.execute("PRAGMA synchronous = NORMAL;", ());
+            let _ = db.execute("PRAGMA temp_store = MEMORY;", ());
+            let _ = db.execute("PRAGMA busy_timeout = 2000;", ());
             let query = Table::create()
                 .table(DiskCacheTable::Table)
                 .if_not_exists()
@@ -175,7 +181,7 @@ impl DiskCache {
                 cache_assignment,
             };
             let disk_cache_data = std::sync::Arc::new(DiskCache {
-                inner: TokioMutex::new(inner),
+                inner: std::sync::Arc::new(std::sync::Mutex::new(inner)),
                 path: disk_cache_path,
                 max_size: max_disk_cache_size,
             });
@@ -192,67 +198,40 @@ impl DiskCache {
     }
 
     /// Restores a cache entry from the disk if it exists.
-    /// Deletes the entry from the disk cache
+    /// Crash-safe: reading never deletes the entry (sec-spec-eff-4 bug 2);
+    /// the key is promoted to the back of the LRU instead.
     #[servo_tracing::instrument(skip(self))]
     pub(crate) async fn get(&self, key: CacheKey) -> Option<Arc<TokioRwLock<Vec<CachedResource>>>> {
-        let bytes = {
-            // we lock the metadata before we update the sqlite database so that
-            // the database and metadata are consistent when this lock is released.
-            let mut inner = self.inner.lock().await;
-            let (bytes, new_size) = {
-                let _span = profile_traits::trace_span!("query disk cache").entered();
-                let (query, query_values) = Query::select()
-                    .columns([DiskCacheTable::Data])
-                    .from(DiskCacheTable::Table)
-                    .and_where(Expr::col(DiskCacheTable::Key).eq(key.as_ref()))
-                    .build_rusqlite(SqliteQueryBuilder);
-                let (delete, delete_values) = Query::delete()
-                    .from_table(DiskCacheTable::Table)
-                    .and_where(Expr::col(DiskCacheTable::Key).eq(key.as_ref()))
-                    .build_rusqlite(SqliteQueryBuilder);
-
-                let mut st = inner.db.prepare(query.as_str()).ok()?;
-                let data: Vec<u8> = st
-                    .query_one(&*query_values.as_params(), |row| Ok(row.get_unwrap("data")))
-                    .ok()?;
-
-                if inner
-                    .db
-                    .execute(delete.as_str(), &*delete_values.as_params())
-                    .is_err()
-                {
-                    error!("Could not delete cached data from disk");
-                    return None;
-                }
-
-                (data, self.get_disk_cache_total_size(&inner.db))
-            };
-
-            {
-                // update the metadata
-                let entry_index = inner
-                    .entries
-                    .iter()
-                    .position(|metadata| metadata.key == key);
-                if let Some(entry_index) = entry_index {
-                    inner.entries.remove(entry_index);
-                }
-                if let Some(new_size) = new_size {
-                    inner.size = new_size;
-                } else {
-                    error!("Could not get disk cache size");
+        let inner = self.inner.clone();
+        let bytes = tokio::task::spawn_blocking(move || {
+            let mut inner = inner.lock().unwrap();
+            let (query, query_values) = Query::select()
+                .columns([DiskCacheTable::Data])
+                .from(DiskCacheTable::Table)
+                .and_where(Expr::col(DiskCacheTable::Key).eq(key.as_ref()))
+                .build_rusqlite(SqliteQueryBuilder);
+            let mut st = inner.db.prepare(query.as_str()).ok()?;
+            let data: Vec<u8> = st
+                .query_one(&*query_values.as_params(), |row| Ok(row.get_unwrap("data")))
+                .ok()?;
+            drop(st);
+            // LRU promotion: move the entry to the back so frequently read
+            // entries survive eviction.
+            if let Some(pos) = inner.entries.iter().position(|m| m.key == key) {
+                if let Some(metadata) = inner.entries.remove(pos) {
+                    inner.entries.push_back(metadata);
                 }
             }
-            bytes
-        };
+            Some(data)
+        })
+        .await
+        .ok()??;
         let _span = profile_traits::trace_span!("deserialize cache request").entered();
         let Ok(value) = postcard::from_bytes(&bytes) else {
             error!("Could not deserialize cached resource");
             return None;
         };
-        let deserialized_vec_cached_response = std::sync::Arc::new(TokioRwLock::new(value));
-
-        Some(deserialized_vec_cached_response)
+        Some(std::sync::Arc::new(TokioRwLock::new(value)))
     }
 
     /// Stores a [`CacheEntry`]` to disk.
@@ -267,11 +246,20 @@ impl DiskCache {
             error!("Could not deserialize value");
             return;
         };
+        drop(entry);
 
-        {
-            let mut inner = self.inner.lock().await;
+        // Oversized entries bypass the disk cache entirely — a single huge
+        // blob must never flush the whole cache or spin the evictor
+        // (sec-spec-eff-4 bug 3, chrome's max single-entry ratio).
+        if data.len() > self.max_size / 4 {
+            return;
+        }
+
+        let inner = self.inner.clone();
+        let max_size = self.max_size;
+        tokio::task::spawn_blocking(move || {
+            let mut inner = inner.lock().unwrap();
             let data_size = data.len();
-
             let timestamp = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|duration| duration.as_secs())
@@ -288,7 +276,6 @@ impl DiskCache {
                     OnConflict::column(DiskCacheTable::Key)
                         .update_columns([
                             DiskCacheTable::Data,
-                            DiskCacheTable::Data,
                             DiskCacheTable::Size,
                             DiskCacheTable::InsertionTimestamp,
                         ])
@@ -304,43 +291,37 @@ impl DiskCache {
 
             if let Err(e) = inner.db.execute(query.as_str(), &*params.as_params()) {
                 error!("Could not insert cache data. Error {}", e);
+                return;
+            }
+            // Incremental size accounting: an overwrite replaces the old
+            // entry's bytes rather than adding a duplicate.
+            if let Some(pos) = inner.entries.iter().position(|m| m.key == key) {
+                if let Some(old) = inner.entries.remove(pos) {
+                    inner.size = inner.size.saturating_sub(old.size);
+                }
             }
             inner.entries.push_back(DiskCacheMetadata {
                 key,
                 size: data_size,
             });
-            if let Some(new_cache_size) = self.get_disk_cache_total_size(&inner.db) {
-                inner.size = new_cache_size;
-            }
-        }
-        self.delete_until_cache_size().await;
+            inner.size += data_size;
+            evict_to_budget(&mut inner, max_size);
+        })
+        .await
+        .ok();
     }
 
     /// Deletes data from the cache until the size is <= max_size
     #[servo_tracing::instrument(skip(self))]
     async fn delete_until_cache_size(&self) {
-        let mut inner = self.inner.lock().await;
-        let mut keys_to_delete = vec![];
-        while self.max_size < inner.size {
-            if let Some(metadata) = inner.entries.pop_back() {
-                keys_to_delete.push(metadata.key);
-                inner.size -= metadata.size;
-            }
-        }
-
-        let keys_ref = keys_to_delete.iter().map(|key| key.as_ref());
-        let (query, values) = Query::delete()
-            .from_table(DiskCacheTable::Table)
-            .and_where(Expr::col(DiskCacheTable::Key).is_in(keys_ref))
-            .build_rusqlite(SqliteQueryBuilder);
-
-        if inner
-            .db
-            .execute(query.as_str(), &*values.as_params())
-            .is_err()
-        {
-            error!("Could not delete old disk cache entries");
-        }
+        let inner = self.inner.clone();
+        let max_size = self.max_size;
+        tokio::task::spawn_blocking(move || {
+            let mut inner = inner.lock().unwrap();
+            evict_to_budget(&mut inner, max_size);
+        })
+        .await
+        .ok();
     }
 
     /// Queries the current disk cache size from the sql database.
@@ -369,7 +350,7 @@ impl DiskCache {
     /// Should only be called in sync context and will panic.
     #[servo_tracing::instrument(skip(self))]
     pub(crate) fn clear(&self) {
-        let mut inner = self.inner.blocking_lock();
+        let mut inner = self.inner.lock().unwrap();
         let (query, params) = Query::delete()
             .from_table(DiskCacheTable::Table)
             .build_rusqlite(SqliteQueryBuilder);
@@ -382,5 +363,34 @@ impl DiskCache {
         }
         inner.entries.clear();
         inner.size = 0;
+    }
+}
+
+/// True-LRU eviction (sec-spec-eff-4 bug 3): evict oldest-first (pop_front)
+/// until the cache is within budget; terminates immediately when the index
+/// is empty instead of spinning.
+fn evict_to_budget(inner: &mut DiskCacheInner, max_size: usize) {
+    let mut keys_to_delete = vec![];
+    while inner.size > max_size {
+        let Some(metadata) = inner.entries.pop_front() else {
+            break;
+        };
+        inner.size = inner.size.saturating_sub(metadata.size);
+        keys_to_delete.push(metadata.key);
+    }
+    if keys_to_delete.is_empty() {
+        return;
+    }
+    let keys_ref = keys_to_delete.iter().map(|key| key.as_ref());
+    let (query, values) = Query::delete()
+        .from_table(DiskCacheTable::Table)
+        .and_where(Expr::col(DiskCacheTable::Key).is_in(keys_ref))
+        .build_rusqlite(SqliteQueryBuilder);
+    if inner
+        .db
+        .execute(query.as_str(), &*values.as_params())
+        .is_err()
+    {
+        error!("Could not delete old disk cache entries");
     }
 }
