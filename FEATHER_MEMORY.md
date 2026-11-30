@@ -11889,3 +11889,201 @@ Scope: Every periodic wakeup, polling thread, and background timer that prevents
 - **Multiple components with staggered timeouts:** `next_hang_deadline()` takes the minimum remaining duration across all active (`!is_waiting && !sent_permanent_alert`) components, so a 1 s transient timeout on Component A is never delayed by a 10 s permanent timeout on Component B.
 - **Component hangs before first `NotifyActivity`:** `MonitoredComponent` starts with `is_waiting = true` on `Register` (`background_hang_monitor.rs:321-335`); verify `last_annotation` is `Some` whenever `is_waiting == false` (preserved by `NotifyActivity` setting both at `lines 357, 360`).
 - **Shutdown wakeup:** `BackgroundHangMonitorControlMsg::Exit` on `control_port` and `PortDisconnected` on `self.port` still wake `select!` immediately even when `tick` is `never()`.
+||||||| cb83a4d3c
+
+## Spec Eff-4: HTTP Disk Cache Enablement + 4 Live SQLite Bugs + Byte-Weighted Memory Cache (`sec-spec-eff-4`, 2026-11-30)
+
+**Target:** Enable persistent HTTP disk caching in Feather (eliminating 500–2000 ms cold repeat-launch waterfalls), fix all 4 live bugs in `components/net/disk_cache.rs`, and replace the unbounded `UnitWeighter` in `components/net/http_cache.rs` with a byte-weighted cap matching Chrome's `SimpleCache` + `MemoryCache` two-tier model. *(Extends and consolidates `sec-spec-p0-3` with the `http_cache.rs:326` `UnitWeighter` discovery and `sec-spec-eff-1` bytecode-cache hook.)*
+
+### 1. Exact Files & Functions to Change
+1. **`servo/components/net/disk_cache.rs:107-344` (Fix all 4 live SQLite bugs + non-blocking worker):**
+   - **Bug 1 — Sync SQLite on Tokio worker (`lines 197-317`):** Move all `rusqlite::Connection` calls off Tokio network threads onto a dedicated single-threaded blocking worker (or `tokio::task::spawn_blocking` with a `std::sync::Mutex<Connection>` / dedicated `mpsc` actor thread so Tokio I/O workers NEVER stall on disk fsync/read). Set `PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA busy_timeout=2000;` in `DiskCache::new` (`line 107`).
+   - **Bug 2 — `DiskCache::get` deletes the row on read (`lines 197-256`):** Remove the `DELETE FROM disk_cache WHERE key = ?` inside `get()`; instead update `last_accessed` (debounced/async) and promote the key in the in-memory LRU so crash/kill never loses read-hit entries!
+   - **Bug 3 — `delete_until_cache_size` evicts NEWEST entries (LIFO) + infinite loop on empty queue (`lines 319-344`):**
+     - Replace `VecDeque` linear scan + `pop_back()` (LIFO!) with an O(1) `IndexMap<String, usize>` / `lru::LruCache<String, usize>` ordered oldest-first, evicting with `pop_front()` (true LRU!).
+     - Track `current_bytes: usize` incrementally (instead of summing the whole index every write).
+     - Break cleanly if the LRU is empty (fixes infinite loop when a single entry exceeds `max_size`), skip empty `DELETE` SQL, and reject/bypass entries larger than `max_size / 4` (matching Chrome's max single-entry ratio).
+   - **Bug 4 — Duplicate `DiskCacheTable::Data` column in `store()` SQL `UPDATE` (`lines 258-317`):** Remove the duplicate column binding in the upsert statement and keep `ON CONFLICT(key) DO UPDATE SET ...` atomic.
+   - **Metadata hook for `sec-spec-eff-1`:** Expose optional `code_cache` companion table (or `cached_metadata BLOB` column) deleted automatically on key eviction so HTTP disk cache and JS bytecode cache share one clean WAL SQLite database.
+2. **`servo/components/net/http_cache.rs:266-335` (Fix `UnitWeighter` -> Byte-Weighted `MemoryCache`):**
+   - **Live issue on `servo@cb83a4d3c6c`:** `HttpCache::new` (`lines 323-329`) still constructs `Cache::with(size, size as u64, UnitWeighter, DefaultHashBuilder::default(), lifecycle)` — weighting every URL as `1` regardless of body size!
+   - Implement `struct ByteWeighter;` (`impl Weighter<CacheKey, CacheEntry> for ByteWeighter`) returning the clamped `u64` sum of buffered response bytes + header overhead (minimum weight `1`).
+   - Cap `HttpCache` in-memory capacity by bytes (e.g. `32–64 MiB`, driven by `network_http_cache_memory_max_bytes` pref) so multi-MB JS/video/WASM bodies spill to `DiskCache` instead of bloating RSS.
+   - Ensure `MemoryCacheLifecycle::on_evict` writes evicted cacheable entries to `DiskCache` asynchronously (via the non-blocking worker) without dropping in-flight responses.
+3. **`feather/shell-new/src/engine.rs:552-725` (Enable in Feather):**
+   - Set `prefs.network_http_disk_cache = true` (and `network_http_disk_cache_size_mb = 256` or `512`) and pass Feather's persistent cache dir (`config_dir.join("http_cache")`) into `ServoBuilder` / `Opts::config_dir`.
+   - Call `drain_to_disk` (or flush WAL checkpoint) cleanly on `FeatherApp` shutdown without blocking > 500 ms.
+
+### 2. Correct Behavior (Chrome `SimpleCache` + `MemoryCache` Reference)
+- **Two-tier hierarchy:** Hot responses live in a strict byte-capped in-memory cache (~32–64 MiB); cold/evicted cacheable responses persist in the on-disk WAL SQLite cache (~256–512 MiB) across restarts.
+- **Zero network-thread stalls:** Disk reads/writes NEVER run on the Tokio socket poll threads; slow disk I/O only delays the specific request awaiting that cache entry.
+- **Crash-safe persistence:** Reading a cached entry NEVER deletes it; killing the process mid-session preserves all previously stored entries.
+- **Private-mode isolation:** `HttpCacheAssignment::Private` keeps `disk_cache: None` and never touches disk.
+
+### 3. Verification Harness
+1. **Unit tests (`components/net/disk_cache.rs`):**
+   - **True LRU order:** Insert A, B, C; read A (touching it); insert D forcing eviction -> assert **B** is evicted, **A** survives (`pop_front()`, not `pop_back()`).
+   - **Crash-safe read:** `store(k)` -> `get(k)` -> drop `DiskCache` without `drain_to_disk` -> reopen SQLite -> assert `get(k)` STILL hits!
+   - **Oversized entry termination:** Store a blob `> max_size` -> assert immediate graceful skip (no infinite loop, no panic).
+   - **Overwrite dedup:** `store(k, v1)` then `store(k, v2)` -> assert single SQLite row and accurate `current_bytes`.
+2. **Byte-weighter unit test (`components/net/http_cache.rs`):** Insert 10 × 10 MiB entries into a 32 MiB byte-capped `HttpCache` -> assert total resident memory stays `<= 32 MiB` (would have been `100 MiB` under `UnitWeighter`).
+3. **Feather restart integration test:** Load local server with `Cache-Control: max-age=3600` assets -> restart Feather -> reload -> assert **0 network requests** (or `304`) for cached assets and repeat-launch load time drops by >= 50%.
+
+### 4. Edge Cases & What Can Go Wrong
+- **Multi-instance SQLite locking:** If two Feather processes open the same profile dir simultaneously, `WAL` + `busy_timeout=2000` prevents immediate `SQLITE_BUSY` crashes; if `DiskCache::new` still fails to open/lock, degrade gracefully to memory-only (`disk_cache: None`) with a warning instead of panicking.
+- **Corrupt database file:** On `SQLITE_CORRUPT` / `SQLITE_NOTADB` during open or query, delete and recreate the SQLite file cleanly (cache is disposable — never block browser startup!).
+- **Streaming / `Range` responses (`206 Partial Content`):** Do not cache partial video byte ranges as full-body responses under the bare URL key unless `Range` header is part of the key (or skip caching `206` in v1) so MSE/video seeking never receives a corrupt truncated body.
+- **Weight drift on `Arc<TokioRwLock<Vec<CachedResource>>>` mutation:** When `HttpCache` appends chunks to an in-flight `CacheEntry` after insertion, call `quick_cache::Cache::replace` (or insert only once body is complete / update weight on EOF) so `ByteWeighter` reflects actual final body size rather than `0` at header time!
+||||||| cb83a4d3c
+
+## Spec Eff-3: Image CPU-Copy Drop Post-Upload & `FEATHER_IMGMEM` Default-ON (`sec-spec-eff-3`, 2026-11-30)
+
+**Target:** Cut decoded-image RAM on media/feed-heavy pages (Reddit, X, Amazon, YouTube thumbnails) by 50–70% by (Phase 1) flipping `FEATHER_IMGMEM` default-ON with a 128 MiB budget and (Phase 2) dropping CPU RGBA copies immediately after WebRender GPU texture upload while retaining only compressed bytes (`encoded_bytes`) for lazy re-decode.
+
+### 1. Exact Files & Functions to Change
+1. **`servo/components/net/image_cache.rs:951-1018` (Phase 1 — Default-ON + Budget):**
+   - Flip `ENABLED` (`lines 952-953`) from opt-in `std::env::var("FEATHER_IMGMEM").is_ok()` to **default-ON** with opt-out:
+     ```rust
+     std::env::var("FEATHER_IMGMEM").map(|v| v != "0").unwrap_or(true)
+     ```
+     (Or migrate to a proper `Pref` `image_cache_decoded_budget_mb: i64` in `components/config/prefs.rs` so it is testable without env vars.)
+   - Lower default `RESIDENT_BYTE_BUDGET` (`line 965`) from `256 MiB` to **`128 MiB`** (matching Chrome's 64–128 MiB decoded-image budget; still overridable via `FEATHER_IMGMEM_BUDGET_MB`).
+   - Add `ImageCacheStore::evict_to_budget(&mut self, target_bytes: usize)` callable from a future `MemoryPressure` broadcast (e.g. `Moderate -> 32 MiB`, `Critical -> 0 MiB` for non-viewport-protected images).
+   - **Hot-path cleanup:** Remove the repeated `std::env::var("FEATHER_IMGMEM_DEBUG").is_ok()` syscalls at `lines 970, 1010, 1039, 1284` into a single `LazyLock<bool>` (`sec-audit2` #6).
+2. **`servo/components/pixels/lib.rs:533-584` + `servo/components/net/image_cache.rs:998-1042` (Phase 2 — True Post-GPU-Upload CPU-Copy Drop):**
+   - **Why `image.evict_decoded()` alone currently frees 0 bytes (`image_cache.rs:1000-1002`):** `webrender_image_descriptor_and_data_for_frame` (`pixels/lib.rs:573, 578`) hands `GenericSharedMemory::from_arc_vec(self.materialize_decoded())` to WebRender. In single-process mode, WebRender's `ResourceCache` keeps a clone of that exact `Arc<Vec<u8>>` alive indefinitely so WebRender can re-upload if a GPU texture atlas tile is evicted. Therefore, calling `image.evict_decoded()` drops `RasterImage`'s `Arc`, but WebRender's `Arc` keeps the RGBA buffer pinned in RAM until `ImageUpdate::DeleteImage(upload_key)` is sent!
+   - **Chrome behavior (`cc::GpuImageDecodeCache`):** Once `glTexSubImage2D` uploads a decoded image to a GPU texture, Chrome immediately unrefs and frees the CPU staging bitmap. The image stays painted from GPU VRAM with **0 bytes of CPU RGBA**; only the compressed source (`encoded_bytes`, typically 5–20× smaller) remains in `HttpCache`/`EncodedData` in case the GPU texture is later discarded.
+   - **Servo Phase 2 implementation shape:**
+     - Route static `RasterImage` uploads through WebRender's `ExternalImageData` (`ImageBufferKind::Texture2D` / `ExternalImageSource::RawData` via `ExternalImageHandler` in `components/paint/`) OR add a `DropCpuDataAfterUpload` flag in WebRender's `ResourceCache` so once the texture atlas upload finishes on the render thread, WebRender releases its `Arc<Vec<u8>>` clone.
+     - On `RasterImage`: after initial WebRender upload completes (or when `GLOBAL_RESIDENT_DECODED_BYTES` exceeds budget), call `image.evict_decoded()` WITHOUT sending `DeleteImage` for viewport-protected images — GPU keeps rendering the texture from VRAM while CPU RGBA drops to `0`!
+     - If WebRender later evicts the GPU texture tile under VRAM pressure, WebRender requests the `ExternalImage` callback -> `raster_image.materialize_decoded()` re-decodes transparently from `self.encoded_bytes`.
+3. **`servo/components/pixels/lib.rs:534` (Animated GIF/WebP & SVG handling):**
+   - Static 1-frame images (`self.frames.len() == 1 && self.encoded_bytes.is_some()`) are evicted immediately in Phase 1 & 2.
+   - Off-screen multi-frame animated images (not currently ticking): in Phase 2b, evict decoded frames > 0 (retaining `encoded_bytes`) when `!eviction_protected` so long feeds of GIFs don't bypass the 128 MiB cap.
+
+### 2. Correct Behavior (Chrome `GpuImageDecodeCache` Reference)
+- **Viewport protection (`pixels::IMAGE_GEOMETRY`, `image_cache.rs:988-996`):** Never send `DeleteImage` for images inside or within 1–2 viewports of the visible scroll rect — prevents black-rectangle flicker during scrolling.
+- **Scroll-back re-upload (`image_cache.rs:1023-1042`):** When a previously evicted off-screen image scrolls back into the viewport margin, `reupload_if_evicted` re-materializes decoded pixels from `encoded_bytes` and re-adds the SAME `WebRenderImageKey` (`paint_api.add_image(upload_key, ...)`) so existing display-list references become valid again without rebuilding layout.
+- **Canvas `drawImage` / `createImageBitmap`:** Calling `raster_image.materialize_decoded()` (`pixels/lib.rs:526`) transparently re-decodes from `encoded_bytes` synchronously on demand if JS draws an evicted `<img>` onto a `<canvas>`.
+
+### 3. Verification Harness
+1. **Deep-scroll RSS benchmark (Reddit / image gallery with 200 × 2 MB decoded JPEGs = ~400 MB raw RGBA):**
+   - Run with default flags (no env vars!): assert `GLOBAL_RESIDENT_DECODED_BYTES <= 128 MiB + viewport_images` (down from ~400 MB when `FEATHER_IMGMEM` was off).
+   - Scroll to bottom, then scroll smoothly back to top: assert **0 black/blank image frames** and verify `reupload_if_evicted` re-populates evicted keys seamlessly.
+2. **Canvas readback test:** Load 150 large images (forcing eviction of image #1), then execute `ctx.drawImage(img1, 0, 0)` and assert pixel equality against original `img1` (verifies `materialize_decoded()` fallback).
+3. **Opt-out & budget override test:** Verify `FEATHER_IMGMEM=0` disables eviction and `FEATHER_IMGMEM_BUDGET_MB=64` enforces a 64 MiB cap.
+4. **Unit test (`components/pixels`):** Verify `GLOBAL_RESIDENT_DECODED_BYTES` increments on decode, drops to 0 on `evict_decoded()`, and re-increments accurately on `materialize_decoded()` (zero counter drift).
+
+### 4. Edge Cases & What Can Go Wrong
+- **`encoded_bytes` is `None`:** Images constructed from raw pixels (e.g. `<canvas>` snapshots, `ImageBitmap`, synthetic `FALLBACK_RIPPY`) have `encoded_bytes: None` — `evict_decoded()` (`pixels/lib.rs:534`) safely returns `0` and never evicts un-reconstructable images.
+- **Race between `DeleteImage` and in-flight WebRender display list:** If layout just built a display list referencing `upload_key` on the same frame `enforce_resident_byte_budget` sends `DeleteImage(upload_key)`, WebRender renders a missing image for 1 frame. Mitigation: `IMAGE_GEOMETRY` marks all images within `viewport + 1.5× margin` as `eviction_protected = true` BEFORE `enforce_resident_byte_budget` runs, and never evicts an image used in the last N frames (add `last_used_epoch` check!).
+- **Single-process vs multi-process IPC:** In single-process Feather, `GenericSharedMemory::from_arc_vec` shares the `Arc<Vec<u8>>` directly with WebRender; in Phase 2, verify `Arc::strong_count` actually drops to `0` after WebRender upload (otherwise CPU RAM won't actually be freed!).
+- **Software GL (`llvmpipe`) VRAM == System RAM:** On `llvmpipe`, WebRender's "GPU" textures also live in system RAM — Phase 2 still cuts memory in **half** (eliminating the duplicate CPU `Arc<Vec<u8>>` beside `llvmpipe`'s texture copy), and Phase 1's `DeleteImage` frees both copies for off-screen images.
+||||||| cb83a4d3c
+
+## Spec Eff-2: Incremental & Per-Zone GC Enablement (`sec-spec-eff-2`, 2026-11-30)
+
+**Target:** Eliminate 30–150 ms stop-the-world GC pauses during heavy SPA hydration & scrolling (YouTube, Gmail, Reddit, Twitch) by implementing sound SATB pre-write barriers for Rust-owned `Dom<T>` edges, wiring incremental GC slice continuation on the `ScriptThread` event loop, and enabling `js_mem_gc_incremental_enabled` + `js_mem_gc_per_zone_enabled`.
+
+### 1. Exact Root Cause & Files to Change
+1. **Why Incremental GC Is Currently Disabled (`servo/components/script/runtime/script_runtime.rs:797-812`, `components/config/prefs.rs:629, 633`):**
+   - `script_runtime.rs:797` explicitly notes: *"Pre-barriers aren't implemented correctly at the moment, so this preference defaults to false."*
+   - `Dom<T>` (`components/script_bindings/root.rs:153`) stores a raw `NonNull<T>` (NOT SpiderMonkey's `Heap<*mut JSObject>`). When script mutates a DOM edge between incremental GC marking slices — via `MutDom::set` (`components/script_bindings/dom.rs:40-45`), `MutNullableDom::set` (`dom.rs:276-281`), or mutating any `DomRefCell<Vec<Dom<T>>>` / `DomRefCell<HashMap<_, Dom<T>>>` (`components/script_bindings/cell.rs:22`) — the old `Dom<T>` target is overwritten/removed **without calling SpiderMonkey's Yuasa SATB pre-write barrier (`JS::IncrementalPreWriteBarrier`)**. If the parent was already marked black and the removed child was white (and moved elsewhere), incremental GC sweeps a live DOM object -> UAF crash!
+   - By contrast, `Reflector.object` (`reflector.rs:48`) and `ReflectorRootInternal.value` (`reflector_root.rs:34`) already use `js::jsapi::Heap<T>`, which invokes SpiderMonkey's pre/post write barriers on `Heap::set`.
+2. **`servo/components/script_bindings/root.rs:153-245` (`Dom<T>` universal SATB pre-barrier):**
+   - Add a fast thread-local flag `IN_INCREMENTAL_MARKING: Cell<bool>` (and `IS_GC_SWEEPING: Cell<bool>`) updated from `gc_slice_callback` (`script_runtime.rs:958`).
+   - Implement `Drop for Dom<T>`:
+     - Fast path (99.9% of execution, outside incremental marking): single TLS branch `if !IN_INCREMENTAL_MARKING.with(|f| f.get()) { return; }` — ~1 ns, zero FFI call.
+     - Slow path (only during active incremental marking, NEVER during GC finalization/sweep): call `JS::IncrementalPreWriteBarrier(self.reflector().get_jsobject().get())` if the reflector `JSObject*` is non-null!
+     - Because `MutDom::set` (`*self.val.get() = ...`), `MutNullableDom::set`, `Vec<Dom<T>>::remove/clear/pop/truncate`, `HashMap<_, Dom<T>>::remove/insert`, and `Option<Dom<T>>` replacement ALL drop the overwritten `Dom<T>` in Rust, a single `Drop for Dom<T>` guarantees **100% coverage of every DOM edge overwrite/deletion across the entire Servo codebase** with zero missed call sites.
+   - **Important check (`Dom<T>::as_traced` / `DomSlice`):** Audit `mem::forget` / `ptr::write` / `ptr::read` sites on `Dom<T>` (`dom.rs:50, 59`, `root.rs:547`) to ensure `ptr::read` without `forget` doesn't double-barrier and `ptr::write` doesn't skip dropping the old value (note: `MutDom::set` uses `*self.val.get() = ...`, which DOES drop the old `Dom<T>`!).
+3. **`servo/components/script/runtime/script_runtime.rs:632, 797-812, 958` (`gc_slice_callback` + slice driver):**
+   - In `gc_slice_callback` (`line 958`):
+     - On `GCProgress::GC_CYCLE_BEGIN` / `GCProgress::GC_SLICE_BEGIN`: set `IN_INCREMENTAL_MARKING = true` (when `JS::IsIncrementalGCInProgress(cx)` and NOT in finalization/sweeping).
+     - On `GCProgress::GC_SLICE_END`: keep `IN_INCREMENTAL_MARKING = JS::IsIncrementalGCInProgress(cx)` (stays `true` while mutator runs between slices!). If `JS::IsIncrementalGCInProgress(cx)` is still `true`, schedule a `ScriptThread` idle/timer callback (`inter_slice_gc_timer`, e.g. 16–50 ms or next frame idle slot) to call `JS::IncrementalGCSlice(cx, GCReason::INTER_SLICE_GC, SliceBudget::time_budget(10 ms))` — matching Firefox's `nsJSContext::PokeGC` / Chrome's idle-time incremental marking steps so an in-progress GC never stalls indefinitely on an idle tab.
+     - On `GCProgress::GC_CYCLE_END`: set `IN_INCREMENTAL_MARKING = false` and cancel any pending inter-slice timer.
+   - **Finalization safety:** Inside `finalize_global` / DOM destructor callbacks (`FinalizeHook` called during GC sweep), `JS::IsIncrementalGCInProgress` transitions to sweeping/finalizing — explicitly set `IN_INCREMENTAL_MARKING = false` during the sweep/finalize phase (or guard `Drop for Dom<T>` with `!is_sweeping`) so dropping dead DOM structs during finalization NEVER invokes a pre-barrier on dying objects!
+4. **`servo/components/script/event_loop/script_thread.rs` (Inter-slice continuation):**
+   - Check `JS::IsIncrementalGCInProgress(cx)` at the end of event-loop turns / idle slots and advance one bounded slice (`10 ms`, configured by `js_mem_gc_incremental_slice_ms` at `prefs.rs:630`).
+5. **`servo/components/config/prefs.rs:629-634` + `feather/shell-new/src/engine.rs:552`:**
+   - Gate rollout: first enable via pref/env in tests & Feather (`js_mem_gc_incremental_enabled: true`, `js_mem_gc_per_zone_enabled: true`, `js_mem_gc_incremental_slice_ms: 10`), then flip defaults in `prefs.rs:629, 633` once WPT + SpiderMonkey zeal-mode stress tests pass.
+
+### 2. Correct Behavior (Chrome V8 / Firefox SpiderMonkey Reference)
+- **Incremental marking (SATB):** Any live object graph mutation during an incremental GC cycle MUST preserve the tri-color invariant: before a black object's edge to a white object is overwritten/deleted, the white target is marked gray (`IncrementalPreWriteBarrier`).
+- **Slice budget:** Default `10 ms` per slice (`JSGC_SLICE_TIME_BUDGET_MS`), yielding to input/rendering between slices so frame time stays `< 16.6 ms`.
+- **Per-Zone GC:** SpiderMonkey tracks allocation pressure per `JS::Zone` (roughly per-`GlobalScope`/tab/worker). When `JSGC_PER_ZONE_GC_ENABLED = 1`, `JS_MaybeGC` and allocation triggers collect only the dirty zone(s), leaving untouched background tabs' zones un-traversed. Cross-zone wrappers (`WindowProxy`, `CrossCompartmentWrapper`) are tracked by SpiderMonkey's `CrossCompartmentKey` table automatically.
+
+### 3. Verification Harness
+1. **SpiderMonkey GC Zeal stress test (THE gold standard for barrier bugs!):**
+   - Enable SpiderMonkey `JS_SetGCZeal(cx, 10, 100)` (Mode 10 = IncrementalMultipleSlices, triggering incremental slices every 100 allocations!) and `JS_SetGCZeal(cx, 25, 100)` (Mode 25 = YieldBeforeSweeping) + `JS_SetGCZeal(cx, 14, ...)` (CheckHeapAfterGC).
+   - Run a heavy DOM-churn script (create 50,000 `<div>`s, reparent them across `DocumentFragment`s, attach/detach `MutationObserver` + `EventListener` closures, remove/re-insert into `WeakMap`s, navigate `<iframe>`s) — **any missing pre-barrier crashes deterministically within seconds under Zeal 10 + 25**.
+2. **Pause-time benchmark (YouTube / synthetic 100 MB SPA hydration):**
+   - Record max single-slice pause in `gc_slice_callback` (`script_runtime.rs:958`): assert p99 GC pause drops from **30–150 ms** (baseline) to **<= 12 ms** (`js_mem_gc_incremental_slice_ms = 10`).
+3. **Per-zone isolation test:** Open 2 tabs in one `ScriptThread` (Tab A with 50 MB static DOM, Tab B churning 10 MB/s); verify Tab B's `JS_MaybeGC` collects only Tab B's zone without scanning Tab A's 50 MB graph.
+4. **WPT regression:** Full `dom/` + `html/` WPT subset with `js_mem_gc_incremental_enabled=true` and `js_mem_gc_per_zone_enabled=true`.
+
+### 4. Edge Cases & What Can Go Wrong
+- **Barrier during DOM finalization (UAF / assertion failure):** If `Dom<T>::drop` calls `IncrementalPreWriteBarrier` while SpiderMonkey is sweeping dead DOM objects, SpiderMonkey asserts (`!isSweeping`). Guard with `IN_INCREMENTAL_MARKING` set ONLY during marking slices (cleared before `finalize` runs).
+- **Layout thread touching `Dom<T>`:** Layout never owns/drops `Dom<T>` (only borrows via `DomRefCell::borrow_for_layout`), and `assert_in_script()` guards script-thread TLS; still ensure `Dom<T>::drop` never touches TLS on non-script threads (e.g. if a `Dom<T>` were ever dropped off-thread — already impossible by `!Send`, but worth noting).
+- **`CustomTraceable` containers holding raw `*mut JSObject` or `Heap<JSVal>`:** Audit `components/script_bindings/trace.rs` and `components/script/dom/` for any raw `*mut JSObject` field NOT wrapped in `Heap<*mut JSObject>` or `Dom<T>` (e.g. `utils.rs:744`, `structuredclone.rs:35`) — raw `*mut JSObject` writes bypass barriers!
+- **Explicit `JS_GC(cx, GCReason::API)` (`script_thread.rs:2141`, `window.rs:1113`):** Full non-incremental `JS_GC` finishes any in-progress incremental GC synchronously before starting; `gc_slice_callback` must handle nested/reset transitions (`GC_CYCLE_END` without intervening `GC_SLICE_END`) cleanly.
+- **Compacting GC (`js_mem_gc_compacting_enabled`, `prefs.rs:622`):** Keep `false` in Phase 1 — moving GC requires `JS_CallObjectTracer` to update every moved `JSObject*` in place (verify `Reflector.object` and `Heap<*mut JSObject>` pointer stability before enabling compacting in Phase 2).
+||||||| cb83a4d3c
+
+---
+
+# Implementation-Ready Efficiency Specs (`sec-spec-eff-1` .. `sec-spec-eff-5`)
+
+## Spec Eff-1: JS Bytecode Disk Cache + Off-Thread Stencil Compilation (`sec-spec-eff-1`, 2026-11-30)
+
+**Target:** Skip 70–90% of CPU JS parse + bytecode-compile time on repeat loads of heavy SPAs (YouTube, Gmail, GitHub, Reddit) by (a) enabling off-thread SpiderMonkey Stencil compilation (`dom_script_asynch`) and (b) persisting serialized SpiderMonkey XDR `Stencil` bytecode alongside HTTP disk-cache entries, matching Chrome V8 `CodeCache` (`CachedMetadata`) semantics.
+
+### 1. Exact Files & Functions to Change
+1. **`servo/components/config/prefs.rs:251, 547`:**
+   - Add `pub network_http_bytecode_cache_enabled: bool` (default `true` when `network_http_disk_cache` is enabled; or `dom_script_bytecode_cache_enabled: bool`, default `true`).
+   - Flip `dom_script_asynch: false` (`line 547`) -> `true` (or enable explicitly in `feather/shell-new/src/engine.rs:552`) so `htmlscriptelement.rs:425` routes external classic scripts through `compile_to_stencil_offthread` (`line 443`) by default.
+2. **`servo/components/net/disk_cache.rs` (builds on `sec-spec-p0-3`):**
+   - Extend SQLite `disk_cache` schema (or add a companion table `code_cache(key TEXT PRIMARY KEY, validator TEXT NOT NULL, build_id BLOB NOT NULL, stencil_xdr BLOB NOT NULL, size INTEGER NOT NULL, last_accessed INTEGER NOT NULL)` with `FOREIGN KEY` or key-matched eviction):
+     - `key`: normalized `CacheKey` URL string.
+     - `validator`: response `ETag` (if present) else `Last-Modified` + `Content-Length` + SHA-256 of source bytes (fallback when origin sends neither).
+     - `build_id`: SpiderMonkey `JS::GetBuildId` / `BuildIdCharVector` (invalidates cache automatically on any `mozjs` upgrade!).
+   - Add `DiskCache::get_code_cache(key, validator, build_id) -> Option<Vec<u8>>` and `DiskCache::put_code_cache(key, validator, build_id, bytes)` running on `tokio::task::spawn_blocking` (same non-blocking SQLite worker as `sec-spec-p0-3`), with a separate size cap (e.g. 64–128 MiB) or shared budget.
+3. **`servo/components/shared/net/lib.rs:794, 1143`:**
+   - Add `cached_code_metadata: Option<Vec<u8>>` (or `Option<IpcBytes>`) to `Metadata` (`line 1143`) so `http_loader.rs` attaches cached XDR bytes directly onto the script response `Metadata` on a disk-cache hit (zero extra IPC round trip!).
+   - Add `CoreResourceMsg::StoreCachedMetadata { url: ServoUrl, validator: String, data: Vec<u8> }` to `CoreResourceMsg` (`line 794`) so `ScriptThread` fires-and-forgets newly encoded XDR bytes back to `ResourceThread` -> `DiskCache::put_code_cache`.
+4. **`servo/components/net/http_loader.rs` + `components/net/resource_thread.rs`:**
+   - When serving an HTTP response whose destination is `Destination::Script` (or `Worker`/`SharedWorker`) from disk cache (or `304 Not Modified` revalidation), look up `code_cache` by `(key, validator, build_id)` and populate `metadata.cached_code_metadata`.
+   - Handle `CoreResourceMsg::StoreCachedMetadata` by forwarding to `disk_cache.put_code_cache(...)` (no-op for private/incognito `HttpCacheAssignment::Private`!).
+5. **`mozjs` / `servo/components/script/scripting/script_execution.rs:95-165` + `components/script/dom/html/scripting/htmlscriptelement.rs:395-481`:**
+   - Expose thin FFI wrappers around SpiderMonkey's existing Stencil XDR API (`js/experimental/JSStencil.h`):
+     - `JS::EncodeStencil(cx, stencil, &mut transcode_buf) -> TranscodeResult`
+     - `JS::DecodeStencil(cx, decode_opts, transcode_range, &mut stencil) -> TranscodeResult` (or off-thread `DecodeStencilOffThread` on the Stencil worker pool!)
+   - In `htmlscriptelement.rs:425-464` (`ScriptContext::process_response_eof`):
+     - **Fast path (cache hit):** If `metadata.cached_code_metadata` is `Some(xdr_bytes)` AND `source_text.len() >= MIN_CODE_CACHE_BYTES` (e.g. 1 KiB, matching Chrome's 1 KiB threshold) AND no `local_script_source` override:
+       - Decode `xdr_bytes` via `DecodeStencil` (off-thread if `dom_script_asynch` is on) into `CompilationResult` and instantiate via `ClassicScript::from_stencil` (`script_execution.rs:95`).
+       - On any `TranscodeResult` error/mismatch (corrupt bytes, build-ID mismatch, strict/options mismatch), silently delete the stale cache entry and fall back to compiling `source_text` normally.
+     - **Cold path (cache miss):** Compile `source_text` to `Stencil` (via `compile_to_stencil_offthread`), instantiate via `ClassicScript::from_stencil`, and if the script is cacheable (HTTP/HTTPS, `>= 1 KiB`, no `Cache-Control: no-store`, public/non-private context, and either seen twice or `>= 16 KiB` — Chrome's warm-run heuristic), encode `Stencil` to XDR bytes on a background thread and send `CoreResourceMsg::StoreCachedMetadata`.
+     - **Module scripts (`htmlscriptelement.rs` module fetch path):** Same flow using `JS::CompileModuleScriptToStencil` + `EncodeStencil`/`DecodeStencil` (Phase 2 after classic scripts).
+
+### 2. Correct Behavior (Chrome V8 `CodeCache` Reference)
+- **Two-tier heuristic (Chrome `V8CodeCache`):**
+  - Scripts `< 1 KiB`: never cached (decode overhead exceeds parse time).
+  - First visit to a cacheable script (`1 KiB..16 KiB`): mark "seen" (metadata timestamp); on 2nd load within cache window, generate & store bytecode ("warm" cache — avoids polluting disk with one-off analytics scripts). Large bundles (`>= 16 KiB`) may cache on 1st load (or after first execution, capturing eager bytecode for hot top-level functions — SpiderMonkey's `CompileOptions::setForceFullParse` / `StartIncrementalEncoding` equivalent).
+- **Strict invalidation:** Cache key MUST bind `(normalized_url, validator [ETag/Last-Modified/body-hash], script_options [muted_errors, is_module, charset], spidermonkey_build_id)`. Any mismatch forces clean fallback re-compile, never a crash or stale execution.
+- **Zero private-mode leakage:** `HttpCacheAssignment::Private` NEVER reads from or writes to `code_cache`.
+- **Source maps / `Function.prototype.toString()`:** SpiderMonkey `Stencil` XDR does NOT require re-parsing source to instantiate, but `ScriptSource` still retains UTF-8/UTF-16 source text (passed alongside `DecodeStencil` via `SourceText`) so `fn.toString()` and stack traces remain 100% spec-compliant.
+
+### 3. Verification Harness
+1. **Unit test (`components/script` / `mozjs`):** Compile a 100 KiB JS fixture to `Stencil` -> `EncodeStencil` -> `DecodeStencil` -> `InstantiateGlobalStencil` -> execute and assert identical return value, `fn.toString()` output, and line/column numbers in `new Error().stack`.
+2. **Invalidation & corruption test:** Mutate 1 byte of XDR blob, change `build_id`, and change `ETag` — verify all 3 gracefully fall back to source compile without panicking or JS exceptions.
+3. **End-to-end benchmark (local HTTP server serving a 3 MB bundle, e.g. React + app bundle, with `Cache-Control: max-age=3600`, `ETag: "v1"`):**
+   - Load 1 (cold): record `parse+compile` duration via `Instant::now()` / profiler trace; assert `code_cache` row written to SQLite.
+   - Restart Feather process -> Load 2 (warm): assert `code_cache` hit (`DecodeStencil` path taken), zero `CompileGlobalScriptToStencil` calls for the bundle, and **>= 60% reduction** in script compile CPU time.
+4. **WPT regression:** Run `tests/wpt/tests/html/semantics/scripting-1/the-script-element/` with `dom_script_asynch=true` and bytecode cache enabled — zero regressions.
+
+### 4. Edge Cases & What Can Go Wrong
+- **CSP / SRI (`integrity="..."`):** SRI hash check MUST still run on the raw network/HTTP-cache response bytes BEFORE `DecodeStencil` is trusted (never bypass SRI using cached bytecode).
+- **Encoding mismatch:** Same URL served with different `Content-Type: charset=...` or BOM must include resolved encoding in the validator key so `SourceText` offsets match XDR bytecode offsets.
+- **Off-thread race on document unload / `Window` destruction:** `compile_to_stencil_offthread` / off-thread `DecodeStencil` callbacks post back via `dom_manipulation_task_source` (`htmlscriptelement.rs:438`); verify `script_element` / `Document` is still alive and not detached/aborted before instantiating `Stencil` onto `cx`.
+- **SpiderMonkey `Stencil` lifetime & GC safety:** `Stencil` is refcounted (`RefPtr<JS::Stencil>`) and heap-independent (safe to encode on a background thread BEFORE or AFTER `InstantiateGlobalStencil`), whereas `JSScript` is GC-owned and main-thread only — ALWAYS encode the `Stencil`, never a `JSScript` off-thread.
+- **Disk bloat on query-string cache-busted scripts:** Enforce a dedicated LRU byte cap (e.g. 64 MiB) on `code_cache` and delete orphaned `code_cache` rows whenever the parent HTTP `disk_cache` entry is evicted.
