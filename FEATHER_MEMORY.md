@@ -13552,3 +13552,13 @@ GitHub SSR ships `<react-app app-name="landing-pages">` — the entire hero/cont
 - feather instances need fresh /tmp/feather-1000.sock removal before every launch or they exit silently.
 - GitHub repro instance evidence: /tmp/gh-test.log, /tmp/gh-test2.log. SSR html fetch probe: react-app mount confirmed client-side.
 - agy scroll-snap consult output: /tmp/agy_consult2.txt (check before re-running).
+
+## sec1zt636 — GitHub-blank: reproduction matrix + eliminations (alpha defect arc)
+Function/mechanism index entry: module loading, deferred queue, CSS/JSON module scripts, custom elements — all verified WORKING; defect is post-load.
+- GitHub-blank REPRODUCED on Linux in BOTH builds. Debug build: loadstat stuck at HeadParsed, never Complete even after 5min+ (glacial/stalled module execution in debug-spidermonkey). RELEASE build: reaches LoadStatus::Complete, 121 fetches all 200/206/204, dynamic webpack chunks DO load (execution starts), ZERO JS exceptions in console — yet content area still blank (nav + footer gradient render, hero/content missing). Exactly the user's alpha report.
+- CONCLUSION: the blank-content defect is NOT module loading (in release) — it's post-load: react-app mounts-or-not, then rendering/layout/paint or a late JS failure with no console output.
+- ELIMINATED via live harness probes (serve.py /tmp/medtest, all passed): custom elements upgrade+mount, shadow DOM rendering, import maps resolve (im-resolves:stub-loaded), sha256 CSP enforcement correct incl. importmap hashing, cross-origin CORS module import (xorigin-module:OK), CSS module scripts `with{type:'css'}` (css-module:OK:sheet-present), JSON modules `with{type:'json'}` (json-module:OK). `with{type:'javascript'}` fails but that's per-spec correct.
+- NOTED: `globalThis.scheduler` UNDEFINED in servo — Scheduler/postTask API missing entirely; unverified as cause but GitHub/React-19-era code may probe it.
+- Debug-vs-release divergence lesson: ALWAYS verify alpha defects on target/release/feather-ui — debug spidermonkey produces phantom stalls (never-Complete) that don't reflect the user binary.
+- Harness probes live in /tmp/medtest/{cspprobe,jsonprobe,xprobe}.html + serve.py routes; xserve.py port 8837 = cross-origin server.
+- OPEN next steps: (a) DOM-vs-paint determination — is react-app content in DOM? needs devtools eval (firefox protocol, unsolved) or a debug-string-extraction path; (b) faint skeleton box visible in release screenshot = partial mount evidence; (c) agy consult on post-mount render-invisibility hypotheses.
