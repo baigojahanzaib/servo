@@ -12294,3 +12294,48 @@ To make JS wrappers genuinely lazy **without** rewriting Servo's entire DOM into
 2. **Parent-unwrapped / child-wrapped GC stress test (SpiderMonkey `js_mem_gc_zeal_level=2`):** Parse a 10-deep `<div>` chain, fetch ONLY the deepest leaf via `document.getElementById("leaf")`, attach expando `leaf.x = 42`, force 5 full GCs, assert `document.getElementById("leaf").x === 42` and `leaf.parentNode.parentNode === ...` (materializes ancestors cleanly without UAF).
 3. **`adoptNode()` + detached-churn test:** Create 100k unwrapped nodes via `innerHTML`, clear `innerHTML = ""` -> assert immediate deterministic drop (RSS flat without even triggering GC); adopt unwrapped nodes across `<iframe>` documents and close the source iframe -> zero ASan/Miri UAF.
 4. **WPT regression:** `tests/wpt/tests/dom/nodes/` + `tests/wpt/tests/html/syntax/parsing/` + `tests/wpt/tests/custom-elements/` — zero regressions.
+
+---
+
+## Implementation Spec: Chrome-Class BFCache Cap Reduction (`sec-spec-bfcache-cap`, 2026-11-30)
+
+**Goal:** Eliminate Servo's `20+20 = 40` live BFCache pipeline explosion per tab (`1.6–4.0 GB` in a single tab after normal browsing) and align with Chrome desktop's bounded, memory-pressure-aware BFCache model.
+
+### 1. What Chrome Actually Caps vs Servo Today (Memory Math)
+- **Chrome Desktop (`content/browser/renderer_host/back_forward_cache_impl.cc`):**
+  - `cache_size = 6` **total combined** BFCache entries per tab (`past + future`, LRU eviction — NOT `6 past + 6 future`).
+  - `foreground_cache_size = 2` (and `1` on low-RAM/Android; backgrounded tabs aggressively trimmed).
+  - **10-minute TTL** (`time_to_live_in_back_forward_cache = 600 s`).
+  - **Immediate eviction on memory pressure** (critical/moderate pressure flushes all BFCached entries across all tabs).
+  - **Strict eligibility exclusions:** Pages with active `WebSocket`, `WebRTC`, `MediaSource`/MSE streams, `Cache-Control: no-store`, or open IndexedDB transactions are **never** BFCached (closed immediately on navigation).
+- **Servo Today (`components/config/prefs.rs:688`, `components/constellation/constellation.rs:6070-6120`):**
+  - `session_history_max_length: 20` is applied **independently** to `past` (`constellation.rs:6080-6087`) AND `future` (`constellation.rs:6091-6098`), keeping up to **`20 + 20 + 1 = 41` live pipelines per tab**, with **zero** memory-pressure eviction, **zero** TTL, and **zero** eligibility exclusions!
+- **Memory Math (Heavy Sites at ~80–150 MB / Live Pipeline):**
+  - **Servo today (`20+20`):** 20 navigations in 1 tab = **`1.6–3.0 GB`** (40 worst-case = **`3.2–6.0 GB`**); across 5 tabs = unbounded OOM.
+  - **Proposed Feather cap (`session_history_max_length: 3` total combined, e.g., `2` past + `1` future, + global cap `6` across all tabs + memory-pressure flush):** Max **`240–450 MB` per tab** (**85–92% reduction**, saving **1.3–3.5 GB** in normal browsing) and **`0 MB`** under memory pressure, while preserving instant Back/Forward for the last 2–3 navigations!
+
+### 2. Exact Files, Prefs & Behavior Changes
+1. **`components/config/prefs.rs:462-465, 688`:**
+   - Change default `session_history_max_length` from `20` -> `3` (or keep Servo upstream default if needed and set `session_history_max_length = 3` in `feather/shell-new/src/engine.rs:552` — **prefer changing both** `prefs.rs:688` to `3` AND setting explicitly in `engine.rs` so headless/Servo builds get the cap too).
+   - Add optional pref `session_history_bfcache_ttl_secs: i64` (default `600`, 10 min) and `session_history_global_max_pipelines: i64` (default `6`).
+2. **`components/constellation/constellation.rs:6070-6120` (`trim_history`) & `session_history.rs:19-45`:**
+   - **Combined budget (not separate `N` past + `N` future):** Change `trim_history()` to treat `history_length` as a **total combined cap** across `past` + `future` (prioritizing keeping `min(future_alive, 1)` + most recent `history_length - kept_future` in `past`, evicting all remaining older `past` and deeper `future` pipelines via `NeedsToReload::Yes` + `close_pipeline(evicted_id, DiscardBrowsingContext::No)` at `constellation.rs:6109-6110`).
+   - **Global cross-tab LRU cap:** Track `suspended_at: Instant` on suspended pipelines (`Pipeline` struct in `constellation/pipeline.rs`); whenever total suspended BFCache pipelines across all `WebView`s exceeds `session_history_global_max_pipelines` (`6`), evict the oldest-suspended pipelines first (same `NeedsToReload::Yes` + `close_pipeline` path!).
+   - **TTL eviction:** During `trim_history()` (and on any navigation), evict any suspended pipeline with `suspended_at.elapsed() > 600s`.
+   - **Memory-pressure eviction (`EmbedderToConstellationMessage::NotifyMemoryPressure` or `TrimBFCache`):** Wire a new message from Feather / `Servo` to `Constellation` that evicts **all** suspended BFCache pipelines across all `WebView`s immediately (leaving active foreground pipelines untouched) and triggers `JS_GC` on the remaining active `ScriptThread`s.
+   - **Media/WebSocket exclusion (Phase 2):** Mark pipelines with active `HTMLMediaElement` / `MediaSource` or open `WebSocket` as `bfcache_ineligible = true` -> immediately `close_pipeline` on navigation away instead of suspending a 300 MB video pipeline in BFCache!
+
+### 3. What Breaks & Edge Cases
+1. **History traversal (`history.back()` / `history.forward()` / `history.go(-5)`) beyond the cap:** Does **NOT** break navigation — `trim_history()` replaces the evicted entry with `NeedsToReload::Yes(evicted_id, load_data)` (`constellation.rs:6109`), so navigating back 4+ steps reloads the URL cleanly from the HTTP disk cache (`sec-spec-eff-4`) instead of restoring a frozen pipeline!
+2. **In-memory JS state & unsaved form input beyond 3 steps back:** Lost on reload (exact same behavior as Chrome after >6 entries or 10 min or memory pressure).
+3. **`pageshow` / `pagehide` (`event.persisted`) & WPT `html/browsers/browsing-the-web/back-forward-cache/`:**
+   - Back/Forward within 1–2 steps still restores from BFCache (`event.persisted === true`), so all 1-step and 2-step BFCache WPTs continue to pass!
+   - Any WPT testing `history.go(-N)` for `N > 3` still navigates to the right URL via `NeedsToReload::Yes`, though `persisted` will be `false` (spec-compliant: HTML spec explicitly allows user agents to evict BFCache entries at any time).
+4. **Iframe sub-pipelines:** `close_pipeline(evicted_id, DiscardBrowsingContext::No)` (`constellation.rs:6110`) already recursively tears down child iframe pipelines of the evicted top-level document — verify child pipelines are NOT double-counted against the global cap `6` (count top-level BFCached entries, not iframes).
+5. **Hidden/background tabs (`WebView` hide):** When a tab is hidden in Feather, evicting its *own* BFCache entries immediately (keeping only its active pipeline) frees memory without affecting the tab's visible state when switched back.
+
+### 4. Verification Harness
+1. **Unit test (`components/constellation`):** Navigate 10 times in 1 `WebView` with `session_history_max_length = 3`; assert `alive_past + alive_future <= 3`, `session_history.history_length() == 10` (history entries preserved as `NeedsToReload::Yes`), and navigating `history.go(-6)` triggers a clean reload of entry #4.
+2. **Global cross-tab cap test:** Open 4 `WebView`s, navigate 5 times in each -> assert total suspended pipelines across all `WebView`s `<= 6` (oldest suspended evicted first).
+3. **Memory-pressure flush test:** Navigate 3 times, send `NotifyMemoryPressure`, assert `0` suspended pipelines remain, then press Back -> reloads cleanly from HTTP cache without panic/wedge.
+4. **Live Feather multi-navigation RSS benchmark:** Navigate across 15 heavy sites (Reddit -> YouTube -> Wikipedia -> GitHub -> NYTimes × 3) in 1 tab; verify RSS plateaus instead of climbing +1.5–3.0 GB and `constellation` pipeline count stays `<= 4` (1 active + 3 BFCache).
