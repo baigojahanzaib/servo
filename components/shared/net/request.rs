@@ -439,6 +439,62 @@ impl RequestHeadersSize for HeaderMap {
     }
 }
 
+/// HTML `fetchpriority` attribute / `RequestInit.priority` — the author's
+/// hint, distinct from the internally computed scheduler priority.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, MallocSizeOf, Ord, PartialEq, PartialOrd, Serialize)]
+pub enum FetchPriorityHint {
+    High,
+    Low,
+    #[default]
+    Auto,
+}
+
+/// Internal scheduler priority — Chrome's 5-tier model
+/// (`net/base/request_priority.h`). Ordering derives: `Lowest` < `Low` < ...
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, MallocSizeOf, Ord, PartialEq, PartialOrd, Serialize)]
+pub enum RequestPriority {
+    Lowest = 0,
+    Low = 1,
+    #[default]
+    Medium = 2,
+    High = 3,
+    Highest = 4,
+}
+
+impl RequestPriority {
+    pub fn promote(self) -> Self {
+        match self {
+            Self::Lowest => Self::Low,
+            Self::Low => Self::Medium,
+            Self::Medium => Self::High,
+            Self::High | Self::Highest => Self::Highest,
+        }
+    }
+    pub fn demote(self) -> Self {
+        match self {
+            Self::Highest => Self::High,
+            Self::High => Self::Medium,
+            Self::Medium => Self::Low,
+            Self::Low | Self::Lowest => Self::Lowest,
+        }
+    }
+    /// True for the two critical tiers — the scheduler never gates these.
+    pub fn is_critical(self) -> bool {
+        matches!(self, Self::High | Self::Highest)
+    }
+    /// RFC 9218 `Priority` header value (Chrome 124+ mapping): urgency
+    /// 0-7 descending importance; `i` marks incremental delivery.
+    pub fn rfc9218_value(self) -> &'static str {
+        match self {
+            Self::Highest => "u=0",
+            Self::High => "u=1",
+            Self::Medium => "u=3",
+            Self::Low => "u=4, i",
+            Self::Lowest => "u=5, i",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
 pub struct RequestBuilder {
     pub id: RequestId,
@@ -477,6 +533,11 @@ pub struct RequestBuilder {
     /// <https://fetch.spec.whatwg.org/#request-service-workers-mode>
     pub service_workers_mode: ServiceWorkersMode,
     pub client: Option<RequestClient>,
+    /// Author fetchpriority hint (`fetchpriority` attr / RequestInit).
+    pub priority_hint: FetchPriorityHint,
+    /// True for render-blocking resources (sync scripts, blocking
+    /// stylesheets) — feeds internal priority computation.
+    pub render_blocking: bool,
     /// <https://fetch.spec.whatwg.org/#concept-request-destination>
     pub destination: Destination,
     pub synchronous: bool,
@@ -577,6 +638,8 @@ impl RequestBuilder {
             target_webview_id: webview_id,
             redirect_mode: RedirectMode::Follow,
             integrity_metadata: String::new(),
+            priority_hint: FetchPriorityHint::Auto,
+            render_blocking: false,
             cryptographic_nonce_metadata: String::new(),
             url_list: vec![],
             parser_metadata: ParserMetadata::Default,
@@ -707,6 +770,14 @@ impl RequestBuilder {
         self.integrity_metadata = integrity_metadata;
         self
     }
+    pub fn priority_hint(mut self, priority_hint: FetchPriorityHint) -> Self {
+        self.priority_hint = priority_hint;
+        self
+    }
+    pub fn render_blocking(mut self, render_blocking: bool) -> Self {
+        self.render_blocking = render_blocking;
+        self
+    }
 
     /// <https://fetch.spec.whatwg.org/#concept-request-nonce-metadata>
     pub fn cryptographic_nonce_metadata(mut self, nonce_metadata: String) -> RequestBuilder {
@@ -799,6 +870,8 @@ impl RequestBuilder {
         request.integrity_metadata = self.integrity_metadata;
         request.cryptographic_nonce_metadata = self.cryptographic_nonce_metadata;
         request.parser_metadata = self.parser_metadata;
+        request.priority_hint = self.priority_hint;
+        request.render_blocking = self.render_blocking;
         request.response_tainting = self.response_tainting;
         request.crash = self.crash;
         request.client = self.client;
@@ -878,6 +951,12 @@ pub struct Request {
     pub redirect_mode: RedirectMode,
     /// <https://fetch.spec.whatwg.org/#concept-request-integrity-metadata>
     pub integrity_metadata: String,
+    /// Author fetchpriority hint — see RequestBuilder.
+    pub priority_hint: FetchPriorityHint,
+    /// Render-blocking flag — see RequestBuilder.
+    pub render_blocking: bool,
+    /// Computed scheduler priority — set in fetch() (Fetch §4.5 step 15).
+    pub internal_priority: Option<RequestPriority>,
     /// <https://fetch.spec.whatwg.org/#concept-request-nonce-metadata>
     pub cryptographic_nonce_metadata: String,
     /// <https://fetch.spec.whatwg.org/#concept-request-url-list>
@@ -941,6 +1020,9 @@ impl Request {
             cache_mode: CacheMode::Default,
             redirect_mode: RedirectMode::Follow,
             integrity_metadata: String::new(),
+            priority_hint: FetchPriorityHint::Auto,
+            render_blocking: false,
+            internal_priority: None,
             cryptographic_nonce_metadata: String::new(),
             url_list: vec![url],
             parser_metadata: ParserMetadata::Default,

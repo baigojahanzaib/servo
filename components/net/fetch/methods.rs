@@ -294,7 +294,13 @@ pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext)
     // Step 15. If request’s internal priority is null, then use request’s priority, initiator,
     // destination, and render-blocking in an implementation-defined manner to set request’s
     // internal priority to an implementation-defined object.
-    // TODO: figure out what a Priority object is.
+    if request.internal_priority.is_none() {
+        request.internal_priority = Some(compute_internal_priority(
+            request.destination,
+            request.priority_hint,
+            request.render_blocking,
+        ));
+    }
 
     // Step 15. If request is a subresource request:
     //
@@ -1530,4 +1536,36 @@ fn should_upgrade_mixed_content_request(
     }
 
     true
+}
+
+/// Fetch §4.5 step 15 — Chrome-tier internal priority
+/// (`net/base/request_priority.h` mapping, sec-spec-p0-2):
+/// base tier by destination, then the author fetchpriority hint
+/// promotes/demotes one tier within bounds.
+pub fn compute_internal_priority(
+    destination: net_traits::request::Destination,
+    hint: net_traits::request::FetchPriorityHint,
+    render_blocking: bool,
+) -> net_traits::request::RequestPriority {
+    use net_traits::request::{Destination, FetchPriorityHint, RequestPriority};
+    let base = match destination {
+        Destination::Document | Destination::Style | Destination::Font => RequestPriority::Highest,
+        Destination::Script =>
+            if render_blocking {
+                RequestPriority::High
+            } else {
+                RequestPriority::Low
+            },
+        // fetch()/XHR — interactive API traffic.
+        Destination::None => RequestPriority::High,
+        Destination::Image => RequestPriority::Low,
+        Destination::Audio | Destination::Video | Destination::Track => RequestPriority::Low,
+        Destination::Report => RequestPriority::Lowest,
+        _ => RequestPriority::Medium,
+    };
+    match hint {
+        FetchPriorityHint::High => base.promote(),
+        FetchPriorityHint::Low => base.demote(),
+        FetchPriorityHint::Auto => base,
+    }
 }

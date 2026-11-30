@@ -122,6 +122,117 @@ pub enum HttpCacheEntryState {
     PendingStore(usize),
 }
 
+/// Per-origin fetch scheduler (sec-spec-p0-2, Chrome `ResourceScheduler`
+/// shape): critical requests (`High`/`Highest`) never wait; `Low`/`Lowest`
+/// requests gate while any critical is in flight or 6+ lows are active.
+/// Criticals never blocking means deadlock is impossible by construction —
+/// every waiter only waits on slots that active holders always release.
+/// Permits release when response HEADERS arrive, not at body EOF, so a
+/// long-lived SSE/streaming response can't throttle images forever.
+pub struct ResourceScheduler {
+    origins: std::sync::Mutex<FxHashMap<String, OriginSchedule>>,
+}
+
+struct OriginSchedule {
+    in_flight_critical: usize,
+    in_flight_low: usize,
+    notify: std::sync::Arc<tokio::sync::Notify>,
+}
+
+impl Default for ResourceScheduler {
+    fn default() -> Self {
+        Self {
+            origins: std::sync::Mutex::new(FxHashMap::default()),
+        }
+    }
+}
+
+/// RAII permit — exactly-once release even on cancellation/drop.
+pub struct SchedulerPermit {
+    scheduler: std::sync::Arc<ResourceScheduler>,
+    origin_key: String,
+    critical: bool,
+}
+
+impl Drop for SchedulerPermit {
+    fn drop(&mut self) {
+        let notify = {
+            let mut origins = self.scheduler.origins.lock().unwrap();
+            if let Some(state) = origins.get_mut(&self.origin_key) {
+                if self.critical {
+                    state.in_flight_critical = state.in_flight_critical.saturating_sub(1);
+                } else {
+                    state.in_flight_low = state.in_flight_low.saturating_sub(1);
+                }
+                Some(state.notify.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(notify) = notify {
+            notify.notify_waiters();
+        }
+    }
+}
+
+impl ResourceScheduler {
+    fn origin_key_for(url: &ServoUrl) -> String {
+        format!(
+            "{}://{}:{}",
+            url.scheme(),
+            url.host_str().unwrap_or(""),
+            url.port_or_known_default().unwrap_or(0)
+        )
+    }
+
+    /// Acquire a dispatch permit. Low priorities may await; criticals
+    /// return immediately.
+    pub async fn acquire(
+        self: &std::sync::Arc<Self>,
+        url: &ServoUrl,
+        priority: net_traits::request::RequestPriority,
+    ) -> SchedulerPermit {
+        let origin_key = Self::origin_key_for(url);
+        let critical = priority.is_critical();
+        if critical {
+            let mut origins = self.origins.lock().unwrap();
+            let state = origins.entry(origin_key.clone()).or_insert_with(|| OriginSchedule {
+                in_flight_critical: 0,
+                in_flight_low: 0,
+                notify: std::sync::Arc::new(tokio::sync::Notify::new()),
+            });
+            state.in_flight_critical += 1;
+            return SchedulerPermit {
+                scheduler: self.clone(),
+                origin_key,
+                critical,
+            };
+        }
+        loop {
+            let notify = {
+                let mut origins = self.origins.lock().unwrap();
+                let state = origins.entry(origin_key.clone()).or_insert_with(|| OriginSchedule {
+                    in_flight_critical: 0,
+                    in_flight_low: 0,
+                    notify: std::sync::Arc::new(tokio::sync::Notify::new()),
+                });
+                // Chrome parity: 6 active per-origin low slots, all frozen
+                // while criticals are in flight.
+                if state.in_flight_critical == 0 && state.in_flight_low < 6 {
+                    state.in_flight_low += 1;
+                    return SchedulerPermit {
+                        scheduler: self.clone(),
+                        origin_key,
+                        critical,
+                    };
+                }
+                state.notify.clone()
+            };
+            notify.notified().await;
+        }
+    }
+}
+
 pub struct HttpState {
     pub hsts_list: RwLock<HstsList>,
     pub cookie_jar: RwLock<CookieStorage>,
@@ -132,6 +243,7 @@ pub struct HttpState {
     pub client: ServoClient,
     pub override_manager: CertificateErrorOverrideManager,
     pub embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
+    pub resource_scheduler: std::sync::Arc<ResourceScheduler>,
 }
 
 impl HttpState {
@@ -559,6 +671,17 @@ async fn obtain_response(
         .is_some_and(|body| body.source_is_null());
     let headers = &mut fetch_params.request.headers;
 
+    // RFC 9218 `Priority` header (sec-spec-p0-2): emitted at the network
+    // layer — after CORS preflight decisions, never in author-visible
+    // Request.headers — so CDNs (Cloudflare/Fastly/Google) can prioritize
+    // H2 streams server-side. Never overwrite an explicitly-set header.
+    if let Some(priority) = fetch_params.request.internal_priority &&
+        !headers.contains_key("priority") &&
+        let Ok(value) = hyper::header::HeaderValue::from_str(priority.rfc9218_value())
+    {
+        headers.insert("priority", value);
+    }
+
     #[cfg(feature = "devtools")]
     let devtools_bytes = StdArc::new(Mutex::new(vec![]));
 
@@ -678,6 +801,23 @@ async fn obtain_response(
         .timing_info
         .set_attribute(ResourceAttribute::RequestStart);
 
+    // Resource-scheduler gate (sec-spec-p0-2): critical requests bypass
+    // immediately; Low/Lowest await a per-origin slot while criticals are
+    // in flight. The permit releases right after response headers arrive
+    // — never held across body streaming or redirect re-entry.
+    let scheduler_permit = if let Some(priority) = fetch_params.request.internal_priority {
+        Some(
+            context
+                .state
+                .resource_scheduler
+                .clone()
+                .acquire(url, priority)
+                .await,
+        )
+    } else {
+        None
+    };
+
     let client_future = client
         .request(request)
         .and_then(move |res| {
@@ -740,14 +880,19 @@ async fn obtain_response(
         });
 
     #[cfg(feature = "tracing")]
-    {
+    let result = {
         client_future.instrument(trace_span!("HyperRequest")).await
-    }
+    };
 
     #[cfg(not(feature = "tracing"))]
-    {
+    let result = {
         client_future.await
-    }
+    };
+
+    // Headers have arrived (or the request errored) — release the
+    // scheduler permit so queued low-priority fetches can proceed.
+    drop(scheduler_permit);
+    result
 }
 
 /// Setup the callback mechanism to forward chunks from the request received to the `chunk_requester`.
