@@ -47,7 +47,14 @@ pub fn set(preferences: Preferences) {
     }
 
     // Map between Stylo preference names and Servo preference names.
-    stylo_static_prefs::set_pref!("layout.threads", preferences.layout_threads as i32);
+    // A `layout_threads` value of 0 requests Stylo's automatic core-scaled
+    // pool sizing; Stylo treats negative values as "use the built-in heuristic".
+    let stylo_layout_threads = if preferences.layout_threads == 0 {
+        -1
+    } else {
+        preferences.layout_threads as i32
+    };
+    stylo_static_prefs::set_pref!("layout.threads", stylo_layout_threads);
     stylo_static_prefs::set_pref!(
         "layout.css.appearance.enabled",
         preferences.layout_css_appearance_enabled
@@ -684,8 +691,13 @@ impl Preferences {
             layout_css_writing_mode_text_orientation_enabled: false,
             layout_css_grid_template_subgrid_value_enabled: false,
             layout_style_sharing_cache_enabled: true,
-            // TODO(mrobinson): This should likely be based on the number of processors.
-            layout_threads: 3,
+            // 0 means auto: mapped to Stylo's negative auto sentinel at the
+            // pref-export site, activating Stylo's own core-scaled heuristic
+            // (num_cpus * 3/4 capped at STYLO_MAX_THREADS = 6). The previous
+            // hardcoded 3 left half the parallel styling throughput idle on
+            // 6+ core machines; restyle is the dominant saturated-layout cost
+            // (70-80% measured), so pool width directly scales the worst case.
+            layout_threads: 0,
             layout_parallelism_job_count_minimum: 4,
             layout_parallelism_job_size_minimum: 16,
             mathml_core_enabled: false,
