@@ -694,6 +694,26 @@ impl ResourceChannelManager {
                     let _ = sender.send(());
                 })
             },
+            CoreResourceMsg::StoreCachedMetadata {
+                url,
+                validator,
+                build_id,
+                data,
+            } => {
+                let http_state = http_state.clone();
+                spawn_task(async move {
+                    http_state
+                        .http_cache
+                        .put_code_cache(url.as_str(), validator, build_id, data)
+                        .await;
+                });
+            },
+            CoreResourceMsg::DeleteCachedMetadata { url } => {
+                let http_state = http_state.clone();
+                spawn_task(async move {
+                    http_state.http_cache.delete_code_cache(url.as_str()).await;
+                });
+            },
             // Ignore these messages as they are only sent on very specific channels.
             CoreResourceMsg::CollectMemoryReport(_) |
             CoreResourceMsg::RevokeTokenForFile(..) |

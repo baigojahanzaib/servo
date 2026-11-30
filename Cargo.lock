@@ -9574,6 +9574,7 @@ dependencies = [
  "servo-webxr-api",
  "servo-xpath",
  "servo_arc",
+ "sha2 0.11.1",
  "smallvec",
  "strum",
  "stylo",

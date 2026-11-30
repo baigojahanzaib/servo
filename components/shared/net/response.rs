@@ -134,6 +134,10 @@ pub struct Response {
     /// <https://fetch.spec.whatwg.org/#response-request-includes-credentials>
     /// A response has an associated request-includes-credentials, which is initially true.
     pub request_includes_credentials: bool,
+
+    /// Optional cached JS bytecode (`JS::Stencil` XDR) attached on script disk-cache hits.
+    #[serde(default)]
+    pub cached_code_metadata: Option<crate::CachedCodeMetadata>,
 }
 
 impl Response {
@@ -159,6 +163,7 @@ impl Response {
             range_requested: false,
             request_includes_credentials: true,
             redirect_taint: Default::default(),
+            cached_code_metadata: None,
         }
     }
 
@@ -193,6 +198,7 @@ impl Response {
             range_requested: false,
             request_includes_credentials: true,
             redirect_taint: Default::default(),
+            cached_code_metadata: None,
         }
     }
 
@@ -317,6 +323,7 @@ impl Response {
                 response.status = HttpStatus::new_error();
                 response.body = Arc::new(Mutex::new(ResponseBody::Empty));
                 response.cache_state = CacheState::None;
+                response.cached_code_metadata = None;
             },
 
             ResponseType::OpaqueRedirect => {
@@ -324,6 +331,7 @@ impl Response {
                 response.status = HttpStatus::new_error();
                 response.body = Arc::new(Mutex::new(ResponseBody::Empty));
                 response.cache_state = CacheState::None;
+                response.cached_code_metadata = None;
             },
         }
 
@@ -348,6 +356,9 @@ impl Response {
                 .tls_security_info
                 .clone_from(&response.tls_security_info);
             metadata.redirect_taint = response.redirect_taint;
+            metadata
+                .cached_code_metadata
+                .clone_from(&response.cached_code_metadata);
             metadata
         }
 

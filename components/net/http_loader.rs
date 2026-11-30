@@ -1820,6 +1820,34 @@ async fn http_network_or_cache_fetch(
     // Step 13. Set response’s request-includes-credentials to includeCredentials.
     response.request_includes_credentials = include_credentials;
 
+    // Spec Eff-1: Attach persisted SpiderMonkey Stencil XDR bytecode on script responses
+    // (zero extra IPC round trip; no-op in private browsing or when Cache-Control: no-store).
+    if servo_config::pref!(dom_script_bytecode_cache_enabled) &&
+        matches!(
+            http_request.destination,
+            net_traits::request::Destination::Script |
+                net_traits::request::Destination::Worker |
+                net_traits::request::Destination::SharedWorker
+        ) &&
+        http_request.cache_mode != CacheMode::NoStore &&
+        response.status.try_code() == Some(StatusCode::OK) &&
+        !response
+            .headers
+            .get_all(http::header::CACHE_CONTROL)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .any(|v| v.to_ascii_lowercase().contains("no-store"))
+    {
+        if let Some(final_url) = response.url_list.last().or_else(|| response.url()) {
+            let prefix = net_traits::http_code_cache_validator_prefix(&response.headers);
+            response.cached_code_metadata = context
+                .state
+                .http_cache
+                .get_code_cache(final_url.as_str(), prefix.as_deref())
+                .await;
+        }
+    }
+
     // Step 14. If response’s status is 401, httpRequest’s response tainting is not "cors",
     // includeCredentials is true, and request’s window is an environment settings object, then:
     // TODO(#33616): Figure out what to do with request window objects

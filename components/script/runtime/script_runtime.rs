@@ -1040,10 +1040,21 @@ unsafe extern "C" fn trace_rust_roots(tr: *mut JSTracer, data: *mut os::raw::c_v
     trace!("done custom root handler");
 }
 
+/// Process-wide SpiderMonkey build identifier embedded into XDR bytecode stencils
+/// and checked against `code_cache.build_id` on disk. Any `mozjs` or Servo version
+/// bump automatically invalidates previously cached stencils.
+pub(crate) const SERVO_JS_BUILD_ID: &[u8] =
+    concat!("Servo-mozjs-0.28.0-", env!("CARGO_PKG_VERSION")).as_bytes();
+
 #[expect(unsafe_code)]
 unsafe extern "C" fn servo_build_id(build_id: *mut BuildIdCharVector) -> bool {
-    let servo_id = b"Servo\0";
-    unsafe { SetBuildId(build_id, servo_id[0] as *const c_char, servo_id.len()) }
+    unsafe {
+        SetBuildId(
+            build_id,
+            SERVO_JS_BUILD_ID.as_ptr() as *const c_char,
+            SERVO_JS_BUILD_ID.len(),
+        )
+    }
 }
 
 #[expect(unsafe_code)]
