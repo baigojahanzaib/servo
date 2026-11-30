@@ -2024,12 +2024,12 @@ impl Node {
         }
     }
 
-    /// Materialize any unwrapped descendants (including shadow trees) of a genuinely
-    /// detached wrapped node so `UnwrappedNodeTable` does not keep tracing back to it
-    /// and preventing SpiderMonkey GC from reclaiming the detached subtree.
-    fn materialize_detached_unwrapped_descendants(cx: &mut JSContext, node: &Node) {
+    /// Materialize any unwrapped descendants (including shadow trees) of a
+    /// disconnected wrapped node so `UnwrappedNodeTable` does not keep tracing back
+    /// to it and preventing SpiderMonkey GC from reclaiming the detached subtree.
+    pub(crate) fn materialize_detached_unwrapped_descendants(cx: &mut JSContext, node: &Node) {
         if node.reflector().is_wrapped()
-            && !node.has_parent_node_raw()
+            && !node.is_connected()
             && node.owner_doc().has_unwrapped_nodes()
         {
             for desc in node.traverse_preorder(ShadowIncluding::Yes).skip(1) {
@@ -3193,6 +3193,9 @@ impl Node {
             // Step 7.2. If child is null, then append node to parent’s children.
             // Step 7.3. Otherwise, insert node into parent’s children before child’s index.
             parent.add_child(cx, MoveOrInsert::Insert, kid, child);
+            if !parent.is_connected() {
+                Node::materialize_detached_unwrapped_descendants(cx, kid);
+            }
 
             // Step 7.4 If parent is a shadow host whose shadow root’s slot assignment is "named"
             // and node is a slottable, then assign a slot for node.

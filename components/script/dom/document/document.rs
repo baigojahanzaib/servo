@@ -7111,6 +7111,7 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
 
         // Step 3.
         Node::adopt(cx, node, self);
+        Node::materialize_detached_unwrapped_descendants(cx, node);
 
         // Step 4.
         Ok(DomRoot::from_ref(node))
