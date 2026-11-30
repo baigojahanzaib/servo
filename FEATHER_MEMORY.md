@@ -13068,6 +13068,34 @@ Measured after all four smoothness levers (#122, #123, #124, #126) and both inpu
 
 ---
 
+## Competitive Analysis Part 3: Layout Engine Completeness & Correctness vs Blink LayoutNG `sec-comp-03-layout-engine`
+- **Audited revision:** `baigojahanzaib/servo@cfa444aab75` (`feather-engine`).
+- **Architectural Comparison Table:**
+
+| Dimension | Chrome (Blink LayoutNG) | Servo (`components/layout/`) | Gap Severity |
+|---|---|---|---|
+| **CSS Grid & Subgrid** | Full CSS Grid Level 1 & 2 (complete `subgrid` across `fr`/`auto`/`minmax()`/intrinsic tracks, baseline alignment, min/max constraints, fragmentation). | `taffy`-backed Grid works well for basic 2D grids, **but** `subgrid` is phase-1 only (definite plain-length tracks only: `taffy/mod.rs:30-31, 285-329`, `wrapper.rs:383, 394` TODO); `taffy/layout.rs:200, 211` omits `min-`/`max-` size during item measurement; `taffy/layout.rs:462` over-triggers relayout; 0% Masonry. | **P0** |
+| **Flexbox** | Full Flexbox spec compliance incl. column intrinsic cross-sizing, `visibility: collapse`, `safe`/`unsafe` alignment, `min-width: auto`, aspect-ratio items. | Solid core Flexbox, **but** 16 explicit TODOs in `flexbox/layout.rs`: missing max-content item distribution & automatic min-size (`473-475`), missing column intrinsic cross-sizes & collapsed items (`502-504`), incomplete alignment values (`837, 1111`). | **P1** |
+| **Block / Flow / `aspect-ratio`** | Full `aspect-ratio` on replaced AND non-replaced boxes, orthogonal writing modes, exact float clearance, `calc-size()`. | `flow/mod.rs:331, 780` (`TODO: support preferred aspect ratios on non-replaced boxes`) breaks responsive `<div>` cards on YouTube/X/Reddit even with pref ON; orthogonal flows unimplemented (`flow/mod.rs:1970, 2560`); float clearance `FIXME`s (`same_formatting_context_block.rs:230`, `flow/mod.rs:281-287`); `calc-size()` gaps (`1558-1618`). | **P0** |
+| **Inline / Text Layout** | `-webkit-line-clamp` / `line-clamp`, `text-wrap: balance`/`pretty`, `overflow-wrap: anywhere`, full `text-justify`, vertical text caret/selection, exact `vertical-align` subtrees. | **0% `-webkit-line-clamp`**, **0% `text-wrap: balance`/`pretty`** (`inline/mod.rs:2027, 2896` only `Wrap`/`Nowrap`), `overflow-wrap: anywhere` TODO (`inline/mod.rs:2192`), `text-justify` TODO (`1509`), alphabetic baseline / aligned-subtree `FIXME`s (`2776, 2795, 2827`), vertical text caret TODO (`display_list/mod.rs:1674`). | **P0** |
+| **Container Queries** | Incremental container size invalidation scoped strictly to descendant `@container` rules. | Live P0 bug (`layout_impl.rs:1194-1224, 1383-1417`): `previous_container_sizes` resets to empty every reflow -> full-DOM restyle on every single DOM mutation on any page using `container-type`. | **P0** |
+| **Tables** | Full CSS Table 3 (`table-column`/`colgroup` widths, fixed layout, `border-collapse`, repeated `<thead>` pagination). | 9 explicit TODOs in `table/layout.rs` (missing `table-column`/`table-column-group` lengths & fixed-layout sizing at `497-498`, table min-inline-size TODO at `flow/mod.rs:1680`). | **P1** |
+| **Multi-Column & Fragmentation** | Full CSS Multi-Column (`column-count`/`width`, `column-span: all`, `break-inside: avoid`) + unified LayoutNG block fragmentation (print/pages/columns). | `layout_css_columns_enabled` pref is OFF and **0% fragmentation engine** (`break-inside`, `column-span`, pagination absent). | **P1** |
+| **Anchor Positioning & Scroll Snap** | Full CSS Anchor Positioning (`anchor()`, `position-try-fallbacks`) and CSS Scroll Snap (`scroll-snap-type`/`align`). | **0% implemented** in `components/layout/` -> breaks modern popover/tooltip positioning (GitHub/Radix/FloatingUI) and YouTube Shorts / carousel snapping. | **P0** |
+| **Ruby, MathML, CSS Shapes** | Full `<ruby>`/`<rt>` layout, MathML Core (`<math>`), `shape-outside`, `initial-letter`. | **0% implemented** (breaks Wikipedia math formulas, Japanese furigana, magazine float shapes). | **P2** |
+| **Incremental Layout Caching** | LayoutNG immutable `PhysicalFragment` tree + per-node `LayoutResult` cache + `contain: layout size` relayout boundaries. | Only `position: absolute/fixed` creates `LayoutRoot` boundaries (`layout_root.rs:19-20, 43-58`); `contain: layout size` / `strict` never stops upward `Relayout` propagation. | **P1** |
+
+### Ranked Priority Roadmap (Part 3)
+1. **[P0-1] Persist `previous_container_sizes` Across Reflows (`layout_impl.rs:1383-1417`):** ~25-line fix ending O(page) full-DOM restyle on every mutation on container-query sites.
+2. **[P0-2] Complete Non-Replaced `aspect-ratio` (`flow/mod.rs:331, 780`) + Flip `layout_css_aspect_ratio_enabled` ON:** Fixes distorted responsive video/image cards across YouTube/X/Reddit.
+3. **[P0-3] Implement `-webkit-line-clamp` / `line-clamp` (`sec-spec-compat-3`):** Fixes overflowing card titles/snippets across YouTube, Reddit, X, and Google Search.
+4. **[P0-4] Pass `min-`/`max-` Size into Taffy Grid Items (`taffy/layout.rs:200, 211`) & Complete Full `subgrid` (`taffy/mod.rs:285`):** Fixes broken grid sizing and intrinsic subgrid layouts.
+5. **[P0-5] Implement CSS Scroll Snap & CSS Anchor Positioning:** Unblocks Shorts/carousels and modern SPA popovers/tooltips.
+6. **[P1-6] `contain: layout size` `LayoutRoot` Isolation (`layout_root.rs:43`) + Flexbox Column Intrinsic Sizing (`flexbox/layout.rs:502`) + Table `colgroup` Sizing (`table/layout.rs:497`).**
+
+||||||| cfa444aab
+---
+
 ## Competitive Analysis Part 1: Rendering & Compositing Architecture vs Chrome cc/Viz `sec-comp-01-rendering-compositing`
 - **Audited revisions:** `baigojahanzaib/servo@36c2664dc28` (`feather-engine`), `baigojahanzaib/feather@4acd88c` (`main`).
 - **Architectural Comparison Table:**
