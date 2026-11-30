@@ -10700,3 +10700,8 @@ Post-merge replication on the merged tip (10 consecutive runs of the exact harne
 - consequence: remaining saturation cost lives in restyle/box-tree/fragment-tree/display-list proper — any future lever must target those, not query decoupling.
 - verdict doc: docs/agy/rank2-scoping-verdict.md on agy-audit-2.
 - harness: pkill -f self-kill trap hit AGAIN with pattern "rt-sct" in command string — use kill by PID or script files, always.
+
+## sec1zt672 — saturation scheduling-lever phase is COMPLETE, evidence-final (2026-11-30)
+- scriptprof breakdown during YouTube scroll-wave saturation (post-#231/#234): messages(js+dom+timers) = 3-10% of saturated windows, rendering-update(layout) = 87-97%, idle 0%.
+- consequence: ALL remaining input-side levers attack the 3-10% slice — refresh-driver tick backpressure and IntersectionObserver prioritization (agy's leftover rank-1 pieces) are dead-on-arrival as saturation fixes even if perfectly implemented. Do not implement them for saturation. Coalescing (#231) + fairness scaling (#234) already squeezed the scheduling lemon.
+- the only remaining lever family: reducing intrinsic layout work — needs composition measurement (restyle vs box-tree vs fragment-tree vs display-list breakdown within the 90%) before any agy consult or implementation. Measure-first discipline held for rank-2; hold it here too.
