@@ -199,6 +199,20 @@ impl GStreamerRender {
         }
     }
 
+    /// ANGLE's ID3D11Device + the gst-side context for same-device
+    /// injection (windows zero-copy only). Returns the raw GstContext
+    /// pointer with full ownership — the caller hands it to the bus
+    /// sync handler's NeedContext response exactly once per pipeline.
+    #[cfg(target_os = "windows")]
+    pub fn build_d3d11_injection_context(&self) -> Option<*mut std::ffi::c_void> {
+        let render = self.render.as_ref()?;
+        let device = render.angle_d3d11_device()?;
+        let api = render.d3d11_api()?;
+        unsafe {
+            servo_media_gstreamer_render_import::windows::build_device_context(api, device)
+        }
+    }
+
     pub fn get_frame_from_sample(&self, sample: gstreamer::Sample) -> Option<VideoFrame> {
         // Per-frame fallback: when the GL renderer is active but cannot
         // handle THIS frame — software-decoded content carries no

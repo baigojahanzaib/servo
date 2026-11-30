@@ -43,6 +43,24 @@ pub const EGL_NO_SURFACE: EGLSurface = std::ptr::null_mut();
 
 /// `EGL_ANGLE_d3d_texture_client_buffer`
 pub const EGL_D3D_TEXTURE_ANGLE: EGLInt = 0x33A3;
+/// eglCreateImage target for ID3D11Texture2D client buffers
+/// (`EGL_ANGLE_d3d_texture_client_buffer` — distinct from the pbuffer
+/// buffer-type enum above; values from the mozangle eglext_angle.h).
+pub const EGL_D3D11_TEXTURE_ANGLE_IMAGE: EGLInt = 0x3484;
+/// NV12/P010 plane selector, required by ANGLE for YUV formats
+/// (Renderer11::getD3DTextureInfo rejects YUV imports without it).
+pub const EGL_D3D11_TEXTURE_PLANE_ANGLE: EGLInt = 0x3492;
+/// Texture-array slice selector — d3d11h264dec on NVIDIA decodes into
+/// Texture2DArray slices; zero is correct for single-texture decode.
+pub const EGL_D3D11_TEXTURE_ARRAY_SLICE_ANGLE: EGLInt = 0x3493;
+/// eglQueryDeviceAttribEXT attribute yielding ANGLE's ID3D11Device —
+/// the same-device injection token (sec-audit-windows-d3d11 P0-3).
+pub const EGL_D3D11_DEVICE_ANGLE: EGLInt = 0x33A1;
+/// eglQueryDisplayAttribEXT attribute yielding the EGLDeviceEXT.
+pub const EGL_DEVICE_EXT: EGLInt = 0x322C;
+pub const EGL_NO_CONTEXT: EGLContext = std::ptr::null_mut();
+pub type EGLImage = *mut c_void;
+pub const EGL_NO_IMAGE: EGLImage = std::ptr::null_mut();
 /// `EGL_ANGLE_iosurface_client_buffer`
 pub const EGL_IOSURFACE_ANGLE: EGLInt = 0x3454;
 pub const EGL_IOSURFACE_PLANE_ANGLE: EGLInt = 0x345A;
@@ -62,6 +80,18 @@ type EglBindTexImage = unsafe extern "C" fn(EGLDisplay, EGLSurface, EGLInt) -> E
 type EglReleaseTexImage = unsafe extern "C" fn(EGLDisplay, EGLSurface, EGLInt) -> EGLBoolean;
 type EglDestroySurface = unsafe extern "C" fn(EGLDisplay, EGLSurface) -> EGLBoolean;
 type EglQueryString = unsafe extern "C" fn(EGLDisplay, EGLInt) -> *const c_char;
+type EglCreateImage = unsafe extern "C" fn(
+    EGLDisplay,
+    EGLContext,
+    EGLInt,
+    EGLClientBuffer,
+    *const EGLAttrib,
+) -> EGLImage;
+type EglDestroyImage = unsafe extern "C" fn(EGLDisplay, EGLImage) -> EGLBoolean;
+type EglQueryDisplayAttribExt =
+    unsafe extern "C" fn(EGLDisplay, EGLInt, *mut EGLAttrib) -> EGLBoolean;
+type EglQueryDeviceAttribExt =
+    unsafe extern "C" fn(*mut c_void, EGLInt, *mut EGLAttrib) -> EGLBoolean;
 
 const EGL_EXTENSIONS: EGLInt = 0x3055;
 const EGL_BACK_BUFFER: EGLInt = 0x3084;
@@ -78,6 +108,10 @@ pub struct EglImport {
     bind_tex_image: EglBindTexImage,
     release_tex_image: EglReleaseTexImage,
     destroy_surface: EglDestroySurface,
+    create_image: EglCreateImage,
+    destroy_image: EglDestroyImage,
+    query_display_attrib: EglQueryDisplayAttribExt,
+    query_device_attrib: EglQueryDeviceAttribExt,
     has_d3d11: bool,
     has_iosurface: bool,
 }
@@ -125,6 +159,12 @@ impl EglImport {
             bind_tex_image: resolve(egl_get_proc_address, "eglBindTexImage")?,
             release_tex_image: resolve(egl_get_proc_address, "eglReleaseTexImage")?,
             destroy_surface: resolve(egl_get_proc_address, "eglDestroySurface")?,
+            create_image: resolve(egl_get_proc_address, "eglCreateImageKHR")
+                .or_else(|| resolve(egl_get_proc_address, "eglCreateImage"))?,
+            destroy_image: resolve(egl_get_proc_address, "eglDestroyImageKHR")
+                .or_else(|| resolve(egl_get_proc_address, "eglDestroyImage"))?,
+            query_display_attrib: resolve(egl_get_proc_address, "eglQueryDisplayAttribEXT")?,
+            query_device_attrib: resolve(egl_get_proc_address, "eglQueryDeviceAttribEXT")?,
             has_d3d11: has_extension("EGL_ANGLE_d3d_texture_client_buffer"),
             has_iosurface: has_extension("EGL_ANGLE_iosurface_client_buffer"),
         })
@@ -145,6 +185,58 @@ impl EglImport {
     /// The caller is responsible for the synchronization contract of
     /// the native surface (keyed-mutex acquire on D3D11, nothing on
     /// IOSurface — Metal timeline ordering handles it).
+    /// Import a native D3D11 texture as an EGLImage (the eglCreateImage
+    /// path — distinct from the legacy pbuffer import above). ANGLE
+    /// validates same-device at creation: the texture MUST be allocated
+    /// on ANGLE's own ID3D11Device (Renderer11::getD3DTextureInfo:
+    /// "Texture's device does not match"), which is what the same-device
+    /// injection arranges upstream in the decoder.
+    pub unsafe fn import_image(
+        &self,
+        client_buffer: EGLClientBuffer,
+        attribs: &[EGLAttrib],
+    ) -> Option<ImportedImage> {
+        let image = unsafe {
+            (self.create_image)(
+                self.display,
+                EGL_NO_CONTEXT,
+                EGL_D3D11_TEXTURE_ANGLE_IMAGE,
+                client_buffer,
+                attribs.as_ptr(),
+            )
+        };
+        if image.is_null() {
+            return None;
+        }
+        Some(ImportedImage {
+            image,
+            display: self.display,
+            destroy_image: self.destroy_image,
+        })
+    }
+
+    /// Query ANGLE's underlying ID3D11Device pointer — the token for
+    /// the same-device injection (P0-3): handed to gstreamer through
+    /// gst_d3d11_device_new_wrapped so the decoder allocates its output
+    /// textures on ANGLE's own device, satisfying the import validator
+    /// and making producer/consumer ordering a command-queue guarantee.
+    pub unsafe fn query_angle_d3d11_device(&self) -> Option<*mut c_void> {
+        let mut device_ext: EGLAttrib = 0;
+        if unsafe { (self.query_display_attrib)(self.display, EGL_DEVICE_EXT, &mut device_ext) } != EGL_TRUE
+            || device_ext == 0
+        {
+            return None;
+        }
+        let mut d3d_device: EGLAttrib = 0;
+        if unsafe {
+            (self.query_device_attrib)(device_ext as *mut c_void, EGL_D3D11_DEVICE_ANGLE, &mut d3d_device)
+        } != EGL_TRUE || d3d_device == 0
+        {
+            return None;
+        }
+        Some(d3d_device as *mut c_void)
+    }
+
     pub unsafe fn import(
         &self,
         buffer_type: EGLInt,
@@ -212,6 +304,34 @@ impl Drop for ImportedSurface {
     }
 }
 
+/// One imported EGLImage. Lifetime contract: the image keeps ANGLE's
+/// reference to the native texture alive; the FRAME (gst sample) must
+/// additionally be retained by the caller because the decoder recycles
+/// its texture memory regardless of EGL references (P0-2).
+pub struct ImportedImage {
+    image: EGLImage,
+    display: EGLDisplay,
+    destroy_image: EglDestroyImage,
+}
+
+unsafe impl Send for ImportedImage {}
+unsafe impl Sync for ImportedImage {}
+
+impl ImportedImage {
+    /// Raw EGLImage handle for glEGLImageTargetTexture2DOES.
+    pub fn raw(&self) -> EGLImage {
+        self.image
+    }
+}
+
+impl Drop for ImportedImage {
+    fn drop(&mut self) {
+        unsafe {
+            (self.destroy_image)(self.display, self.image);
+        }
+    }
+}
+
 
 // ---------------------------------------------------------------------------
 // GLES2 conversion-blit machinery
@@ -249,6 +369,7 @@ type GlEnableVertexAttribArray = unsafe extern "C" fn(u32);
 type GlVertexAttribPointer = unsafe extern "C" fn(u32, i32, u32, u32, i32, *const c_void);
 type GlGetError = unsafe extern "C" fn() -> u32;
 type GlFlush = unsafe extern "C" fn();
+type GlEGLImageTargetTexture2DOES = unsafe extern "C" fn(u32, *mut c_void);
 
 pub const GL_TEXTURE_2D: u32 = 0x0DE1;
 pub const GL_TEXTURE_RECTANGLE_ANGLE_GL: u32 = 0x84F5;
@@ -297,6 +418,7 @@ pub struct Gles2 {
     pub vertex_attrib_pointer: GlVertexAttribPointer,
     pub get_error: GlGetError,
     pub flush: GlFlush,
+    pub egl_image_target_texture: GlEGLImageTargetTexture2DOES,
 }
 
 impl Gles2 {
@@ -338,6 +460,7 @@ impl Gles2 {
             vertex_attrib_pointer: r(egl_get_proc_address, "glVertexAttribPointer")?,
             get_error: r(egl_get_proc_address, "glGetError")?,
             flush: r(egl_get_proc_address, "glFlush")?,
+            egl_image_target_texture: r(egl_get_proc_address, "glEGLImageTargetTexture2DOES")?,
         })
     }
 }
