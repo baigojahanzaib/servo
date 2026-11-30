@@ -328,8 +328,10 @@ impl BlockLevelBox {
         }
 
         let get_inline_content_sizes = || {
-            // TODO: support preferred aspect ratios on non-replaced boxes
-            let preferred_aspect_ratio = None;
+            // sec-spec-comp-2: non-replaced aspect-ratio — the same helper
+            // the taffy/flexbox paths already use.
+            let preferred_aspect_ratio =
+                style.preferred_aspect_ratio_for_non_replaced(&pbm.padding_border_sums);
             let constraint_space = if has_quirky_block_size {
                 ConstraintSpace::new_quirky(tentative_block_size, style, preferred_aspect_ratio)
             } else {
@@ -777,7 +779,11 @@ fn compute_inline_content_sizes_for_block_level_boxes(
                     false,               /* is_replaced */
                     !is_anonymous_block, /* establishes_containing_block */
                     skippable_for_block_percentage_quirk(layout_context, base, None),
-                    |_| None, /* TODO: support preferred aspect ratios on non-replaced boxes */
+                    // sec-spec-comp-2: non-replaced aspect-ratio.
+                    |padding_border_sums| {
+                        base.style
+                            .preferred_aspect_ratio_for_non_replaced(padding_border_sums)
+                    },
                     |constraint_space| {
                         base.inline_content_sizes(layout_context, constraint_space, contents)
                     },

@@ -264,6 +264,16 @@ pub struct LayoutThread {
     /// `container-type`. Set when style traversal sees a size container and cleared
     /// only when `collect_container_sizes` observes none remaining.
     has_size_containers: Cell<bool>,
+
+    /// The converged container sizes from the previous reflow, persisted across
+    /// reflows (sec-spec-comp-2). Without persistence the convergence loop below
+    /// started empty every time, so iteration 1 always differed and the root
+    /// element was unconditionally restyled — an O(page) full-DOM restyle on
+    /// every DOM mutation for any page using size containers. Stale entries
+    /// for removed containers drop out naturally: the fresh measurement is
+    /// persisted wholesale at each convergence point.
+    previous_container_sizes:
+        RefCell<Vec<(OpaqueNode, euclid::default::Size2D<Option<Au>>)>>,
 }
 
 pub struct LayoutFactoryImpl();
@@ -986,6 +996,7 @@ impl LayoutThread {
             font_context: config.font_context,
             have_added_user_agent_stylesheets: false,
             has_size_containers: Cell::new(false),
+            previous_container_sizes: RefCell::new(Vec::new()),
             have_ever_generated_display_list: Cell::new(false),
             last_display_list_was_empty: Cell::new(true),
             device_has_changed: false,
@@ -1386,8 +1397,10 @@ impl LayoutThread {
                 &image_resolver,
                 accessibility_damage.as_mut(),
             );
-            let mut previous_container_sizes: Vec<(OpaqueNode, euclid::default::Size2D<Option<Au>>)> =
-                Vec::new();
+            // Seed from the persisted previous-reflow sizes: when nothing
+            // changed, iteration 0 compares equal and the loop breaks with
+            // zero restyles.
+            let mut previous_container_sizes = self.previous_container_sizes.borrow().clone();
             let mut iteration = 0;
             if self.has_size_containers.get() {
                 loop {
@@ -1395,9 +1408,14 @@ impl LayoutThread {
                     Self::collect_container_sizes(root_element.as_node(), &mut container_sizes);
                     if container_sizes.is_empty() {
                         self.has_size_containers.set(false);
+                        self.previous_container_sizes.borrow_mut().clear();
                         break;
                     }
                     if container_sizes == previous_container_sizes || iteration >= 4 {
+                        // Converged (or hit the oscillation cap): persist the
+                        // final sizes so the next reflow can fast-path.
+                        *self.previous_container_sizes.borrow_mut() =
+                            container_sizes.clone();
                         break;
                     }
                     previous_container_sizes = container_sizes;
