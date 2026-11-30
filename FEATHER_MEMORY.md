@@ -12825,3 +12825,76 @@ Measured after all four smoothness levers (#122, #123, #124, #126) and both inpu
    - **Where:** `components/paint/refresh_driver.rs:295-300` schedules a relative `Duration::from_micros(16_667)` sleep after each paint instead of advancing a phase-locked VSync deadline, and `components/config/prefs.rs:616` defaults `gfx_async_paint_composite` to `false`.
    - **Measured cost:** 30.1 ms/frame (33.3 FPS) in default sync mode even when idle; 17.1–19.3 ms/frame (52–58 FPS) drift in async mode.
 
+---
+
+## Compatibility Implementation Specs (from `sec-audit-real-site-compat`)
+
+### Spec Compat-1: `contenteditable` Keyboard, Caret & Selection Integration `sec-spec-compat-1`
+- **Target breakage:** Typing, caret rendering, clipboard cut/paste, and `beforeinput`/`input` events inside `contenteditable` editors on X/Twitter (Draft.js/Lexical), WhatsApp Web (Lexical), Reddit Fancy Pants, YouTube comments/Studio, Gmail compose, and Google Docs' hidden `contenteditable` iframe.
+- **Exact files & functions to change:**
+  1. `components/script/dom/document/editing.rs`:
+     - `EditingContext::pasting_enabled()` (`:700-710`): in `EditingContext::Document(document)`, return `true` when the active `Selection` anchor/focus lies inside a `Node::is_editable()` host (instead of hardcoded `false` TODO).
+     - `EditingContext::remove_the_contents_of_the_selection()` (`:712-723`): in `EditingContext::Document(document)`, invoke `document.exec_command_for_command_id(cx, "delete".into(), "".into())` when inside an editing host.
+     - `EditingContext::insert_content()` (`:756-767`): in `EditingContext::Document(document)`, invoke `document.exec_command_for_command_id(cx, "insertText".into(), text_content.into())`.
+     - `fire_cut_beforeinput_event` (`:726-733`), `fire_paste_beforeinput_event` (`:736-743`), `fire_cut_events` (`:745-754`), `fire_paste_events` (`:769-779`): dispatch cancelable `InputEvent` (`beforeinput`) and non-cancelable `InputEvent` (`input`) targeting the active editing host (`Document::focused_element()` / `selection.anchor_node().editing_host()`) with `inputType = "deleteByCut" | "insertFromPaste"` and `data` populated (Lexical/Draft.js/Slate intercept `beforeinput` and call `preventDefault()` to apply their own state!).
+  2. `components/script/dom/node/layout_dom.rs`:
+     - `text_node_needs_caret_placeholder()` (`:297-301`): return `true` when `self` or its parent is an empty editing host (`is_editing_host()` / `is_editable()`), so focusing an empty `<div contenteditable="true"></div>` paints a visible blinking caret instead of zero-width nothing.
+  3. `components/script/dom/document/document.rs` / `components/script/dom/eventtarget.rs` (default keyboard action on focused `HTMLElement` where `is_editing_host()`):
+     - Route printable keys -> `beforeinput("insertText")` -> `execCommand("insertText", ch)` -> `input("insertText")`; `Backspace`/`Delete` -> `deleteContentBackward`/`deleteContentForward`; `Enter` -> `insertParagraph` (or `insertLineBreak` with `Shift`).
+- **Correct behavior (W3C Input Events L2 / Chrome):** Every user edit fires cancelable `beforeinput` BEFORE mutating DOM; if JS calls `preventDefault()` (Lexical, Draft.js, Google Docs), the engine MUST NOT mutate DOM. Empty editing hosts display a caret at block-start.
+- **Verification harness:** WPT `editing/` + `input-events/input-events-typing.html` + custom HTML test with `<div contenteditable="true">` asserting (a) typing `"abc"`, Backspace, Enter, Ctrl+A/C/V; (b) `beforeinput` `preventDefault()` suppresses native mutation while firing with exact `inputType`/`data`; (c) visible caret rect in empty editing host.
+- **Edge cases:** `contenteditable="plaintext-only"` must strip formatting on paste; nested `contenteditable="false"` islands inside `contenteditable="true"` must reject edits; IME composition (`compositionstart`/`compositionupdate`/`compositionend`) must suppress `insertText` until commit; collapsing selection across shadow boundaries must clamp to editing host.
+
+---
+
+### Spec Compat-2: Rich Async Clipboard API (`clipboard.read()` / `clipboard.write()` + `ClipboardItem`) `sec-spec-compat-2`
+- **Target breakage:** Pasting screenshots/images or formatted HTML fails silently or throws `TypeError: navigator.clipboard.write is not a function` on Google Docs, WhatsApp Web, X/Twitter, GitHub PRs/issues, and YouTube Studio.
+- **Exact files & functions to change:**
+  1. `components/script_bindings/webidls/Clipboard.webidl`: uncomment `Promise<ClipboardItems> read();` (`:11`) and `Promise<undefined> write(ClipboardItems data);` (`:13`).
+  2. `components/shared/embedder/lib.rs` (`:512-516`): add rich payload variants alongside `GetClipboardText`/`SetClipboardText`:
+     - `#[derive(Serialize, Deserialize)] pub enum ClipboardPayload { Text(String), Html { html: String, alt_text: Option<String> }, ImagePng(Vec<u8>) }`
+     - `GetClipboardItems(WebViewId, GenericCallback<Result<Vec<ClipboardPayload>, String>>)`
+     - `SetClipboardItems(WebViewId, Vec<ClipboardPayload>)`
+  3. `components/script/dom/clipboard/clipboard.rs` (`:98-181`):
+     - Implement `ClipboardMethods::Read`: send `EmbedderMsg::GetClipboardItems`, wrap each returned `ClipboardPayload` into a `ClipboardItem` with MIME `text/plain`, `text/html`, or `image/png` (`Blob::new_from_bytes`), resolve `Promise<Vec<DomRoot<ClipboardItem>>>`.
+     - Implement `ClipboardMethods::Write`: await each `ClipboardItem`'s `Blob` representations for supported mandatory MIME types (`text/plain`, `text/html`, `image/png`), reject with `NotAllowedError` if no transient user activation or unsupported type, send `EmbedderMsg::SetClipboardItems`.
+  4. `feather/shell-new/src/engine.rs` (embedder handler for `GetClipboardItems`/`SetClipboardItems`):
+     - Bridge to `arboard::Clipboard`: `get_image()`/`set_image()` (encode/decode RGBA <-> PNG via `image`/`png` crate), `get_html()`/`set_html()`, and `get_text()`/`set_text()`.
+- **Correct behavior (W3C Clipboard API / Chrome):** Mandatory MIME types `text/plain`, `text/html`, `image/png` supported for both `read()` and `write()`; `ClipboardItem.supports(type)` returns `true` for those 3; `write()` requires transient user activation or granted permission; `read()` requires focus + permission/activation.
+- **Verification harness:** WPT `clipboard-apis/async-write-html-read-html.https.html`, `async-write-image-read-image.https.html`, plus live smoke test pasting a 10×10 PNG `Blob` into GitHub issue box and rich HTML into Google Docs.
+- **Edge cases:** `image/png` RGBA <-> PNG transcoding must validate decoded dimensions (cap e.g. 16,384×16,384 to prevent OOM); `text/html` on Windows `CF_HTML` requires stripping/generating the `Version:0.9` header (handled by `arboard::set_html`); `ClipboardItem` promises that reject must reject the outer `write()` promise with `NotAllowedError`/`DataError`.
+
+---
+
+### Spec Compat-3: CSS `-webkit-line-clamp` & `line-clamp` Layout `sec-spec-compat-3`
+- **Target breakage:** Video titles, channel descriptions, search snippets, and feed cards overflow 3–10 lines (overlapping timestamps/buttons) on YouTube Watch & Studio, Reddit, X/Twitter, and Google Search.
+- **Exact files & functions to change:**
+  1. `components/style/properties/longhands/box.mako.rs` (or `inherited_box`/`effects` per Stylo upstream): enable/expose `-webkit-line-clamp` (and standard `line-clamp` alias) parsing `<integer [1,∞]> | none` (check Stylo's existing `line-clamp` property definition and ensure `display: -webkit-box` + `-webkit-box-orient: vertical` maps cleanly to block flow with line-clamping active).
+  2. `components/layout/flow/mod.rs` (`BlockFormattingContext::layout`) & `components/layout/flow/inline/mod.rs` (`InlineFormattingContext::layout`):
+     - Propagate a `remaining_line_clamp: Option<&mut usize>` budget down through block container children when the container has `-webkit-line-clamp: N` (and `overflow: hidden` / `-webkit-box-orient: vertical`).
+     - Decrement `remaining_line_clamp` on each emitted `LineBox` in `InlineFormattingContext`.
+     - When `remaining_line_clamp == 0` AND further inline/block content remains in the clamped container:
+       - Reuse the existing `truncate_glyphs_for_text_overflow` helper (`components/layout/flow/inline/line.rs:554-665`) on the N-th line box to trim trailing glyphs and append `U+2026` (`…`) within the line's available inline size.
+       - Suppress fragment emission (or mark clipped) for lines `> N` and clamp the container's intrinsic/block content height to the bottom of line N.
+- **Correct behavior (CSS Overflow L4 / Chrome):** `-webkit-line-clamp: N` with `display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden;` renders at most `N` lines, appends `…` on line `N` **only** if content actually overflows line `N`, and shrinks the box's auto block-size to `N` lines.
+- **Verification harness:** WPT `css/css-overflow/webkit-line-clamp-*.html` (specifically `001`–`020`: basic 2-line clamp, no ellipsis when content fits in N lines, nested inline `<span>`s, flex/grid items containing clamped titles) + visual check on YouTube Watch sidebar & Reddit feed.
+- **Edge cases:** Do NOT append `…` when total lines `<= N`; handle RTL (`direction: rtl`) by placing ellipsis at logical inline-end; handle CJK/emoji grapheme clusters without splitting multi-codepoint glyphs (use existing `ShapedTextSlice` boundary logic in `line.rs:554`); ensure `getBoundingClientRect().height` reflects the N-line clamped height.
+
+---
+
+### Spec Compat-4: `LockManager` (`navigator.locks`) + `MediaCapabilities.decodingInfo()` + 5 Feather Pref Flips `sec-spec-compat-4`
+- **Target breakage:** (a) WhatsApp Web & Google Docs multi-tab IndexedDB sync crashes/degrades without `navigator.locks`; (b) YouTube Watch falls back to lower-bitrate H.264 ABR ladders without `navigator.mediaCapabilities.decodingInfo()`; (c) YouTube/X/Reddit 16:9 media cards collapse (`aspect-ratio` OFF), WhatsApp calls fail (`WebRTC`/`AudioWorklet` OFF), and GitHub module waterfalls serialize.
+- **Exact files & functions to change:**
+  1. **5 Feather Pref Flips (`feather/shell-new/src/engine.rs:565-612`):**
+     - Add `("layout_css_aspect_ratio_enabled", true)`, `("layout_css_columns_enabled", true)`, `("dom_webrtc_enabled", true)`, `("dom_webrtc_transceiver_enabled", true)`, `("dom_worklet_enabled", true)`, `("dom_allow_preloading_module_descendants", true)`.
+  2. **`LockManager` (`navigator.locks`) (~300 LOC, zero OS deps):**
+     - Add `components/script_bindings/webidls/LockManager.webidl` (`LockMode { "exclusive", "shared" }`, `LockOptions { mode, ifAvailable, steal, signal }`, `Lock { name, mode }`, `LockManager { request(name, [options], callback), query() }`, `partial interface Navigator / WorkerNavigator { readonly attribute LockManager locks; }`).
+     - Add `components/script/dom/locks/lockmanager.rs` & `lock.rs` implementing `request()`/`query()`.
+     - Add per-origin lock coordinator table in `components/constellation/constellation.rs` (or `storage_threads`) keyed by `ImmutableOrigin`: FIFO wait queue per lock name, multiple concurrent `Shared` holders or 1 `Exclusive` holder, `ifAvailable: true` resolves callback with `null` if busy, `steal: true` breaks existing holders, `AbortSignal` cancels queued waiters, and **pipeline drop/unload automatically releases all held locks** (prevents deadlocks on tab close!).
+  3. **`MediaCapabilities.decodingInfo()` (~200 LOC):**
+     - Add `components/script_bindings/webidls/MediaCapabilities.webidl` (`MediaDecodingConfiguration`, `VideoConfiguration`, `AudioConfiguration`, `MediaCapabilitiesDecodingInfo { supported, smooth, powerEfficient }`, `partial interface Navigator / WorkerNavigator { readonly attribute MediaCapabilities mediaCapabilities; }`).
+     - Add `components/script/dom/media/mediacapabilities.rs`: parse `video.contentType` / `audio.contentType` MIME+codec strings (`avc1.*`, `vp09.*`, `av01.*`, `opus`, `mp4a.*`), query GStreamer `ElementFactory::find` / `can_play_type` (`components/media/backends/gstreamer/`), and return `supported: true, smooth: true, powerEfficient: <hw_decoder_present>` for supported codecs (rejecting malformed MIME with `TypeError`).
+- **Correct behavior (W3C Web Locks & Media Capabilities / Chrome):** `navigator.locks.request` holds the lock until the Promise returned by `callback(lock)` settles; `decodingInfo()` resolves asynchronously with accurate codec/HW-decode capability flags so YouTube selects VP9/AV1 1080p60/4K streams.
+- **Verification harness:** WPT `web-locks/` (`acquire.https.any.html`, `steal.https.any.html`, `ifAvailable.https.any.html`, `mode-shared.https.any.html`), WPT `media-capabilities/decodingInfo.any.html`, and YouTube `Stats for Nerds` verifying VP9/AV1 selection + 16:9 thumbnail aspect ratios.
+- **Edge cases:** `LockManager` MUST release locks if the callback throws synchronously, returns a rejected Promise, or the owning `Window`/`Worker` terminates; lock names starting with `-` MUST reject with `NotSupportedError` per spec; `decodingInfo()` must reject with `TypeError` if neither `video` nor `audio` is provided or if `width`/`height`/`bitrate`/`framerate` are `<= 0` or `NaN`.
+
