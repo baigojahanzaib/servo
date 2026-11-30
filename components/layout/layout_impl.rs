@@ -259,6 +259,11 @@ pub struct LayoutThread {
 
     /// A callback to run whenever a web font from a `@font-face` rule finishes loading.
     web_font_finished_loading_callback: StylesheetWebFontLoadFinishedCallback,
+
+    /// Whether the document may currently contain any element with a size-containment
+    /// `container-type`. Set when style traversal sees a size container and cleared
+    /// only when `collect_container_sizes` observes none remaining.
+    has_size_containers: Cell<bool>,
 }
 
 pub struct LayoutFactoryImpl();
@@ -980,6 +985,7 @@ impl LayoutThread {
             image_cache: config.image_cache,
             font_context: config.font_context,
             have_added_user_agent_stylesheets: false,
+            has_size_containers: Cell::new(false),
             have_ever_generated_display_list: Cell::new(false),
             last_display_list_was_empty: Cell::new(true),
             device_has_changed: false,
@@ -1383,37 +1389,40 @@ impl LayoutThread {
             let mut previous_container_sizes: Vec<(OpaqueNode, euclid::default::Size2D<Option<Au>>)> =
                 Vec::new();
             let mut iteration = 0;
-            loop {
-                let mut container_sizes = Vec::new();
-                Self::collect_container_sizes(root_element.as_node(), &mut container_sizes);
-                if container_sizes.is_empty() ||
-                    container_sizes == previous_container_sizes ||
-                    iteration >= 4
-                {
-                    break;
-                }
-                previous_container_sizes = container_sizes;
-                iteration += 1;
-                if iteration > 1 {
-                    // Re-running because container sizes keep changing; log so
-                    // oscillating layouts are visible in diagnostics.
-                    debug!(
-                        "layout: container-query restyle iteration {}",
-                        iteration
+            if self.has_size_containers.get() {
+                loop {
+                    let mut container_sizes = Vec::new();
+                    Self::collect_container_sizes(root_element.as_node(), &mut container_sizes);
+                    if container_sizes.is_empty() {
+                        self.has_size_containers.set(false);
+                        break;
+                    }
+                    if container_sizes == previous_container_sizes || iteration >= 4 {
+                        break;
+                    }
+                    previous_container_sizes = container_sizes;
+                    iteration += 1;
+                    if iteration > 1 {
+                        // Re-running because container sizes keep changing; log so
+                        // oscillating layouts are visible in diagnostics.
+                        debug!(
+                            "layout: container-query restyle iteration {}",
+                            iteration
+                        );
+                    }
+                    let dangerous_root_element = unsafe { root_element.dangerous_style_element() };
+                    if let Some(mut data) = dangerous_root_element.mutate_data() {
+                        data.hint.insert(RestyleHint::restyle_subtree());
+                    }
+                    self.need_new_display_list.set(true);
+                    result = self.restyle_and_build_trees(
+                        &mut reflow_request,
+                        document,
+                        root_element,
+                        &image_resolver,
+                        accessibility_damage.as_mut(),
                     );
                 }
-                let dangerous_root_element = unsafe { root_element.dangerous_style_element() };
-                if let Some(mut data) = dangerous_root_element.mutate_data() {
-                    data.hint.insert(RestyleHint::restyle_subtree());
-                }
-                self.need_new_display_list.set(true);
-                result = self.restyle_and_build_trees(
-                    &mut reflow_request,
-                    document,
-                    root_element,
-                    &image_resolver,
-                    accessibility_damage.as_mut(),
-                );
             }
             result
         };
@@ -1623,6 +1632,7 @@ impl LayoutThread {
             parallelism_job_count_minimum: pref!(layout_parallelism_job_count_minimum) as usize,
             parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
             device_size: reflow_request.viewport_details.device_size.cast_unit(),
+            saw_size_container: std::sync::atomic::AtomicBool::new(false),
         };
 
         let restyle = reflow_request
@@ -1656,6 +1666,12 @@ impl LayoutThread {
             }
 
             dirty_root = driver::traverse_dom(&recalc_style_traversal, token, rayon_pool).as_node();
+            if layout_context
+                .saw_size_container
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                self.has_size_containers.set(true);
+            }
         }
 
         let root_node = root_element.as_node();

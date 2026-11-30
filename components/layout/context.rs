@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use embedder_traits::UntrustedNodeAddress;
 use euclid::Size2D;
@@ -63,6 +64,11 @@ pub(crate) struct LayoutContext<'a> {
 
     /// The device dimensions on which this layout is running, in device pixels.
     pub device_size: Size2D<f32, DevicePixel>,
+
+    /// Set to `true` during style traversal if any visited element resolves to a
+    /// size-containment `container-type`, allowing `handle_reflow` to skip the
+    /// full-DOM `collect_container_sizes` walk on documents with no size containers.
+    pub saw_size_container: AtomicBool,
 }
 
 impl LayoutContext<'_> {
