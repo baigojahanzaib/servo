@@ -234,6 +234,10 @@ impl RefreshDriverObserver for AnimationRefreshDriverObserver {
 
 enum TimerThreadMessage {
     Request(TimerEventRequest),
+    AtDeadline {
+        deadline: Instant,
+        callback: BoxedTimerCallback,
+    },
     Quit,
 }
 
@@ -268,6 +272,10 @@ impl Default for TimerRefreshDriver {
                     match recv_result {
                         Ok(TimerThreadMessage::Request(request)) => {
                             scheduler.schedule_timer(request);
+                        },
+                        Ok(TimerThreadMessage::AtDeadline { deadline, callback }) => {
+                            let duration = deadline.saturating_duration_since(Instant::now());
+                            scheduler.schedule_timer(TimerEventRequest { callback, duration });
                         },
                         Err(RecvTimeoutError::Timeout) => scheduler.dispatch_completed_timers(),
                         Ok(TimerThreadMessage::Quit) | Err(RecvTimeoutError::Disconnected) => {
@@ -331,8 +339,10 @@ impl RefreshDriver for TimerRefreshDriver {
             let mut next_vsync = self.next_vsync.lock().unwrap_or_else(|e| e.into_inner());
             Self::next_phase_locked_deadline(&mut next_vsync, now)
         };
-        let delay = deadline.saturating_duration_since(now);
-        self.queue_timer(delay, new_start_frame_callback);
+        let _ = self.sender.send(TimerThreadMessage::AtDeadline {
+            deadline,
+            callback: new_start_frame_callback,
+        });
     }
 }
 
