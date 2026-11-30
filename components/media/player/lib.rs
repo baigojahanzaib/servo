@@ -74,7 +74,11 @@ pub enum PlayerEvent {
     /// The player has enough data. The client should stop pushing data into.
     EnoughData,
     Error(String),
-    VideoFrameUpdated,
+    /// A video frame was presented. The payload is the wall-clock time of
+    /// presentation in seconds since the UNIX epoch, captured at render
+    /// time — consumers use it to compute accurate presentation timestamps
+    /// rather than sampling when the notification task happens to run.
+    VideoFrameUpdated(f64),
     MetadataUpdated(metadata::Metadata),
     // The `None` value means the duration is unknown, in which case this is likely a live stream.
     DurationChanged(Option<Duration>),

@@ -2761,7 +2761,7 @@ impl HTMLMediaElement {
             // vs executed VideoFrameUpdated tasks. The queued count is the
             // inflow rate; the executed count tracks how many the loop
             // actually processes; both feed the coalescing design verdict.
-            let is_frame_update = matches!(event, PlayerEvent::VideoFrameUpdated);
+            let is_frame_update = matches!(event, PlayerEvent::VideoFrameUpdated(_));
             if is_frame_update {
                 FRAME_TASKS_QUEUED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if frame_task_pending.swap(true, std::sync::atomic::Ordering::AcqRel) {
@@ -3336,7 +3336,7 @@ impl HTMLMediaElement {
         }
     }
 
-    fn playback_video_frame_updated(&self, cx: &mut JSContext) {
+    fn playback_video_frame_updated(&self, cx: &mut JSContext, presented_wall: f64) {
         frame_prof_maybe_dump();
         let no_gc = &cx.no_gc();
         let Some(video_element) = self.downcast::<HTMLVideoElement>() else {
@@ -3382,7 +3382,7 @@ impl HTMLMediaElement {
         // these APIs — with them absent the player concludes a permanent
         // stall and fires pause-recovery cycles (measured on live twitch).
         let media_time: f64 = *self.CurrentTime();
-        video_element.on_frame_presented(cx, media_time);
+        video_element.on_frame_presented(cx, media_time, presented_wall);
     }
 
     fn playback_need_data(&self, cx: &JSContext) {
@@ -5164,7 +5164,7 @@ impl HTMLMediaElementEventHandler {
             },
             PlayerEvent::SeekDone(position) => element.playback_seek_done(cx, position),
             PlayerEvent::StateChanged(ref state) => element.playback_state_changed(cx, state),
-            PlayerEvent::VideoFrameUpdated => element.playback_video_frame_updated(cx),
+            PlayerEvent::VideoFrameUpdated(presented_wall) => element.playback_video_frame_updated(cx, presented_wall),
         }
     }
 }

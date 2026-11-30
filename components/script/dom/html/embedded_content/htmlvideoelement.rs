@@ -435,6 +435,7 @@ impl HTMLVideoElement {
         &self,
         cx: &mut js::context::JSContext,
         media_time: f64,
+        presented_wall: f64,
     ) {
         let presented = self.total_video_frames.get() + 1;
         self.total_video_frames.set(presented);
@@ -468,6 +469,22 @@ impl HTMLVideoElement {
                 None => 0.0,
             }
         };
+        // Lag-correct the timestamp: players measure cadence from
+        // presentationTime, and sampling performance.now() at task execution
+        // bakes script-thread scheduling jitter (measured: 3.9-29.6ms spread)
+        // into every interval — a permanent phantom erratic-presentation
+        // signal. The presenter timestamps the actual render instant in
+        // wall-clock seconds; subtracting the elapsed lag restores the true
+        // presentation time on the performance timeline.
+        let presentation_ms = if presented_wall > 0.0 {
+            let now_wall = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            now_ms - (now_wall - presented_wall).max(0.0) * 1000.0
+        } else {
+            now_ms
+        };
         let width = self.video_width.get().unwrap_or(0);
         let height = self.video_height.get().unwrap_or(0);
         // The next frame is expected one frame-interval after this one;
@@ -484,8 +501,8 @@ impl HTMLVideoElement {
                 continue;
             };
             let metadata = VideoFrameCallbackMetadata {
-                presentationTime: script_bindings::num::Finite::wrap(now_ms),
-                expectedDisplayTime: script_bindings::num::Finite::wrap(now_ms),
+                presentationTime: script_bindings::num::Finite::wrap(presentation_ms),
+                expectedDisplayTime: script_bindings::num::Finite::wrap(presentation_ms),
                 width,
                 height,
                 mediaTime: script_bindings::num::Finite::wrap(media_time),
