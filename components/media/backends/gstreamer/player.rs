@@ -604,6 +604,11 @@ impl PlayerInner {
         // and the clock follows the content either way. Progressive streams
         // keep the reanchor — they execute real gst seeks that genuinely
         // reposition the byte stream.
+        // Progressive streams reanchor unconditionally — real gst seeks
+        // reposition the byte stream. MSE reanchors ONLY on the backward
+        // reset path below (legitimate rewind pacing — refed content must
+        // play out at normal speed from the target, not burst-catch-up):
+        // forward passthroughs never move the clock (sec-win18).
         if self.stream_type != StreamType::MediaSource {
             self.media_clock.lock().unwrap().reanchor(time);
         }
@@ -752,6 +757,10 @@ impl PlayerInner {
                     });
                 }
             }
+            // Backward reset pacing reanchor (sec-win18c): the ONLY MSE seek
+            // path that moves the clock. Refed content presents from the
+            // target and must pace at normal speed — the clock starts there.
+            self.media_clock.lock().unwrap().reanchor(time);
             self.mse_position_offset.set(time);
             self.mse_position_anchor.set(f64::NAN);
             return Ok(());
@@ -1972,7 +1981,21 @@ impl GStreamerPlayer {
                             // mutate, and the mutation feedback loop was
                             // the divergence spiral (clock targets 2x the
                             // content pts namespace within seconds).
-                            clock.lock().unwrap().reanchor(media_time);
+                            // Bounded correction (sec-win18c): the reanchor
+                            // corrects drift, it does not teleport. Frames
+                            // mis-captured across a rebase flip (decode is
+                            // async — in-flight frames carry pre-flip pts
+                            // with post-flip shift) would otherwise drag the
+                            // clock thousands of seconds negative and trap
+                            // everything correct in the future. Legitimate
+                            // discontinuities (backward refeed) re-anchor
+                            // explicitly in the seek path instead.
+                            let mut c = clock.lock().unwrap();
+                            let now = c.now();
+                            let delta = media_time - now;
+                            if delta.abs() > 0.02 {
+                                c.reanchor(now + delta.clamp(-0.5, 0.5));
+                            }
                             let _ = notify!(presenter_observer, PlayerEvent::VideoFrameUpdated);
                             n_presented += 1;
                         } else {
