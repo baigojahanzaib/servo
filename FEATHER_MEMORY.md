@@ -11287,3 +11287,83 @@ YouTube switches between ads and main content via (A) reusing the same `MediaSou
    - `components/script/dom/html/embedded_content/htmlmediaelement.rs:2081-2122`: full `MediaSource` swap tears down `playbin3` (`reset_media_player`) and cold-starts `servomse` waiting for `no_more_pads()` (`mse_source.rs:295-299`).
 
 **Recommended fix shape:** (1) Detect new init segments in `AppendBuffer` and implement `SourceBuffer.changeType()` — update `init_cache`/`container_kind`, reset indexer/retained state, and trigger a track-level reinit in `ServoMse`; (2) gate the 1,500 ms settle delay in `sourcebuffer.rs:506-528` on `SERVO_MSE_CYCLE`; (3) implement WebM `timestampOffset` rewriting, wire `Abort()` to reset parser/refeed state, and transition `MediaSource.ready_state` from `Ended -> Open` on `AppendBuffer`.
+
+## sec-audit1 — Engine & Shell Audit (a): Input/Event Path Latency (2026-11-30, audit lane)
+
+Baseline audited: `baigojahanzaib/servo@778dca5337b` (`feather-engine`, post-#122 wheel fast-path & #123 MouseMove coalescing) + `baigojahanzaib/feather@f2fe10f` (`shell-new`). Ranked by daily-driver impact:
+
+1. **[P0] Script-thread `HitTest::run` does an uncapped full-document back-to-front fragment walk with no spatial culling or early-exit on every pointer/wheel/click event**
+   - **Where:** `servo/components/layout/display_list/hit_test.rs:62-86`, `servo/components/layout/display_list/paint_traversal.rs:36-38`, called via `servo/components/script/dom/window/window.rs:3650-3699` from `components/script/dom/document/document_event_handler.rs:648, 2006` (and mouse-button/touch handlers).
+   - **What Chrome does differently:** Blink's `PaintLayer::HitTest` walks front-to-back with per-layer/per-fragment visual-rect bounding-box pruning, short-circuits on the first opaque hit for single-node queries, and caches unchanged hit-test results.
+   - **Fix shape:** (1) Pass a 1×1 point cull rect in `root_scroll_node_id` coordinates to `PaintTraversal::traverse_with_cull_rect` (already built in #124) inside `HitTest::run` (and generalize to non-root scroll containers via their scroll offset); (2) add front-to-back traversal mode to `PaintTraversal` so single-hit queries (`!IncludeAll`) stop on the first opaque hit.
+   - **Daily-driver impact:** Very High — eliminates multi-millisecond O(N_fragments) stalls on every hover/click/scroll on large DOMs (YouTube, Gmail, Reddit, Amazon, Docs).
+
+2. **[P0] Discrete input (clicks, keystrokes, IME) is artificially delayed up to 20 ms behind `update_the_rendering`'s 50 Hz timer gate and an unbounded FIFO message drain**
+   - **Where:** `servo/components/script/event_loop/script_thread.rs:4054-4075` (`handle_input_event` only queues into `note_pending_input_event`), `script_thread.rs:1163` (drained only inside `update_the_rendering`), `script_thread.rs:1339-1362` (`animation_delay = 20ms` = 50 FPS timer round-trip even when `delay == 0`), `script_thread.rs:1421-1475` (`handle_messages` drains all channels into `sequential` and runs every queued timer/network/script task before `update_the_rendering`).
+   - **What Chrome does differently:** Blink's `MainThreadSchedulerImpl` uses prioritized task queues (`kUserBlockingPriority` for discrete input), dispatches `keydown`/`mousedown`/`mouseup`/`click`/IME immediately without waiting for `BeginMainFrame`, coalesces only continuous `pointermove`/`wheel` to vsync, and yields between non-input tasks when input arrives.
+   - **Fix shape:** (1) Split discrete input (`Keyboard`, `MouseButton`, `Ime`, `EditingAction`) from vsync-aligned continuous input (`MouseMove`, `Wheel`, `TouchMove`) and dispatch discrete input immediately at the front of `handle_messages` without waiting for `update_the_rendering`; (2) time-slice `sequential` (e.g. 4–8 ms budget or poll `constellation_receiver` for input between tasks); (3) align `animation_delay` with the display refresh interval (16.67 ms / refresh driver) instead of hardcoded 20 ms.
+   - **Daily-driver impact:** Very High — cuts typing, click-to-response, and shortcut latency by 10–50+ ms on active/video/loading tabs.
+
+3. **[P1] Feather shell repaints the full window (egui layout + GL paint + swap) on every `CursorMoved`/`MouseWheel`/`KeyboardInput` over web content, and spams `MouseLeftViewport` on every pixel moved over chrome**
+   - **Where:** `feather/shell-new/src/main.rs:657-668` (`gui.on_window_event` sets `response.repaint = true` on pointer/wheel/key events → unconditional `window.request_redraw()`, bypassing the 14 ms `DEFERRED_REDRAW` coalescer at `main.rs:274-278`); `feather/shell-new/src/app.rs:2103-2112` (emits `InputEvent::MouseLeftViewport` on every `CursorMoved` outside the page rect, which is uncoalesced in `webview_renderer.rs:540`).
+   - **What Chrome does differently:** Browser UI does not repaint chrome on content-area pointer/wheel events unless chrome hover/tooltip state changes, and sends `MouseLeave` strictly once on viewport exit.
+   - **Fix shape:** (1) Track `pointer_in_page: bool` in `app.rs` and emit `MouseLeftViewport` only on `true → false` transition; (2) when an event is consumed by the webview (`consumed == true`) with no active egui overlay/drag, skip immediate `window.request_redraw()` for `CursorMoved`/`MouseWheel` (or route `response.repaint` through `DEFERRED_REDRAW`).
+   - **Daily-driver impact:** High — removes redundant UI-thread GL swaps at mouse/trackpad poll rate (120–1000 Hz) and eliminates IPC spam when moving over sidebar/tabs.
+
+4. **[P1] Fast-path wheel scroll still performs TWO blocking WebRender `hit_test` round-trips per raw wheel event (uncoalesced) plus a redundant script-thread `wheel` dispatch + layout hit-test**
+   - **Where:** `servo/components/paint/webview_renderer.rs:546-585` (1st blocking `webrender_api.hit_test` per raw wheel event + unconditional `ForwardInputEvent` to constellation even when `can_fast_path == true`), `webview_renderer.rs:1018-1022` (2nd `self.hit_test` inside `scroll_node_at_device_point` during `perform_updates` because touch hit-test cache is touch-only), `document_event_handler.rs:1998-2013` (3rd hit-test + `layout_reflow` on script thread).
+   - **What Chrome does differently:** Chromium's `InputHandlerProxy` coalesces wheel deltas per frame before a single compositor hit-test, reuses that result to scroll directly, and skips forwarding `wheel` to the main thread when no wheel listener (passive or non-passive) exists on the target chain.
+   - **Fix shape:** (1) Coalesce wheel deltas per frame or attach the `hit_results` from `notify_input_event` to `ScrollEvent` so `scroll_node_at_device_point` never re-hits WebRender; (2) track `has_any_wheel_listener` on `PipelineDetails` and skip `ForwardInputEvent` on fast-path wheel events when false.
+   - **Daily-driver impact:** High — halves UI-thread WebRender IPC stalls during 120 Hz trackpad scrolling and eliminates main-thread wheel reflow/hit-test overhead on most pages.
+
+5. **[P2] Four unaligned wall-clock throttles (8 ms spin, 14 ms shell redraw defer, 16 ms async render pace, 16 ms MouseMove coalesce) stack as phase-beat latency (up to ~38 ms)**
+   - **Where:** `feather/shell-new/src/main.rs:502-518` (8 ms spin throttle), `main.rs:235-242, 274-278, 819-844` (14 ms `DEFERRED_REDRAW`), `servo/components/paint/painter.rs:438, 527-535, 705-712` (16 ms `MIN_ASYNC_RENDER_INTERVAL`), `servo/components/paint/webview_renderer.rs:487, 526-535` (16 ms `MOUSE_MOVE_COALESCE_INTERVAL`).
+   - **What Chrome does differently:** A single display-aligned `BeginFrame` (vsync) clock drives input coalescing, compositor scroll/animation tick, commit, and swap in one phase-locked pipeline; discrete input wakes immediately.
+   - **Fix shape:** Anchor coalescing, async render pacing, and `RefreshDriver` to one vsync-aligned clock; bypass the 8 ms `spin_pending` throttle when user input was just dispatched so `perform_updates()` flushes scroll/hover in the same iteration.
+   - **Daily-driver impact:** Medium-High — eliminates 1–2 frames of jittery phase-beat lag between input and visual feedback.
+
+6. **[P2] `WheelEvent` hardcodes `Modifiers::empty()` in Feather shell and `MouseButtonEvent` carries no modifiers**
+   - **Where:** `feather/shell-new/src/app.rs:2218` (`servo::Modifiers::empty()` on every `WheelEvent`), `feather/shell-new/src/app.rs:2139-2145, 2193-2197` (`MouseButtonEvent` carries no modifier mask).
+   - **What Chrome does differently:** Every OS wheel/pointer/button event carries its live modifier bitmask from the OS event struct to Blink.
+   - **Fix shape:** Map `self.modifiers` to `servo::Modifiers` in `app.rs:2218` and carry `Modifiers` on `MouseButtonEvent`/`MouseMoveEvent`.
+   - **Daily-driver impact:** Medium — restores Ctrl+wheel zoom (Maps/Figma/canvas) and Shift+wheel horizontal scroll (Sheets/tables).
+
+## sec-audit2 — Engine & Shell Audit (b): Rendering/Paint Pipeline Structural Costs (2026-11-30, audit lane)
+
+Baseline audited: `baigojahanzaib/servo@778dca5337b` (`feather-engine`, post-#123 vsync-pace & #124 Lever C) + `baigojahanzaib/feather@f2fe10f` (`shell-new`). Excludes items already documented in `feather/docs/repaint-cost-scoping.md` (`buffer_age=0`, offscreen FBO blit, egui lockstep, macOS Apple GL) and #123/#124. Ranked by daily-driver impact:
+
+1. **[P0] Zero CSS animations (`transform`, `opacity`, `filter`) run on the compositor — every animated frame forces Stylo restyle + full `StackingContextTree`/`BuiltDisplayList` rebuild + full WebRender scene build**
+   - **Where:** `servo/components/layout/display_list/mod.rs:1718-1734` (only `PropertyBinding::Binding` in layout is the blinking text caret), `servo/components/layout/layout_impl.rs:1680-1685, 1800-1910` (every `LayoutDamage::Repaint` / `RebuildStackingContextTree` rebuilds the entire `StackingContextTree` and `BuiltDisplayList`).
+   - **What Chrome does differently:** Blink/cc promotes active `transform`, `opacity`, `filter`, and `backdrop-filter` animations/transitions to compositor-thread keyframe curves (WebRender's `PropertyBindingKey` + `Transaction::append_dynamic_properties`), running at display refresh rate with zero script/layout/scene-builder involvement.
+   - **Fix shape:** Allocate stable `PropertyBindingKey<LayoutTransform>` / `PropertyBindingKey<f32>` for elements with running `transform`/`opacity` CSS animations (or `will-change: transform, opacity`), push keyframe curves to `WebContentAnimator` (`components/paint/painter.rs:417`), and tick via `Transaction::append_dynamic_properties` on the paint thread.
+   - **Daily-driver impact:** Very High — eliminates constant 60 Hz script+layout+WebRender scene-build churn on every site with CSS spinners, hover fades, skeleton loaders, YouTube overlays, or toast animations.
+
+2. **[P0] Dual synchronous `glFinish()` stalls per frame in async paint-thread mode (one on paint thread, one on main UI thread) + triple full-screen surface copy**
+   - **Where:** `servo/components/paint/paint_thread.rs:441, 471` (`webrender_gl.finish()` after every `renderer.render`), `servo/components/paint/painter.rs:761-790` (`blit_texture_to_frame` into `OffscreenRenderingContext` + `self.webrender_gl.finish()` on the main UI thread before recycling `previous_texture`), plus `feather/shell-new/src/engine.rs:71` (`OffscreenRenderingContext` → `WindowRenderingContext` blit inside egui paint callback).
+   - **What Chrome does differently:** Chromium's Viz compositor pipelines CPU/GPU frames with GPU fence syncs (`glFenceSync` / `EGLSync` / Metal shared events / DXGI keyed mutexes) — never calling `glFinish()` — and composites directly into a swapchain/OS layer surface.
+   - **Fix shape:** (1) Replace both `glFinish()` calls with GL fence syncs (`glFenceSync` + non-blocking `glWaitSync` on the consumer, or a 3-deep swapchain ring buffer so recycled surface N-2 is already retired without stalling); (2) in async paint-thread mode, let Feather's egui callback sample the paint-thread's imported `surface_texture` directly into the window backbuffer instead of blitting `SwapChain A → Offscreen FBO B → Window C`.
+   - **Daily-driver impact:** Very High — restores CPU/GPU pipelining on both paint and UI threads, cutting frame-time variance and GPU idle bubbles during video, scroll, and animations.
+
+3. **[P1] Lever C viewport culling (#124) completely misses inner `overflow: auto/scroll` containers AND stacking-context subtrees**
+   - **Where:** `servo/components/layout/display_list/mod.rs:287-323` (computes one cull rect for `root_scroll_node_id` only), `servo/components/layout/display_list/paint_traversal.rs:65-67` (`if state.spatial_id != cull_spatial_id { return false; }`), `paint_traversal.rs:85-160` (`traverse_stacking_context` never checks `is_box_culled` before recursing into child `StackingContext`s).
+   - **What Chrome does differently:** Blink's `CullRectUpdater` maintains per-scroll-container cull rects in each scroller's local space and prunes both normal boxes AND stacking contexts (`PaintLayer`s) outside the cull rect.
+   - **Fix shape:** (1) Maintain a stack of active `(ScrollTreeNodeId, PhysicalRect<Au>)` cull rects in `PaintTraversal` when entering any `overflow: auto/scroll/hidden` container; (2) check `is_box_culled` at `traverse_stacking_context` entry for non-fixed/non-3D-transformed stacking contexts (cards/rows with `position: relative; z-index`, `opacity`, `will-change`).
+   - **Daily-driver impact:** High — unlocks Lever C's display-list speedup on app-shell sites (Gmail inbox/threads, Slack/Discord/Twitch chat, Notion, Linear, Twitter/X, VS Code Web) and card-grid feeds.
+
+4. **[P1] No persistent WebRender shader disk cache (`cached_programs: None`) causes cold-start and first-effect GLSL compile hitches**
+   - **Where:** `servo/components/paint/painter.rs:379` and `servo/components/paint/paint_thread.rs:401` (both pass `None` for `cached_programs` to `webrender::create_webrender_instance`).
+   - **What Chrome does differently:** Persists compiled GPU shader binaries (`GL_ARB_get_program_binary` / ANGLE blob cache / Metal binary archive) to disk in the profile cache so subsequent launches and first-time effects hit warm binaries in <1 ms.
+   - **Fix shape:** Wire WebRender's existing `ProgramCache` / `ProgramCacheObserver` to a disk cache under `engine::data_dir()/shader_cache` keyed by GL renderer/version + binary format, and pass `Some(program_cache)` to `create_webrender_instance`.
+   - **Daily-driver impact:** Medium-High — eliminates 50–300 ms first-paint / first-blur / first-video GLSL compile hitches on every launch.
+
+5. **[P1] No retained/incremental display lists: any single-element paint change rebuilds and re-serializes the entire document's `BuiltDisplayList` and forces a full WebRender `SceneBuilder` rebuild**
+   - **Where:** `servo/components/layout/layout_impl.rs:1680-1685, 1895-1940` (`LayoutDamage::Repaint` unconditionally triggers full `DisplayListBuilder::build` + `Transaction::set_display_list`).
+   - **What Chrome does differently:** Blink's `PaintController` caches `DisplayItem` subsequences per `PaintLayer`; Gecko/WebRender uses Retained Display Lists to rebuild only dirty subtrees and splice clean ones.
+   - **Fix shape:** Cache serialized display-list slices per `StackingContext` keyed by a per-subtree paint-dirty bit propagated during `compute_damage_and_rebuild_box_tree`, re-emitting only dirty stacking contexts.
+   - **Daily-driver impact:** High on complex SPAs — cuts CPU cost of small hover/focus/badge/counter updates by 5–20×.
+
+6. **[P2] Per-frame / per-event `std::env::var` lookups on hot paint and winit event paths**
+   - **Where:** `servo/components/paint/painter.rs:763` (`FEATHER_VPROF`), `feather/shell-new/src/main.rs:499, 604, 654, 664, 716, 777, 852` (`FEATHER_FRAMES`/`FEATHER_INPUT`/`FEATHER_EVAL`), `feather/shell-new/src/app.rs:2095` (`FEATHER_INPUT`).
+   - **What Chrome does differently:** Flags are parsed once at startup into `OnceLock`/atomic bools; zero env lookups on hot paths.
+   - **Fix shape:** Cache all `FEATHER_*` env flags in `OnceLock<bool>` (matching `FEATHER_DEFER_MS` at `main.rs:235`).
+   - **Daily-driver impact:** Low-Medium — eliminates thousands of process-global env-lock acquisitions/sec on high-rate input/video paths.
