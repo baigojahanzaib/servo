@@ -262,7 +262,37 @@ pub(crate) struct CachedResponse {
     pub revalidation_guard: StdArc<AtomicBool>,
 }
 
-pub(crate) type CacheEntry = std::sync::Arc<TokioRwLock<Vec<CachedResource>>>;
+/// A memory-cache entry: the resource list plus a weight frozen at first
+/// accounting. quick_cache re-weighs entries at removal time and subtracts
+/// that from the shard total it added at insertion — so the weight MUST be
+/// stable for the entry's whole lifetime. It is not derivable stably from
+/// the resource list because `insert` mutates the list in place (a reload
+/// replacing a small response with a multi-megabyte one changes the sum),
+/// which underflowed the shard accounting (panic in checked builds, budget
+/// corruption in release). Freezing at first weigh keeps the accounting
+/// consistent; the cost is that entries whose composition changes afterwards
+/// keep their original weight — an accuracy loss bounded by the rarity of
+/// same-URL size-changing reloads, versus a correctness bug.
+#[derive(Debug)]
+pub(crate) struct CacheEntryInner {
+    pub lock: std::sync::Arc<TokioRwLock<Vec<CachedResource>>>,
+    frozen_weight: std::sync::atomic::AtomicU64,
+}
+
+impl CacheEntryInner {
+    fn new(resources: Vec<CachedResource>) -> Self {
+        Self::from_lock(std::sync::Arc::new(TokioRwLock::new(resources)))
+    }
+
+    fn from_lock(lock: std::sync::Arc<TokioRwLock<Vec<CachedResource>>>) -> Self {
+        Self {
+            lock,
+            frozen_weight: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+}
+
+pub(crate) type CacheEntry = std::sync::Arc<CacheEntryInner>;
 
 /// Byte-weighted cache accounting (sec-spec-eff-4): entries count their
 /// buffered body bytes plus per-entry overhead instead of 1-per-URL, so
@@ -285,7 +315,14 @@ impl quick_cache::Weighter<CacheKey, CacheEntry> for ByteWeighter {
         // length is unusable; Content-Length in the immutable cached
         // metadata headers is the stable source.
         const UNKNOWN_LENGTH_ESTIMATE: u64 = 256 * 1024;
+        let frozen = val
+            .frozen_weight
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if frozen != 0 {
+            return frozen;
+        }
         let body_bytes = val
+            .lock
             .try_read()
             .map(|resources| {
                 resources
@@ -304,7 +341,12 @@ impl quick_cache::Weighter<CacheKey, CacheEntry> for ByteWeighter {
                     .sum::<u64>()
             })
             .unwrap_or(0);
-        (PER_ENTRY_OVERHEAD + body_bytes).max(1)
+        let weight = (PER_ENTRY_OVERHEAD + body_bytes).max(1);
+        // Shard operations are serialized, so this store cannot race another
+        // freeze of the same entry.
+        val.frozen_weight
+            .store(weight, std::sync::atomic::Ordering::Relaxed);
+        weight
     }
 }
 type QuickCache =
@@ -348,7 +390,7 @@ impl MallocSizeOf for HttpCache {
     fn size_of(&self, ops: &mut MallocSizeOfOps) -> usize {
         self.entries
             .iter()
-            .map(|(_key, entry)| entry.blocking_read().size_of(ops))
+            .map(|(_key, entry)| entry.lock.blocking_read().size_of(ops))
             .sum::<usize>() +
             self.disk_cache
                 .as_ref()
@@ -446,6 +488,7 @@ impl Lifecycle<CacheKey, CacheEntry> for MemoryCacheLifecycle {
     // We allow unfinished resources to stay in the cache.
     fn is_pinned(&self, key: &CacheKey, val: &CacheEntry) -> bool {
         let pinned = val
+            .lock
             .try_read()
             .map(|cached_resources| cached_resources.iter().any(|resource| !resource.is_done()))
             .unwrap_or(true);
@@ -1114,7 +1157,7 @@ impl HttpCache {
 
         // Ensure we only wake-up consumers of relevant resources,
         // ie we don't want to wake-up 200 awaiting consumers with a 206.
-        let lock = cached_resources.read().await;
+        let lock = cached_resources.lock.read().await;
         let relevant_cached_resources = lock.iter().filter(|resource| {
             if actual_response.is_network_error() {
                 return *resource.body.lock() == ResponseBody::Empty;
@@ -1176,7 +1219,7 @@ impl HttpCache {
         done_chan: &mut DoneChannel,
     ) -> Option<Response> {
         let entry = self.entries.get(&CacheKey::new(request))?;
-        let cached_resources = entry.read().await;
+        let cached_resources = entry.lock.read().await;
         construct_response(request, done_chan, cached_resources.as_slice())
             .map(|cached| cached.response)
     }
@@ -1190,7 +1233,7 @@ impl HttpCache {
         done_chan: &mut DoneChannel,
     ) -> Option<ValidationStatus> {
         let entry = self.entries.get(&CacheKey::new(request))?;
-        let cached_resources = entry.read().await;
+        let cached_resources = entry.lock.read().await;
         construct_response(request, done_chan, cached_resources.as_slice())
             .map(|cached| cached.validation_status)
     }
@@ -1215,7 +1258,7 @@ impl HttpCache {
 
     async fn invalidate_entry(&self, key: &CacheKey) {
         if let Some(entry) = self.entries.get(key) {
-            let mut guarded_resources = entry.write().await;
+            let mut guarded_resources = entry.lock.write().await;
             invalidate_cached_resources(guarded_resources.as_mut_slice());
         }
     }
@@ -1226,18 +1269,19 @@ impl HttpCache {
     pub async fn get_or_guard(&self, entry_key: CacheKey) -> CachedResourcesOrGuard<'_> {
         let guard_or_value = self.entries.get_value_or_guard_async(&entry_key).await;
         if let Ok(value) = guard_or_value {
-            return CachedResourcesOrGuard::Value(value.write_owned().await);
+            return CachedResourcesOrGuard::Value(value.lock.clone().write_owned().await);
         }
         let guard = guard_or_value.unwrap_err();
 
         if let Some(disk_cache) = &self.disk_cache {
             if let Some(response) = disk_cache.get(entry_key).await {
-                if guard.insert(response.clone()).is_err() {
+                let entry = std::sync::Arc::new(CacheEntryInner::from_lock(response));
+                if guard.insert(entry.clone()).is_err() {
                     error!(
                         "Cache guard is invalid. This should not happen. Cache will be in inconsistent state."
                     );
                 }
-                let response = response.write_owned().await;
+                let response = entry.lock.clone().write_owned().await;
                 CachedResourcesOrGuard::Value(response)
             } else {
                 CachedResourcesOrGuard::Guard(guard)
@@ -1296,14 +1340,25 @@ impl<'a> CachedResourcesOrGuard<'a> {
                 return;
             }
         }
-        const MAX_MEMORY_CACHED_BODY: u64 = 1024 * 1024;
+        // Admission is bounded by the byte budget itself rather than a fixed
+        // per-entry cap: a fixed 1MiB cap (the pre-audit behavior) rejected
+        // 97.4% of youtube JS wire bytes from EVER being cached — too big for
+        // memory meant never admitted, and since disk rows are written only on
+        // memory eviction or exit drain, they never reached disk either
+        // (sec-audit-pageload-effectiveness). Cacheable bodies admitted here
+        // age out of memory through the byte-budget eviction, whose lifecycle
+        // hook writes them to disk — that eviction IS the disk-routing path.
+        // Entries heavier than the entire budget can never be memory-resident
+        // (and exceed the disk per-entry cap in practice), so those are still
+        // skipped.
+        let byte_budget: u64 = pref!(network_http_cache_memory_max_bytes);
         if let Some(len) = response
             .headers
             .get(header::CONTENT_LENGTH)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse::<u64>().ok())
         {
-            if len > MAX_MEMORY_CACHED_BODY {
+            if len > byte_budget {
                 return;
             }
         }
@@ -1348,7 +1403,9 @@ impl<'a> CachedResourcesOrGuard<'a> {
             },
             CachedResourcesOrGuard::Guard(placeholder_guard) => {
                 if placeholder_guard
-                    .insert(std::sync::Arc::new(TokioRwLock::new(vec![entry_resource])))
+                    .insert(std::sync::Arc::new(CacheEntryInner::new(vec![
+                        entry_resource,
+                    ])))
                     .is_err()
                 {
                     error!("Could not insert into cache");
