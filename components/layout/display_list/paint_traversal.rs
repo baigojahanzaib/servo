@@ -59,6 +59,9 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
         state: &TraversalState,
         box_fragment: &BoxFragmentWithStyle<'_>,
     ) -> bool {
+        if self.handler.should_skip_box(state, box_fragment) {
+            return true;
+        }
         let Some((cull_spatial_id, cull_rect)) = self.cull_info else {
             return false;
         };
@@ -110,7 +113,11 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
         let root_fragment = root_fragment
             .as_ref()
             .map(|root_fragment| root_fragment.with_style());
-        if let Some(root_fragment) = &root_fragment &&
+        let skip_root_subtree = root_fragment
+            .as_ref()
+            .is_some_and(|root_fragment| self.handler.should_skip_box(&state, root_fragment));
+        if !skip_root_subtree &&
+            let Some(root_fragment) = &root_fragment &&
             !root_fragment.is_inline_box()
         {
             self.handle_box(&state, root_fragment);
@@ -127,7 +134,7 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
             );
         }
 
-        if let Some(root_fragment) = &root_fragment {
+        if !skip_root_subtree && let Some(root_fragment) = &root_fragment {
             self.traverse_stacking_context_inner(&state, root_fragment);
         }
 
@@ -594,6 +601,16 @@ pub(crate) trait PaintTraversalHandler {
         state: &TraversalState,
         stacking_context_state: Self::StackingContextState,
     );
+
+    /// Return `true` to prune `fragment` and its in-flow subtree during traversal
+    /// (for example, bounding-box/clip pruning during hit testing).
+    fn should_skip_box(
+        &mut self,
+        _state: &TraversalState,
+        _fragment: &BoxFragmentWithStyle<'_>,
+    ) -> bool {
+        false
+    }
 
     fn visit_box(&mut self, state: &TraversalState, fragment: &BoxFragmentWithStyle<'_>);
     fn visit_iframe(&mut self, _state: &TraversalState, _fragment: &Arc<IFrameFragment>) {}
