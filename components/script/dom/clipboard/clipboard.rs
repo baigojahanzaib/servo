@@ -26,7 +26,7 @@ use crate::dom::bindings::conversions::{
 use crate::dom::bindings::error::Error;
 use crate::dom::bindings::refcounted::TrustedPromise;
 use crate::dom::bindings::reflector::DomGlobal;
-use crate::dom::bindings::root::DomRoot;
+use crate::dom::bindings::root::{Dom, DomRoot};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::blob::Blob;
 use crate::dom::eventtarget::EventTarget;
@@ -82,7 +82,7 @@ struct PendingClipboardWrite {
 #[derive(Clone, JSTraceable, MallocSizeOf)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 struct WriteRepresentationFulfillmentHandler {
-    clipboard: DomRoot<Clipboard>,
+    clipboard: Dom<Clipboard>,
     promise: TracedPromise,
     mime_essence: String,
     #[no_trace]
@@ -329,7 +329,7 @@ impl ClipboardMethods<crate::DomTypeHolder> for Clipboard {
 
         for (mime_essence, data_promise) in entries {
             rooted!(&in(realm) let mut fulfillment_handler = Some(WriteRepresentationFulfillmentHandler {
-                clipboard: DomRoot::from_ref(self),
+                clipboard: Dom::from_ref(self),
                 promise: p.to_traced(),
                 mime_essence,
                 state: Rc::clone(&state),

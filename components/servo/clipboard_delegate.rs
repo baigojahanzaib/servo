@@ -336,25 +336,52 @@ mod clipboard {
 
     #[cfg(target_os = "linux")]
     fn try_read_external_html() -> Option<String> {
-        use std::process::Command;
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
 
-        let output = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        let mut child = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
             Command::new("wl-paste")
                 .args(["--no-newline", "--type", "text/html"])
-                .output()
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
                 .ok()
         } else if std::env::var_os("DISPLAY").is_some() {
             Command::new("xclip")
                 .args(["-o", "-selection", "clipboard", "-t", "text/html"])
-                .output()
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
                 .ok()
         } else {
             None
         }?;
-        if !output.status.success() || output.stdout.is_empty() {
+
+        let deadline = Instant::now() + Duration::from_millis(250);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return None;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                },
+                Err(_) => return None,
+            }
+        };
+        if !status.success() {
             return None;
         }
-        String::from_utf8(output.stdout).ok()
+        let mut out = Vec::new();
+        child.stdout.take()?.read_to_end(&mut out).ok()?;
+        if out.is_empty() {
+            return None;
+        }
+        String::from_utf8(out).ok()
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -484,7 +511,14 @@ mod clipboard {
                     }
                     payloads.push(ClipboardPayload::Text(text));
                 },
-                Err(arboard::Error::ContentNotAvailable) => {},
+                Err(arboard::Error::ContentNotAvailable) => {
+                    if let Some(external_html) = try_read_external_html() {
+                        payloads.push(ClipboardPayload::Html {
+                            html: external_html,
+                            alt_text: None,
+                        });
+                    }
+                },
                 Err(err) => saw_os_error = Some(err),
             }
 
