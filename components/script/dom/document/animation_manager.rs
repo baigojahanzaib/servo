@@ -32,7 +32,7 @@ use style::animation::{
 use style::properties::longhands::animation_direction::computed_value::single_value::T as AnimationDirection;
 use style::properties::longhands::animation_fill_mode::computed_value::single_value::T as AnimationFillMode;
 use style::shared_lock::Locked;
-use style::values::animated::easing::TimingFunction;
+use style::values::computed::TimingFunction;
 use style::dom::OpaqueNode;
 use style::selector_parser::PseudoElement;
 use stylo_atoms::Atom;

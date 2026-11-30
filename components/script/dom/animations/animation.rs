@@ -11,7 +11,8 @@ use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
 use script_bindings::inheritance::Castable;
 use script_bindings::num::Finite;
 use script_bindings::reflector::reflect_dom_object_with_proto;
-use script_bindings::root::{Dom, DomRoot};
+use script_bindings::root::DomRoot;
+use script_bindings::root::Dom;
 use script_bindings::str::DOMString;
 
 use crate::dom::animationeffect::AnimationEffect;
