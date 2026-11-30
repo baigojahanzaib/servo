@@ -1166,6 +1166,29 @@ impl BoxFragmentWithStyle<'_> {
             parent_clip_id,
         );
 
+        let touch_action = TouchAction::from(style.get_box().touch_action);
+
+        // `overflow: hidden` never responds to user scroll input, and when its scrollable
+        // overflow fits entirely within its padding box (`scroll_range == (0, 0)`), it
+        // cannot be scrolled programmatically either. When `touch-action: auto` and the
+        // subtree is a small non-sticky subtree (no `position: sticky` descendants that
+        // depend on this box as their scrollport), skip creating a `ScrollTreeNode` so
+        // thousands of clipped labels/cells don't bloat the `ScrollTree` on every rebuild.
+        if overflow.x == ComputedOverflow::Hidden &&
+            overflow.y == ComputedOverflow::Hidden &&
+            touch_action == TouchAction::Auto &&
+            scroll_frame_content_rect.min.x >= scroll_frame_rect.min.x &&
+            scroll_frame_content_rect.min.y >= scroll_frame_rect.min.y &&
+            scroll_frame_content_rect.max.x <= scroll_frame_rect.max.x &&
+            scroll_frame_content_rect.max.y <= scroll_frame_rect.max.y &&
+            Self::has_simple_non_sticky_subtree(&self.children, &mut 16)
+        {
+            return Some(OverflowFrameData {
+                clip_id,
+                scroll_frame_data: None,
+            });
+        }
+
         let tag = self.base.tag?;
         let external_scroll_id = wr::ExternalScrollId(
             tag.to_display_list_fragment_id(),
@@ -1174,7 +1197,6 @@ impl BoxFragmentWithStyle<'_> {
 
         let mut x_sensitivity: ScrollType = overflow.x.into();
         let mut y_sensitivity: ScrollType = overflow.y.into();
-        let touch_action = TouchAction::from(style.get_box().touch_action);
         // `touch-action` only restricts direct touch manipulation; mouse wheel
         // (`InputEvents`) and script-driven scrolling are unaffected, so we only
         // strip `ScrollType::Touch` from the excluded axis.
@@ -1212,6 +1234,37 @@ impl BoxFragmentWithStyle<'_> {
                 scroll_frame_rect,
             }),
         })
+    }
+
+    fn has_simple_non_sticky_subtree(children: &[Fragment], budget: &mut usize) -> bool {
+        for child in children {
+            if *budget == 0 {
+                return false;
+            }
+            *budget -= 1;
+            match child {
+                Fragment::Text(_) | Fragment::Image(_) => {},
+                Fragment::Box(box_fragment) => {
+                    let position = box_fragment.style().get_box().position;
+                    if position == ComputedPosition::Sticky || position.is_absolutely_positioned() {
+                        return false;
+                    }
+                    if !Self::has_simple_non_sticky_subtree(&box_fragment.children, budget) {
+                        return false;
+                    }
+                },
+                Fragment::Positioning(positioning_fragment) => {
+                    if !Self::has_simple_non_sticky_subtree(
+                        &positioning_fragment.children,
+                        budget,
+                    ) {
+                        return false;
+                    }
+                },
+                _ => return false,
+            }
+        }
+        true
     }
 }
 
