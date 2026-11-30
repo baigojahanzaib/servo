@@ -1412,12 +1412,41 @@ fn create_paint_channel(
     let (sender, receiver) = unbounded();
     let sender_clone = sender.clone();
     let event_loop_waker_clone = event_loop_waker.clone();
+    let coalesced_image_updates = Arc::new(paint_api::CoalescingImageUpdateQueue::default());
+    let coalesced_clone = coalesced_image_updates.clone();
     // This callback is equivalent to `PaintProxy::send`
-    let result_callback = move |msg: Result<PaintMessage, SendError>| {
-        if let Err(err) = sender_clone.send(msg) {
-            warn!("Failed to send response ({:?}).", err);
-        }
-        event_loop_waker_clone.wake();
+    let result_callback = move |msg: Result<PaintMessage, SendError>| match msg {
+        Ok(PaintMessage::UpdateImages(painter_id, updates)) => {
+            let (passthrough, need_wakeup) =
+                coalesced_clone.intercept_updates(painter_id, updates);
+            let mut woke = false;
+            if !passthrough.is_empty() {
+                if let Err(err) = sender_clone.send(Ok(PaintMessage::UpdateImages(
+                    painter_id,
+                    passthrough,
+                ))) {
+                    warn!("Failed to send response ({:?}).", err);
+                }
+                woke = true;
+            }
+            if need_wakeup {
+                if let Err(err) = sender_clone
+                    .send(Ok(PaintMessage::FlushCoalescedImageUpdates(painter_id)))
+                {
+                    warn!("Failed to send response ({:?}).", err);
+                }
+                woke = true;
+            }
+            if woke {
+                event_loop_waker_clone.wake();
+            }
+        },
+        other => {
+            if let Err(err) = sender_clone.send(other) {
+                warn!("Failed to send response ({:?}).", err);
+            }
+            event_loop_waker_clone.wake();
+        },
     };
 
     let generic_callback =
@@ -1427,6 +1456,7 @@ fn create_paint_channel(
         sender,
         cross_process_paint_api,
         event_loop_waker,
+        coalesced_image_updates,
     };
 
     (paint_proxy, receiver)

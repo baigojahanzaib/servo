@@ -45,6 +45,7 @@ mod from_constellation {
                 Self::GenerateFrame { .. } => target!("GenerateFrame"),
                 Self::GenerateImageKey(..) => target!("GenerateImageKey"),
                 Self::UpdateImages(..) => target!("UpdateImages"),
+                Self::FlushCoalescedImageUpdates(..) => target!("FlushCoalescedImageUpdates"),
                 Self::GenerateFontKeys(..) => target!("GenerateFontKeys"),
                 Self::AddFont(..) => target!("AddFont"),
                 Self::AddSystemFont(..) => target!("AddSystemFont"),
