@@ -11367,3 +11367,123 @@ Baseline audited: `baigojahanzaib/servo@778dca5337b` (`feather-engine`, post-#12
    - **What Chrome does differently:** Flags are parsed once at startup into `OnceLock`/atomic bools; zero env lookups on hot paths.
    - **Fix shape:** Cache all `FEATHER_*` env flags in `OnceLock<bool>` (matching `FEATHER_DEFER_MS` at `main.rs:235`).
    - **Daily-driver impact:** Low-Medium — eliminates thousands of process-global env-lock acquisitions/sec on high-rate input/video paths.
+
+## Audit (c): Layout Correctness Divergence Classes Beyond Flex-Percentage (`sec-audit3`, 2026-11-30)
+
+Scope: `servo@fbf5390da2f` layout correctness gaps vs Chrome/Blink, excluding already-documented flex-percentage sizing, orthogonal writing-modes (`sec1zt492`), and float-nowrap-overflow (PR #125).
+
+1. **[P0] `-webkit-line-clamp` / CSS `line-clamp` completely unimplemented**
+   - **Where:** `servo/components/layout/flow/inline/mod.rs` and `servo/components/layout/flow/inline/line.rs:550-650` (only implements single-line `text-overflow: ellipsis` for `TextOverflowSide::Ellipsis`; zero references to `line_clamp` / `webkit_line_clamp` across `components/layout/`).
+   - **What Chrome does differently:** Blink implements both `-webkit-line-clamp` (paired with `display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden`) and standard `line-clamp: N`, stopping block/inline layout at line N, placing a trailing U+2026 ellipsis on line N, and clamping the container's auto block-size to N lines.
+   - **Fix shape:** Wire `line-clamp` / `-webkit-line-clamp` (plus the legacy `-webkit-box` + `-webkit-box-orient: vertical` idiom) into block/inline layout: stop emitting lines past N, truncate line N with the existing `truncate_for_ellipsis` helper (`line.rs:550`), and clamp the block's resolved auto block-size to the Nth line.
+   - **Daily-driver impact:** Very high — card grids on YouTube, Amazon, Reddit, X, LinkedIn, Google Search, and news sites rely on `-webkit-line-clamp: 2`/`3`; without it, multi-line titles/descriptions spill vertically and break card-grid alignment across the modern web.
+
+2. **[P0] CSS Containment (`contain: layout | paint | size | strict`) & `content-visibility` ignored in layout**
+   - **Where:** `servo/components/layout/style_ext.rs:723, 770, 900, 997` (`// TODO: We need to handle CSS Contain here.` in `establishes_block_formatting_context`, `establishes_stacking_context`, and `establishes_containing_block_for_all_descendants`); `servo/components/layout/stylesheets/user-agent.css:17` and `servo.css:434` (`content-visibility: hidden` unimplemented).
+   - **What Chrome does differently:** Blink makes `contain: layout`/`paint` establish an independent BFC, stacking context, and containing block for `position: fixed`/`absolute` descendants (`contain: paint` also clips to the padding box); `contain: size`/`inline-size` sizes the box as if empty; `content-visibility: auto` skips off-screen subtree layout/paint while honoring `contain-intrinsic-size`.
+   - **Fix shape:** Check `self.get_box().contain` (`LAYOUT`, `PAINT`, `SIZE`, `INLINE_SIZE`) in `style_ext.rs:770, 900, 997`, clip overflow for `contain: paint`, suppress intrinsic child sizing for `contain: size`/`inline-size`, and add `content-visibility: hidden`/`auto` subtree gating in layout traversal.
+   - **Daily-driver impact:** High (correctness + perf) — modern web apps (Gmail, GitHub, YouTube, Notion, React virtualizers, Tailwind) use `contain: layout paint` / `strict` to trap `position: fixed` overlays inside panels and isolate stacking/margins; ignoring it lets `fixed` elements escape to the viewport and causes clipping/z-index bugs.
+
+3. **[P1] CSS Grid `subgrid` limited to definite plain-length parent tracks (fails on `fr`, `auto`, `%`, `minmax`, auto-placement)**
+   - **Where:** `servo/components/layout/taffy/mod.rs:285-364` (`adopt_subgrid_tracks` / `compute_subgrid_adoption` returns `None` for any parent track that is not a plain definite `<px>` length or fixed `repeat(N, <px>)`, falling back to an independent grid); `servo/components/layout/taffy/stylo_taffy/wrapper.rs:383, 394` and `servo/components/layout/query.rs:536` (`// TODO: Implement subgrid`).
+   - **What Chrome does differently:** Blink's `GridLayoutAlgorithm` runs unified multi-pass track sizing where subgridded items contribute intrinsic sizes into the parent grid's `fr`/`auto`/`minmax()` tracks, inherit resolved parent track sizes and line names, and support auto-placed subgrid spans.
+   - **Fix shape:** Implement two-pass subgrid track sizing in the Taffy bridge (or upstream Taffy subgrid): feed subgrid item intrinsic contributions into parent track sizing before resolving `fr`/`auto`/`%` tracks, then propagate resolved parent track sizes and line names down to the subgrid.
+   - **Daily-driver impact:** Medium-High — almost all production `subgrid` layouts (aligned card footers, form grids, MDN, Stripe, Linear, Vercel) use `fr`/`auto`/`minmax()` parent tracks; phase-1 silently degrades them into misaligned standalone grids.
+
+4. **[P1] CSS Multi-column layout (`column-count` / `column-width`) completely unimplemented**
+   - **Where:** `servo/components/layout/style_ext.rs:753` is the sole reference to `is_multicol()` in `components/layout/` (only returning `true` for establishing a BFC); no column-box generation or fragmentation exists in `components/layout/flow/`.
+   - **What Chrome does differently:** Blink's `ColumnLayoutAlgorithm` fragments flow content into balanced column boxes of computed `column-width`/`column-count` separated by `column-gap` and `column-rule`, honoring `column-span: all` and `break-inside: avoid`.
+   - **Fix shape:** Add a multicol formatting context in `components/layout/flow/` that lays out children at the computed column inline-size, balances/breaks fragments into N column boxes with `column-gap`, and paints `column-rule`.
+   - **Daily-driver impact:** Medium — Wikipedia reference lists, footer link grids, editorial/news layouts (NYTimes, Guardian), and mega-menus render as a single tall column instead of multi-column layouts.
+
+5. **[P1] Taffy Grid drops `min-`/`max-` sizing constraints & Flexbox misses `column`-flex / `visibility: collapse` intrinsic sizes**
+   - **Where:** `servo/components/layout/taffy/layout.rs:200-213` (`// TODO: pass min- and max- size` in `tentative_block_size` and `inline_content_sizes`); `servo/components/layout/flexbox/layout.rs:473-475, 502-504` (`TODO: calculate intrinsic cross sizes when container is a column`, `TODO: Collapsed flex items need to be skipped for intrinsic size calculation`, `TODO: For the max-content size we should distribute items into lines`).
+   - **What Chrome does differently:** Blink forwards full min/max sizing constraints through grid item measurement (essential for `aspect-ratio` + `min-height`/`max-height` items) and computes accurate intrinsic sizes for `flex-direction: column` containers and `visibility: collapse` flex items.
+   - **Fix shape:** Pass resolved `min_size`/`max_size` into `ConstraintSpace` in `taffy/layout.rs:200-213`, and implement column-flex intrinsic cross-size calculation and collapsed-item skipping in `flexbox/layout.rs:473-504`.
+   - **Daily-driver impact:** Medium — causes distorted grid cards combining `aspect-ratio` with `max-height`, and wrong widths on shrink-wrapped (`width: fit-content`) `flex-direction: column` sidebars, menus, and popovers.
+
+6. **[P2] CSS Anchor Positioning (`position-anchor`, `anchor()`, `position-area`) and `::backdrop` unimplemented**
+   - **Where:** `servo/components/layout/positioned.rs` (zero anchor-positioning resolution; `flip_anchor` at lines 690, 901 is only for RTL alignment); `servo/components/layout/stylesheets/user-agent.css:77, 103` (`/* FIXME: support ::backdrop */` for `<dialog>` and fullscreen).
+   - **What Chrome does differently:** Chrome renders `::backdrop` in the top layer for modal `<dialog>` and fullscreen elements, and resolves CSS Anchor Positioning (`anchor-name`, `position-anchor`, `anchor()`, `position-area`, `position-try-fallbacks`) for native popovers/tooltips/menus.
+   - **Fix shape:** Generate top-layer `::backdrop` boxes for modal `<dialog>` / fullscreen, and complete anchor-positioning resolution in `positioned.rs` (evaluate existing `position-anchor-wip` branch).
+   - **Daily-driver impact:** Low-Medium today, growing rapidly — modal `<dialog>` dimmers are missing on modern sites, and Chrome-first popover/tooltip UIs using `anchor()` misposition to `(0, 0)`.
+
+## Audit (d): Networking / Cache / Scheduling (`sec-audit4`, 2026-11-30)
+
+Scope: `servo@fbf5390da2f` (`components/net/`, `components/script/`) + `feather@f2fe10f` (`shell-new/`) networking, caching, and request scheduling vs Chrome. (Excludes already-merged PR #116 byte-weighted in-memory HTTP cache.)
+
+1. **[P0] HTTP disk cache is disabled in Feather, AND its SQLite backend blocks Tokio worker threads under a single mutex + deletes on read**
+   - **Where:** `feather/shell-new/` (never sets `network_http_disk_cache`, so `servo/components/net/disk_cache.rs:84-105` `storage_dir()` returns `None` and every Feather launch starts with a completely cold HTTP cache); `servo/components/net/disk_cache.rs:58, 197-247` (`get()` holds a single `TokioMutex<DiskCacheInner>`, executes synchronous `rusqlite` `SELECT` + `DELETE` + `SUM(size)` directly on the Tokio worker thread, and linearly scans `VecDeque` metadata).
+   - **What Chrome does differently:** Chrome's `SimpleCache` is enabled by default in the profile directory, uses per-entry files on a dedicated disk-I/O thread pool (never blocking network threads), does not delete entries on read, and supports range-request caching + `stale-while-revalidate`.
+   - **Fix shape:** (1) Set `network_http_disk_cache` in `feather/shell-new` to `engine::data_dir().join("http_cache.sqlite3")`; (2) move `rusqlite` work in `disk_cache.rs` onto `tokio::task::spawn_blocking` (or a dedicated I/O thread) with WAL mode, replace the `VecDeque::position` scan with an indexed LRU map, and stop deleting entries on `get()`.
+   - **Daily-driver impact:** Very high — every Feather restart currently re-downloads 100% of JS bundles, CSS, fonts, and images from scratch (+1–3 s cold page loads on Gmail/YouTube/GitHub/X).
+
+2. **[P0] No HTML speculative preload scanner (parser-blocking `<script>` stalls all downstream subresource discovery)**
+   - **Where:** `servo/components/script/dom/servoparser/mod.rs:164, 516, 803, 2347-2352` (`// TODO: if we had speculative parsing, we could do this when speculatively`; no lookahead tokenizer exists).
+   - **What Chrome does differently:** Blink's `HTMLPreloadScanner` scans buffered HTML chunks whenever the main parser blocks on a synchronous `<script>`, immediately fetching downstream `<link rel="stylesheet">`, `<script>`, `<img>`/`srcset`, and `<link rel="preload">` in parallel.
+   - **Fix shape:** Add a lightweight lookahead scanner over buffered HTML chunks in `servoparser` when blocked on a script, queuing discovered stylesheets, scripts, and images into `PreloadedResources`.
+   - **Daily-driver impact:** Very high on SSR/traditional sites (Wikipedia, Amazon, GitHub, news, e-commerce) — eliminates serialized 200–1000 ms waterfall stalls while `<head>` scripts download and execute.
+
+3. **[P0] Zero fetch prioritization (`fetchpriority`, resource-type priority, H2 stream weights, active per-host connection cap)**
+   - **Where:** `servo/components/net/fetch/methods.rs:294-297` (`// TODO: figure out what a Priority object is.`); `servo/components/net/connector.rs:696-701` (`pool_max_idle_per_host(6)` only caps *idle* sockets; comment admits hyper does not cap active connections/host); `htmlscriptelement.rs:776, 1359` parses `fetchpriority` but never wires it into network scheduling.
+   - **What Chrome does differently:** Chrome's `ResourceScheduler` + `net::RequestPriority` assigns 5 priority tiers (`Highest` for HTML/CSS/fonts, `High` for blocking JS/LCP images, `Low`/`Lowest` for off-screen images/beacons), sends RFC 9218 `Priority` headers / H2 stream weights, and throttles low-priority requests until critical resources finish.
+   - **Fix shape:** Add a `RequestPriority` tier to `Request` (from `Destination` + `fetchpriority`), emit RFC 9218 `Priority` headers, and gate low-priority requests behind a per-origin scheduler semaphore in `http_loader` while critical HTML/CSS/JS are in flight.
+   - **Daily-driver impact:** High — prevents 30+ off-screen images or analytics beacons from competing with critical CSS, fonts, and interactive JS bundles (direct FCP/LCP/TTI win).
+
+4. **[P1] Happy Eyeballs (RFC 8305) explicitly disabled + no in-process DNS cache**
+   - **Where:** `servo/components/net/connector.rs:62-65` (`inner.set_happy_eyeballs_timeout(None);` disables `hyper_util`'s built-in IPv6/IPv4 race; uses default `GaiResolver` with no in-process TTL DNS cache).
+   - **What Chrome does differently:** Chrome runs RFC 8305 Happy Eyeballs (250 ms IPv6 head-start before racing IPv4) and maintains an async in-process `HostCache` with TTL and negative caching.
+   - **Fix shape:** Set `inner.set_happy_eyeballs_timeout(Some(Duration::from_millis(250)))` at `connector.rs:64` (1-line immediate win) and wrap `GaiResolver` with a TTL-bounded in-process DNS cache.
+   - **Daily-driver impact:** Medium-High — prevents multi-second connection hangs on dual-stack Wi-Fi/VPN/corporate networks where IPv6 packets are slow or blackholed.
+
+5. **[P1] `<link rel="preconnect">` and `<link rel="dns-prefetch">` parsed as tokens but completely no-op**
+   - **Where:** `servo/components/script/dom/html/links/relations.rs:48, 90, 233, 269` and `htmllinkelement.rs:1197` advertise `"preconnect"` in `relList.supports()`, but `htmllinkelement.rs` has zero handlers for `LinkRelations::PRECONNECT` or `LinkRelations::DNS_PREFETCH` (unlike `PRELOAD` at lines 340, 388, 411).
+   - **What Chrome does differently:** Immediately warms TCP+TLS connections (`preconnect`) or DNS cache (`dns-prefetch`) into the pool, saving 1–3 RTTs (50–300 ms) before the first third-party CDN/font/API fetch.
+   - **Fix shape:** Send `CoreResourceMsg::Preconnect(url, cors_mode)` / `DnsPrefetch(host)` from `HTMLLinkElement` to `resource_thread` to warm an idle pooled socket or DNS entry.
+   - **Daily-driver impact:** Medium — nearly every major site (`YouTube`, `Google`, `GitHub`, `Shopify`, `fonts.googleapis.com`) relies on `rel="preconnect"` to hide third-party CDN handshake latency.
+
+6. **[P2] No HTTP/3 (QUIC) transport support**
+   - **Where:** `servo/components/net/connector.rs:678-685` (`HttpsConnectorBuilder` enables only `.enable_http1().enable_http2()` over TCP; zero `quinn`/`h3` or `Alt-Svc` support in `components/net/`).
+   - **What Chrome does differently:** Negotiates HTTP/3 over QUIC via `Alt-Svc`/HTTPS DNS records for 0-RTT resumption, independent stream loss recovery (no TCP head-of-line blocking), and network migration.
+   - **Fix shape:** Add `Alt-Svc` tracking plus a `quinn` + `h3` transport path with TCP/QUIC Happy-Eyeballs fallback.
+   - **Daily-driver impact:** Medium on lossy Wi-Fi/mobile networks and Google/YouTube/Cloudflare sites; lower on clean wired connections.
+
+## Audit (e): Memory Retention Beyond Worker-GC Fix (`sec-audit5`, 2026-11-30)
+
+Scope: `servo@fbf5390da2f` (`components/constellation/`, `components/net/`, `components/paint/`, `components/fonts/`, `components/script/`) + `feather@f2fe10f` (`shell-new/`) memory retention vs Chrome. (Excludes already-merged PR #112 DOM memory-pressure GC, PR #116 byte-weighted HTTP cache, and PR #121 worker `JS_MaybeGC`.)
+
+1. **[P0] Session history BFCache keeps up to 20 past + 20 future FULL live pipelines per tab**
+   - **Where:** `servo/components/config/prefs.rs:688` (`session_history_max_length: 20`), enforced in `servo/components/constellation/constellation.rs:6070-6111` (`trim_history` skips `20` past AND `20` future alive pipelines per `WebView` before calling `close_pipeline`).
+   - **What Chrome does differently:** Chrome's `BackForwardCache` caps cached pages at 6 per tab (fewer under RAM pressure), applies a 3-minute TTL, and evicts immediately on memory pressure or backgrounding.
+   - **Fix shape:** Lower `session_history_max_length` default from `20` to `2-3`, add a global cross-tab BFCache pipeline cap, and evict BFCached pipelines when a tab is hidden or under memory pressure.
+   - **Daily-driver impact:** Massive — browsing 10-15 pages in one tab currently retains up to 20 full SpiderMonkey heaps, DOM trees, layout fragment trees, and image caches simultaneously (500 MB–1.5 GB of zombie RAM per tab).
+
+2. **[P0] Decoded raster-image byte eviction (`enforce_resident_byte_budget`) is gated behind opt-in env var `FEATHER_IMGMEM` (OFF by default)**
+   - **Where:** `servo/components/net/image_cache.rs:951-956` (`static ENABLED = std::env::var("FEATHER_IMGMEM").is_ok(); if !*ENABLED { return; }`); without it, `enforce_completed_load_budget()` (`image_cache.rs:919-942`) skips any `Arc::strong_count > 1` image pinned by DOM/layout, and `GLOBAL_COMPLETED_LOADS_BUDGET` (`image_cache.rs:90`) is 384 MiB (128 MiB/pipeline at line 79).
+   - **What Chrome does differently:** Blink's `ImageDecodeCache` is always-on with a tight decoded-bitmap budget (64-128 MiB GPU / 32-64 MiB SW), discarding off-screen decoded pixels even while `<img>` elements stay in the DOM and re-decoding on scroll-back.
+   - **Fix shape:** Flip `enforce_resident_byte_budget()` (`image_cache.rs:951`) to **default-ON** (opt-out via `FEATHER_IMGMEM=0`), keeping the existing geometric viewport protection (`image_cache.rs:984-995`), and lower the default budget from 256 MiB to ~96-128 MiB.
+   - **Daily-driver impact:** Very high — on infinite-scroll feeds (Reddit, X, YouTube, Instagram, Amazon), decoded RGBA bitmaps accumulate unboundedly until tab close because DOM pins defeat structural eviction.
+
+3. **[P0] Zero WebRender `notify_memory_pressure()` or background-tab GPU/texture/glyph cache trimming**
+   - **Where:** `servo/components/paint/painter.rs:1887-1896` (`set_webview_hidden` only toggles `webview_renderer.hidden`; zero calls to `webrender_api.notify_memory_pressure()` anywhere in `components/paint/`).
+   - **What Chrome does differently:** Invokes Viz/Skia `PurgeUnlockedResources` and discardable-memory pressure callbacks on tab hide, idle, and OS memory pressure, reclaiming GPU texture atlases, glyph caches, and decoded image uploads.
+   - **Fix shape:** Call `webrender_api.notify_memory_pressure()` when a tab becomes hidden (`painter.rs:1887`), when pipelines close, and on memory-pressure signals.
+   - **Daily-driver impact:** High on multi-tab sessions — stops hidden tabs from retaining tens to hundreds of MB of stale WebRender picture-cache tiles, image uploads, and glyph atlases.
+
+4. **[P1] No background-tab discarding / Memory Saver in Feather shell**
+   - **Where:** `feather/shell-new/src/` (lazy restore exists on startup, but once a tab is visited its `WebView` + Servo pipeline + JS runtime + layout tree stay live forever; zero idle tab-discard / auto-sleep logic).
+   - **What Chrome does differently:** Chrome's Memory Saver discards inactive background tabs after an idle threshold (or under RAM pressure), freeing 100% of renderer memory while preserving URL/title/favicon for lazy reload on activation.
+   - **Fix shape:** Track `last_active: Instant` per tab in `feather/shell-new`; after idle timeout (e.g. 30 min) or RSS threshold, destroy inactive background `WebView`s (excluding pinned/audible/split tabs) and reload lazily on click.
+   - **Daily-driver impact:** Very high for multi-tab users (10-30+ tabs) — single largest lever for keeping long-session Feather RSS bounded.
+
+5. **[P1] Unbounded font, glyph, and fallback caches in `components/fonts/`**
+   - **Where:** `servo/components/fonts/font.rs:187-195, 773-776` (`glyph_advances`, `glyph_bounds`, `glyph_indices`, `fallbacks: RwLock<HashMap<FallbackKey, FontRef>>` — comment notes `can grow indefinitely`); `servo/components/fonts/system_font_service_proxy.rs:72-74` (`templates`, `skrifa_fonts`); `servo/components/fonts/font_context.rs:88, 137, 149, 153, 157` (`web_fonts`, `fonts`, `webrender_font_keys`, `webrender_font_instance_keys`, `font_data` — never evicted).
+   - **What Chrome does differently:** Blink's `FontCache` purges unused `SimpleFontData` / `SkTypeface` / `ShapeCache` entries on memory pressure and navigation, with strict LRU bounds.
+   - **Fix shape:** Put LRU bounds on `fallbacks`, `glyph_*`, `skrifa_fonts`, and `web_fonts`, and release unused `font_data` + `webrender_font_keys` on document teardown and memory pressure.
+   - **Daily-driver impact:** Medium — prevents monotonic RSS bloat across multi-hour browsing on web-font/CJK/emoji/variable-font-heavy sites.
+
+6. **[P2] No unified `MemoryPressure` broadcast to SpiderMonkey GC, WebRender, ImageCache, and BFCache**
+   - **Where:** `servo/components/script/event_loop/script_thread.rs:2102`, `window.rs:1113` (full `JS_GC` only runs on explicit API/test triggers or `JS_MaybeGC` heuristics; zero OS/embedder `MemoryPressure` fan-out across `constellation`, `script`, `paint`, `net`).
+   - **What Chrome does differently:** `MemoryPressureListener` broadcasts `MODERATE`/`CRITICAL` signals to V8 GC, Blink `MemoryCache`, `FontCache`, and Viz GPU caches simultaneously.
+   - **Fix shape:** Add `Servo::notify_memory_pressure(level)` (driven by Feather RSS polling + OS pressure notifications) fanning out to `JS_GC(MEM_PRESSURE)` on all script/worker threads, `webrender_api.notify_memory_pressure()`, `ImageCache` trim, and `constellation.trim_history`.
+   - **Daily-driver impact:** Medium-High — provides an active relief valve during RAM spikes before the OS starts swapping.
