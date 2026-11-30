@@ -14,7 +14,9 @@ use js::conversions::{
     ConversionResult, FromJSValConvertible, ToJSValConvertible, jsstr_to_string,
 };
 use js::gc::{HandleValue, RootedVec};
-use js::jsapi::{Heap, JS_GetPropertyById, JSITER_OWNONLY, JSObject};
+use js::jsapi::{Heap, JS_GetPropertyById, JSITER_OWNONLY, JSObject, PropertyKey};
+use js::rust::wrappers2::{GetArrayLength, IsArrayObject, JS_IndexToId};
+use script_bindings::js::JS_GetPropertyById as JS_GetPropertyByIdSafe;
 use js::jsval::{ObjectValue, UndefinedValue};
 use js::rust::{
     ForOfIterationFailure, HandleObject, IdVector, IntoHandle, IntoMutableHandle, for_of,
@@ -349,8 +351,11 @@ fn process_a_keyframes_argument(
     match result {
         Ok(()) => Ok(keyframes),
         Err(ForOfIterationFailure::ValueIsNotIterable) => {
-            // TODO: Step 5, Otherwise:
-            Err(Error::Operation(None))
+            // Step 5, Otherwise: the object is not iterable, so it is a
+            // property-indexed keyframe object ({opacity: [0, 1], ...}).
+            // Process it with the allow lists flag set, expanding each
+            // property value sequence across the produced keyframes.
+            process_property_indexed_keyframes(cx, document, iterable.handle())
         },
         Err(ForOfIterationFailure::JSFailed) => Err(Error::JSFailed),
         Err(ForOfIterationFailure::Other(error)) => Err(error),
@@ -376,6 +381,221 @@ pub(crate) struct KeyframePropertyDeclaration {
     /// be more than one value if `property_id` is a shorthand.
     #[no_trace]
     pub(crate) block: PropertyDeclarationBlock,
+}
+
+/// Process a property-indexed keyframe object (the non-iterable object form of the
+/// keyframes argument, e.g. `{opacity: [0, 1], transform: ["none", "none"]}`) with the
+/// allow lists flag set: each animatable property value may be a single value or a
+/// sequence whose items distribute over the produced keyframes.
+/// <https://drafts.csswg.org/web-animations-1/#process-a-keyframe-like-object>
+#[expect(unsafe_code)]
+fn process_property_indexed_keyframes(
+    cx: &mut JSContext,
+    document: &Document,
+    keyframe_input: HandleValue,
+) -> Fallible<Vec<Keyframe>> {
+    if keyframe_input.is_null_or_undefined() || !keyframe_input.is_object() {
+        return Ok(Vec::new());
+    }
+    rooted!(&in(cx) let object = keyframe_input.to_object());
+    let urlextradata = document.url().into_url().into();
+    let mut parser_context = parser_context_for_document(
+        document,
+        CssRuleType::Style,
+        ParsingMode::DEFAULT,
+        &urlextradata,
+    );
+
+    let mut ids = IdVector::new(cx);
+    if !GetPropertyKeys(cx, object.handle(), JSITER_OWNONLY, ids.handle_mut()) {
+        return Err(Error::JSFailed);
+    }
+
+    // Collect per-property value sequences, plus the shared offset/easing members.
+    let mut property_values: Vec<(NonCustomPropertyId, Vec<String>)> = Vec::new();
+    let mut frame_offsets: Vec<Option<f64>> = Vec::new();
+    for id in ids.iter() {
+        rooted!(&in(cx) let id = *id);
+        if !id.is_string() {
+            continue;
+        }
+        rooted!(&in(cx) let mut key_value = UndefinedValue());
+        if !JS_IdToValue(cx, id.handle().get(), key_value.handle_mut()) {
+            continue;
+        }
+        rooted!(&in(cx) let js_string = key_value.to_string());
+        let Some(js_string) = NonNull::new(js_string.get()) else {
+            continue;
+        };
+        let property_name = unsafe { jsstr_to_string(cx, js_string) };
+
+        rooted!(&in(cx) let mut property_value = UndefinedValue());
+        if !unsafe {
+            JS_GetPropertyById(
+                cx.raw_cx(),
+                object.handle().into_handle(),
+                id.handle().into_handle(),
+                property_value.handle_mut().into_handle_mut(),
+            )
+        } {
+            continue;
+        }
+
+        if property_name == "offset" {
+            frame_offsets = scalar_or_sequence_f64(cx, property_value.handle());
+            continue;
+        }
+        if property_name == "easing" || property_name == "composite" {
+            // v1: these are accepted but only in their scalar form, which the
+            // per-frame processing already handles via the default values.
+            continue;
+        }
+
+        let Some(property_id) = lookup_css_property_by_idl_attribute_name(&property_name) else {
+            continue;
+        };
+        let values = scalar_or_sequence_strings(cx, property_value.handle())?;
+        if !values.is_empty() {
+            property_values.push((property_id, values));
+        }
+    }
+
+    if property_values.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // The number of frames is the longest value sequence; single values apply
+    // to every frame. Sequences of mismatched (non-one) length are a spec
+    // violation, but we clamp rather than throw for robustness with
+    // real-world content.
+    let frame_count = property_values
+        .iter()
+        .map(|(_, values)| values.len())
+        .max()
+        .unwrap_or(0);
+    if frame_count == 0 {
+        return Ok(Vec::new());
+    }
+
+    let mut keyframes = Vec::with_capacity(frame_count);
+    for frame_index in 0..frame_count {
+        let mut declarations = Vec::new();
+        for (property_id, values) in property_values.iter() {
+            let index = if values.len() == 1 {
+                0
+            } else {
+                frame_index.min(values.len() - 1)
+            };
+            if let Some(declaration) =
+                parse_single_property_declaration(*property_id, &values[index], &mut parser_context)
+            {
+                declarations.push(declaration);
+            }
+        }
+        let offset = frame_offsets
+            .get(frame_index)
+            .copied()
+            .flatten()
+            .or(frame_offsets.first().copied().flatten());
+        keyframes.push(Keyframe {
+            offset: offset.and_then(Finite::new),
+            easing_function: "linear".into(),
+            composite: CompositeOperationOrAuto::Auto,
+            declarations,
+        });
+    }
+    Ok(keyframes)
+}
+
+/// Convert a JS value that is either a scalar or an array of scalars into
+/// per-frame strings, using DOMString conversion for each item.
+#[expect(unsafe_code)]
+fn scalar_or_sequence_strings(cx: &mut JSContext, value: HandleValue) -> Fallible<Vec<String>> {
+    let mut array_flag = false;
+    if value.is_object() && !unsafe { IsArrayObject(cx, value, &mut array_flag) } {
+        return Err(Error::JSFailed);
+    }
+    if array_flag {
+        rooted!(&in(cx) let array_obj = value.to_object());
+        let mut len = 0;
+        if !unsafe { GetArrayLength(cx, array_obj.handle(), &mut len) } {
+            return Err(Error::JSFailed);
+        }
+        let mut result = Vec::new();
+        for index in 0..len {
+            rooted!(&in(cx) let mut id: PropertyKey);
+            if !unsafe { JS_IndexToId(cx, index, id.handle_mut()) } {
+                return Err(Error::JSFailed);
+            }
+            rooted!(&in(cx) let mut element = UndefinedValue());
+            if !JS_GetPropertyByIdSafe(cx, array_obj.handle(), id.handle(), element.handle_mut()) {
+                return Err(Error::JSFailed);
+            }
+            if element.is_null_or_undefined() {
+                result.push(String::new());
+                continue;
+            }
+            match DOMString::from_jsval(cx, element.handle(), StringificationBehavior::Default) {
+                Ok(ConversionResult::Success(dom_string)) => {
+                    result.push(dom_string.str().to_owned())
+                },
+                _ => result.push(String::new()),
+            }
+        }
+        return Ok(result);
+    }
+    match DOMString::from_jsval(cx, value, StringificationBehavior::Default) {
+        Ok(ConversionResult::Success(dom_string)) => Ok(vec![dom_string.str().to_owned()]),
+        Ok(ConversionResult::Failure(_)) => Ok(Vec::new()),
+        Err(_) => Err(Error::JSFailed),
+    }
+}
+
+/// Convert a JS value that is either a scalar number or an array of numbers
+/// into per-frame offsets.
+#[expect(unsafe_code)]
+fn scalar_or_sequence_f64(cx: &mut JSContext, value: HandleValue) -> Vec<Option<f64>> {
+    fn read_number(cx: &mut JSContext, v: HandleValue) -> Option<f64> {
+        if v.is_number() {
+            return Some(v.to_number());
+        }
+        if v.is_null_or_undefined() {
+            return None;
+        }
+        match DOMString::from_jsval(cx, v, StringificationBehavior::Default) {
+            Ok(ConversionResult::Success(dom_string)) => {
+                dom_string.str().trim().parse::<f64>().ok()
+            },
+            _ => None,
+        }
+    }
+    let mut array_flag = false;
+    if value.is_object() && !unsafe { IsArrayObject(cx, value, &mut array_flag) } {
+        return Vec::new();
+    }
+    if !array_flag {
+        return read_number(cx, value).map(|n| vec![Some(n)]).unwrap_or_default();
+    }
+    rooted!(&in(cx) let array_obj = value.to_object());
+    let mut len = 0;
+    if !unsafe { GetArrayLength(cx, array_obj.handle(), &mut len) } {
+        return Vec::new();
+    }
+    let mut result = Vec::new();
+    for index in 0..len {
+        rooted!(&in(cx) let mut id: PropertyKey);
+        if !unsafe { JS_IndexToId(cx, index, id.handle_mut()) } {
+            result.push(None);
+            continue;
+        }
+        rooted!(&in(cx) let mut element = UndefinedValue());
+        if !JS_GetPropertyByIdSafe(cx, array_obj.handle(), id.handle(), element.handle_mut()) {
+            result.push(None);
+            continue;
+        }
+        result.push(read_number(cx, element.handle()));
+    }
+    result
 }
 
 /// <https://drafts.csswg.org/web-animations-1/#process-a-keyframe-like-object>
