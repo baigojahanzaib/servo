@@ -2016,7 +2016,16 @@ impl LayoutThread {
             (current.x - origin.x).abs() >= *thresh_x || (current.y - origin.y).abs() >= *thresh_y
         });
         if exceeded {
-            *culled = None;
+            // Do NOT clear the culled-origins record here: it is the only
+            // trigger for rebuilding the display list, and the rebuild is not
+            // guaranteed to happen (the script thread may be saturated, the
+            // reflow render-blocked, or the flag consumed by an intermediate
+            // pass). Clearing it before the rebuild completes loses the
+            // invalidation permanently — newly-exposed content then never
+            // rasterizes (observed as permanent blank below-fold regions on
+            // YouTube-class pages). The record is overwritten wholesale at
+            // the next build_display_list anyway, so keeping it costs at most
+            // one spurious re-invalidation.
             self.need_new_display_list.set(true);
         }
     }
