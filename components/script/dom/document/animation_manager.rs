@@ -27,8 +27,12 @@ use servo_base::id::PipelineId;
 use servo_constellation_traits::ScriptToConstellationMessage;
 use style::animation::{
     Animation, AnimationSetKey, AnimationState, DocumentAnimationSet, ElementAnimationSet,
-    KeyframesIterationState, Transition,
+    KeyframesIterationState, ScriptAnimationInput, Transition,
 };
+use style::properties::longhands::animation_direction::computed_value::single_value::T as AnimationDirection;
+use style::properties::longhands::animation_fill_mode::computed_value::single_value::T as AnimationFillMode;
+use style::shared_lock::Locked;
+use style::values::animated::easing::TimingFunction;
 use style::dom::OpaqueNode;
 use style::selector_parser::PseudoElement;
 use stylo_atoms::Atom;
@@ -77,6 +81,11 @@ pub(crate) struct AnimationManager {
     /// A list of pending animation-related events.
     pending_events: DomRefCell<Vec<TransitionOrAnimationEvent>>,
 
+    /// Web-Animations API (script-driven) animations currently registered for
+    /// ticking and sampling. Each entry is the `Animation` playing it and the
+    /// effect supplying keyframes and timing.
+    script_animations: DomRefCell<Vec<(Dom<crate::dom::types::Animation>, Dom<crate::dom::types::AnimationEffect>)>>,
+
     /// The timeline value at the last time all animations were marked dirty.
     /// This is used to prevent marking animations dirty when the timeline
     /// has not changed.
@@ -96,6 +105,7 @@ impl AnimationManager {
             rooted_animation_nodes: Default::default(),
             rooted_image_nodes: Default::default(),
             pending_events: Default::default(),
+            script_animations: Default::default(),
             timeline_value_at_last_dirty: Cell::new(0.0),
             image_callback_timer_id: Default::default(),
         }
@@ -792,4 +802,202 @@ fn root_node_and_mark_as_having_animated(
         node.set_flag(NodeFlags::HAS_EVER_ANIMATED, true);
         node.as_traced()
     });
+}
+
+/// The next identity for a script-driven animation within the process.
+static SCRIPT_ANIMATION_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Register a script-driven (Web-Animations API) animation with the document's
+/// animation machinery: the keyframes and timing are packaged into a
+/// [`ScriptAnimationInput`] inserted into the shared animation set, where the
+/// next restyle compiles it into a real stylo animation (see
+/// `compile_script_inputs`).
+pub(crate) fn register_script_animation(
+    effect: &crate::dom::types::AnimationEffect,
+    animation: &crate::dom::types::Animation,
+) {
+    use crate::dom::bindings::inheritance::Castable;
+
+    let window = effect.window();
+    let document = window.Document();
+    let manager = document.animation_manager();
+
+    // Track the script-side objects so they stay alive and can be controlled.
+    {
+        let mut animations = manager.script_animations.borrow_mut();
+        if !animations.iter().any(|(a, _)| std::ptr::eq(&**a, animation)) {
+            animations.push((Dom::from_ref(animation), Dom::from_ref(effect)));
+        }
+    }
+
+    let Some(target) = crate::dom::keyframeeffect::script_effect_target(effect) else {
+        return;
+    };
+
+    // Build the keyframe steps: distribute unspecified offsets evenly across
+    // the keyframes per <https://drafts.csswg.org/web-animations-1/#keyframes>.
+    let keyframe_effect = effect.downcast::<crate::dom::types::KeyframeEffect>();
+    let Some(keyframe_effect) = keyframe_effect else {
+        return;
+    };
+
+    let shared_lock = document.style_shared_author_lock();
+    let mut parsed_steps: Vec<(Option<f64>, Arc<Locked<style::properties::PropertyDeclarationBlock>>, Option<TimingFunction>)> = Vec::new();
+    {
+        let keyframes = keyframe_effect.keyframes_for_sampling();
+        for keyframe in keyframes.iter() {
+            if keyframe.declarations.is_empty() {
+                continue;
+            }
+            // Merge the per-property blocks into a single declaration block
+            // for this keyframe.
+            let mut merged = style::properties::PropertyDeclarationBlock::default();
+            for declaration in keyframe.declarations.iter() {
+                let importance = style::properties::Importance::Normal;
+                for (decl, _imp) in declaration.block.declarations().iter() {
+                    merged.push(*decl, importance);
+                }
+            }
+            let offset = keyframe.offset.map(|offset| *offset);
+            parsed_steps.push((offset, Arc::new(shared_lock.wrap(merged)), None));
+        }
+    }
+
+    if parsed_steps.len() < 2 {
+        // Cannot interpolate with fewer than two effective keyframes.
+        return;
+    }
+
+    // Distribute offsets: first defaults to 0, last to 1, interior unspecified
+    // offsets are evenly spaced between their specified neighbours.
+    let count = parsed_steps.len();
+    for (index, step) in parsed_steps.iter_mut().enumerate() {
+        if step.0.is_none() {
+            if index == 0 {
+                step.0 = Some(0.0);
+            } else if index == count - 1 {
+                step.0 = Some(1.0);
+            }
+        }
+    }
+    // Fill interior gaps with even spacing.
+    let mut index = 0;
+    while index < count {
+        if parsed_steps[index].0.is_some() {
+            index += 1;
+            continue;
+        }
+        let run_start = index;
+        let mut run_end = index;
+        while run_end < count && parsed_steps[run_end].0.is_none() {
+            run_end += 1;
+        }
+        let start_offset = parsed_steps[run_start - 1].0.unwrap_or(0.0);
+        let end_offset = if run_end < count {
+            parsed_steps[run_end].0.unwrap_or(1.0)
+        } else {
+            1.0
+        };
+        let span = run_end - run_start + 1;
+        for (offset_index, step_index) in (run_start..run_end).enumerate() {
+            parsed_steps[step_index].0 =
+                Some(start_offset + (end_offset - start_offset) * (offset_index + 1) as f64 / span as f64);
+        }
+        index = run_end;
+    }
+
+    let steps: Vec<(f64, _, _)> = parsed_steps
+        .into_iter()
+        .map(|(offset, block, timing)| (offset.unwrap_or(0.0), block, timing))
+        .collect();
+
+    // Map the effect timing onto the stylo animation timing model.
+    let (start_delay_ms, duration_ms, iteration_count, fill_mode) = effect.timing_for_sampling();
+    let duration_seconds = (duration_ms / 1000.0).max(0.0001);
+    let iteration_state = if iteration_count.is_infinite() {
+        KeyframesIterationState::Infinite(0.0)
+    } else {
+        KeyframesIterationState::Finite(0.0, iteration_count.max(0.0))
+    };
+    let stylo_fill_mode = match fill_mode {
+        crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::FillMode::None |
+        crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::FillMode::Auto => {
+            AnimationFillMode::None
+        },
+        crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::FillMode::Backwards => {
+            AnimationFillMode::Backwards
+        },
+        crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::FillMode::Forwards => {
+            AnimationFillMode::Forwards
+        },
+        crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::FillMode::Both => {
+            AnimationFillMode::Both
+        },
+    };
+
+    let id = SCRIPT_ANIMATION_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let started_at = document.current_animation_timeline_value() + start_delay_ms / 1000.0;
+    let input = ScriptAnimationInput {
+        id,
+        steps,
+        duration: duration_seconds,
+        delay: start_delay_ms / 1000.0,
+        iteration_state,
+        fill_mode: stylo_fill_mode,
+        direction: AnimationDirection::Normal,
+        timing_function: TimingFunction::ease(),
+        started_at,
+        cancelled: false,
+    };
+
+    // Insert into the shared animation set for the target node, dirty the node
+    // so a restyle compiles it, and arm the tick machinery.
+    let node = target.upcast::<crate::dom::types::Node>();
+    let key = AnimationSetKey::new_for_non_pseudo(node.to_opaque());
+    {
+        let mut sets = manager.sets.sets.write();
+        let set = sets.entry(key).or_default();
+        set.script_inputs.push(input);
+        set.dirty = true;
+    }
+    node.set_flag(crate::dom::node::NodeFlags::HAS_EVER_ANIMATED, true);
+    manager
+        .rooted_animation_nodes
+        .borrow_mut()
+        .insert(NoTrace(node.to_opaque()), Dom::from_ref(node));
+    // No manual dirty needed here: once presence is armed, the per-frame
+    // `update_animations_and_send_events` → `mark_animating_nodes_as_dirty`
+    // pass dirties all rooted animation nodes (including this one) and the
+    // resulting restyle compiles the script input.
+    manager.update_running_animations_presence(window, true);
+}
+
+/// Update the registration after a pause/finish transition. Registration is
+/// retained while paused or fill-holding so the held value keeps sampling;
+/// cancel is what unregisters.
+pub(crate) fn update_script_animation(
+    effect: &crate::dom::types::AnimationEffect,
+    animation: &crate::dom::types::Animation,
+) {
+    // Pause: keep registered (the held time still needs applying). Finish:
+    // keep registered as well since fill:forwards must keep the end state.
+    // Restyle presence is recomputed below regardless.
+    let _ = (effect, animation);
+}
+
+/// Remove a script-driven animation from the manager (cancel semantics).
+pub(crate) fn unregister_script_animation(
+    effect: &crate::dom::types::AnimationEffect,
+    animation: &crate::dom::types::Animation,
+) {
+    let window = effect.window();
+    let document = window.Document();
+    let manager = document.animation_manager();
+    manager
+        .script_animations
+        .borrow_mut()
+        .retain(|(a, _)| !std::ptr::eq(&**a, animation));
+    let still_running = manager.running_animation_count() > 0 ||
+        !manager.script_animations.borrow().is_empty();
+    manager.update_running_animations_presence(window, still_running);
 }

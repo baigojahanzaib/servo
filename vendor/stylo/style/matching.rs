@@ -750,7 +750,8 @@ trait PrivateMatchMethods: TElement {
         // Starting animations is expensive, because we have to recalculate the style
         // for all the keyframes. We only want to do this if we think that there's a
         // chance that the animations really changed.
-        if needs_animations_update {
+        let has_script_inputs = !animation_set.script_inputs.is_empty();
+        if needs_animations_update || has_script_inputs {
             let mut resolver = StyleResolverForElement::new(
                 *self,
                 context,
@@ -758,12 +759,23 @@ trait PrivateMatchMethods: TElement {
                 PseudoElementResolution::IfApplicable,
             );
 
-            animation_set.update_animations_for_new_style::<Self>(
-                *self,
-                &shared_context,
-                &new_values,
-                &mut resolver,
-            );
+            if needs_animations_update {
+                animation_set.update_animations_for_new_style::<Self>(
+                    *self,
+                    &shared_context,
+                    &new_values,
+                    &mut resolver,
+                );
+            }
+
+            if has_script_inputs {
+                animation_set.compile_script_inputs::<Self>(
+                    *self,
+                    &shared_context,
+                    &new_values,
+                    &mut resolver,
+                );
+            }
         }
 
         animation_set.update_transitions_for_new_style(

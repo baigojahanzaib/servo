@@ -76,6 +76,16 @@ pub(crate) struct KeyframeEffect {
 }
 
 impl KeyframeEffect {
+    /// The target element this effect animates, if any.
+    pub(crate) fn target_element(&self) -> Option<DomRoot<crate::dom::types::Element>> {
+        self.target_element.get()
+    }
+
+    /// The parsed keyframes (offsets, easings, declarations) for sampling.
+    pub(crate) fn keyframes_for_sampling(&self) -> std::cell::Ref<'_, Vec<Keyframe>> {
+        self.keyframes.borrow()
+    }
+
     pub(crate) fn new_inherited(window: &Window) -> Self {
         Self {
             animationeffect: AnimationEffect::new_inherited(window),
@@ -95,6 +105,17 @@ impl KeyframeEffect {
     pub(crate) fn new(cx: &mut JSContext, window: &Window) -> DomRoot<Self> {
         Self::new_with_proto(cx, window, None)
     }
+}
+
+/// Return the target element of a script-driven effect (downcasting the
+/// `AnimationEffect` to its `KeyframeEffect` implementation), if any.
+pub(crate) fn script_effect_target(
+    effect: &crate::dom::types::AnimationEffect,
+) -> Option<DomRoot<crate::dom::types::Element>> {
+    use crate::dom::bindings::inheritance::Castable;
+    effect
+        .downcast::<KeyframeEffect>()
+        .and_then(|keyframe_effect| keyframe_effect.target_element())
 }
 
 impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
@@ -134,7 +155,14 @@ impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
                 input.fill = Some(timing.fill);
                 input.iterationStart = Some(timing.iterationStart);
                 input.iterations = Some(timing.iterations);
-                input.duration = Some(timing.duration.clone());
+                input.duration = Some(match &timing.duration {
+                    UnrestrictedDoubleOrString::UnrestrictedDouble(double) => {
+                        UnrestrictedDoubleOrString::UnrestrictedDouble(*double)
+                    },
+                    UnrestrictedDoubleOrString::String(string) => {
+                        UnrestrictedDoubleOrString::String(string.clone())
+                    },
+                });
                 input.direction = Some(timing.direction);
                 input.easing = Some(timing.easing.clone());
                 input
