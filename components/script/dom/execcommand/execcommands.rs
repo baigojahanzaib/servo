@@ -130,7 +130,11 @@ impl Document {
         // > the editing host of its end node is not an EditContext editing host,
         // TODO
         // > and there is some editing host that is an inclusive ancestor of both its start node and its end node.
-        // TODO
+        if start_container_editing_host != end_container_editing_host &&
+            range.CommonAncestorContainer().editing_host_of().is_none()
+        {
+            return None;
+        }
 
         if !command_name.is_enabled(cx, &range, &start_container_editing_host) {
             return None;
@@ -193,6 +197,12 @@ pub(crate) trait DocumentExecCommandSupport {
         command_id: &DOMString,
     ) -> Option<(CommandName, DomRoot<Selection>)>;
     fn exec_command_for_command_id(
+        &self,
+        cx: &mut JSContext,
+        command_id: DOMString,
+        value: DOMString,
+    ) -> bool;
+    fn exec_command_without_input_events(
         &self,
         cx: &mut JSContext,
         command_id: DOMString,
@@ -291,7 +301,9 @@ impl DocumentExecCommandSupport for Document {
             };
 
             // Step 4.2. Fire an event named "beforeinput" at affected editing host using InputEvent,
-            // with its bubbles and cancelable attributes initialized to true, and its data attribute initialized to null
+            // with its bubbles and cancelable attributes initialized to true, and its data attribute
+            // populated for text insertion commands per Input Events Level 2.
+            let input_data = (command == CommandName::InsertText).then(|| value.clone());
             let event = InputEvent::new(
                 cx,
                 window,
@@ -300,10 +312,11 @@ impl DocumentExecCommandSupport for Document {
                 InputEventFlags::BUBBLES | InputEventFlags::CANCELABLE,
                 Some(window),
                 0,
-                None,
+                input_data,
                 mapped_value_of_command(command),
             );
             let event = event.upcast::<Event>();
+            event.set_composed(true);
             // Step 4.3. If the value returned by the previous step is false, return false.
             if !event.fire(cx, affected_editing_host.upcast()) {
                 return false;
@@ -334,14 +347,15 @@ impl DocumentExecCommandSupport for Document {
         }
 
         // Step 5. Take the action for command, passing value to the instructions as an argument.
+        let input_data = (command == CommandName::InsertText).then(|| value.clone());
         let result = command.execute(cx, self, &selection, value);
         // Step 6. If the previous step returned false, return false.
         if !result {
             return false;
         }
         // Step 7. If the action modified DOM tree, then fire an event named "input" at affected editing
-        // host using InputEvent, with its isTrusted and bubbles attributes initialized to true,
-        // inputType attribute initialized to the mapped value of command, and its data attribute initialized to null.
+        // host using InputEvent, with its isTrusted, bubbles, and composed attributes initialized to true,
+        // inputType attribute initialized to the mapped value of command, and its data attribute populated.
         if let Some(affected_editing_host) = affected_editing_host {
             let event = InputEvent::new(
                 cx,
@@ -351,15 +365,46 @@ impl DocumentExecCommandSupport for Document {
                 InputEventFlags::BUBBLES,
                 Some(window),
                 0,
-                None,
+                input_data,
                 mapped_value_of_command(command),
             );
             let event = event.upcast::<Event>();
+            event.set_composed(true);
             event.set_trusted(true);
             event.fire(cx, affected_editing_host.upcast());
         }
 
         // Step 8. Return true.
         true
+    }
+
+    /// Execute an editing command directly without firing `beforeinput`/`input` events.
+    /// Used by clipboard cut/paste handlers that dispatch their own `deleteByCut` /
+    /// `insertFromPaste` `beforeinput` and `input` events.
+    fn exec_command_without_input_events(
+        &self,
+        cx: &mut JSContext,
+        command_id: DOMString,
+        value: DOMString,
+    ) -> bool {
+        let Some((command, selection)) = self.check_support_and_enabled(cx, &command_id) else {
+            return false;
+        };
+        if !is_command_listed_in_miscellaneous_section(command) {
+            let Some(active_range) = selection.active_range(cx) else {
+                return false;
+            };
+            if active_range
+                .CommonAncestorContainer()
+                .editing_host_of()
+                .is_none()
+            {
+                return false;
+            }
+            if bump_selection_out_of_invalid_node(cx, &selection).is_err() {
+                return false;
+            }
+        }
+        command.execute(cx, self, &selection, value)
     }
 }

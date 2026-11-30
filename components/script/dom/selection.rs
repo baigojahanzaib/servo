@@ -524,6 +524,15 @@ impl Selection {
         self.visible_selection_dirty.set(true);
     }
 
+    pub(crate) fn range_boundary_nodes(&self) -> Option<(DomRoot<Node>, DomRoot<Node>)> {
+        let range = self.range.borrow();
+        let range = range.as_ref()?;
+        Some((
+            DomRoot::from_ref(&*range.start.container),
+            DomRoot::from_ref(&*range.end.container),
+        ))
+    }
+
     pub(crate) fn composed_anchor_position(&self) -> Option<RootedSelectionBoundary> {
         let range = self.range.borrow();
         let range = range.as_ref()?;
