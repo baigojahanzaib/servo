@@ -1188,6 +1188,29 @@ impl HttpCache {
                 let _ = done_sender.send(to_send.clone());
             }
         }
+
+        // Crash durability (sec-audit-pageload-effectiveness): before this
+        // hook, rows reached sqlite only on memory eviction or clean-exit
+        // drain, so a crash/SIGKILL lost every entry cached during the
+        // session. This fires at fetch completion (step 24) for exactly the
+        // network-fetched resources that are new cache data; `store` is a
+        // dedup upsert inside spawn_blocking, so repeat completions of the
+        // same key cost one small WAL write each and nothing blocks the
+        // network threads.
+        // Pure cache hits are skipped: their data is durable already (either
+        // written at the original fill's completion or loaded from disk), so
+        // rewriting would serialize and upsert the identical blob on every
+        // hit for no benefit.
+        if !matches!(actual_response.cache_state, net_traits::response::CacheState::Local) &&
+            let Some(disk_cache) = &self.disk_cache
+        {
+            let disk_cache = disk_cache.clone();
+            let key = entry_key.clone();
+            let entry = cached_resources.clone();
+            tokio::spawn(async move {
+                disk_cache.store(key, entry).await;
+            });
+        }
     }
 
     /// Returns descriptors for cache entries currently stored in this cache.
@@ -1260,6 +1283,13 @@ impl HttpCache {
         if let Some(entry) = self.entries.get(key) {
             let mut guarded_resources = entry.lock.write().await;
             invalidate_cached_resources(guarded_resources.as_mut_slice());
+        }
+        // The invalidation must reach the disk row too: memory-only expiry
+        // is lost on crash before eviction rewrites it, and a disk-only copy
+        // (memory entry evicted or post-restart) would otherwise keep
+        // serving the pre-update response as fresh.
+        if let Some(disk_cache) = &self.disk_cache {
+            disk_cache.delete(key).await;
         }
     }
 
