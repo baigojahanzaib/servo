@@ -12146,6 +12146,47 @@ Add `Instant::now()` phase stamps (`FEATHER_BOOT_PROFILE=1`) at 7 points in `fea
 
 ---
 
+## Audit: 6 Parallel Trees, Eager JS Wrappers & BFCache `20+20` Memory Ceiling (`sec-audit-trees-bfcache`, 2026-11-30)
+
+Quantifying structural per-node duplication across Servo's 6 live trees (`servo@3cd5d7a78ea`) vs Chrome/Blink's unified model, plus realistic consolidation paths and BFCache memory math.
+
+### 1. Per-Element Memory Math (64-bit, Field-by-Field from Rust Structs)
+
+| Tree / Layer | Exact `file:line` | Inline + Direct Heap Cost / Element | 50k Elements | Chrome/Blink Equivalent |
+|---|---|---|---|---|
+| **1. Rust DOM `HTMLElement`** (`EventTarget` 32 B + `Node` 96 B + `Element` ~168 B) | `eventtarget.rs:442`, `node.rs:195`, `element.rs:212` | **~296 B** (7 `DomRefCell`/`AtomicRefCell` borrow-flags = +56 B; rare fields inline) | **~14.8 MB** | Blink `Element` (~88–112 B, Oilpan GC, packed rare-data) |
+| **1b. `Box<InnerDOMLayoutData>`** (`self_box` + `SmallVec<[PseudoLayoutData; 2]>`) | `layout/dom.rs:54-57` | **~96 B** (`SmallVec` burns **48 B inline** even when 95% of nodes have zero pseudos!) | **~4.8 MB** | Direct pointer on `Node` (`LayoutObject*`, 8 B) |
+| **2. Eager SpiderMonkey `JSObject` Reflector** | `servoparser/mod.rs:1960, 2057, 2549` | **~80–96 B** GC cell + slots on **100% of parser-created `Element`/`Text`/`Comment`** | **~4.4 MB** (+ full GC mark/sweep tax!) | Blink `ScriptWrappable`: **0 B** at parse time (100% lazy; ~85–90% of nodes never touched by JS; 32–48 B compressed when created) |
+| **3. `Box<StyleData>` (`ElementData`)** | `element.rs:245` | **~96 B** (+ shared `ServoArc<ComputedValues>`) | **~4.8 MB** | `ComputedStyle` ref (~16–48 B + shared style) |
+| **4. `BoxTree` (`LayoutBoxBase` + outer box enum + `ArcRefCell`)** | `layout_box_base.rs:44-67`, `layout_impl.rs:206` | **~360 B** (`cached_layout_result: Option<LayoutResultAndInputs>` ~150 B inline + `fragments: Vec<Fragment>` 32 B + `style` + `cached_inline_content_size`) | **~18.0 MB** | `LayoutObject` (~120–180 B) |
+| **5. `FragmentTree` (`BoxFragment` + `Arc`)** | `box_fragment.rs:176-217`, `layout_impl.rs:209` | **~270 B** (`PhysicalBoxSides` 48 B, `BackgroundMode` 32 B enum, `baselines` 16 B, `overflow` 16 B, `children: Vec`, `Option<Box<BlockLevelLayoutInfo>>` +32 B) | **~13.5 MB** | `NGPhysicalBoxFragment` (~112–160 B, immutable & compact) |
+| **6. `StackingContextTree` (amortized ~10% of elements)** | `stacking_context.rs:467-511`, `layout_impl.rs:212` | **~20–25 B** amortized (~180 B per stacking context/container, kept alive across relayouts) | **~1.1 MB** | `PaintLayer` (~10% of elements) |
+| **TOTAL (pure tree structs, excl. text/attrs/images)** | | **~1,218 B / element** | **~61.4 MB** (50k) / **~123 MB** (100k) | **~380–480 B / element** (~19–24 MB for 50k) -> **Servo is ~2.6×–3.2× Chrome's structural floor** |
+
+- **#1 Worst Offender (by bytes):** **`BoxTree` (`~360 B`) + `FragmentTree` (`~270 B`) = `~630 B/element` (~52% of total tree RAM)** — `Layout` (`layout_impl.rs:206-212`) holds `box_tree`, `fragment_tree`, AND `stacking_context_tree` simultaneously for the entire document (including off-screen subtrees), while `LayoutBoxBase` ALSO retains `cached_layout_result` and `fragments: Vec<Fragment>` inline.
+- **#2 Worst Offender (by GC pause + RAM multiplier):** **Eager SpiderMonkey `JSObject` reflectors** — creates 50k+ GC objects during HTML parsing even when JS never touches those nodes, multiplying both JS heap size and non-incremental GC mark/sweep pause times.
+- **#3 Worst Offender (pure low-hanging inline bloat):** `Element` + `InnerDOMLayoutData` waste **~100–120 B/element** on inline rare fields (`prefix`, `id_attribute`, `style_attribute`, `attr_list`, `class_list`), per-field `DomRefCell` borrow flags, and `SmallVec<[PseudoLayoutData; 2]>` (48 B inline).
+
+### 2. Realistic Consolidation Path in Servo (No Fantasy Rewrite)
+1. **Tier 1 — Zero-risk inline struct slimming (~15–20% tree RAM drop, ~180–240 B/element saved):**
+   - Box `LayoutBoxBase::cached_layout_result` (`Option<Box<LayoutResultAndInputs>>`, `layout_box_base.rs:54`) and `BackgroundMode::Extra(Box<Vec<ExtraBackground>>)` (`box_fragment.rs:43`, shrinks enum 32 B -> 8 B).
+   - Change `InnerDOMLayoutData::pseudo_boxes` (`layout/dom.rs:56`) to `Option<Box<SmallVec<[PseudoLayoutData; 2]>>>` (**-40 B × every laid-out node**).
+   - Move `Element::{prefix, id_attribute, style_attribute, attr_list, class_list}` (`element.rs:219-227`) into `ElementRareData` (**-64–80 B × every Element**).
+2. **Tier 2 — Do NOT merge `BoxTree` and `FragmentTree` (Layout2020's immutable `FragmentTree` is what enables parallel layout!); instead, evict off-screen `Fragment`s & `cached_layout_result`:**
+   - Implement `content-visibility: auto` (`sec-audit3` #2) + a memory-pressure hook on `Layout` that drops `cached_layout_result` (`layout_box_base.rs:54`) and `stacking_context_tree` (`layout_impl.rs:212`) on hidden/background tabs (**recovers ~20–35% of layout RAM on background tabs immediately**).
+3. **Tier 3 — Honest constraint on Lazy JS Wrappers:**
+   - Because Servo's `#[dom_struct]` currently delegates `Box<T>` ownership and lifetime to SpiderMonkey's `JSObject` finalizer, **full lazy JS wrappers for arbitrary `Element`s cannot be bolted on without a Rust-side DOM ownership model** (e.g., `Document`-owned node arena / cycle-collected refcount until first JS access).
+   - **Realistic incremental step:** Keep `Attr` values in `AttributeStorage` without allocating `Attr` reflectors until `.attributes` / `getAttributeNode()` is called (already partially done via `AttributeStorage`), and evaluate lazy `Text` node reflectors backed by `Element`/`Node` Rust ownership (since `Text` nodes are ~35–50% of DOM nodes and rarely touched directly by JS).
+
+### 3. BFCache `20+20` Pipelines vs Chrome (`constellation.rs:6070-6120`, `prefs.rs:733`)
+- **Servo today:** `trim_history()` (`constellation.rs:6075-6100`) keeps `session_history_max_length` (**20**) live pipelines in `past` **AND** **20** live pipelines in `future` + 1 active = **up to 41 live pipelines per tab** (with zero memory-pressure eviction, zero TTL, and zero exclusion for heavy media/WebSocket pages).
+- **Chrome desktop (`back_forward_cache_impl.cc`):** Caps at **`6` total BFCache entries per tab** (`2` foreground/backgrounded, `1` on low-RAM/Android), **10-minute TTL (600 s)**, **immediate eviction on memory pressure**, and **strict eligibility exclusions** (never BFCaches pages with active WebSockets, WebRTC, MSE/media streams, or `Cache-Control: no-store`).
+- **Memory math:**
+  - **Servo (`20+20`):** 1 tab after 20 navigations on heavy sites (~80–150 MB/pipeline) = **`1.6–3.0 GB`** (worst case `40 × 100 MB = 4.0 GB` in a **single tab**).
+  - **Recommended Feather cap (`session_history_max_length: 3` total combined past+future, or `2` past + `1` future, + evict all BFCached pipelines on memory pressure + skip BFCache for media/WebSocket pipelines):** max **`240–450 MB`** (**85–92% reduction**, saving **1.3–3.5 GB** in normal browsing while preserving instant Back/Forward for the last 2–3 navigations).
+
+---
+
 ## Retro Severity Sweep: Devin Review `bug` / `security` / `flag` Findings Across PRs #140–#150 (`sec-review-sweep`, 2026-11-30)
 
 Complete untruncated sweep via `devin_review_manage(action="get_findings", severity=...)` across `baigojahanzaib/servo` PRs `#140, #141, #143, #144, #145, #146, #147, #148, #150`.
