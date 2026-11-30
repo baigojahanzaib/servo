@@ -5,10 +5,11 @@
 #![cfg_attr(crown, allow(crown::jscontext_first_arg))]
 
 use std::cell::Cell;
+use std::ffi::c_void;
 use std::rc::Rc;
 
 use js::context::JSContext;
-use js::jsapi::{AddAssociatedMemory, Heap, JSObject, MemoryUse, RemoveAssociatedMemory};
+use js::jsapi::{AddAssociatedMemory, Heap, JSObject, JSTracer, MemoryUse, RemoveAssociatedMemory};
 use js::rust::HandleObject;
 use malloc_size_of_derive::MallocSizeOf;
 
@@ -39,6 +40,60 @@ impl AssociatedMemorySize for AssociatedMemory {
     }
 }
 
+/// Hooks registered by `script` to support lazily-wrapped DOM nodes
+/// (nodes allocated in Rust with `Reflector::object == null` until first JS touch).
+#[derive(Clone, Copy)]
+pub struct LazyWrapperHooks {
+    /// Materialize the JSObject reflector for an unwrapped DOM node.
+    pub materialize: unsafe fn(&mut JSContext, *const c_void) -> *mut JSObject,
+    /// Trace the owning `Document` of an unwrapped DOM node (if `proto_id` is a `Node`).
+    pub trace_owner_doc: unsafe fn(*mut JSTracer, *const c_void, u16),
+    /// Return the owning `GlobalScope`'s JSObject for an unwrapped DOM node without
+    /// materializing the node itself.
+    pub owner_global_jsobject: unsafe fn(*const c_void, u16) -> *mut JSObject,
+}
+
+thread_local! {
+    static LAZY_WRAPPER_HOOKS: Cell<Option<LazyWrapperHooks>> = const { Cell::new(None) };
+}
+
+/// Register the per-thread lazy-wrapper hooks (called once on ScriptThread startup).
+pub fn set_lazy_wrapper_hooks(hooks: LazyWrapperHooks) {
+    LAZY_WRAPPER_HOOKS.with(|cell| cell.set(Some(hooks)));
+}
+
+/// Materialize an unwrapped DOM object's `JSObject` reflector via the registered hook.
+///
+/// # Safety
+/// `ptr` must point to a valid, live unwrapped DOM object whose `Reflector` is at offset 0.
+pub unsafe fn materialize_reflector(cx: &mut JSContext, ptr: *const c_void) -> *mut JSObject {
+    let hooks = LAZY_WRAPPER_HOOKS
+        .with(|cell| cell.get())
+        .expect("Attempted to materialize unwrapped DOM object without lazy-wrapper hooks");
+    unsafe { (hooks.materialize)(cx, ptr) }
+}
+
+/// Trace the owning `Document` of an unwrapped DOM node, if applicable.
+///
+/// # Safety
+/// `tracer` must be a valid `JSTracer` and `ptr` must point to a live `Reflector` at offset 0.
+pub unsafe fn trace_unwrapped_owner_doc(tracer: *mut JSTracer, ptr: *const c_void, proto_id: u16) {
+    if let Some(hooks) = LAZY_WRAPPER_HOOKS.with(|cell| cell.get()) {
+        unsafe { (hooks.trace_owner_doc)(tracer, ptr, proto_id) };
+    }
+}
+
+/// Return the owning `GlobalScope`'s `JSObject` for an unwrapped DOM node without materializing it.
+///
+/// # Safety
+/// `ptr` must point to a live unwrapped DOM node whose `Reflector` is at offset 0.
+pub unsafe fn unwrapped_owner_global_jsobject(ptr: *const c_void, proto_id: u16) -> *mut JSObject {
+    let hooks = LAZY_WRAPPER_HOOKS
+        .with(|cell| cell.get())
+        .expect("Attempted to look up global for unwrapped DOM object without lazy-wrapper hooks");
+    unsafe { (hooks.owner_global_jsobject)(ptr, proto_id) }
+}
+
 /// A struct to store a reference to the reflector of a DOM object.
 #[derive(MallocSizeOf)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
@@ -55,14 +110,26 @@ pub struct Reflector<T = ()> {
 unsafe impl<T> js::gc::Traceable for Reflector<T> {
     unsafe fn trace(&self, tracer: *mut js::jsapi::JSTracer) {
         unsafe {
-            self.object.trace(tracer);
+            if self.object.get().is_null() {
+                trace_unwrapped_owner_doc(
+                    tracer,
+                    self as *const Self as *const c_void,
+                    self.proto_id,
+                );
+            } else {
+                self.object.trace(tracer);
+            }
         }
     }
 }
 
 impl<T> PartialEq for Reflector<T> {
     fn eq(&self, other: &Reflector<T>) -> bool {
-        self.object.get() == other.object.get()
+        if std::ptr::eq(self, other) {
+            return true;
+        }
+        let a = self.object.get();
+        !a.is_null() && a == other.object.get()
     }
 }
 
@@ -72,6 +139,12 @@ impl<T> Reflector<T> {
     pub fn get_jsobject(&self) -> HandleObject<'_> {
         // We're rooted, so it's safe to hand out a handle to object in Heap
         unsafe { HandleObject::from_raw(self.object.handle()) }
+    }
+
+    /// Returns true if a SpiderMonkey JSObject wrapper has been allocated for this reflector.
+    #[inline]
+    pub fn is_wrapped(&self) -> bool {
+        !self.object.get().is_null()
     }
 
     /// Get the cached prototype ID.
@@ -127,6 +200,10 @@ impl Reflector<AssociatedMemory> {
     /// Update the associated memory size.
     pub fn update_memory_size<D>(&self, d: &D, new_size: usize) {
         if self.size.size() == new_size {
+            return;
+        }
+        if self.object.get().is_null() {
+            self.size.0.set(new_size);
             return;
         }
         unsafe {
@@ -217,7 +294,7 @@ impl MutDomObject for Reflector<AssociatedMemory> {
         unsafe {
             js::jsapi::AddAssociatedMemory(
                 obj,
-                size_of::<D>() + size_of::<Box<D>>(),
+                size_of::<D>() + size_of::<Box<D>>() + self.size.size(),
                 MemoryUse::DOMBinding,
             );
             self.init_reflector_without_associated_memory(obj);
@@ -268,6 +345,11 @@ pub trait DomObjectWrap<D: DomTypes>: Sized + DomObject + DomGlobalGeneric<D> {
         Option<HandleObject>,
         Box<Self>,
     ) -> Root<Dom<Self>>;
+
+    /// Materialize a JSObject reflector for an already-allocated `Box<Self>`
+    /// whose `Reflector::object` is currently null.
+    #[expect(clippy::type_complexity)]
+    const WRAP_EXISTING: unsafe fn(&mut JSContext, &D::GlobalScope, *const Self) -> *mut JSObject;
 }
 
 /// A trait to provide a function pointer to wrap function for DOM objects.
@@ -282,6 +364,11 @@ pub trait WeakReferenceableDomObjectWrap<D: DomTypes>:
         Option<HandleObject>,
         Rc<Self>,
     ) -> Root<Dom<Self>>;
+
+    /// Materialize a JSObject reflector for an already-allocated `Rc<Self>`
+    /// whose `Reflector::object` is currently null.
+    #[expect(clippy::type_complexity)]
+    const WRAP_EXISTING: unsafe fn(&mut JSContext, &D::GlobalScope, *const Self) -> *mut JSObject;
 }
 
 /// A trait to provide a function pointer to wrap function for

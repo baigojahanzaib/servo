@@ -185,6 +185,21 @@ impl<D: DomTypes, T: DomObjectIteratorWrap<D> + JSTraceable + Iterable + DomGlob
         Option<HandleObject>,
         Box<Self>,
     ) -> Root<Dom<Self>> = T::ITER_WRAP;
+
+    const WRAP_EXISTING: unsafe fn(
+        &mut JSContext,
+        &D::GlobalScope,
+        *const Self,
+    ) -> *mut js::jsapi::JSObject = {
+        unsafe fn wrap_existing_unimplemented<D: DomTypes, S>(
+            _cx: &mut JSContext,
+            _scope: &D::GlobalScope,
+            _raw: *const S,
+        ) -> *mut js::jsapi::JSObject {
+            unreachable!("IterableIterator is never lazily wrapped")
+        }
+        wrap_existing_unimplemented::<D, Self>
+    };
 }
 
 fn dict_return(

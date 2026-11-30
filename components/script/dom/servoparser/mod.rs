@@ -546,8 +546,8 @@ impl ServoParser {
         // and we are parsing for a document load (not just things like innerHTML).
         // TODO: check if a devtools client is actually connected and/or wants the sources?
         #[cfg(feature = "devtools")]
-        let content_for_devtools = (document.global().devtools_chan().is_some() &&
-            document.has_browsing_context())
+        let content_for_devtools = (document.global().devtools_chan().is_some()
+            && document.has_browsing_context())
         .then_some(DomRefCell::new(String::new()));
 
         ServoParser {
@@ -1175,8 +1175,8 @@ impl ParserContext {
             // Feather: the body keeps streaming into this context (the
             // synthesized page drops it) — spool it to a temp file so the
             // embedder can save the download without fetching it again.
-            if let Some(mut spool) = crate::dom::download::DownloadSpool::new() &&
-                spool
+            if let Some(mut spool) = crate::dom::download::DownloadSpool::new()
+                && spool
                     .append(&self.navigation_params.resource_header)
                     .is_ok()
             {
@@ -1650,11 +1650,11 @@ impl ParserContext {
                     let page = page.replace("${bytes}", encoded_bytes.as_str());
                     page.replace("${secret}", &net_traits::PRIVILEGED_SECRET.to_string())
                 },
-                NetworkError::BlobURLStoreError(reason) |
-                NetworkError::WebsocketConnectionFailure(reason) |
-                NetworkError::HttpError(reason) |
-                NetworkError::ResourceLoadError(reason) |
-                NetworkError::MimeType(reason) => {
+                NetworkError::BlobURLStoreError(reason)
+                | NetworkError::WebsocketConnectionFailure(reason)
+                | NetworkError::HttpError(reason)
+                | NetworkError::ResourceLoadError(reason)
+                | NetworkError::MimeType(reason) => {
                     let resource_bytes = resources::read_bytes(Resource::NetErrorHTML);
                     let page = str::from_utf8(resource_bytes.as_ref())
                         .expect("NetErrorHTML Resource not valid utf8");
@@ -1666,30 +1666,30 @@ impl ParserContext {
                         .expect("CrashHTML Resource not valid utf8");
                     page.replace("${details}", &details)
                 },
-                NetworkError::UnsupportedScheme |
-                NetworkError::CorsGeneral |
-                NetworkError::CrossOriginResponse |
-                NetworkError::CorsCredentials |
-                NetworkError::CorsAllowMethods |
-                NetworkError::CorsAllowHeaders |
-                NetworkError::CorsMethod |
-                NetworkError::CorsAuthorization |
-                NetworkError::CorsHeaders |
-                NetworkError::ConnectionFailure |
-                NetworkError::RedirectError |
-                NetworkError::TooManyRedirects |
-                NetworkError::TooManyInFlightKeepAliveRequests |
-                NetworkError::InvalidMethod |
-                NetworkError::ContentSecurityPolicy |
-                NetworkError::Nosniff |
-                NetworkError::SubresourceIntegrity |
-                NetworkError::MixedContent |
-                NetworkError::CacheError |
-                NetworkError::InvalidPort |
-                NetworkError::LocalDirectoryError |
-                NetworkError::PartialResponseToNonRangeRequestError |
-                NetworkError::ProtocolHandlerSubstitutionError |
-                NetworkError::DecompressionError => {
+                NetworkError::UnsupportedScheme
+                | NetworkError::CorsGeneral
+                | NetworkError::CrossOriginResponse
+                | NetworkError::CorsCredentials
+                | NetworkError::CorsAllowMethods
+                | NetworkError::CorsAllowHeaders
+                | NetworkError::CorsMethod
+                | NetworkError::CorsAuthorization
+                | NetworkError::CorsHeaders
+                | NetworkError::ConnectionFailure
+                | NetworkError::RedirectError
+                | NetworkError::TooManyRedirects
+                | NetworkError::TooManyInFlightKeepAliveRequests
+                | NetworkError::InvalidMethod
+                | NetworkError::ContentSecurityPolicy
+                | NetworkError::Nosniff
+                | NetworkError::SubresourceIntegrity
+                | NetworkError::MixedContent
+                | NetworkError::CacheError
+                | NetworkError::InvalidPort
+                | NetworkError::LocalDirectoryError
+                | NetworkError::PartialResponseToNonRangeRequestError
+                | NetworkError::ProtocolHandlerSubstitutionError
+                | NetworkError::DecompressionError => {
                     let page = resources::read_string(Resource::NetErrorHTML);
                     page.replace("${reason}", &format!("{:?}", error))
                 },
@@ -1712,8 +1712,8 @@ impl ParserContext {
             if let Err(error) = spool.append(payload.as_ref()) {
                 warn!("Failed to spool download body for {}: {error}", self.url);
                 self.download_spool = None;
-            } else if spool.progress_due() &&
-                let Some(document) = self.document.as_ref().map(|document| document.root())
+            } else if spool.progress_due()
+                && let Some(document) = self.document.as_ref().map(|document| document.root())
             {
                 document.window().send_to_constellation(
                     ScriptToConstellationMessage::DownloadProgress {
@@ -1766,8 +1766,8 @@ impl ParserContext {
         // than the sniffing buffer, detection only happens inside
         // `load_document` later in this function — a second finalize call
         // after it covers that case.
-        if let Some(document) = self.document.as_ref().map(|document| document.root()) &&
-            self.download_spool.is_some()
+        if let Some(document) = self.document.as_ref().map(|document| document.root())
+            && self.download_spool.is_some()
         {
             crate::dom::download::send_download_finished(
                 document.window().as_global_scope(),
@@ -1781,8 +1781,8 @@ impl ParserContext {
         }
 
         let parser = self.parser.as_ref().map(|parser| parser.root());
-        if parser.as_ref().is_some_and(|parser| parser.aborted.get()) ||
-            self.is_synthesized_document
+        if parser.as_ref().is_some_and(|parser| parser.aborted.get())
+            || self.is_synthesized_document
         {
             return;
         }
@@ -1957,7 +1957,10 @@ fn insert(
             if let Some(text) = text {
                 text.upcast::<CharacterData>().append_data(cx, &t);
             } else {
-                let text = Text::new(cx, String::from(t).into(), &parent.owner_doc());
+                let text = {
+                    let _lazy = crate::dom::node::lazy_wrapper::LazyWrapScope::enter(true);
+                    Text::new(cx, String::from(t).into(), &parent.owner_doc())
+                };
                 parent
                     .InsertBefore(cx, text.upcast(), reference_child)
                     .unwrap();
@@ -2072,12 +2075,15 @@ impl TreeSink for Sink {
         // TODO: https://github.com/servo/servo/issues/42839
         let mut cx = unsafe { temp_cx() };
         let cx = &mut cx;
-        let comment = Comment::new(
-            cx,
-            DOMString::from(String::from(text)),
-            &self.document,
-            None,
-        );
+        let comment = {
+            let _lazy = crate::dom::node::lazy_wrapper::LazyWrapScope::enter(true);
+            Comment::new(
+                cx,
+                DOMString::from(String::from(text)),
+                &self.document,
+                None,
+            )
+        };
         Dom::from_ref(comment.upcast())
     }
 
@@ -2272,8 +2278,8 @@ impl TreeSink for Sink {
         let elem = handle.downcast::<Element>().unwrap();
         elem.get_attribute_string_value(&local_name!("encoding"))
             .is_some_and(|value| {
-                value.eq_ignore_ascii_case("text/html") ||
-                    value.eq_ignore_ascii_case("application/xhtml+xml")
+                value.eq_ignore_ascii_case("text/html")
+                    || value.eq_ignore_ascii_case("application/xhtml+xml")
             })
     }
 
@@ -2404,7 +2410,15 @@ fn create_element_for_token(
     } else {
         CustomElementCreationMode::Asynchronous
     };
-    let element = Element::create(cx, name, is, document, creator, creation_mode, None);
+    let lazy_eligible = is.is_none()
+        && definition.is_none()
+        && !crate::dom::customelementregistry::is_valid_custom_element_name(&name.local)
+        && crate::dom::node::lazy_wrapper::is_lazy_eligible_html_tag(&name)
+        && !attrs.iter().any(|attr| attr.name.local.starts_with("on"));
+    let element = {
+        let _lazy = crate::dom::node::lazy_wrapper::LazyWrapScope::enter(lazy_eligible);
+        Element::create(cx, name, is, document, creator, creation_mode, None)
+    };
 
     // Step 11. Append each attribute in the given token to element.
     element.attrs().reserve_exact(attrs.len());
@@ -2438,9 +2452,9 @@ fn create_element_for_token(
     // Step 14. If element is a resettable element and not a form-associated custom
     // element, then invoke its reset algorithm. (This initializes the element's value and
     // checkedness based on the element's attributes.)
-    if let Some(html_element) = element.downcast::<HTMLElement>() &&
-        element.is_resettable() &&
-        !html_element.is_form_associated_custom_element()
+    if let Some(html_element) = element.downcast::<HTMLElement>()
+        && element.is_resettable()
+        && !html_element.is_form_associated_custom_element()
     {
         element.reset(cx);
     }

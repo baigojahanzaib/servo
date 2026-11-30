@@ -82,6 +82,22 @@ impl MutationRecord {
         prev_sibling: Option<&Node>,
     ) -> DomRoot<MutationRecord> {
         let window = target.owner_window();
+        if let Some(list) = added_nodes {
+            for node in list {
+                node.set_flag(crate::dom::node::NodeFlags::NO_EAGER_DETACH_FREE, true);
+            }
+        }
+        if let Some(list) = removed_nodes {
+            for node in list {
+                node.set_flag(crate::dom::node::NodeFlags::NO_EAGER_DETACH_FREE, true);
+            }
+        }
+        if let Some(node) = next_sibling {
+            node.set_flag(crate::dom::node::NodeFlags::NO_EAGER_DETACH_FREE, true);
+        }
+        if let Some(node) = prev_sibling {
+            node.set_flag(crate::dom::node::NodeFlags::NO_EAGER_DETACH_FREE, true);
+        }
         let added_nodes =
             added_nodes.map(|list| NodeList::new_simple_list_slice(cx, &window, list));
         let removed_nodes =

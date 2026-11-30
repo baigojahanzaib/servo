@@ -64,11 +64,15 @@ impl NodeList {
     where
         T: Iterator<Item = DomRoot<Node>>,
     {
-        NodeList::new(
-            cx,
-            window,
-            NodeListType::Simple(iter.map(|r| Dom::from_ref(&*r)).collect()),
-        )
+        let nodes = iter
+            .map(|r| {
+                if !script_bindings::reflector::DomObject::reflector(&*r).is_wrapped() {
+                    r.set_flag(crate::dom::node::NodeFlags::NO_EAGER_DETACH_FREE, true);
+                }
+                Dom::from_ref(&*r)
+            })
+            .collect();
+        NodeList::new(cx, window, NodeListType::Simple(nodes))
     }
 
     pub(crate) fn new_simple_list_slice(
@@ -76,11 +80,16 @@ impl NodeList {
         window: &Window,
         slice: &[&Node],
     ) -> DomRoot<NodeList> {
-        NodeList::new(
-            cx,
-            window,
-            NodeListType::Simple(slice.iter().map(|r| Dom::from_ref(*r)).collect()),
-        )
+        let nodes = slice
+            .iter()
+            .map(|r| {
+                if !script_bindings::reflector::DomObject::reflector(*r).is_wrapped() {
+                    r.set_flag(crate::dom::node::NodeFlags::NO_EAGER_DETACH_FREE, true);
+                }
+                Dom::from_ref(*r)
+            })
+            .collect();
+        NodeList::new(cx, window, NodeListType::Simple(nodes))
     }
 
     pub(crate) fn new_child_list(
@@ -211,11 +220,11 @@ impl ChildrenList {
 
     pub(crate) fn children_changed(&self, mutation: &ChildrenMutation) {
         match mutation {
-            ChildrenMutation::Append { .. } |
-            ChildrenMutation::Insert { .. } |
-            ChildrenMutation::Prepend { .. } |
-            ChildrenMutation::Replace { .. } |
-            ChildrenMutation::ReplaceAll { .. } => *self.cached_children.borrow_mut() = None,
+            ChildrenMutation::Append { .. }
+            | ChildrenMutation::Insert { .. }
+            | ChildrenMutation::Prepend { .. }
+            | ChildrenMutation::Replace { .. }
+            | ChildrenMutation::ReplaceAll { .. } => *self.cached_children.borrow_mut() = None,
             ChildrenMutation::ChangeText => {},
         }
     }

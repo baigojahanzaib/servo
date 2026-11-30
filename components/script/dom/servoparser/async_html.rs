@@ -374,9 +374,9 @@ impl Tokenizer {
                 FromParserThreadMsg::ProcessOperation(parse_op) => {
                     self.process_operation(parse_op, cx);
                 },
-                FromParserThreadMsg::TokenizerResultDone { updated_input: _ } |
-                FromParserThreadMsg::TokenizerResultScript { .. } |
-                FromParserThreadMsg::EncodingIndicator { .. } => continue,
+                FromParserThreadMsg::TokenizerResultDone { updated_input: _ }
+                | FromParserThreadMsg::TokenizerResultScript { .. }
+                | FromParserThreadMsg::EncodingIndicator { .. } => continue,
                 FromParserThreadMsg::End => return,
             };
         }
@@ -503,7 +503,10 @@ impl Tokenizer {
                 self.insert_node(node, Dom::from_ref(element.upcast()));
             },
             ParseOperation::CreateComment { text, node } => {
-                let comment = Comment::new(cx, DOMString::from(text), document, None);
+                let comment = {
+                    let _lazy = crate::dom::node::lazy_wrapper::LazyWrapScope::enter(true);
+                    Comment::new(cx, DOMString::from(text), document, None)
+                };
                 self.insert_node(node, Dom::from_ref(comment.upcast()));
             },
             ParseOperation::AppendBeforeSibling { sibling, node } => {
@@ -837,9 +840,9 @@ impl TreeSink for Sink {
         {
             let mut node_data = self.get_parse_node_data_mut(&node.id);
             node_data.is_integration_point = html_attrs.iter().any(|attr| {
-                (attr.name.local == local_name!("encoding") && attr.name.ns == ns!()) &&
-                    (attr.value.eq_ignore_ascii_case("text/html") ||
-                        attr.value.eq_ignore_ascii_case("application/xhtml+xml"))
+                (attr.name.local == local_name!("encoding") && attr.name.ns == ns!())
+                    && (attr.value.eq_ignore_ascii_case("text/html")
+                        || attr.value.eq_ignore_ascii_case("application/xhtml+xml"))
             });
         }
         let attrs = html_attrs
