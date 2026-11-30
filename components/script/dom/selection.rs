@@ -40,7 +40,7 @@ use crate::dom::range::Range;
 use crate::dom::selection_range::{RootedSelectionBoundary, SelectionBoundary, SelectionRange};
 use crate::dom::staticrange::StaticRange;
 use crate::dom::traversal::FlatTreeForSelectionNoGcTraversal;
-use crate::dom::types::{HTMLInputElement, HTMLTextAreaElement, ShadowRoot};
+use crate::dom::types::{HTMLBRElement, HTMLInputElement, HTMLTextAreaElement, ShadowRoot};
 use crate::dom::{
     CharacterData, Element, FlatTreeParent, Node, NodeDamage, NodeFlags, NodeTraits, StartOrEnd,
 };
@@ -522,6 +522,15 @@ impl Selection {
 
     pub(crate) fn set_visible_selection_dirty(&self) {
         self.visible_selection_dirty.set(true);
+    }
+
+    pub(crate) fn range_boundary_nodes(&self) -> Option<(DomRoot<Node>, DomRoot<Node>)> {
+        let range = self.range.borrow();
+        let range = range.as_ref()?;
+        Some((
+            DomRoot::from_ref(&*range.start.container),
+            DomRoot::from_ref(&*range.end.container),
+        ))
     }
 
     pub(crate) fn composed_anchor_position(&self) -> Option<RootedSelectionBoundary> {
@@ -1470,6 +1479,15 @@ impl SelectionMethods<crate::DomTypeHolder> for Selection {
         let mut user_select_cache = Default::default();
         let mut string = DOMString::new();
         for node in visible_selection.traversal() {
+            if let Some(br) = node.downcast::<HTMLBRElement>() {
+                if !br.upcast::<Element>().is_display_none() &&
+                    node.used_user_select(cx.no_gc(), &mut user_select_cache) !=
+                        UsedUserSelect::None
+                {
+                    string.push_str("\n");
+                }
+                continue;
+            }
             let Some(character_data) = node.downcast::<CharacterData>() else {
                 continue;
             };
