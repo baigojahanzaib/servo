@@ -404,6 +404,10 @@ struct MseDrainState {
     target_gen: AtomicU64,
     video_seen_gen: AtomicU64,
     audio_seen_gen: AtomicU64,
+    /// Whether a backward-seek drain is currently active. Cleared immediately
+    /// on forward-seek passthrough or skipped marker emission so late markers
+    /// never restore a superseded target and sinks never drop post-seek media.
+    drain_active: AtomicBool,
     seek_target_bits: AtomicU64,
     /// Effective PTS-to-media-time shift (f64 bits). Updated by script-side
     /// `set_mse_stream_shift` AND auto-calibrated from the first post-marker
@@ -430,6 +434,7 @@ impl MseDrainState {
             target_gen: AtomicU64::new(0),
             video_seen_gen: AtomicU64::new(0),
             audio_seen_gen: AtomicU64::new(0),
+            drain_active: AtomicBool::new(false),
             seek_target_bits: AtomicU64::new(0.0f64.to_bits()),
             stream_shift_bits: AtomicU64::new(0.0f64.to_bits()),
             script_shift_gen: AtomicU64::new(0),
@@ -453,10 +458,10 @@ impl MseDrainState {
         }
     }
 
-    fn cancel_drain(&self, supersede_gen: u64) {
+    fn cancel_drain(&self) {
+        self.drain_active.store(false, Ordering::SeqCst);
         self.reanchor_shift_on_next_frame
             .store(false, Ordering::SeqCst);
-        self.target_gen.fetch_max(supersede_gen, Ordering::SeqCst);
         let effective = self.target_gen.load(Ordering::SeqCst);
         self.video_seen_gen.fetch_max(effective, Ordering::SeqCst);
         self.audio_seen_gen.fetch_max(effective, Ordering::SeqCst);
@@ -503,9 +508,13 @@ impl MseDrainState {
         self.audio_dropped.store(0, Ordering::Relaxed);
         *self.started_at.lock().unwrap() = Some(std::time::Instant::now());
         self.target_gen.store(generation, Ordering::SeqCst);
+        self.drain_active.store(true, Ordering::SeqCst);
     }
 
     fn is_video_draining(&self) -> bool {
+        if !self.drain_active.load(Ordering::SeqCst) {
+            return false;
+        }
         let target = self.target_gen.load(Ordering::SeqCst);
         if self.video_seen_gen.load(Ordering::SeqCst) >= target {
             return false;
@@ -527,6 +536,9 @@ impl MseDrainState {
     }
 
     fn is_audio_draining(&self) -> bool {
+        if !self.drain_active.load(Ordering::SeqCst) {
+            return false;
+        }
         let target = self.target_gen.load(Ordering::SeqCst);
         if self.audio_seen_gen.load(Ordering::SeqCst) >= target {
             return false;
@@ -556,7 +568,7 @@ impl MseDrainState {
             .unwrap()
             .map(|t| t.elapsed().as_millis())
             .unwrap_or(0);
-        if generation >= target {
+        if generation >= target && self.drain_active.load(Ordering::SeqCst) {
             self.reanchor_shift_on_next_frame
                 .store(true, Ordering::SeqCst);
             let seek_target = f64::from_bits(self.seek_target_bits.load(Ordering::SeqCst));
@@ -831,16 +843,12 @@ impl PlayerInner {
             // re-presenting discarded frames genuinely requires it.
             if fwd_delta >= 0.0 {
                 // Supersede any in-flight backward-seek worker AND cancel any
-                // active drain so a delayed seek_reset or late drain marker
-                // from an earlier backward seek cannot drop live-edge buffers
-                // or restore the superseded target.
+                // active drain without bumping `push_generation` (forward
+                // passthrough does not refeed, so in-flight appends must stay
+                // valid and any late marker from an earlier backward seek must
+                // not restore the superseded target).
                 self.mse_seek_gen.fetch_add(1, Ordering::SeqCst);
-                if let Some(PlayerSource::Mse(ref source)) = self.source {
-                    let next_gen = source.advance_push_generation();
-                    self.mse_drain.cancel_drain(next_gen);
-                } else {
-                    self.mse_drain.cancel_drain(0);
-                }
+                self.mse_drain.cancel_drain();
                 eprintln!(
                     "[mse] forward-seek passthrough target={} delta={:.3} — no reset",
                     time, fwd_delta
@@ -883,6 +891,10 @@ impl PlayerInner {
                 let my_gen = gen_counter.fetch_add(1, Ordering::SeqCst) + 1;
                 eprintln!("[mse] seek target={} gen={}", time, my_gen);
                 if std::env::var("SERVO_MSE_NORESET").is_err() {
+                    let cancel_drain = self.mse_drain.clone();
+                    source.set_on_drain_marker_skipped(std::sync::Arc::new(move || {
+                        cancel_drain.cancel_drain();
+                    }));
                     let new_gen = source.advance_push_generation();
                     self.mse_drain.start_drain(new_gen, time);
                     self.presenter_stash.lock().unwrap().clear();

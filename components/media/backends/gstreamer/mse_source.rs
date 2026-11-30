@@ -63,6 +63,11 @@ mod imp {
         /// resequence injection fires and is immediately followed by stale
         /// pre-seek media, corrupting the re-fed stream.
         pub push_generation: std::sync::atomic::AtomicU64,
+        /// Optional callback invoked when the drain marker cannot be emitted
+        /// in-band (e.g. `appsrc` queue stayed non-empty past the drain
+        /// deadline while paused), so sinks exit drain mode immediately
+        /// instead of discarding post-seek media.
+        pub on_drain_marker_skipped: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
     }
 
     pub struct PushJob {
@@ -472,9 +477,12 @@ mod imp {
                     }
                 } else {
                     eprintln!(
-                        "[mse] skipped drain marker track={} gen={} appsrc_rem={} (queue not empty)",
+                        "[mse] skipped drain marker track={} gen={} appsrc_rem={} (queue not empty) — releasing sink drain",
                         track, marker_gen, rem
                     );
+                    if let Some(cb) = self.on_drain_marker_skipped.lock().unwrap().as_ref() {
+                        cb();
+                    }
                 }
             }
             let size = data.len() as u64;
@@ -556,6 +564,10 @@ mod imp {
         /// dropped as stale, while post-seek appends (e.g. ad-skip
         /// `v.currentTime = 0; sb.appendBuffer(content)`) receive the new
         /// generation and are never discarded by the async seek worker.
+        pub fn set_on_drain_marker_skipped(&self, cb: std::sync::Arc<dyn Fn() + Send + Sync>) {
+            *self.on_drain_marker_skipped.lock().unwrap() = Some(cb);
+        }
+
         pub fn advance_push_generation(&self) -> u64 {
             self.push_generation
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst) +
@@ -729,6 +741,7 @@ mod imp {
                 push_tx: Mutex::new(None),
                 inflight_bytes: std::sync::atomic::AtomicU64::new(0),
                 push_generation: std::sync::atomic::AtomicU64::new(0),
+                on_drain_marker_skipped: Mutex::new(None),
             }
         }
     }
@@ -820,6 +833,10 @@ impl ServoMse {
         data: Vec<u8>,
     ) -> Result<gstreamer::FlowSuccess, gstreamer::FlowError> {
         self.imp().push_buffer(track, total_tracks, data)
+    }
+
+    pub fn set_on_drain_marker_skipped(&self, cb: std::sync::Arc<dyn Fn() + Send + Sync>) {
+        self.imp().set_on_drain_marker_skipped(cb);
     }
 
     pub fn advance_push_generation(&self) -> u64 {
