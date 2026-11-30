@@ -983,6 +983,7 @@ pub(crate) fn register_script_animation(
 
     // Map the effect timing onto the stylo animation timing model.
     let (start_delay_ms, duration_ms, iteration_count, fill_mode) = effect.timing_for_sampling();
+    let (direction, easing) = effect.direction_easing_for_sampling();
     let duration_seconds = (duration_ms / 1000.0).max(0.0001);
     let iteration_state = if iteration_count.is_infinite() {
         KeyframesIterationState::Infinite(0.0)
@@ -1015,8 +1016,13 @@ pub(crate) fn register_script_animation(
         delay: start_delay_ms / 1000.0,
         iteration_state,
         fill_mode: stylo_fill_mode,
-        direction: AnimationDirection::Normal,
-        timing_function: TimingFunction::ease(),
+        direction: match direction {
+            crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::PlaybackDirection::Normal => AnimationDirection::Normal,
+            crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::PlaybackDirection::Reverse => AnimationDirection::Reverse,
+            crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::PlaybackDirection::Alternate => AnimationDirection::Alternate,
+            crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::PlaybackDirection::Alternate_reverse => AnimationDirection::AlternateReverse,
+        },
+        timing_function: easing,
         started_at,
         cancelled: false,
     };
