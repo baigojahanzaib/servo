@@ -683,25 +683,8 @@ impl PlayerInner {
                 // seek_reset from an earlier backward seek cannot fire after
                 // this forward seek and drop live-edge buffers.
                 self.mse_seek_gen.fetch_add(1, Ordering::SeqCst);
-                // Forward delta reanchor (review finding): a passthrough that
-                // leaves the clock untouched makes forward seeks complete
-                // no-ops — intervening content presents at normal pace as if
-                // the seek never happened (VOD regression vs the pre-arc
-                // absolute reanchor). The delta form is namespace-independent
-                // by construction: it moves the clock by exactly the jump
-                // relative to the reported position, never to player.js's
-                // absolute namespace-hopping targets (the sec-win17 poison).
-                // The feedback loop that made absolute reanchors spiral is
-                // already broken by position truth inversion — position never
-                // derives from the clock — so a forward jump cannot
-                // self-amplify. Never moves the clock backward: backward
-                // jumps belong to the reset path alone.
-                let real_delta = time - self.mse_last_reported.get();
-                if real_delta > 0.0 {
-                    let mut c = self.media_clock.lock().unwrap();
-                    let now = c.now();
-                    c.reanchor(now + real_delta);
-                }
+                // NOTE: forward seeks intentionally do not move the clock
+                // (see commit reverting the delta reanchor — live regression).
                 eprintln!(
                     "[mse] forward-seek passthrough target={} delta={:.3} — no reset",
                     time, fwd_delta
