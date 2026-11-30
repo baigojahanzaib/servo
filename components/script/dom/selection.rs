@@ -40,7 +40,7 @@ use crate::dom::range::Range;
 use crate::dom::selection_range::{RootedSelectionBoundary, SelectionBoundary, SelectionRange};
 use crate::dom::staticrange::StaticRange;
 use crate::dom::traversal::FlatTreeForSelectionNoGcTraversal;
-use crate::dom::types::{HTMLInputElement, HTMLTextAreaElement, ShadowRoot};
+use crate::dom::types::{HTMLBRElement, HTMLInputElement, HTMLTextAreaElement, ShadowRoot};
 use crate::dom::{
     CharacterData, Element, FlatTreeParent, Node, NodeDamage, NodeFlags, NodeTraits, StartOrEnd,
 };
@@ -1479,6 +1479,13 @@ impl SelectionMethods<crate::DomTypeHolder> for Selection {
         let mut user_select_cache = Default::default();
         let mut string = DOMString::new();
         for node in visible_selection.traversal() {
+            if node.is::<HTMLBRElement>() {
+                if node.used_user_select(cx.no_gc(), &mut user_select_cache) != UsedUserSelect::None
+                {
+                    string.push_str("\n");
+                }
+                continue;
+            }
             let Some(character_data) = node.downcast::<CharacterData>() else {
                 continue;
             };
