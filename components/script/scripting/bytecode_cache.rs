@@ -295,7 +295,7 @@ impl Drop for SendableStencil {
 /// Spawn a background thread that encodes `stencil` into XDR bytes without blocking
 /// main-thread instantiation, then delivers the bytes to `on_encoded`.
 #[expect(unsafe_code)]
-fn spawn_background_stencil_encode<E>(raw_stencil: *mut RawStencil, url_for_log: String, on_encoded: E)
+pub(crate) fn spawn_background_stencil_encode<E>(raw_stencil: *mut RawStencil, url_for_log: String, on_encoded: E)
 where
     E: FnOnce(Vec<u8>) + Send + 'static,
 {

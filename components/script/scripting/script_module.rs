@@ -34,7 +34,12 @@ use js::rust::wrappers2::{
     DefineFunctionWithReserved, GetModuleRequestSpecifier, JS_ClearPendingException,
     JS_DefineProperty4, JS_GetModulePrivate, JS_GetPendingException, JS_NewStringCopyN,
 };
-use js::rust::{Handle, HandleValue, ToString, transform_str_to_source_text};
+use js::jsapi::InstantiateOptions;
+use js::jsapi::JS::ReadOnlyCompileOptions;
+use js::jsapi::JS::PrepareForInstantiate;
+use js::offthread::{FrontendContext, InstantiationStorage};
+use js::rust::wrappers2::{CompileModuleScriptToStencil, InstantiateModuleStencil};
+use js::rust::{Handle, HandleValue, Stencil, ToString, transform_str_to_source_text};
 use mime::Mime;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::mime_classifier::MimeClassifier;
@@ -43,10 +48,13 @@ use net_traits::request::{
     CredentialsMode, Destination, ParserMetadata, Referrer, RequestBuilder, RequestClient,
     RequestId, RequestMode,
 };
-use net_traits::{FetchMetadata, Metadata, NetworkError, ReferrerPolicy, ResourceFetchTiming};
+use net_traits::{
+    CoreResourceMsg, FetchMetadata, Metadata, NetworkError, ReferrerPolicy, ResourceFetchTiming,
+};
 use script_bindings::cell::DomRefCell;
 use script_bindings::reflector::DomObject;
 use servo_config::pref;
+use servo_base::generic_channel::GenericSend;
 use servo_url::ServoUrl;
 
 use crate::dom::bindings::codegen::Bindings::CSSStyleSheetBinding::{
@@ -75,6 +83,11 @@ use crate::scripting::fetching_options::{BaseScript, ScriptFetchOptions};
 use crate::scripting::import_map::{ImportMap, ReferringScript};
 use crate::scripting::module_loading::{
     LoadState, host_load_imported_module, load_requested_modules,
+};
+use crate::runtime::script_runtime::servo_js_build_id;
+use crate::scripting::bytecode_cache::{
+    MIN_CODE_CACHE_BYTES, build_code_cache_validator, decode_stencil_with_fc,
+    response_has_no_store, should_cache_script, spawn_background_stencil_encode,
 };
 use crate::scripting::script_execution::{ScriptOptions, fill_compile_options};
 use crate::tasks::task::NonSendTaskBox;
@@ -148,6 +161,35 @@ pub(crate) struct ModuleTree {
     rethrow_error: DomRefCell<Option<Heap<JSVal>>>,
 }
 
+/// Build [`InstantiateOptions`] from a compile-options pointer, mirroring
+/// mozjs's `From<&OwningCompileOptionsWrapper>` (which the module path can't
+/// use — its options are a `CompileOptionsWrapper`).
+#[expect(unsafe_code)]
+fn instantiate_options_from(ptr: *const ReadOnlyCompileOptions) -> InstantiateOptions {
+    let options = unsafe { &*ptr };
+    InstantiateOptions {
+        skipFilenameValidation: options._base.skipFilenameValidation_,
+        hideScriptFromDebugger: options._base.hideScriptFromDebugger_,
+        deferDebugMetadata: options._base.deferDebugMetadata_,
+        eagerDelazificationStrategy_: options._base.eagerDelazificationStrategy_,
+        eagerBaselineStrategy_: options._base.eagerBaselineStrategy_,
+    }
+}
+
+/// Bytecode-cache plan for a module script compile (sec-audit-pageload-effectiveness:
+/// ES modules were 100% of github/MDN JS yet completely uncovered by the stencil
+/// disk cache, which only the classic-script path used).
+pub(crate) enum ModuleBytecode {
+    /// Inline module scripts and cache-ineligible fetches: compile, never cache.
+    Disabled,
+    /// Compile from source; `Some(validator)` re-encodes and stores the stencil
+    /// in the background when the warm-run heuristic admits the script.
+    Miss { validator: Option<String> },
+    /// Decode persisted XDR stencil bytes; transparently falls back to source
+    /// compilation (purging the corrupt entry) when decoding fails.
+    Hit { xdr: Vec<u8>, validator: String },
+}
+
 impl ModuleTree {
     fn set_record(&self, record: HandleObject) {
         *self.record.borrow_mut() = Some(Heap::default());
@@ -202,6 +244,7 @@ impl ModuleTree {
         external: bool,
         line_number: u32,
         introduction_type: Option<&'static CStr>,
+        bytecode: ModuleBytecode,
     ) -> Rc<ModuleTree> {
         // Step 2. Let script be a new module script that this algorithm will subsequently initialize.
         // Step 6. Set script's parse error and error to rethrow to null.
@@ -227,7 +270,93 @@ impl ModuleTree {
 
         unsafe {
             // Step 7. Let result be ParseModule(source, settings's realm, script).
-            rooted!(&in(cx) let module_script = CompileModule1(cx, compile_options.ptr, &mut source));
+            // Stencil path (spec-eff-1, extended to modules): a cache hit decodes the
+            // persisted XDR stencil instead of parsing; a miss compiles through
+            // CompileModuleScriptToStencil so the stencil can be encoded to disk in
+            // the background. Compile semantics are unchanged — the JSContext entry
+            // points report parse errors as pending exceptions exactly like
+            // CompileModule1, and instantiation is module-equivalent.
+            let mut storage = InstantiationStorage::default();
+            let mut decoded_stencil: Option<Stencil> = None;
+            if let ModuleBytecode::Hit { ref xdr, .. } = bytecode {
+                let fc = FrontendContext::new(None);
+                let intro = introduction_type
+                    .map(|cstr| cstr.as_ptr())
+                    .unwrap_or(std::ptr::null());
+                match decode_stencil_with_fc(&fc, xdr, intro) {
+                    Ok(stencil)
+                        if !stencil.is_null() &&
+                            PrepareForInstantiate(*fc, *stencil, storage.as_mut_ptr()) =>
+                    {
+                        decoded_stencil = Some(stencil);
+                    },
+                    _ => {
+                        // Corrupt or unpreparable bytes: purge the entry and fall
+                        // through to source compilation.
+                        let _ = global.resource_threads().send(
+                            CoreResourceMsg::DeleteCachedMetadata { url: url.clone() },
+                        );
+                    },
+                }
+            }
+
+            let compiled_stencil: Option<Stencil>;
+            rooted!(&in(cx) let mut module_script = {
+                if let Some(stencil) = decoded_stencil.as_ref() {
+                    compiled_stencil = None;
+                    let instantiate_options = instantiate_options_from(compile_options.ptr);
+                    InstantiateModuleStencil(
+                        cx,
+                        &instantiate_options,
+                        **stencil,
+                        storage.as_mut_ptr(),
+                    )
+                } else {
+                    let raw = CompileModuleScriptToStencil(cx, compile_options.ptr, &mut source);
+                    let stencil = Stencil::from_raw(raw);
+                    if stencil.is_null() {
+                        compiled_stencil = None;
+                        std::ptr::null_mut()
+                    } else {
+                        let instantiate_options = instantiate_options_from(compile_options.ptr);
+                        let module_obj = InstantiateModuleStencil(
+                            cx,
+                            &instantiate_options,
+                            *stencil,
+                            storage.as_mut_ptr(),
+                        );
+                        if !module_obj.is_null() {
+                            // Fresh compile — maybe encode to the disk cache in the
+                            // background. Never re-encode a decoded hit.
+                            let validator = match &bytecode {
+                                ModuleBytecode::Miss { validator } => validator.clone(),
+                                ModuleBytecode::Hit { validator, .. } => Some(validator.clone()),
+                                ModuleBytecode::Disabled => None,
+                            };
+                            if let Some(validator) = validator {
+                                let sender = global.resource_threads().clone();
+                                let store_url = url.clone();
+                                spawn_background_stencil_encode(
+                                    *stencil,
+                                    url.as_str().to_owned(),
+                                    move |xdr_bytes| {
+                                        let _ = sender.send(CoreResourceMsg::StoreCachedMetadata {
+                                            url: store_url,
+                                            validator,
+                                            build_id: servo_js_build_id().to_vec(),
+                                            data: xdr_bytes,
+                                        });
+                                    },
+                                );
+                            }
+                        }
+                        compiled_stencil = Some(stencil);
+                        module_obj
+                    }
+                }
+            });
+            // The compiled stencil must outlive instantiation; keep it alive to here.
+            drop(compiled_stencil);
 
             // Step 8. If result is a list of errors, then:
             if module_script.is_null() {
@@ -491,7 +620,9 @@ impl FetchResponseListener for ModuleContext {
             workerscope.process_response_for_workerscope(&metadata, &policy_container);
         }
 
-        let final_url = metadata.final_url;
+        let response_headers = metadata.headers.clone();
+        let cached_code_metadata = metadata.cached_code_metadata.clone();
+        let final_url = metadata.final_url.clone();
 
         // Step 2. Let mimeType be the result of extracting a MIME type from response's header list.
         let mime_type: Option<Mime> = metadata.content_type.map(Serde::into_inner).map(Into::into);
@@ -535,6 +666,65 @@ impl FetchResponseListener for ModuleContext {
                     substitute_with_local_script(script_souce, &mut source_text, &final_url);
                 }
 
+                let bytecode_plan = {
+                    let headers_ref = response_headers.as_ref().map(|serde| &serde.0);
+                    let persistent_disk_cache_active =
+                        !pref!(network_http_disk_cache).is_empty() &&
+                            !servo_config::opts::get().temporary_storage;
+                    let eligible = pref!(dom_script_bytecode_cache_enabled) &&
+                        persistent_disk_cache_active &&
+                        self.data.len() >= MIN_CODE_CACHE_BYTES &&
+                        matches!(final_url.scheme(), "http" | "https") &&
+                        !response_has_no_store(headers_ref);
+                    if !eligible {
+                        ModuleBytecode::Disabled
+                    } else {
+                        // Modules are always UTF-8 per spec; module compile options
+                        // are the empty ScriptOptions set below.
+                        let validator = build_code_cache_validator(
+                            headers_ref,
+                            &self.data,
+                            "UTF-8",
+                            ScriptOptions::empty(),
+                            true,
+                        );
+                        match cached_code_metadata {
+                            Some(cached)
+                                if cached.build_id.as_slice() == servo_js_build_id() &&
+                                    cached.validator == validator =>
+                            {
+                                ModuleBytecode::Hit {
+                                    xdr: cached.data,
+                                    validator,
+                                }
+                            },
+                            Some(_) => {
+                                // Stale entry (validator/build mismatch): purge so a
+                                // corrupt-on-disk loop can't form, then treat as miss.
+                                let _ = global.resource_threads().send(
+                                    CoreResourceMsg::DeleteCachedMetadata {
+                                        url: final_url.clone(),
+                                    },
+                                );
+                                ModuleBytecode::Miss {
+                                    validator: should_cache_script(
+                                        final_url.as_str(),
+                                        self.data.len(),
+                                    )
+                                    .then_some(validator),
+                                }
+                            },
+                            None => ModuleBytecode::Miss {
+                                validator: should_cache_script(
+                                    final_url.as_str(),
+                                    self.data.len(),
+                                )
+                                .then_some(validator),
+                            },
+                        }
+                    }
+                };
+
                 module_script = Some(ModuleTree::create_a_javascript_module_script(
                     cx,
                     source_text,
@@ -544,6 +734,7 @@ impl FetchResponseListener for ModuleContext {
                     true,
                     1,
                     self.introduction_type,
+                    bytecode_plan,
                 ));
             },
             // Step 7.4. If the MIME type essence of mimeType is "text/css" and moduleType is "css",
@@ -1027,6 +1218,7 @@ pub(crate) fn fetch_inline_module_script(
         false,
         line_number,
         introduction_type,
+        ModuleBytecode::Disabled,
     ));
     let fetch_client = global.request_client(Some(cx.no_gc()));
 
