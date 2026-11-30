@@ -441,6 +441,20 @@ struct PlayerInner {
     /// worker performs the only reset+cycle that matters.
     #[ignore_malloc_size_of = "External Type"]
     mse_seek_gen: Arc<AtomicU64>,
+    /// Lock-free mirror of mse_stream_shift, written through at every
+    /// set_mse_stream_shift. Frame capture cannot take the inner lock
+    /// (try_lock contention baked a wrong zero shift into frames permanently
+    /// — review finding: rebased frames then read as far-future and blocked
+    /// the stash).
+    #[ignore_malloc_size_of = "External Type"]
+    mse_shift_atomic: Arc<AtomicU64>,
+    /// Bumped when a backward reset actually executes (inside the seek
+    /// worker). Frames produced before the reset belong to the abandoned
+    /// forward position — the presenter drops them on sight instead of
+    /// letting them jam the shallow stash in the future (review finding:
+    /// post-rewind wedge, FIFO front blocking all refed content).
+    #[ignore_malloc_size_of = "External Type"]
+    mse_reset_gen: Arc<AtomicU64>,
     /// Rate-limit for the pause watchdog: the last time it re-issued play().
     #[ignore_malloc_size_of = "External Type"]
     wd_last_replay: Cell<Option<std::time::Instant>>,
@@ -669,6 +683,25 @@ impl PlayerInner {
                 // seek_reset from an earlier backward seek cannot fire after
                 // this forward seek and drop live-edge buffers.
                 self.mse_seek_gen.fetch_add(1, Ordering::SeqCst);
+                // Forward delta reanchor (review finding): a passthrough that
+                // leaves the clock untouched makes forward seeks complete
+                // no-ops — intervening content presents at normal pace as if
+                // the seek never happened (VOD regression vs the pre-arc
+                // absolute reanchor). The delta form is namespace-independent
+                // by construction: it moves the clock by exactly the jump
+                // relative to the reported position, never to player.js's
+                // absolute namespace-hopping targets (the sec-win17 poison).
+                // The feedback loop that made absolute reanchors spiral is
+                // already broken by position truth inversion — position never
+                // derives from the clock — so a forward jump cannot
+                // self-amplify. Never moves the clock backward: backward
+                // jumps belong to the reset path alone.
+                let real_delta = time - self.mse_last_reported.get();
+                if real_delta > 0.0 {
+                    let mut c = self.media_clock.lock().unwrap();
+                    let now = c.now();
+                    c.reanchor(now + real_delta);
+                }
                 eprintln!(
                     "[mse] forward-seek passthrough target={} delta={:.3} — no reset",
                     time, fwd_delta
@@ -708,6 +741,7 @@ impl PlayerInner {
                 };
                 let serial = self.mse_seek_serial.clone();
                 let gen_counter = self.mse_seek_gen.clone();
+                let source_reset_gen = self.mse_reset_gen.clone();
                 let my_gen = gen_counter.fetch_add(1, Ordering::SeqCst) + 1;
                 eprintln!("[mse] seek target={} gen={}", time, my_gen);
                 if std::env::var("SERVO_MSE_NORESET").is_err() {
@@ -744,6 +778,11 @@ impl PlayerInner {
                             eprintln!("[mse] seek gen={} superseded after settle, skipping reset", my_gen);
                             return;
                         }
+                        // Bump the reset generation exactly here: frames
+                        // produced before this instant belong to the
+                        // abandoned forward position and must not present
+                        // after the rewind.
+                        source_reset_gen.fetch_add(1, Ordering::SeqCst);
                         source.seek_reset(time, 0);
                         // No-cycle is the default (sec1zt537, twitch-verified):
                         // the Ready->restore cycle makes uridecodebin RE-INSTANTIATE
@@ -1421,6 +1460,8 @@ impl GStreamerPlayer {
             mse_position_anchor: Cell::new(f64::NAN),
             mse_seek_serial: Arc::new(Mutex::new(())),
             mse_seek_gen: Arc::new(AtomicU64::new(0)),
+            mse_shift_atomic: Arc::new(AtomicU64::new(0)),
+            mse_reset_gen: Arc::new(AtomicU64::new(0)),
             wd_last_replay: Cell::new(None),
             media_clock: media_clock.clone(),
         })));
@@ -1846,7 +1887,7 @@ impl GStreamerPlayer {
             // dragged to -2533, rebased frames permanently future-trapped).
             let frame_stash: Arc<
                 Mutex<
-                    std::collections::VecDeque<(f64, f64, servo_media_player::video::VideoFrame)>,
+                    std::collections::VecDeque<(f64, f64, u64, servo_media_player::video::VideoFrame)>,
                 >,
             > = Arc::new(Mutex::new(std::collections::VecDeque::new()));
             let presenter_stash = frame_stash.clone();
@@ -1859,11 +1900,20 @@ impl GStreamerPlayer {
                 presenter_renderer_outer = weak_video_renderer.clone();
                 let frame_stash = frame_stash.clone();
                 let frame_clock = media_clock.clone();
-                let weak_inner_shift_src = self
+                let (shift_atomic_src, reset_gen_src) = self
                     .inner
                     .borrow()
                     .as_ref()
-                    .map(|i| Arc::downgrade(i));
+                    .map(|i| {
+                        let g = i.lock().unwrap();
+                        (g.mse_shift_atomic.clone(), g.mse_reset_gen.clone())
+                    })
+                    .unwrap_or_else(|| {
+                        (
+                            Arc::new(AtomicU64::new(0)),
+                            Arc::new(AtomicU64::new(0)),
+                        )
+                    });
 
                 move |sample: gstreamer::Sample| {
                     run_callback_guarded(|| {
@@ -1907,14 +1957,21 @@ impl GStreamerPlayer {
                                     // produced — its pts namespace. Captured
                                     // here because the presenter must not
                                     // re-derive it later (sec-win18).
-                                    let shift_now = weak_inner_shift_src
-                                        .as_ref()
-                                        .and_then(|w| w.upgrade())
-                                        .and_then(|i| {
-                                            i.try_lock().ok().map(|i| i.mse_stream_shift.get())
-                                        })
-                                        .unwrap_or(0.0);
-                                    stash.push_back((frame_pts.unwrap_or(0.0), shift_now, frame));
+                                    // Lock-free reads (review finding):
+                                    // try_lock contention previously baked a
+                                    // wrong zero shift into frames
+                                    // PERMANENTLY — rebased frames read as
+                                    // far-future and jammed the stash.
+                                    let shift_now = f64::from_bits(
+                                        shift_atomic_src.load(Ordering::SeqCst),
+                                    );
+                                    let gen_now = reset_gen_src.load(Ordering::SeqCst);
+                                    stash.push_back((
+                                        frame_pts.unwrap_or(0.0),
+                                        shift_now,
+                                        gen_now,
+                                        frame,
+                                    ));
                                     break;
                                 }
                             }
@@ -1940,6 +1997,12 @@ impl GStreamerPlayer {
                     .borrow()
                     .as_ref()
                     .map(|i| Arc::downgrade(i));
+                let presenter_reset_gen = self
+                    .inner
+                    .borrow()
+                    .as_ref()
+                    .map(|i| i.lock().unwrap().mse_reset_gen.clone())
+                    .unwrap_or_else(|| Arc::new(AtomicU64::new(0)));
                 let player_gen = NEXT_PLAYER_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let player_id = self.inner.borrow().as_ref().map(|i| Arc::as_ptr(i) as usize).unwrap_or(0);
                 eprintln!("[mse] presenter SPAWN gen={} player={:#x}", player_gen, player_id);
@@ -1956,16 +2019,29 @@ impl GStreamerPlayer {
                     if n_ticks % 250 == 0 {
                         let stash_len = stash.lock().unwrap().len();
                         let now = clock.lock().unwrap().now();
-                        let front = stash.lock().unwrap().front().map(|(p, _, _)| *p);
+                        let front = stash.lock().unwrap().front().map(|(p, _, _, _)| *p);
                         eprintln!("[mse] presenter tick gen={} stash={} now={:.2} front={:?} presented={} liveframes={} liveframeMB={}", player_gen, stash_len, now, front, n_presented, servo_media_player::video::LIVE_FRAMES.load(std::sync::atomic::Ordering::Relaxed), servo_media_player::video::LIVE_FRAME_BYTES.load(std::sync::atomic::Ordering::Relaxed) / 1048576);
                     }
                     let mut latest_frame = None;
                     loop {
+                        // Reset-generation eviction (review finding): frames
+                        // produced before a backward reset carry the abandoned
+                        // forward position's timing. Left in the shallow FIFO
+                        // they jam the front — refed rewind content behind
+                        // them could never present (post-rewind wedge). Drop
+                        // on sight, before any timing logic.
+                        let cur_gen = presenter_reset_gen.load(Ordering::SeqCst);
+                        {
+                            let mut st = stash.lock().unwrap();
+                            while matches!(st.front(), Some((_, _, g, _)) if *g != cur_gen) {
+                                st.pop_front();
+                            }
+                        }
                         let next = stash
                             .lock()
                             .unwrap()
                             .front()
-                            .map(|(pts, captured_shift, _)| (*pts, *captured_shift));
+                            .map(|(pts, captured_shift, _, _)| (*pts, *captured_shift));
                         let Some((pts, shift)) = next else {
                             break;
                         };
@@ -1982,7 +2058,7 @@ impl GStreamerPlayer {
                         // due frames but carry each frame's captured pts/shift
                         // so the ONE frame actually rendered can still
                         // establish the position truth in its own namespace.
-                        if let Some((frame_pts, frame_shift, frame)) = stash.lock().unwrap().pop_front() {
+                        if let Some((frame_pts, frame_shift, _gen, frame)) = stash.lock().unwrap().pop_front() {
                             latest_frame = Some((frame_pts, frame_shift, frame));
                         } else {
                             break;
@@ -2270,7 +2346,10 @@ impl Player for GStreamerPlayer {
         }
         let inner = self.inner.borrow();
         if let Some(ref inner) = *inner {
-            inner.lock().unwrap().mse_stream_shift.set(shift);
+            let i = inner.lock().unwrap();
+            i.mse_stream_shift.set(shift);
+            i.mse_shift_atomic
+                .store(shift.to_bits(), Ordering::SeqCst);
         }
     }
 
