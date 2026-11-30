@@ -78,6 +78,7 @@ pub(crate) struct HTMLVideoElement {
     /// Count of frames presented to the user — feeds getVideoPlaybackQuality
     /// and rVFC metadata. Incremented from playback_video_frame_updated.
     total_video_frames: Cell<u32>,
+    last_presentation_ms: Cell<f64>,
     /// Registered video-frame callbacks (rVFC): (handle, callback) pairs.
     video_frame_callbacks: DomRefCell<Vec<(u32, TracedCallback<VideoFrameRequestCallback>)>>,
     video_frame_callback_next_handle: Cell<u32>,
@@ -102,6 +103,7 @@ impl HTMLVideoElement {
             load_blocker: Default::default(),
             last_frame: Default::default(),
             total_video_frames: Cell::new(0),
+            last_presentation_ms: Cell::new(0.0),
             video_frame_callbacks: Default::default(),
             video_frame_callback_next_handle: Cell::new(0),
             #[cfg(feature = "webgpu")]
@@ -500,9 +502,25 @@ impl HTMLVideoElement {
                 // Cancelled by an earlier callback for this same frame.
                 continue;
             };
+            // expectedDisplayTime approximates when the next frame should
+            // appear: one adaptive frame interval out from this one (the
+            // render call only queues paint work, so the presentation
+            // instant itself is always slightly in the past of actual
+            // screen appearance — the interval-ahead estimate is the least
+            // wrong cheap answer and matches how players use it for
+            // scheduling). Falls back to 16.7ms before the second frame.
+            let last = self.last_presentation_ms.get();
+            let interval = if last > 0.0 && presentation_ms > last {
+                presentation_ms - last
+            } else {
+                16.7
+            };
+            self.last_presentation_ms.set(presentation_ms);
             let metadata = VideoFrameCallbackMetadata {
                 presentationTime: script_bindings::num::Finite::wrap(presentation_ms),
-                expectedDisplayTime: script_bindings::num::Finite::wrap(presentation_ms),
+                expectedDisplayTime: script_bindings::num::Finite::wrap(
+                    presentation_ms + interval,
+                ),
                 width,
                 height,
                 mediaTime: script_bindings::num::Finite::wrap(media_time),
