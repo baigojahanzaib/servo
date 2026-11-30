@@ -1066,7 +1066,23 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
             .clip
             .translate(containing_block.origin.to_vector())
             .to_webrender();
-        let common = self.common_properties(state, clip, &style);
+        let mut common = self.common_properties(state, clip, &style);
+
+        // sec-spec-comp-1: planar video repaints at frame rate — without a
+        // compositor surface, every frame invalidates and re-rasterizes the
+        // overlapping 512x512 picture-cache tiles (player chrome included).
+        // `yuv_uv_key` is the exact video signal (only media fragments carry
+        // chroma plane keys). WebRender auto-demotes the flag to a normal
+        // picture-cache draw when clips/effects prevent surface promotion,
+        // so setting it unconditionally here is a safe no-op in those cases.
+        // Canvas promotion is a documented follow-up — canvas fragments share
+        // the plain-image path and need a type tag plumbed from replaced.rs.
+        const MIN_SURFACE_AREA_PX: f32 = 64.0 * 64.0;
+        if fragment.yuv_uv_key.is_some() &&
+            rect.size().width * rect.size().height >= MIN_SURFACE_AREA_PX
+        {
+            common.flags |= wr::PrimitiveFlags::PREFER_COMPOSITOR_SURFACE;
+        }
 
         if let Some(image_key) = fragment.image_key {
             if let Some(uv_key) = fragment.yuv_uv_key {

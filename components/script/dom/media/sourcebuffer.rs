@@ -785,14 +785,14 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
                 // is contiguous fmp4 (moofs are position-independent). Direct
                 // pushes interleave the two byte streams into garbage —
                 // qtdemux dies with bogus-atom errors (sec1zt555).
-                eprintln!("[mse] divert append into refeed queue track={} size={}", self.track_id.get(), bytes.len());
+                if std::env::var("FEATHER_MEDIA_DBG").is_ok() { eprintln!("[mse] divert append into refeed queue track={} size={}", self.track_id.get(), bytes.len()); }
                 self.refeed_queue.borrow_mut().push_back(bytes.clone());
                 // keep the delivery chain alive
                 self.refeed_retained(0.0, 1, 0);
             } else {
                 if self.pending_resequence.get() {
                     self.pending_resequence.set(false);
-                    eprintln!("[mse] firing owed resequence track={}", self.track_id.get());
+                    if std::env::var("FEATHER_MEDIA_DBG").is_ok() { eprintln!("[mse] firing owed resequence track={}", self.track_id.get()); }
                     ms.resequence_track(self.track_id.get());
                 }
                 if !ms.push_appended_data(self.track_id.get(), bytes.clone()) {
@@ -963,7 +963,7 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
         self.retained.borrow_mut().clear();
         self.init_cache.borrow_mut().clear();
         self.updating.set(false);
-        eprintln!("[mse] abort track={} — parser state reset", self.track_id.get());
+        if std::env::var("FEATHER_MEDIA_DBG").is_ok() { eprintln!("[mse] abort track={} — parser state reset", self.track_id.get()); }
         // Abort declares a discontinuity: the next append is a new stream
         // whose init the demuxer cannot adopt mid-flow — resequence in-band.
         // Owed, not fired: the player may not be registered yet, and the mark
