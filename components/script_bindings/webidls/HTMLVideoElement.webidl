@@ -18,3 +18,26 @@ partial interface HTMLVideoElement {
   [Pref="media_testing_enabled"]
   attribute EventHandler onpostershown;
 };
+
+// https://w3c.github.io/media-playback-quality/
+partial interface HTMLVideoElement {
+  VideoPlaybackQuality getVideoPlaybackQuality();
+};
+
+// https://w3c.github.io/video-animator-integration/#videoframecallbackmetadata
+dictionary VideoFrameCallbackMetadata {
+  required DOMHighResTimeStamp presentationTime;
+  required DOMHighResTimeStamp expectedDisplayTime;
+  required unsigned long width;
+  required unsigned long height;
+  required double mediaTime;
+  required unsigned long presentedFrames;
+};
+
+callback VideoFrameRequestCallback = undefined (double now, VideoFrameCallbackMetadata metadata);
+
+// https://w3c.github.io/video-animator-integration/#dom-htmlvideoelement-requestvideoframecallback
+partial interface HTMLVideoElement {
+  unsigned long requestVideoFrameCallback(VideoFrameRequestCallback callback);
+  undefined cancelVideoFrameCallback(unsigned long handle);
+};
