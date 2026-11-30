@@ -13664,3 +13664,9 @@ cluely.com real-site end-to-end: op0 h2 scrolled into view reaches computed opac
 - DOMString `.str()` returns StringView — match with `&*hint.str()`, not `.as_str()`.
 - mixin+includes vs partial interface: proven pattern for Navigator additions is `partial interface Navigator` in the feature's own webidl (LockManager shape) — mixin route untested, avoided.
 - TIME: 2026-12-01 ~01:40 UTC
+
+## sec1zt663 — YouTube interaction-death Linux repro: NEGATIVE + Xvfb keyboard-focus trap
+- Verdict: signed-out youtube.com renders CORRECTLY (logo/search/signin/empty-feed) and interaction is ALIVE: hover/mousemove reach pages, clicks fire mousedown/up, keyboard reaches content. The user-reported death (no scroll/hover/icons) NOT reproducible on Linux signed-out — consistent with agy's state-gated hypothesis (consent modal or signed-in state; likely Windows-lane territory).
+- HARNESS TRAP (cost an hour): Xvfb has NO window manager → X input focus is unset → XTEST keyboard events are DISCARDED entirely (chrome AND page). Mouse buttons/motion deliver by pointer position so they work — masquerading as "keyboard-specific feather bug". FIX: `xdotool search --name <title>` then `xdotool windowfocus <id>` once after launch; keys then flow. Symptoms without it: clicks work, typing does nothing anywhere.
+- First-click warmups: initial clicks may land as focus-clicks; click twice when testing.
+- TIME: 2026-12-01 ~02:05 UTC
