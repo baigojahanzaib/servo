@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::rc::Rc;
+use std::time::Instant;
 
 use embedder_traits::{AnimationState, FocusSequenceNumber};
 use layout_api::ScriptThreadFactory;
@@ -83,6 +84,14 @@ pub struct Pipeline {
     /// no active document, the [`Pipeline`] will never be unthrottled. Throttled pipelines do
     /// not update animations and their timers are slowed.
     has_active_document: bool,
+
+    /// Timestamp when this [`Pipeline`] was suspended into the back-forward cache
+    /// (`has_active_document` transitioned `true -> false`), cleared upon reactivation.
+    pub suspended_at: Option<Instant>,
+
+    /// Whether this [`Pipeline`] is ineligible for back-forward caching (e.g., active
+    /// media playback). Ineligible pipelines are evicted immediately on navigation away.
+    pub bfcache_ineligible: bool,
 }
 
 impl Pipeline {
@@ -145,6 +154,8 @@ impl Pipeline {
             focus_sequence: FocusSequenceNumber::default(),
             // Assume that every new Pipeline has an active document until told otherwise.
             has_active_document: true,
+            suspended_at: None,
+            bfcache_ineligible: false,
         };
 
         if webview_hidden {
@@ -223,9 +234,12 @@ impl Pipeline {
 
         self.has_active_document = has_active_document;
 
-        // If the active document has gone away, throttle the WebView.
+        // If the active document has gone away, record suspension time and throttle.
         if !self.has_active_document {
+            self.suspended_at = Some(Instant::now());
             self.send_throttle_messages(true);
+        } else {
+            self.suspended_at = None;
         }
     }
 

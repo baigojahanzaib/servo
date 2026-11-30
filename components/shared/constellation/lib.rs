@@ -94,6 +94,9 @@ pub enum EmbedderToConstellationMessage {
     /// which means they use less resources, by stopping animations and running timers at a
     /// heavily limited rate.
     SetWebViewHidden(WebViewId, bool),
+    /// Notify the Constellation of memory pressure: evict all suspended BFCache pipelines across
+    /// all `WebView`s (leaving active foreground pipelines intact) and trigger GC.
+    NotifyMemoryPressure,
     /// The Servo renderer scrolled and is updating the scroll states of the nodes in the
     /// given pipeline via the constellation.
     SetScrollStates(PipelineId, ScrollStateUpdate),
