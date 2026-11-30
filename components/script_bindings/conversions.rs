@@ -175,15 +175,7 @@ impl FromJSValConvertible for ByteString {
 
 impl<T> ToJSValConvertible for Reflector<T> {
     fn to_jsval(&self, cx: &mut JSContext, mut rval: MutableHandleValue) {
-        let mut obj = self.get_jsobject().get();
-        if obj.is_null() {
-            obj = unsafe {
-                crate::reflector::materialize_reflector(
-                    cx,
-                    self as *const Self as *const std::ffi::c_void,
-                )
-            };
-        }
+        let obj = self.get_jsobject().get();
         assert!(!obj.is_null());
         rval.set(ObjectValue(obj));
         maybe_wrap_value(cx, rval);

@@ -18,20 +18,7 @@ pub(crate) trait DomGlobal {
 }
 
 impl<T: DomGlobalGeneric<DomTypeHolder>> DomGlobal for T {
-    #[expect(unsafe_code)]
     fn global(&self) -> DomRoot<GlobalScope> {
-        if self.reflector().get_jsobject().is_null() {
-            let proto_id = self.reflector().proto_id();
-            use crate::dom::node::Node;
-            use script_bindings::conversions::IDLInterface;
-            use script_bindings::inheritance::Castable;
-            assert!(
-                proto_id >= Node::PROTO_FIRST && proto_id <= Node::PROTO_LAST,
-                "DomGlobal::global() called on unwrapped non-Node (proto_id={proto_id})"
-            );
-            let node = unsafe { &*(self.reflector() as *const _ as *const Node) };
-            return DomRoot::from_ref(node.owner_doc().window().upcast::<GlobalScope>());
-        }
         <Self as DomGlobalGeneric<DomTypeHolder>>::global_from_reflector(self)
     }
 }
