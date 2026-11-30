@@ -563,7 +563,7 @@ impl MseDrainState {
     /// out, after which starvation honesty (the present-pos clamp) applies.
     fn post_seek_recovery_report(&self) -> Option<f64> {
         let started = (*self.started_at.lock().unwrap())?;
-        if started.elapsed().as_millis() < 6000 {
+        if started.elapsed().as_millis() < 15000 {
             return Some(f64::from_bits(self.seek_target_bits.load(Ordering::SeqCst)));
         }
         None
@@ -2143,7 +2143,22 @@ impl GStreamerPlayer {
                     // re-plumbing while the pipeline recovered cleanly to the live
                     // edge at 470) made player.js conclude the seek never landed,
                     // firing the terminal pause-fight before recovery could complete.
-                    let post_seek = timer_drain.post_seek_recovery_report();
+                    // Frame-gated release (sec-win26): the pin lifts the moment
+                    // recovery genuinely completes — a frame has presented at or
+                    // past the seek target — because re-plumbing time varies
+                    // wildly (measured 4.3s to 6.6s+ across boots) and a fixed
+                    // window either expires mid-recovery (the 6s window vs the
+                    // 6.6s drain-timeout — pin lifted, positions regressed to the
+                    // priming clamp, player.js pause-fired) or pins far too long.
+                    let recovery_done = !present_pos.is_nan() &&
+                        present_pos >= f64::from_bits(
+                            timer_drain.seek_target_bits.load(Ordering::SeqCst),
+                        ) - 1.0;
+                    let post_seek = if recovery_done {
+                        None
+                    } else {
+                        timer_drain.post_seek_recovery_report()
+                    };
                     if let Some(target) = post_seek {
                         target
                     } else if present_pos.is_nan() {
