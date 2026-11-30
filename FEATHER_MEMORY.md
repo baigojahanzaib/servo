@@ -11812,3 +11812,47 @@ Scope: Every periodic wakeup, polling thread, and background timer that prevents
    - `main.rs` correctly uses `ControlFlow::Wait` at idle, with `WaitUntil` only when `DEFERRED_REDRAW` or `egui` requests a repaint (`lines 840, 893`). Watch for any `egui` widget calling `ctx.request_repaint()` / `request_repaint_after(...)` on hover/spinner/cursor blink — a single blinking text cursor in the URL bar wakes the entire `egui` + Servo present loop at 2 Hz forever when focused!
    - **Chrome:** Blinking caret uses a minimal damaged-rect compositor update (or OS native input), never repainting the full window surface.
    - **Fix:** Ensure `FeatherApp` only requests repaints on actual state transitions and pauses caret blink when the window loses focus (`WindowEvent::Focused(false)`).
+
+## Spec Eff-4: HTTP Disk Cache Enablement + 4 Live SQLite Bugs + Byte-Weighted Memory Cache (`sec-spec-eff-4`, 2026-11-30)
+
+**Target:** Enable persistent HTTP disk caching in Feather (eliminating 500–2000 ms cold repeat-launch waterfalls), fix all 4 live bugs in `components/net/disk_cache.rs`, and replace the unbounded `UnitWeighter` in `components/net/http_cache.rs` with a byte-weighted cap matching Chrome's `SimpleCache` + `MemoryCache` two-tier model. *(Extends and consolidates `sec-spec-p0-3` with the `http_cache.rs:326` `UnitWeighter` discovery and `sec-spec-eff-1` bytecode-cache hook.)*
+
+### 1. Exact Files & Functions to Change
+1. **`servo/components/net/disk_cache.rs:107-344` (Fix all 4 live SQLite bugs + non-blocking worker):**
+   - **Bug 1 — Sync SQLite on Tokio worker (`lines 197-317`):** Move all `rusqlite::Connection` calls off Tokio network threads onto a dedicated single-threaded blocking worker (or `tokio::task::spawn_blocking` with a `std::sync::Mutex<Connection>` / dedicated `mpsc` actor thread so Tokio I/O workers NEVER stall on disk fsync/read). Set `PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA busy_timeout=2000;` in `DiskCache::new` (`line 107`).
+   - **Bug 2 — `DiskCache::get` deletes the row on read (`lines 197-256`):** Remove the `DELETE FROM disk_cache WHERE key = ?` inside `get()`; instead update `last_accessed` (debounced/async) and promote the key in the in-memory LRU so crash/kill never loses read-hit entries!
+   - **Bug 3 — `delete_until_cache_size` evicts NEWEST entries (LIFO) + infinite loop on empty queue (`lines 319-344`):**
+     - Replace `VecDeque` linear scan + `pop_back()` (LIFO!) with an O(1) `IndexMap<String, usize>` / `lru::LruCache<String, usize>` ordered oldest-first, evicting with `pop_front()` (true LRU!).
+     - Track `current_bytes: usize` incrementally (instead of summing the whole index every write).
+     - Break cleanly if the LRU is empty (fixes infinite loop when a single entry exceeds `max_size`), skip empty `DELETE` SQL, and reject/bypass entries larger than `max_size / 4` (matching Chrome's max single-entry ratio).
+   - **Bug 4 — Duplicate `DiskCacheTable::Data` column in `store()` SQL `UPDATE` (`lines 258-317`):** Remove the duplicate column binding in the upsert statement and keep `ON CONFLICT(key) DO UPDATE SET ...` atomic.
+   - **Metadata hook for `sec-spec-eff-1`:** Expose optional `code_cache` companion table (or `cached_metadata BLOB` column) deleted automatically on key eviction so HTTP disk cache and JS bytecode cache share one clean WAL SQLite database.
+2. **`servo/components/net/http_cache.rs:266-335` (Fix `UnitWeighter` -> Byte-Weighted `MemoryCache`):**
+   - **Live issue on `servo@cb83a4d3c6c`:** `HttpCache::new` (`lines 323-329`) still constructs `Cache::with(size, size as u64, UnitWeighter, DefaultHashBuilder::default(), lifecycle)` — weighting every URL as `1` regardless of body size!
+   - Implement `struct ByteWeighter;` (`impl Weighter<CacheKey, CacheEntry> for ByteWeighter`) returning the clamped `u64` sum of buffered response bytes + header overhead (minimum weight `1`).
+   - Cap `HttpCache` in-memory capacity by bytes (e.g. `32–64 MiB`, driven by `network_http_cache_memory_max_bytes` pref) so multi-MB JS/video/WASM bodies spill to `DiskCache` instead of bloating RSS.
+   - Ensure `MemoryCacheLifecycle::on_evict` writes evicted cacheable entries to `DiskCache` asynchronously (via the non-blocking worker) without dropping in-flight responses.
+3. **`feather/shell-new/src/engine.rs:552-725` (Enable in Feather):**
+   - Set `prefs.network_http_disk_cache = true` (and `network_http_disk_cache_size_mb = 256` or `512`) and pass Feather's persistent cache dir (`config_dir.join("http_cache")`) into `ServoBuilder` / `Opts::config_dir`.
+   - Call `drain_to_disk` (or flush WAL checkpoint) cleanly on `FeatherApp` shutdown without blocking > 500 ms.
+
+### 2. Correct Behavior (Chrome `SimpleCache` + `MemoryCache` Reference)
+- **Two-tier hierarchy:** Hot responses live in a strict byte-capped in-memory cache (~32–64 MiB); cold/evicted cacheable responses persist in the on-disk WAL SQLite cache (~256–512 MiB) across restarts.
+- **Zero network-thread stalls:** Disk reads/writes NEVER run on the Tokio socket poll threads; slow disk I/O only delays the specific request awaiting that cache entry.
+- **Crash-safe persistence:** Reading a cached entry NEVER deletes it; killing the process mid-session preserves all previously stored entries.
+- **Private-mode isolation:** `HttpCacheAssignment::Private` keeps `disk_cache: None` and never touches disk.
+
+### 3. Verification Harness
+1. **Unit tests (`components/net/disk_cache.rs`):**
+   - **True LRU order:** Insert A, B, C; read A (touching it); insert D forcing eviction -> assert **B** is evicted, **A** survives (`pop_front()`, not `pop_back()`).
+   - **Crash-safe read:** `store(k)` -> `get(k)` -> drop `DiskCache` without `drain_to_disk` -> reopen SQLite -> assert `get(k)` STILL hits!
+   - **Oversized entry termination:** Store a blob `> max_size` -> assert immediate graceful skip (no infinite loop, no panic).
+   - **Overwrite dedup:** `store(k, v1)` then `store(k, v2)` -> assert single SQLite row and accurate `current_bytes`.
+2. **Byte-weighter unit test (`components/net/http_cache.rs`):** Insert 10 × 10 MiB entries into a 32 MiB byte-capped `HttpCache` -> assert total resident memory stays `<= 32 MiB` (would have been `100 MiB` under `UnitWeighter`).
+3. **Feather restart integration test:** Load local server with `Cache-Control: max-age=3600` assets -> restart Feather -> reload -> assert **0 network requests** (or `304`) for cached assets and repeat-launch load time drops by >= 50%.
+
+### 4. Edge Cases & What Can Go Wrong
+- **Multi-instance SQLite locking:** If two Feather processes open the same profile dir simultaneously, `WAL` + `busy_timeout=2000` prevents immediate `SQLITE_BUSY` crashes; if `DiskCache::new` still fails to open/lock, degrade gracefully to memory-only (`disk_cache: None`) with a warning instead of panicking.
+- **Corrupt database file:** On `SQLITE_CORRUPT` / `SQLITE_NOTADB` during open or query, delete and recreate the SQLite file cleanly (cache is disposable — never block browser startup!).
+- **Streaming / `Range` responses (`206 Partial Content`):** Do not cache partial video byte ranges as full-body responses under the bare URL key unless `Range` header is part of the key (or skip caching `206` in v1) so MSE/video seeking never receives a corrupt truncated body.
+- **Weight drift on `Arc<TokioRwLock<Vec<CachedResource>>>` mutation:** When `HttpCache` appends chunks to an in-flight `CacheEntry` after insertion, call `quick_cache::Cache::replace` (or insert only once body is complete / update weight on EOF) so `ByteWeighter` reflects actual final body size rather than `0` at header time!
