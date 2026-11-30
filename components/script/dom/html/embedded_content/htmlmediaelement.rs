@@ -3218,8 +3218,9 @@ impl HTMLMediaElement {
         }
     }
 
-    fn playback_video_frame_updated(&self, no_gc: &NoGC) {
+    fn playback_video_frame_updated(&self, cx: &mut JSContext) {
         frame_prof_maybe_dump();
+        let no_gc = &cx.no_gc();
         let Some(video_element) = self.downcast::<HTMLVideoElement>() else {
             return;
         };
@@ -3257,6 +3258,13 @@ impl HTMLMediaElement {
                 }
             }
         }
+
+        // rVFC + getVideoPlaybackQuality feed: one call per presented frame.
+        // Players (twitch, youtube) measure presentation smoothness through
+        // these APIs — with them absent the player concludes a permanent
+        // stall and fires pause-recovery cycles (measured on live twitch).
+        let media_time: f64 = *self.CurrentTime();
+        video_element.on_frame_presented(cx, media_time);
     }
 
     fn playback_need_data(&self, cx: &JSContext) {
@@ -5038,7 +5046,7 @@ impl HTMLMediaElementEventHandler {
             },
             PlayerEvent::SeekDone(position) => element.playback_seek_done(cx, position),
             PlayerEvent::StateChanged(ref state) => element.playback_state_changed(cx, state),
-            PlayerEvent::VideoFrameUpdated => element.playback_video_frame_updated(cx.no_gc()),
+            PlayerEvent::VideoFrameUpdated => element.playback_video_frame_updated(cx),
         }
     }
 }
