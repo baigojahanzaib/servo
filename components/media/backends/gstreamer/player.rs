@@ -426,6 +426,16 @@ struct MseDrainState {
     /// False after a forward-passthrough cancel: the backward seek's
     /// target reanchor is suppressed, but shift calibration survives.
     reanchor_allowed: AtomicBool,
+    /// Highest media-time (pts minus shift-at-capture) ever decoded,
+    /// f64 bits — the decode frontier. Forward discontinuity reanchors
+    /// clamp to it: a target beyond every frame the pipeline has ever
+    /// seen is player.js speculation, and adopting it inflates the
+    /// reported position past real content, which feeds the rebase
+    /// continuation and compounds (the vboot1 inflation chain:
+    /// reanchor 1543 -> position 208-vs-1543 confusion -> rebase shift
+    /// blowout). The frontier ratchets forward as decode progresses,
+    /// so legitimate live-edge leaps land within seconds of appends.
+    frontier_bits: AtomicU64,
     started_at: Mutex<Option<std::time::Instant>>,
     video_dropped: AtomicU64,
     audio_dropped: AtomicU64,
@@ -445,6 +455,7 @@ impl MseDrainState {
             script_shift_gen: AtomicU64::new(0),
             reanchor_shift_on_next_frame: AtomicBool::new(false),
             reanchor_allowed: AtomicBool::new(true),
+            frontier_bits: AtomicU64::new(0.0f64.to_bits()),
             started_at: Mutex::new(None),
             video_dropped: AtomicU64::new(0),
             audio_dropped: AtomicU64::new(0),
@@ -453,6 +464,25 @@ impl MseDrainState {
 
     fn stream_shift(&self) -> f64 {
         f64::from_bits(self.stream_shift_bits.load(Ordering::Relaxed))
+    }
+
+    fn frontier_max(&self, media_time: f64) {
+        let mut cur = self.frontier_bits.load(Ordering::Relaxed);
+        while media_time > f64::from_bits(cur) {
+            match self.frontier_bits.compare_exchange_weak(
+                cur,
+                media_time.to_bits(),
+                Ordering::SeqCst,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    fn frontier(&self) -> f64 {
+        f64::from_bits(self.frontier_bits.load(Ordering::Relaxed))
     }
 
     fn set_stream_shift(&self, shift: f64) {
@@ -944,11 +974,24 @@ impl PlayerInner {
                     let clock_now = self.media_clock.lock().unwrap().now();
                     let real_delta = time - clock_now;
                     if real_delta > 10.0 {
+                        // Clamp to the decode frontier (+5s grace for the
+                        // append-to-decode lag): targets beyond every
+                        // frame the pipeline has ever produced are
+                        // player.js speculation, and adopting them
+                        // inflates position past real content — the
+                        // rebase continuation then compounds the error
+                        // into permanent starvation.
+                        let frontier = self.mse_drain.frontier();
+                        let clamped = if frontier > 0.0 {
+                            time.min(frontier + 5.0)
+                        } else {
+                            time
+                        };
                         eprintln!(
-                            "[mse] forward discontinuity reanchor {:.2} -> {:.2}",
-                            clock_now, time
+                            "[mse] forward discontinuity reanchor {:.2} -> {:.2} (frontier {:.1})",
+                            clock_now, clamped, frontier
                         );
-                        self.media_clock.lock().unwrap().reanchor(time);
+                        self.media_clock.lock().unwrap().reanchor(clamped);
                     }
                 }
                 self.mse_drain.cancel_drain();
@@ -2211,6 +2254,10 @@ impl GStreamerPlayer {
                         if let Some(pts) = frame_pts {
                             video_drain.maybe_calibrate_post_drain_shift(pts, &frame_clock);
                             frame_clock.lock().unwrap().anchor_first_frame(pts);
+                            // Decode-frontier ratchet: media-time of this
+                            // frame under the current shift mirror.
+                            let mt = pts - video_drain.stream_shift();
+                            video_drain.frontier_max(mt);
                         }
                         let Some(frame) = render.lock().unwrap().get_frame_from_sample(sample)
                         else {
