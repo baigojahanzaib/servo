@@ -6,7 +6,9 @@ use dom_struct::dom_struct;
 use js::context::{JSContext, NoGC};
 use script_bindings::reflector::{Reflector, reflect_dom_object};
 
+use crate::dom::bindings::codegen::Bindings::MimeTypeBinding::MimeTypeMethods;
 use crate::dom::bindings::codegen::Bindings::PluginArrayBinding::PluginArrayMethods;
+use crate::dom::bindings::codegen::Bindings::PluginBinding::PluginMethods;
 use crate::dom::bindings::root::{Dom, DomRoot};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::globalscope::GlobalScope;
