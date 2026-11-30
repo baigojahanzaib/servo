@@ -12463,3 +12463,16 @@ root cause chain (each verified against live logs):
 2. blind reanchor — first forward leap reanchored 0->184 with frontier zero (pure player.js speculation); clock never rejoined reality. fix: discontinuity reanchors no-op until frontier > 0.
 suspect locations (for future regressions): mse_drain frontier_bits mirror, is_video_draining timeout branch, forward discontinuity reanchor clamp in player.rs, gap-signature suppression in htmlmediaelement.rs, continuation-rebase rewrite in sourcebuffer.rs
 negative results: reanchors following player.js speculative targets inflate position -> continuation-rebase shift compounding -> append starvation (fixed by frontier clamp); cancel_drain zeroing calibration_gen killed the late marker (fixed: calibration survives cancel).
+
+## sec-win21 — live-boot endgame: the four-layer position chain (branch devin/mse-forward-catchup, #170)
+
+symptom: live boot freezes with pipeline healthy (presenter advancing, thousands of frames) but vt frozen — often exactly at a player.js seek target; pause spiral (update_media_state PAUSE/PLAY oscillation) terminal.
+root cause chain — FOUR independent layers, each verified against live logs:
+1. seeking latch drops position updates (playback_position_changed early-return while seeking) — fixed: MSE ungated.
+2. CurrentTime() reads back frozen current_seek_position while seeking latched — vt pinned at exact target — fixed: MSE reads official position always (inversion: truth is presented frames, seeking is byte-oriented detail).
+3. buffered index reported post-rewrite inflated positions — player.js live-edge computation doubled away from reality (target exactly matched inflated pts) — INFLATION LOOP — fixed: index in original media namespace (sec-win21 proper).
+4. boot backward seeks into the priming segment execute destructive reset+refeed — position collapses into priming namespace — spiral trigger. 300s threshold can't fire at boot (frontier still small). fixed: priming-shape signature (sub-2s isolated start segment, disjoint content after).
+plus presenter-side discontinuity reanchor: boot forward leaps land before frames exist, seek-path reanchor correctly refuses (frontier zero), nothing else moves the clock — future-trap deadlock. fixed: when whole stash uniformly >10s ahead, the clock is wrong not the frames.
+suspect locations: playback_position_changed/CurrentTime in htmlmediaelement.rs, scan_fmp4_timecodes indexing + last_applied_rebase_shift in sourcebuffer.rs, presenter tick reanchor + discontinuity reanchor in player.rs, MseDrainState shift mirrors.
+negative results: drain auto-calibration never fired in the analyzed run (ruled out); eviction logic not implicated; shift double-counting ruled out (rewrite adds, media subtracts — coherent).
+methodology: harness file-lock crashes produce 2-second fake runs — validate run durations; wedgerepro now retries deletions.
