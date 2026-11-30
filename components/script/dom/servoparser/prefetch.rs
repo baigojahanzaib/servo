@@ -122,7 +122,7 @@ struct PrefetchSink {
     /// `<link rel="preload">` and the consuming element, which share one
     /// fetch; dedupe here so each pair is queued once.
     #[no_trace]
-    seen_urls: RefCell<HashSet<(Destination, ServoUrl)>>,
+    seen_urls: RefCell<HashSet<(Destination, ServoUrl, Option<CorsSettings>)>>,
     /// Mutable because `<meta name="referrer">` can rewrite the policy
     /// mid-document, and later preloads must match what the real fetches
     /// will send or the cache keys diverge (double-fetch).
@@ -276,10 +276,18 @@ impl PrefetchSink {
         self.get_attr(tag, name).map(|attr| &*attr.value)
     }
 
-    fn dedupe_and_check(&self, destination: Destination, url: &ServoUrl) -> bool {
+    /// The dedupe key includes the CORS mode: a `Vary: Origin`/`Cookie`
+    /// response cannot satisfy both the anonymous and credentialed variant
+    /// of the same URL, so they are distinct fetches and both may preload.
+    fn dedupe_and_check(
+        &self,
+        destination: Destination,
+        url: &ServoUrl,
+        cors_setting: Option<CorsSettings>,
+    ) -> bool {
         self.seen_urls
             .borrow_mut()
-            .insert((destination, url.clone()))
+            .insert((destination, url.clone(), cors_setting))
     }
 
     fn send_prefetch(&self, request: net_traits::request::RequestBuilder) {
@@ -300,7 +308,12 @@ impl PrefetchSink {
         if let Some(type_attr) = self.attr_val(tag, local_name!("type")) {
             let ty = type_attr.trim();
             if ty.eq_ignore_ascii_case("module") {
-                cors_setting = Some(CorsSettings::Anonymous);
+                // Module fetches are always cors-mode, but
+                // `crossorigin="use-credentials"` must survive — the
+                // credentialed module fetch depends on cookies.
+                if cors_setting.is_none() {
+                    cors_setting = Some(CorsSettings::Anonymous);
+                }
             } else if !ty.is_empty() &&
                 !SCRIPT_JS_MIMES
                     .iter()
@@ -312,7 +325,7 @@ impl PrefetchSink {
         let Some(url) = self.get_url(tag, local_name!("src")) else {
             return;
         };
-        if !self.dedupe_and_check(Destination::Script, &url) {
+        if !self.dedupe_and_check(Destination::Script, &url, cors_setting) {
             return;
         }
         debug!("Prefetch script {}", url);
@@ -368,7 +381,8 @@ impl PrefetchSink {
         let Some(url) = url else {
             return;
         };
-        if !self.dedupe_and_check(Destination::Image, &url) {
+        let cors_setting = self.get_cors_settings(tag, local_name!("crossorigin"));
+        if !self.dedupe_and_check(Destination::Image, &url, cors_setting) {
             return;
         }
         debug!("Prefetch img {}", url);
@@ -377,7 +391,7 @@ impl PrefetchSink {
             Some(self.webview_id),
             url,
             Destination::Image,
-            self.get_cors_settings(tag, local_name!("crossorigin")),
+            cors_setting,
             None,
             self.referrer.clone(),
         )
@@ -427,16 +441,17 @@ impl PrefetchSink {
         let Some(url) = self.get_url(tag, local_name!("href")) else {
             return;
         };
-        if !self.dedupe_and_check(destination, &url) {
-            return;
-        }
         debug!("Prefetch link {:?} {}", destination, url);
         let mut cors_setting = self.get_cors_settings(tag, local_name!("crossorigin"));
-        if module || destination == Destination::Font {
+        if (module || destination == Destination::Font) && cors_setting.is_none() {
             // Module fetches are always cors-mode; fonts default to
             // Anonymous even without the crossorigin attribute. Both must
-            // match the real fetch or the cache key diverges.
+            // match the real fetch or the cache key diverges — but an
+            // explicit `crossorigin="use-credentials"` wins.
             cors_setting = Some(CorsSettings::Anonymous);
+        }
+        if !self.dedupe_and_check(destination, &url, cors_setting) {
+            return;
         }
         let referrer_policy = self.get_referrer_policy(tag, local_name!("referrerpolicy"));
         let integrity_metadata = self
