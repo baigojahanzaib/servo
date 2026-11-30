@@ -32,6 +32,10 @@ pub(crate) struct SourceBuffer {
     updating: Cell<bool>,
     mode: Cell<AppendMode>,
     timestamp_offset: Cell<f64>,
+    /// The continuation-rebase shift applied to the most recent append's
+    /// bytes — needed to index buffered ranges back in the original media
+    /// namespace (sec-win21).
+    last_applied_rebase_shift: Cell<f64>,
     buffered: script_bindings::cell::DomRefCell<TimeRangesContainer>,
     /// Cached init segment (bytes before the first media cluster/moof), needed
     /// to re-sequence the demuxer after a seek reset — post-seek appends from
@@ -106,6 +110,7 @@ impl SourceBuffer {
             updating: Cell::new(false),
             mode: Cell::new(AppendMode::Segments),
             timestamp_offset: Cell::new(0.0),
+            last_applied_rebase_shift: Cell::new(0.0),
             buffered: script_bindings::cell::DomRefCell::new(TimeRangesContainer::default()),
             init_cache: script_bindings::cell::DomRefCell::new(Vec::new()),
             needs_init_refeed: std::cell::Cell::new(false),
@@ -755,6 +760,9 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
                         total,
                         &self.init_cache.borrow(),
                     );
+                    self.last_applied_rebase_shift.set(total);
+                } else {
+                    self.last_applied_rebase_shift.set(0.0);
                 }
             }
         }
@@ -814,17 +822,33 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
             // Per-track ranges (av-interleaved fmp4) are all on the shared
             // media timeline after correct per-track timescale conversion —
             // index each. Contiguity bridging uses the first (primary) track.
+            // Namespace correction (sec-win21): the scan reads post-rewrite
+            // tfdt values — inflated by the continuation shift — but player.js
+            // computes live edges and seek targets in the ORIGINAL media
+            // timeline. Indexing the inflated values fed the inflation loop
+            // measured on twitch boot: buffered.end read 3886 (pts+shift),
+            // player.js seeked there, the next rebase continuation inflated
+            // again — positions doubled away from real content and the clock
+            // future-trapped permanently. Index in the original namespace by
+            // subtracting exactly the shift this append was rewritten with.
+            let shift_correction = if self.mode.get() == AppendMode::Sequence {
+                0.0
+            } else {
+                self.last_applied_rebase_shift.get()
+            };
             for (i, (fs, fe)) in fmp4_ranges.iter().enumerate() {
+                let fs = fs - shift_correction;
+                let fe = fe - shift_correction;
                 if i == 0 && self.has_fmp4_start.get() {
                     let prev_start = self.last_fmp4_start.get();
-                    if *fs > prev_start && *fs - prev_start < 30.0 {
-                        let _ = ranges.add(prev_start, *fs);
+                    if fs > prev_start && fs - prev_start < 30.0 {
+                        let _ = ranges.add(prev_start, fs);
                     }
                 }
-                let _ = ranges.add(*fs, *fe);
+                let _ = ranges.add(fs, fe);
             }
             let (fs, fe) = fmp4_ranges[0];
-            self.last_fmp4_start.set(fs);
+            self.last_fmp4_start.set(fs - shift_correction);
             self.has_fmp4_start.set(true);
             // Retention keys bytes by the full span of the append — with
             // coherent per-track values the min/max span is tight.

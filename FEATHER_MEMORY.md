@@ -12434,6 +12434,49 @@ To make JS wrappers genuinely lazy **without** rewriting Servo's entire DOM into
   - `d3d11h264dec` / `d3d11vp9dec` / `d3d11av1dec` / `d3d11h265dec` outrank MediaFoundation (`mf*`) on RTX 3060; with `RenderImport` gated off, GStreamer auto-downloads decoded NV12 to system memory and feeds `GStreamerRender` (`render.rs:216-240`), which already carries the odd-width NV12 chroma packing fix (`render.rs:137-148`) and `GstVideoMeta` stride handling (`render.rs:227-229`).
   - **P2 polish (for when Windows zero-copy is re-enabled):** Port `macos.rs:166-189`'s `info.colorimetry().matrix().kr_kb()` uniform to `egl.rs:397-406` (currently hardcoded to BT.601 -> shifted colors on 1080p BT.709 video). Note: MSE seek/rewind bugs from `sec-review-sweep` (PRs #140/#145) are cross-platform and apply identically on Windows.
 
+## sec-win20 — boot-race wedge: calibration killed by forward-cancel (servo#170)
+
+symptom: nondeterministic boot freeze — clock frozen low (e.g. 2.4),
+stash full of far-future frames (pts thousands), presented count stuck,
+some runs pass cleanly on identical content.
+mechanism: backward boot reset executes; player.js forward passthrough
+lands BEFORE the late video drain-marker; pre-fix cancel_drain zeroed
+calibration_gen; marker arrived dead; shift never calibrated; every
+rebased frame permanently future-trapped. Coin-flip on marker timing.
+suspect locations for future boot-path freezes:
+- drain state machine transitions around cancel_drain/start_drain —
+  check whether stream-byte truth (shift calibration) is being tied to
+  player.js-intent state (seek targets) — they are independent and
+  conflating them is the repeating failure family.
+- drain-timeout with dropped=0 means the pipeline never flowed during
+  the window — re-plumbing latency, not drain failure; markers arriving
+  after the timeout are STILL essential for calibration.
+- verification methodology: nondeterministic boot races need MULTIPLE
+  35min runs — a single pass proves nothing (v3 passed, v4 froze, same
+  binary family).
+
+## sec-win20b — live-boot endgame holes closed (branch devin/mse-forward-catchup, #170)
+
+symptom: boot freeze with clock stuck low while front pts huge (gaptest2: now=9.2 front=192 presented frozen at 168)
+root cause chain (each verified against live logs):
+1. pre-calibration frame window — frames flowing between the 1.5s drain-timeout and the late video marker (~2.7s re-plumbing) bake the uncalibrated shift into their capture permanently; 4 fill the stash and deadlock presentation before calibration fires. fix: timeout extends the drop while calibration pending.
+2. blind reanchor — first forward leap reanchored 0->184 with frontier zero (pure player.js speculation); clock never rejoined reality. fix: discontinuity reanchors no-op until frontier > 0.
+suspect locations (for future regressions): mse_drain frontier_bits mirror, is_video_draining timeout branch, forward discontinuity reanchor clamp in player.rs, gap-signature suppression in htmlmediaelement.rs, continuation-rebase rewrite in sourcebuffer.rs
+negative results: reanchors following player.js speculative targets inflate position -> continuation-rebase shift compounding -> append starvation (fixed by frontier clamp); cancel_drain zeroing calibration_gen killed the late marker (fixed: calibration survives cancel).
+
+## sec-win21 — live-boot endgame: the four-layer position chain (branch devin/mse-forward-catchup, #170)
+
+symptom: live boot freezes with pipeline healthy (presenter advancing, thousands of frames) but vt frozen — often exactly at a player.js seek target; pause spiral (update_media_state PAUSE/PLAY oscillation) terminal.
+root cause chain — FOUR independent layers, each verified against live logs:
+1. seeking latch drops position updates (playback_position_changed early-return while seeking) — fixed: MSE ungated.
+2. CurrentTime() reads back frozen current_seek_position while seeking latched — vt pinned at exact target — fixed: MSE reads official position always (inversion: truth is presented frames, seeking is byte-oriented detail).
+3. buffered index reported post-rewrite inflated positions — player.js live-edge computation doubled away from reality (target exactly matched inflated pts) — INFLATION LOOP — fixed: index in original media namespace (sec-win21 proper).
+4. boot backward seeks into the priming segment execute destructive reset+refeed — position collapses into priming namespace — spiral trigger. 300s threshold can't fire at boot (frontier still small). fixed: priming-shape signature (sub-2s isolated start segment, disjoint content after).
+plus presenter-side discontinuity reanchor: boot forward leaps land before frames exist, seek-path reanchor correctly refuses (frontier zero), nothing else moves the clock — future-trap deadlock. fixed: when whole stash uniformly >10s ahead, the clock is wrong not the frames.
+suspect locations: playback_position_changed/CurrentTime in htmlmediaelement.rs, scan_fmp4_timecodes indexing + last_applied_rebase_shift in sourcebuffer.rs, presenter tick reanchor + discontinuity reanchor in player.rs, MseDrainState shift mirrors.
+negative results: drain auto-calibration never fired in the analyzed run (ruled out); eviction logic not implicated; shift double-counting ruled out (rewrite adds, media subtracts — coherent).
+methodology: harness file-lock crashes produce 2-second fake runs — validate run durations; wedgerepro now retries deletions.
+
 ---
 
 ## Pre-Flight Integration Risk Audit (`sec-audit-preflight-integration`, 2026-11-30)
