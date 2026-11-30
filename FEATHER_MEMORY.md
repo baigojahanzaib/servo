@@ -11259,6 +11259,56 @@ During page load restyles run near-continuously somewhere in the tree, so the gl
 
 **Measurement gotcha**: first-time-styling cost (fresh elements) is ~265us/query; small-dirty restyle flushes are far cheaper — do not conflate them when modeling boot cost.
 
+## sec-win13 — seek-direction coherence (the wedge fix)
+- Mechanism: the forward/backward MSE seek decision was computed twice — script layer against the element's current_playback_position, player layer re-derived from mse_last_reported (which lags badly across seeks). Live twitch evidence: script chose BACKWARD/refeed for target=0.333 pos=15 while the player chose forward passthrough for the same target in the same instant — the destructive mixed pairing: refeed bytes injected into a pipeline that never resets.
+- Wedge cascade: demuxer timestamp scramble → decode death → frozen position → player.js recovery-seek spiral → appends cap out and STOP mid-session. Captured live on a twitch mid-roll ad transition (pts restarting near zero, presenter namespace split) — the freeze repro harness caught it at t=672s on the unfixed binary.
+- Fix: seek_with_direction trait method — script layer decides once against the spec truth and passes the direction down; gstreamer uses it instead of re-deriving. Default ignores the hint (non-MSE backends unaffected). Coherent pairings by construction.
+- Symptom index entries:
+  - symptom: mid-session freeze, appends stop, no user seeks → suspect: ad-transition stream switch hitting the seek/reset race (namespace split in presenter ticks, pts restarting near zero)
+  - symptom: video frozen exactly at a seek target, rs=0, paused → suspect: mixed pairing refeed-without-reset (player passthrough + script refeed) — check for both "BACKWARD seek" (script) and "forward-seek passthrough" (player) lines for the same target in the same instant
+  - NEGATIVE: per-subtree cache granularity does not help boot (boot misses are no-entry — unique first-time queries); geometry-query flush-skip is unsound (scroll-node state flows through flushes)
+- [source: windows session; added: 2026-11-30; confidence: high]
+
+## sec-win14/15/16 — the boot-dance anatomy (twitch live wedge, deep arc)
+- Byte-level boot sequence: twitch appends priming fragments at [0..0.43], then the append frontier jumps to the live edge (thousands of seconds ahead). Buffered ranges are DISJOINT. Player.js oscillates seeks between the priming region and the edge — latency-management bookkeeping, not user intent.
+- ARCHITECTURAL MISMATCH: chrome's MSE is chunk-indexed — seeks within buffered ranges are free and non-destructive. Servo's is a push pipeline — every backward seek is a pipeline reset+refeed. Player.js assumes the chrome cost model; honoring its boot dance destroys the pipeline repeatedly at the most fragile moment.
+- Terminal endgame: after starvation player.js executes update_media_state PAUSE (element-level pause, not pipeline) and never resumes — clock frozen, frames present up to the frozen clock frontier then stop, decode continues in background, screen dead. paused=true rs=4 in probes.
+- TWITCH SETS FINITE DURATION (measured 35442s = broadcast length, growing in real time) — duration infinity does NOT detect liveness. Growth-revision detection implemented but the MSE duration path doesn't flow through playback_duration_changed — element Cell reads stale (dur=0.266 mid-dance). Detection remains unreliable — residual item.
+- Position truth inversion (sec-win14): implemented, correct-direction, INSUFFICIENT alone — the dance trigger is not position hallucination, it's the cost-model assumption.
+- Reset cooldown (15s) implemented to break the cascade: first reset survivable (measured: playback continues after single resets), overlapping resets ("seek gen=2 state settle timeout") are the killers.
+- d3d11 zero-copy audit: NOT Mac's lifetime-bug shape (conversion blits copy within the call — no long-lived import references); residual async-blit window documented, glFlush added, keyed mutex deferred to RTX first-light.
+- Symptom index entries:
+  - symptom: presenter tick now frozen + stash=0 + front=None while video sample pts advance → suspect: element-level PAUSE endgame (check update_media_state PAUSE) — decode alive but presentation starved by frozen clock
+  - symptom: vt frozen with paused=1 rs=4 → suspect: player.js pause-give-up after recovery exhaustion, not a decode wedge
+  - symptom: seek targets oscillating tiny/huge (0.266 vs 3461) in boot logs → the priming-vs-edge dance; check whether backward resets overlap (state settle timeout)
+  - NEGATIVE: duration-infinity does not detect live streams (twitch duration finite 35442)
+  - NEGATIVE: position inversion alone does not stop the boot dance
+- [source: windows session; added: 2026-11-30; confidence: high]
+
+## sec-win17 — the clock-reanchor poison (ad-transition wedge)
+- The passthrough path reanchors the media clock unconditionally at seek() entry. Routing suppressed backward seeks through it reanchored the clock to near-zero while the pipeline decoded live-edge pts — frames permanently in the future. Terminal evidence at a twitch mid-roll: stash=4 front=Some(8696.7) vs now=1233.7 — frames physically in the stash, never presentable.
+- Ad transitions spin up SEPARATE video elements/pipelines (probes show 2 video elements, multiple presenter namespaces). The main element's resume seeks hit the same race.
+- Negative inversion positions (pos=-4286) confirmed in live logs — refeed rebase transients produce pts < shift; clamped at zero.
+- Symptom: stash non-empty with front pts thousands of seconds ahead of now → namespace divergence via bad reanchor, NOT decode failure — check for backward seeks routed through passthrough in the preceding seconds.
+- [source: windows session; added: 2026-11-30; confidence: high]
+
+## sec-win18/18b/18c — namespace-coherent clock (the wedge endgame architecture)
+
+**sec-win18**: the MSE media clock anchors to PRESENTED FRAMES, never to seeks. Seek reanchors were a competing position truth player.js could mutate — forward passthrough reanchors compounded into a divergence spiral (clock targets inflating to 2x the content pts namespace within seconds; measured clock 2537 vs content pts 1265). Between frames the clock advances at wall rate (that IS the pacing); every presentation re-establishes the stream namespace as the only truth. Self-correcting: starvation catch-up bursts present late frames immediately; backward refeeds snap the clock to refed content on first present.
+
+**sec-win18b**: the continuation-rebase shift is PER-FRAME state, captured at push time. Frames decoded before a rebase carry pts in the pre-rebase namespace forever; applying the post-rebase shift at present time mapped priming frames (pts 0.2, shift 2536) to clock -2533 — permanent future-trap for everything correct (measured live).
+
+**sec-win18c**: even with per-frame capture, decode is async — frames in flight ACROSS the rebase flip carry pre-flip pts but capture post-flip shift, still mapping thousands negative, and unbounded reanchors dragged the clock with them (measured: now=-2073 vs front=2076, boot dead at 14 frames). Fixes: (1) presenter reanchors are bounded drift corrections (+-0.5s/frame, 0.02 deadband) — lone discontinuities cannot teleport the clock; (2) backward RESET seeks re-anchor explicitly in the seek path (legitimate rewind pacing — refed content must play at normal speed from the target, not burst-catch-up); forward passthroughs never move the clock.
+
+**#147 merge composition**: paint-queue coalescing pops all due frames per tick but renders only the latest — position truth is recorded only for the RENDERED frame (latest-wins is exactly right: skipped frames never hit the screen). Gating still reads the front frame's captured shift; both mechanisms compose without interference.
+
+Symptom index entries:
+- symptom: presenter now negative large (thousands) with front positive similar magnitude → in-flight rebase-flip mis-capture dragging the clock; fixed in 18c by bounded corrections — if seen on post-18c builds, the bound is leaking
+- symptom: boot dead at presented<20 with stash non-empty → clock future-trapped by namespace mismatch; check now vs front sign/magnitude divergence
+- NEGATIVE: reanchor-on-seek for MSE forward seeks is never correct — do not reintroduce
+- NEGATIVE: global (current) shift at present time is wrong for any frame produced before a rebase — must capture per-frame at push
+- [source: windows session; added: 2026-11-30; confidence: high]
+
 ## sec1zt609 — YouTube ad <-> content transition MSE/GStreamer deep analysis
 
 YouTube switches between ads and main content via (A) reusing the same `MediaSource`/`SourceBuffer` (`abort()`/`remove()`/`timestampOffset`/`changeType()` + new init segment), or (B) detaching and attaching a new `MediaSource`. Four ranked mechanisms in Servo's MSE/GStreamer stack explain the ad-transition stalls:

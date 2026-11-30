@@ -111,6 +111,18 @@ pub trait Player: Send + MediaInstance + MallocSizeOf {
     fn can_resume(&self) -> bool;
     fn stop(&self) -> Result<(), PlayerError>;
     fn seek(&self, time: f64) -> Result<(), PlayerError>;
+    /// Seek with the direction decided by the caller. MSE pipelines cannot
+    /// measure the byte-stream position coherently mid-seek, and computing
+    /// the forward/backward decision twice (script layer vs player layer)
+    /// against different position truths produces mixed pairings — refeed
+    /// without reset or reset without refeed — that wedge playback
+    /// (FEATHER_MEMORY sec-win13). The media element owns the spec position
+    /// truth the page observes, so its decision is authoritative. The
+    /// default ignores the hint for backends that perform real seeks.
+    fn seek_with_direction(&self, time: f64, backward: bool) -> Result<(), PlayerError> {
+        let _ = backward;
+        self.seek(time)
+    }
     fn seekable(&self) -> Vec<Range<f64>>;
     fn set_mute(&self, muted: bool) -> Result<(), PlayerError>;
     fn muted(&self) -> bool;
