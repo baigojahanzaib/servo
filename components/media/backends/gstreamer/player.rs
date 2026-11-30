@@ -207,7 +207,7 @@ impl AudioOutputPipeline {
         })
     }
 
-    fn push(&mut self, buffer: &gstreamer::BufferRef) {
+    fn push(&mut self, buffer: &gstreamer::BufferRef, stream_shift: f64) {
         if self.broken {
             return;
         }
@@ -235,7 +235,7 @@ impl AudioOutputPipeline {
                 .unwrap_or(0);
             if let (Some(pts), Some(ref clock_arc)) = (in_pts, self.clock.as_ref()) {
                 let media_now = clock_arc.lock().unwrap().now();
-                let pts_sec = pts as f64 / 1_000_000_000.0;
+                let pts_sec = pts as f64 / 1_000_000_000.0 - stream_shift;
                 // Late frames play immediately, never in the output's past:
                 // stamping a frame behind the running time hands the sink a
                 // timestamp it drops as too-late — measured on live twitch
@@ -389,6 +389,226 @@ impl MediaClock {
     }
 }
 
+/// Non-destructive MSE seek/ad-skip drain coordination.
+///
+/// Because `decodebin3` deadlocks on live-pipeline `FlushStart`/`StreamStart`,
+/// pre-skip frames still buffered inside `appsrc -> demuxer -> multiqueue ->
+/// decoder` must drain downstream. On a non-passthrough MSE seek, `MseSource`
+/// bumps `push_generation` and pushes a serialized `CustomDownstream` event
+/// (`"servo-mse-gen"`) in-band right before the first post-seek buffer. While
+/// `seen_gen < target_gen`, both `video_sink` and `audio_sink` drop pre-skip
+/// samples at full CPU decode speed (zero pixel copies, zero presenter/clock
+/// throttling) until the marker arrives, cutting the ~6s drain gap to <200ms
+/// without perturbing `decodebin3` state.
+struct MseDrainState {
+    target_gen: AtomicU64,
+    video_seen_gen: AtomicU64,
+    audio_seen_gen: AtomicU64,
+    /// Seek generation eligible for post-marker clock reanchor and shift
+    /// auto-calibration. Set to `generation` on `start_drain` and cleared to
+    /// `0` ONLY on forward-seek passthrough (`cancel_drain`), so a skipped
+    /// marker on one track (e.g. audio) never disables valid video marker
+    /// calibration, while a late marker after forward passthrough is ignored.
+    calibration_gen: AtomicU64,
+    seek_target_bits: AtomicU64,
+    /// Effective PTS-to-media-time shift (f64 bits). Updated by script-side
+    /// `set_mse_stream_shift` AND auto-calibrated from the first post-marker
+    /// video frame's PTS (`first_pts - seek_target`) so continuation-rebased
+    /// streams (e.g. WebM ad-skip whose first post-skip frame arrives at
+    /// `pts = 6.001` for `seek_target = 0.0`) present immediately without
+    /// waiting for `media_clock` to catch up to the continuation offset.
+    stream_shift_bits: AtomicU64,
+    /// Generation for which script explicitly supplied `set_mse_stream_shift`
+    /// (e.g. fMP4 retained-fragment backward seek). Auto-calibration will not
+    /// overwrite an explicit script shift for the active seek generation.
+    script_shift_gen: AtomicU64,
+    reanchor_shift_on_next_frame: AtomicBool,
+    started_at: Mutex<Option<std::time::Instant>>,
+    video_dropped: AtomicU64,
+    audio_dropped: AtomicU64,
+}
+
+impl MseDrainState {
+    const SAFETY_DEADLINE_MS: u64 = 1500;
+
+    fn new() -> Self {
+        Self {
+            target_gen: AtomicU64::new(0),
+            video_seen_gen: AtomicU64::new(0),
+            audio_seen_gen: AtomicU64::new(0),
+            calibration_gen: AtomicU64::new(0),
+            seek_target_bits: AtomicU64::new(0.0f64.to_bits()),
+            stream_shift_bits: AtomicU64::new(0.0f64.to_bits()),
+            script_shift_gen: AtomicU64::new(0),
+            reanchor_shift_on_next_frame: AtomicBool::new(false),
+            started_at: Mutex::new(None),
+            video_dropped: AtomicU64::new(0),
+            audio_dropped: AtomicU64::new(0),
+        }
+    }
+
+    fn stream_shift(&self) -> f64 {
+        f64::from_bits(self.stream_shift_bits.load(Ordering::Relaxed))
+    }
+
+    fn set_stream_shift(&self, shift: f64) {
+        self.stream_shift_bits
+            .store(shift.to_bits(), Ordering::Relaxed);
+        let current_target = self.target_gen.load(Ordering::SeqCst);
+        if current_target > 0 {
+            self.script_shift_gen.store(current_target, Ordering::SeqCst);
+        }
+    }
+
+    fn cancel_drain(&self) {
+        self.calibration_gen.store(0, Ordering::SeqCst);
+        self.reanchor_shift_on_next_frame
+            .store(false, Ordering::SeqCst);
+        let effective = self.target_gen.load(Ordering::SeqCst);
+        self.video_seen_gen.fetch_max(effective, Ordering::SeqCst);
+        self.audio_seen_gen.fetch_max(effective, Ordering::SeqCst);
+    }
+
+    fn on_marker_skipped(&self, generation: u64) {
+        // Only release drain if this skipped marker belongs to the active seek
+        // generation; never let a superseded seek cancel a newer seek's drain.
+        // Keep `calibration_gen` intact so a valid video marker on the video
+        // track still calibrates continuation-rebased PTS shifts.
+        if generation > 0 && generation == self.target_gen.load(Ordering::SeqCst) {
+            self.video_seen_gen.fetch_max(generation, Ordering::SeqCst);
+            self.audio_seen_gen.fetch_max(generation, Ordering::SeqCst);
+        }
+    }
+
+    fn maybe_calibrate_post_drain_shift(&self, frame_pts: f64, clock: &Arc<Mutex<MediaClock>>) {
+        if self
+            .reanchor_shift_on_next_frame
+            .swap(false, Ordering::SeqCst)
+        {
+            let target = self.target_gen.load(Ordering::SeqCst);
+            if self.script_shift_gen.load(Ordering::SeqCst) == target && target > 0 {
+                // Script already provided the authoritative shift for this seek
+                // (e.g. fMP4 retained-fragment refeed starting at an earlier
+                // keyframe boundary); do not overwrite it.
+                return;
+            }
+            let seek_target = f64::from_bits(self.seek_target_bits.load(Ordering::SeqCst));
+            let current_shift = self.stream_shift();
+            // Only auto-calibrate when the first post-marker frame is
+            // continuation-rebased substantially ahead of `seek_target`
+            // (e.g. WebM ad-skip where content_b starts at pts=6.001 for
+            // seek_target=0.0). Never overwrite for a keyframe slightly before
+            // or at `seek_target`.
+            if frame_pts - current_shift - seek_target > 0.5 {
+                let shift = frame_pts - seek_target;
+                self.stream_shift_bits
+                    .store(shift.to_bits(), Ordering::Relaxed);
+                clock.lock().unwrap().reanchor(seek_target);
+                eprintln!(
+                    "[mse] drain-calibrate first_pts={:.3} seek_target={:.3} shift={:.3}",
+                    frame_pts, seek_target, shift
+                );
+            }
+        }
+    }
+
+    fn start_drain(&self, generation: u64, target_secs: f64) {
+        self.seek_target_bits
+            .store(target_secs.to_bits(), Ordering::SeqCst);
+        self.reanchor_shift_on_next_frame
+            .store(false, Ordering::SeqCst);
+        self.video_dropped.store(0, Ordering::Relaxed);
+        self.audio_dropped.store(0, Ordering::Relaxed);
+        *self.started_at.lock().unwrap() = Some(std::time::Instant::now());
+        self.calibration_gen.store(generation, Ordering::SeqCst);
+        self.target_gen.store(generation, Ordering::SeqCst);
+    }
+
+    fn is_video_draining(&self) -> bool {
+        let target = self.target_gen.load(Ordering::SeqCst);
+        if self.video_seen_gen.load(Ordering::SeqCst) >= target {
+            return false;
+        }
+        if let Some(started) = *self.started_at.lock().unwrap() &&
+            started.elapsed().as_millis() as u64 >= Self::SAFETY_DEADLINE_MS
+        {
+            self.video_seen_gen.fetch_max(target, Ordering::SeqCst);
+            eprintln!(
+                "[mse] drain-timeout video gen={} dropped={} elapsed_ms={}",
+                target,
+                self.video_dropped.load(Ordering::Relaxed),
+                started.elapsed().as_millis()
+            );
+            return false;
+        }
+        self.video_dropped.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    fn is_audio_draining(&self) -> bool {
+        let target = self.target_gen.load(Ordering::SeqCst);
+        if self.audio_seen_gen.load(Ordering::SeqCst) >= target {
+            return false;
+        }
+        if let Some(started) = *self.started_at.lock().unwrap() &&
+            started.elapsed().as_millis() as u64 >= Self::SAFETY_DEADLINE_MS
+        {
+            self.audio_seen_gen.fetch_max(target, Ordering::SeqCst);
+            eprintln!(
+                "[mse] drain-timeout audio gen={} dropped={} elapsed_ms={}",
+                target,
+                self.audio_dropped.load(Ordering::Relaxed),
+                started.elapsed().as_millis()
+            );
+            return false;
+        }
+        self.audio_dropped.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    fn on_video_marker(&self, generation: u64, clock: &Arc<Mutex<MediaClock>>) {
+        self.video_seen_gen.fetch_max(generation, Ordering::SeqCst);
+        let target = self.target_gen.load(Ordering::SeqCst);
+        let elapsed_ms = self
+            .started_at
+            .lock()
+            .unwrap()
+            .map(|t| t.elapsed().as_millis())
+            .unwrap_or(0);
+        if generation > 0 && generation == self.calibration_gen.load(Ordering::SeqCst) {
+            self.reanchor_shift_on_next_frame
+                .store(true, Ordering::SeqCst);
+            let seek_target = f64::from_bits(self.seek_target_bits.load(Ordering::SeqCst));
+            clock.lock().unwrap().reanchor(seek_target);
+        }
+        eprintln!(
+            "[mse] drain-marker video gen={} target={} dropped={} elapsed_ms={}",
+            generation,
+            target,
+            self.video_dropped.load(Ordering::Relaxed),
+            elapsed_ms
+        );
+    }
+
+    fn on_audio_marker(&self, generation: u64) {
+        self.audio_seen_gen.fetch_max(generation, Ordering::SeqCst);
+        let target = self.target_gen.load(Ordering::SeqCst);
+        let elapsed_ms = self
+            .started_at
+            .lock()
+            .unwrap()
+            .map(|t| t.elapsed().as_millis())
+            .unwrap_or(0);
+        eprintln!(
+            "[mse] drain-marker audio gen={} target={} dropped={} elapsed_ms={}",
+            generation,
+            target,
+            self.audio_dropped.load(Ordering::Relaxed),
+            elapsed_ms
+        );
+    }
+}
+
 #[derive(MallocSizeOf)]
 struct PlayerInner {
     #[ignore_malloc_size_of = "External Type"]
@@ -442,6 +662,10 @@ struct PlayerInner {
     wd_last_replay: Cell<Option<std::time::Instant>>,
     #[ignore_malloc_size_of = "fixed-size plain data"]
     media_clock: Arc<Mutex<MediaClock>>,
+    #[ignore_malloc_size_of = "External Type"]
+    mse_drain: Arc<MseDrainState>,
+    #[ignore_malloc_size_of = "External Type"]
+    presenter_stash: Arc<Mutex<std::collections::VecDeque<(f64, servo_media_player::video::VideoFrame)>>>,
 }
 
 impl PlayerInner {
@@ -625,10 +849,13 @@ impl PlayerInner {
             // most fragile moment. Backward seeks keep the refeed path:
             // re-presenting discarded frames genuinely requires it.
             if fwd_delta >= 0.0 {
-                // Supersede any in-flight backward-seek worker so a delayed
-                // seek_reset from an earlier backward seek cannot fire after
-                // this forward seek and drop live-edge buffers.
+                // Supersede any in-flight backward-seek worker AND cancel any
+                // active drain without bumping `push_generation` (forward
+                // passthrough does not refeed, so in-flight appends must stay
+                // valid and any late marker from an earlier backward seek must
+                // not restore the superseded target).
                 self.mse_seek_gen.fetch_add(1, Ordering::SeqCst);
+                self.mse_drain.cancel_drain();
                 eprintln!(
                     "[mse] forward-seek passthrough target={} delta={:.3} — no reset",
                     time, fwd_delta
@@ -671,7 +898,13 @@ impl PlayerInner {
                 let my_gen = gen_counter.fetch_add(1, Ordering::SeqCst) + 1;
                 eprintln!("[mse] seek target={} gen={}", time, my_gen);
                 if std::env::var("SERVO_MSE_NORESET").is_err() {
-                    source.advance_push_generation();
+                    let cancel_drain = self.mse_drain.clone();
+                    source.set_on_drain_marker_skipped(std::sync::Arc::new(move |skipped_gen| {
+                        cancel_drain.on_marker_skipped(skipped_gen);
+                    }));
+                    let new_gen = source.advance_push_generation();
+                    self.mse_drain.start_drain(new_gen, time);
+                    self.presenter_stash.lock().unwrap().clear();
                     std::thread::spawn(move || {
                         let _guard = serial.lock().unwrap();
                         if gen_counter.load(Ordering::SeqCst) != my_gen {
@@ -1114,6 +1347,10 @@ impl GStreamerPlayer {
         }
 
         let media_clock: Arc<Mutex<MediaClock>> = Arc::new(Mutex::new(MediaClock::new()));
+        let mse_drain: Arc<MseDrainState> = Arc::new(MseDrainState::new());
+        let shared_presenter_stash: Arc<
+            Mutex<std::collections::VecDeque<(f64, servo_media_player::video::VideoFrame)>>,
+        > = Arc::new(Mutex::new(std::collections::VecDeque::new()));
         let player = gstreamer_play::Play::default();
         let signal_adapter = gstreamer_play::PlaySignalAdapter::new_sync_emit(&player);
         let pipeline = player.pipeline();
@@ -1214,6 +1451,22 @@ impl GStreamerPlayer {
             let audio_output: Arc<Mutex<Option<AudioOutputPipeline>>> =
                 Arc::new(Mutex::new(None));
             let audio_clock = media_clock.clone();
+            let audio_drain = mse_drain.clone();
+
+            if let Some(sinkpad) = audio_sink.static_pad("sink") {
+                let probe_drain = mse_drain.clone();
+                sinkpad.add_probe(gstreamer::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+                    if let Some(gstreamer::PadProbeData::Event(ref ev)) = info.data &&
+                        let gstreamer::EventView::CustomDownstream(cd) = ev.view() &&
+                        let Some(s) = cd.structure() &&
+                        s.name() == "servo-mse-gen" &&
+                        let Ok(generation) = s.get::<u64>("gen")
+                    {
+                        probe_drain.on_audio_marker(generation);
+                    }
+                    gstreamer::PadProbeReturn::Ok
+                });
+            }
 
             audio_sink.set_callbacks(
                 gstreamer_app::AppSinkCallbacks::builder()
@@ -1222,6 +1475,9 @@ impl GStreamerPlayer {
                         let sample = audio_sink
                             .pull_sample()
                             .map_err(|_| gstreamer::FlowError::Eos)?;
+                        if audio_drain.is_audio_draining() {
+                            return Ok(gstreamer::FlowSuccess::Ok);
+                        }
                         static AN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                         let ac = AN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         if ac % 100 == 0 || ac < 3 {
@@ -1254,8 +1510,12 @@ impl GStreamerPlayer {
                                 audio_clock.lock().unwrap().anchor_first_frame(pts);
                                 let mut waited_ms = 0u64;
                                 loop {
+                                    if audio_drain.is_audio_draining() {
+                                        return Ok(gstreamer::FlowSuccess::Ok);
+                                    }
                                     let now = audio_clock.lock().unwrap().now();
-                                    if pts - now <= 0.5 {
+                                    let shift = audio_drain.stream_shift();
+                                    if pts - shift - now <= 0.5 {
                                         break;
                                     }
                                     if waited_ms >= 30_000 {
@@ -1273,7 +1533,7 @@ impl GStreamerPlayer {
                                 if let Some(ref mut output) = *output &&
                                     let Some(buffer) = sample.buffer()
                                 {
-                                    output.push(buffer);
+                                    output.push(buffer, audio_drain.stream_shift());
                                 }
                             }
                             return Ok(gstreamer::FlowSuccess::Ok);
@@ -1378,6 +1638,8 @@ impl GStreamerPlayer {
             mse_seek_gen: Arc::new(AtomicU64::new(0)),
             wd_last_replay: Cell::new(None),
             media_clock: media_clock.clone(),
+            mse_drain: mse_drain.clone(),
+            presenter_stash: shared_presenter_stash.clone(),
         })));
 
         // Periodic pause watchdog + state probe. The position-updated signal
@@ -1761,9 +2023,7 @@ impl GStreamerPlayer {
         if let Some(video_renderer) = self.video_renderer.clone() {
             // Creates a closure that renders a frame using the video_renderer
             // Used in the preroll and sample callbacks
-            let frame_stash: Arc<
-                Mutex<std::collections::VecDeque<(f64, servo_media_player::video::VideoFrame)>>,
-            > = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+            let frame_stash = shared_presenter_stash.clone();
             let presenter_stash = frame_stash.clone();
             let presenter_observer = self.observer.clone();
             let presenter_renderer_outer;
@@ -1774,9 +2034,13 @@ impl GStreamerPlayer {
                 presenter_renderer_outer = weak_video_renderer.clone();
                 let frame_stash = frame_stash.clone();
                 let frame_clock = media_clock.clone();
+                let video_drain = mse_drain.clone();
 
                 move |sample: gstreamer::Sample| {
                     run_callback_guarded(|| {
+                        if video_drain.is_video_draining() {
+                            return Ok(gstreamer::FlowSuccess::Ok);
+                        }
                         // Media-clock consumption coupling, non-blocking:
                         // blocking this callback thread wedges the interleaved
                         // MSE stream — the video multiqueue branch backs up
@@ -1793,6 +2057,7 @@ impl GStreamerPlayer {
                             .and_then(|b| b.pts())
                             .map(|t| t.nseconds() as f64 / 1_000_000_000.0);
                         if let Some(pts) = frame_pts {
+                            video_drain.maybe_calibrate_post_drain_shift(pts, &frame_clock);
                             frame_clock.lock().unwrap().anchor_first_frame(pts);
                         }
                         let Some(frame) = render.lock().unwrap().get_frame_from_sample(sample)
@@ -1810,6 +2075,9 @@ impl GStreamerPlayer {
                         // its own multiqueue branch, so this wait is brief
                         // except during genuine burst transients.
                         loop {
+                            if video_drain.is_video_draining() {
+                                return Ok(gstreamer::FlowSuccess::Ok);
+                            }
                             {
                                 let mut stash = frame_stash.lock().unwrap();
                                 if stash.len() < 4 {
@@ -1834,11 +2102,7 @@ impl GStreamerPlayer {
                 let stash = presenter_stash;
                 let clock = media_clock.clone();
                 let weak_video_renderer = presenter_renderer_outer;
-                let weak_inner_shift = self
-                    .inner
-                    .borrow()
-                    .as_ref()
-                    .map(|i| Arc::downgrade(i));
+                let presenter_drain = mse_drain.clone();
                 let player_gen = NEXT_PLAYER_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let player_id = self.inner.borrow().as_ref().map(|i| Arc::as_ptr(i) as usize).unwrap_or(0);
                 eprintln!("[mse] presenter SPAWN gen={} player={:#x}", player_gen, player_id);
@@ -1872,13 +2136,7 @@ impl GStreamerPlayer {
                         // seek target. Uncorrected, every post-seek frame sits
                         // `shift` seconds in the future and never presents —
                         // the backward-seek freeze. Pre-seek shift is zero.
-                        let shift = weak_inner_shift
-                            .as_ref()
-                            .and_then(|w| w.upgrade())
-                            .and_then(|i| {
-                                i.try_lock().ok().map(|i| i.mse_stream_shift.get())
-                            })
-                            .unwrap_or(0.0);
+                        let shift = presenter_drain.stream_shift();
                         if pts - shift - now > 0.01 {
                             break;
                         }
@@ -1899,6 +2157,24 @@ impl GStreamerPlayer {
                         n_presented += 1;
                     }
                     }
+                });
+            }
+
+            // Install downstream event probe on video_sink to detect the
+            // in-band `servo-mse-gen` drain boundary marker pushed by MseSource.
+            if let Some(sinkpad) = inner.lock().unwrap().video_sink.static_pad("sink") {
+                let probe_drain = mse_drain.clone();
+                let probe_clock = media_clock.clone();
+                sinkpad.add_probe(gstreamer::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+                    if let Some(gstreamer::PadProbeData::Event(ref ev)) = info.data &&
+                        let gstreamer::EventView::CustomDownstream(cd) = ev.view() &&
+                        let Some(s) = cd.structure() &&
+                        s.name() == "servo-mse-gen" &&
+                        let Ok(generation) = s.get::<u64>("gen")
+                    {
+                        probe_drain.on_video_marker(generation, &probe_clock);
+                    }
+                    gstreamer::PadProbeReturn::Ok
                 });
             }
 
@@ -2141,7 +2417,9 @@ impl Player for GStreamerPlayer {
         }
         let inner = self.inner.borrow();
         if let Some(ref inner) = *inner {
-            inner.lock().unwrap().mse_stream_shift.set(shift);
+            let inner = inner.lock().unwrap();
+            inner.mse_stream_shift.set(shift);
+            inner.mse_drain.set_stream_shift(shift);
         }
     }
 
