@@ -255,7 +255,11 @@ impl PrefetchSink {
 
     fn get_cors_settings(&self, tag: &Tag, name: LocalName) -> Option<CorsSettings> {
         let attr = self.get_attr(tag, name)?;
-        determine_cors_settings_for_token(&attr.value)
+        // Per HTML spec the attribute's missing/invalid-value default is
+        // the ANONYMOUS state: bare `crossorigin` and
+        // `crossorigin="anonymous"` are the same mode, and the dedupe key
+        // must not separate them.
+        Some(determine_cors_settings_for_token(&attr.value).unwrap_or(CorsSettings::Anonymous))
     }
 
     /// True when the scanner has seen its first blocked script AND is not
