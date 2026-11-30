@@ -10693,3 +10693,10 @@ Post-merge replication on the merged tip (10 consecutive runs of the exact harne
 - #233 MERGED (thumbnail rasterization fix). #234 (task-slice scaling) + #235 (pending-image-callback merge) open. Verification rig for both: YouTube scroll-wave self-heal on debug build.
 - GIT-HYGIENE: branch-off-FETCH_HEAD while the working tree is dirty or after stash-pop can silently include the previous branch's commits — always verify `git log` after checkout -b before committing. [source: sec1zt670; added: 2025-12-01; confidence: medium]
 - PERF-NOTE: numeric timer-drift on DEBUG builds is noise-dominated for fairness fixes — use self-heal/regression verification on debug + defer numbers to release rigs. [source: sec1zt670; added: 2025-12-01; confidence: high]
+
+## sec1zt671 — rank-2 saturation lever MEASURED DEAD (2026-11-30)
+- mechanism: stacking-tree rebuilds during YouTube scroll-wave saturation = ~100ms per 4s window vs ~3600ms total rendering-update(layout) = ~3%. Eliminating ALL of it saves nothing measurable. Telemetry from #236 (SERVO_SCRIPTPROF windowed counter in build_stacking_context_tree).
+- correction: agy's rank-2 sketch premise doubly stale — (1) scroll offsets already update in place without dirtying the tree (set_scroll_offset_from_script), (2) the rebuild cost it targeted is 3% not dominant. agy proposes, evidence disposes — measure-first instrumentation (#236) killed a multi-day rewrite before it started.
+- consequence: remaining saturation cost lives in restyle/box-tree/fragment-tree/display-list proper — any future lever must target those, not query decoupling.
+- verdict doc: docs/agy/rank2-scoping-verdict.md on agy-audit-2.
+- harness: pkill -f self-kill trap hit AGAIN with pattern "rt-sct" in command string — use kill by PID or script files, always.
