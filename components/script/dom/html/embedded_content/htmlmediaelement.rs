@@ -2650,7 +2650,18 @@ impl HTMLMediaElement {
         self.queue_media_element_task_to_fire_event(atom!("seeking"));
 
         // Step 11. Set the current playback position to the new playback position.
-        self.current_playback_position.set(time);
+        // Suppressed backward seeks excepted (sec-win21g): the suppression
+        // contract is that the seek is a complete no-op — playback rides the
+        // live edge undisturbed. Adopting the target anyway teleported the
+        // observable position into the priming range while the pipeline kept
+        // presenting live-edge content: player.js's world model incohered,
+        // it paused, position flow stopped, and the element froze at the
+        // hallucinated target permanently (measured on twitch post-ad boot:
+        // vt snap-back 3080->2.1 with zero executed backward seeks in the
+        // engine log — the 2.1 was exactly a suppressed seek's target).
+        if !backward_suppressed {
+            self.current_playback_position.set(time);
+        }
 
         // Seek the player BEFORE notifying MediaSource / SourceBuffer refeed so
         // `advance_push_generation()` increments the MSE push generation first
