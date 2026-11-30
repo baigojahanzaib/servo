@@ -185,10 +185,10 @@ pub struct LayoutThread {
     /// layout trees remain the same.
     need_new_display_list: Cell<bool>,
 
-    /// If the most recently built display list culled off-screen fragments in the root
-    /// scroll frame, stores `(scroll_origin, threshold_x, threshold_y)` so we mark
-    /// `need_new_display_list` once scrolling moves past half the cull margin.
-    culled_display_list_origin: Cell<Option<(LayoutVector2D, f32, f32)>>,
+    /// If the most recently built display list culled off-screen fragments in one or more
+    /// scroll frames, stores `(culled_scroll_origins, threshold_x, threshold_y)` so we mark
+    /// `need_new_display_list` once any culled scroll node moves past half the cull margin.
+    culled_display_list_origins: RefCell<Option<(Vec<(servo_base::id::ScrollTreeNodeId, LayoutVector2D)>, f32, f32)>>,
 
     /// Whether or not cumulative containing blocks offsets have been set into the
     /// [`FragmentTree`]. This typically happens during [`StackingContextTree`]
@@ -985,7 +985,7 @@ impl LayoutThread {
             device_has_changed: false,
             need_containing_block_calculation: Cell::new(false),
             need_new_display_list: Cell::new(false),
-            culled_display_list_origin: Cell::new(None),
+            culled_display_list_origins: RefCell::new(None),
             need_new_stacking_context_tree: Cell::new(false),
             box_tree: Default::default(),
             fragment_tree: Default::default(),
@@ -1905,7 +1905,7 @@ impl LayoutThread {
             },
         };
 
-        let (built_display_list, culled_origin) = DisplayListBuilder::build(
+        let (built_display_list, culled_origins) = DisplayListBuilder::build(
             stacking_context_tree,
             fragment_tree,
             image_resolver.clone(),
@@ -1917,7 +1917,7 @@ impl LayoutThread {
             reflow_request.frame_focused,
             &reflow_request.non_passive_wheel_nodes,
         );
-        self.culled_display_list_origin.set(culled_origin);
+        *self.culled_display_list_origins.borrow_mut() = culled_origins;
 
         stacking_context_tree.paint_info.wheel_listener_generation =
             reflow_request.wheel_listener_generation;
@@ -1967,18 +1967,23 @@ impl LayoutThread {
         &self,
         paint_info: &paint_api::display_list::PaintDisplayListInfo,
     ) {
-        let Some((origin, thresh_x, thresh_y)) = self.culled_display_list_origin.get() else {
+        let mut culled = self.culled_display_list_origins.borrow_mut();
+        let Some((origins, thresh_x, thresh_y)) = culled.as_ref() else {
             return;
         };
-        let Some(current) = paint_info
-            .scroll_tree
-            .get_node(paint_info.root_scroll_node_id)
-            .offset()
-        else {
-            return;
-        };
-        if (current.x - origin.x).abs() >= thresh_x || (current.y - origin.y).abs() >= thresh_y {
-            self.culled_display_list_origin.set(None);
+        let exceeded = origins.iter().any(|(node_id, origin)| {
+            node_id.index < paint_info.scroll_tree.nodes.len() &&
+                paint_info
+                    .scroll_tree
+                    .get_node(*node_id)
+                    .offset()
+                    .is_some_and(|current| {
+                        (current.x - origin.x).abs() >= *thresh_x ||
+                            (current.y - origin.y).abs() >= *thresh_y
+                    })
+        });
+        if exceeded {
+            *culled = None;
             self.need_new_display_list.set(true);
         }
     }
