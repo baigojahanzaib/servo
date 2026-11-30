@@ -1047,11 +1047,28 @@ impl PlayerInner {
                             return Ok(());
                         }
                         let clamped = time.min(frontier + 5.0);
-                        eprintln!(
-                            "[mse] forward discontinuity reanchor {:.2} -> {:.2} (frontier {:.1})",
-                            clock_now, clamped, frontier
-                        );
-                        self.media_clock.lock().unwrap().reanchor(clamped);
+                        // Clock monotonicity here too (sec-win25): the clamp
+                        // can land BEHIND the running clock when the frontier
+                        // is in a smaller namespace than the presentation
+                        // positions — reanchoring then yanks the clock backward
+                        // in one jump (measured: 296.76 -> 16.66 against
+                        // frontier 11.7, the snap-back class). Time never runs
+                        // backward outside explicit seeks; an inflated clock is
+                        // self-correcting through the forward-leap refeed path,
+                        // a backward-yanked one collapses into the priming
+                        // namespace pause-fight.
+                        if clamped > clock_now {
+                            eprintln!(
+                                "[mse] forward discontinuity reanchor {:.2} -> {:.2} (frontier {:.1})",
+                                clock_now, clamped, frontier
+                            );
+                            self.media_clock.lock().unwrap().reanchor(clamped);
+                        } else {
+                            eprintln!(
+                                "[mse] forward discontinuity reanchor SUPPRESSED backward {:.2} -> {:.2} (frontier {:.1})",
+                                clock_now, clamped, frontier
+                            );
+                        }
                     }
                 }
                 self.mse_drain.cancel_drain();
