@@ -13094,3 +13094,28 @@ Measured after all four smoothness levers (#122, #123, #124, #126) and both inpu
 6. **[P1-6] Multi-Rect Partial Present + `notify_memory_pressure()` on Tab Hide:** Wire `eglSwapBuffersWithDamageKHR` / `DXGI_PRESENT_PARAMETERS` dirty rects and WebRender cache purge on background tabs.
 
 ||||||| 36c2664dc28
+---
+
+## Competitive Analysis Part 2: JS Engine Integration vs Chrome V8/Blink `sec-comp-02-js-integration`
+- **Audited revision:** `baigojahanzaib/servo@36c2664dc28` (`feather-engine`).
+- **Architectural Comparison Table:**
+
+| Dimension | Chrome (V8 + Oilpan + Blink) | Servo (SpiderMonkey + `script_bindings`) | Gap Severity |
+|---|---|---|---|
+| **DOM Wrapper Allocation** | **Lazy V8 wrappers** (`ScriptWrappable`): allocates V8 wrapper ONLY on first JS touch; 85–95% of DOM nodes never enter V8 GC. | **Eager `reflect_dom_object`** (`reflector.rs:389-475`, `wrap.rs:147`): every parsed DOM node immediately allocates a SpiderMonkey `JSObject` (~120–160 B + GC trace overhead). | **P0** |
+| **GC Architecture & Pause Time** | Unified V8 + Oilpan concurrent/incremental marking, concurrent sweeping, generational Scavenger/MinorMS (<2–4 ms slices) per isolated renderer process. | `js_mem_gc_incremental_enabled` defaults `false` (`script_runtime.rs:795-801`; sweeping UAF in `root.rs:182-185`) -> **stop-the-world full-runtime GC** (50–300 ms jank) tracing all Rust DOM roots (`trace_rust_roots`, `script_runtime.rs:1032-1054`). | **P0** |
+| **Wrapper Preservation / Reclamation** | V8 `Wrappable` drops unmodified wrappers automatically during minor/major GC when JS drops references. | `SetPreserveWrapperCallbacks` (`script_runtime.rs:637-651`) is a stub (`empty_wrapper_callback` -> `true`, `empty_has_released_callback` -> `false` with `// fixme`), preventing GC from reclaiming dead wrappers cleanly. | **P1** |
+| **JIT Tiers & Compilation** | 4-tier Ignition -> Sparkplug -> **Maglev** -> TurboFan/Turboshaft + streaming off-thread parse/compile (`ScriptStreamer`) + classic & module V8 Code Cache. | 4-tier Interpreter -> Baseline Interpreter -> Baseline JIT -> Ion/Warp + off-thread Ion + Wasm Baseline/Ion (`script_runtime.rs:721-763`) + XDR stencil cache (`#151`/`#177`). **Missing:** off-thread streaming parse, mid-tier Maglev equivalent, `SharedArrayBuffer` (`script_runtime.rs:786` TODO). | **P1** |
+| **Bindings & DOM Access Fast-Path** | V8 Fast API Calls (`v8::CFunction`) + inline cached accessors + zero-copy `ExternalString`. | **Strong baseline:** WebIDL codegen emits `JSJitInfo`/`JSTypedMethodJitInfo` (`codegen.py:5528-5953`, `DOM_OBJECT_SLOT = 0` at `conversions.rs:262`) + zero-copy Latin1 `DOMString` borrowing (`domstring.rs:53-74`). **Gaps:** no Fast API Calls for Canvas/WebGL hot loops; `USVString` double-conversion (`conversions.rs:108` FIXME). | **P1** |
+| **Heap Memory Efficiency** | V8 **Pointer Compression** (32-bit compressed tagged pointers inside 4 GB cage) cuts JS heap RAM by ~40%. | SpiderMonkey uses 64-bit NaN-boxed `JS::Value` + 64-bit pointers (inherently ~30–40% higher JS heap RAM than V8 on JS-heavy SPAs like Gmail/YouTube/X). | **P2** (structural) |
+| **Runtime Isolation** | 1 V8 `Isolate` per site-isolated renderer process; one heavy tab's GC/infinite loop never freezes another site. | Shared `ScriptThread` `JSRuntime` across multiple pipelines; one tab's 200 ms stop-the-world GC freezes sibling tabs on the same thread. | **P1** |
+
+### Ranked Priority Roadmap (Part 2)
+1. **[P0-1] Fix `Dom::drop` Sweeping UAF (`root.rs:182-185`) & Enable Incremental + Per-Zone + Compacting GC (`script_runtime.rs:797-815`):** Cuts 50–300 ms stop-the-world GC freezes down to <5 ms slices (spec already banked in `sec-spec-eff-2`).
+2. **[P0-2] Implement Lazy JS Wrappers (`sec-spec-lazy-wrappers`, `reflector.rs:389`, `conversions.rs:209`):** Keeps 85–95% of DOM nodes out of SpiderMonkey GC -> ~35–50% lower JS/DOM RAM and 3×–5× faster GC mark time.
+3. **[P1-3] Wire Off-Thread Streaming JS Parse/Compile (`CompileOffThread` / `ParseTask`):** Parse/compile `<script>` chunks on SpiderMonkey helper threads as network bytes arrive instead of buffering full scripts on the script thread.
+4. **[P1-4] Implement Real `SetPreserveWrapperCallbacks` (`script_runtime.rs:637-651`) & Fix `USVString` Direct Conversion (`conversions.rs:108`):** Allow GC to reclaim expando-free wrappers and cut string marshaling copies.
+5. **[P1-5] Enable `SharedArrayBuffer` / Atomics (`script_runtime.rs:786`) with COOP/COEP Gating:** Unblocks multi-threaded WASM (Figma, Photoshop Web, FFmpeg.wasm, Zoom/Meet).
+
+||||||| 36c2664dc28
+||||||| cfa444aab75
