@@ -2866,13 +2866,12 @@ async fn cors_preflight_fetch(request: &Request, context: &FetchContext) -> Resp
         ));
 
     // Step 4. Let headers be the CORS-unsafe request-header names with request’s header list.
-    // The RFC 9218 `Priority` header is browser-generated at the network
-    // layer, not an author header — including it in the preflight list
-    // would make servers that don't explicitly allow it reject fetches
-    // (and background cache replays) that no browser ever preflights.
+    // An author-set `Priority` is an ordinary CORS-unsafe header here and
+    // must be preflighted like any other; the browser-generated RFC 9218
+    // `Priority` is only inserted later, inside http-network-or-cache
+    // fetch, so it is never part of the request at preflight time.
     let headers: Vec<_> = get_cors_unsafe_header_names(&request.headers)
         .into_iter()
-        .filter(|name| name.as_str() != "priority")
         .collect();
 
     // Step 5 If headers is not empty, then:
