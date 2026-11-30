@@ -1188,6 +1188,23 @@ impl HttpCache {
                 let _ = done_sender.send(to_send.clone());
             }
         }
+
+        // Crash durability (sec-audit-pageload-effectiveness): before this
+        // hook, rows reached sqlite only on memory eviction or clean-exit
+        // drain, so a crash/SIGKILL lost every entry cached during the
+        // session. This fires at fetch completion (step 24) for exactly the
+        // network-fetched resources that are new cache data; `store` is a
+        // dedup upsert inside spawn_blocking, so repeat completions of the
+        // same key cost one small WAL write each and nothing blocks the
+        // network threads.
+        if let Some(disk_cache) = &self.disk_cache {
+            let disk_cache = disk_cache.clone();
+            let key = entry_key.clone();
+            let entry = cached_resources.clone();
+            tokio::spawn(async move {
+                disk_cache.store(key, entry).await;
+            });
+        }
     }
 
     /// Returns descriptors for cache entries currently stored in this cache.
