@@ -2526,7 +2526,17 @@ impl HTMLMediaElement {
                         time
                     );
                 }
-                let unsatisfiable = is_live || in_cooldown || self
+                // Belt-and-braces (sec-win21e): a backward jump of more
+                // than a minute into the first two seconds of the timeline
+                // is never legitimate — no live or VOD player rewinds a
+                // minute-plus to watch two seconds of priming. Independent
+                // of the range index AND of core attachment — the boot
+                // escape happened because mse_core was not yet attached
+                // when the fatal seek landed (measured: target 0.333
+                // pos=1461 executed the refeed on the merged binary).
+                let deep_backward_into_start = time < 2.0 &&
+                    self.current_playback_position.get() - time > 60.0;
+                let unsatisfiable = is_live || in_cooldown || deep_backward_into_start || self
                     .mse_core
                     .borrow()
                     .as_ref()
@@ -2589,18 +2599,7 @@ impl HTMLMediaElement {
                         // end is far beyond 2s, so it never matches.
                         let priming_shape = target_segment_start < 1.0 &&
                             target_segment_end < 2.0;
-                        // Belt-and-braces (sec-win21e): a backward jump of
-                        // more than a minute into the first two seconds of
-                        // the timeline is never legitimate — no live or VOD
-                        // player rewinds a minute-plus to watch two seconds
-                        // of priming. Independent of the range index,
-                        // covering every failure of the segment analysis
-                        // (measured: target 0.266 escaped suppression with
-                        // pos=1467 on the final merged binary).
-                        let deep_backward_into_start = time < 2.0 &&
-                            self.current_playback_position.get() - time > 60.0;
-                        frontier - target_segment_end > 300.0 || priming_shape ||
-                            deep_backward_into_start
+                        frontier - target_segment_end > 300.0 || priming_shape
                     })
                     .unwrap_or(false);
                 if unsatisfiable {
