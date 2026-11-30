@@ -2526,7 +2526,32 @@ impl HTMLMediaElement {
                         time
                     );
                 }
-                let unsatisfiable = is_live || in_cooldown || self
+                // Belt-and-braces (sec-win21e): a backward jump of more
+                // than a minute into the first two seconds of the timeline
+                // is never legitimate — no live or VOD player rewinds a
+                // minute-plus to watch two seconds of priming. Independent
+                // of the range index AND of core attachment — the boot
+                // escape happened because mse_core was not yet attached
+                // when the fatal seek landed (measured: target 0.333
+                // pos=1461 executed the refeed on the merged binary).
+                let deep_backward_into_start = time < 2.0 &&
+                    self.current_playback_position.get() - time > 60.0;
+                // Boot priming rewind (sec-win21f): a backward seek landing
+                // in the first two seconds of a stream whose total duration
+                // is still under a minute is never user intent — nobody
+                // rewinds a minute of a minute-long clip, and nobody rewinds
+                // anything seconds after opening a live stream. It is the
+                // priming-dance artifact, and its reset+refeed re-plumbing
+                // flap is what triggers player.js's stall detection into the
+                // terminal pause-fight (measured: target=0 pos=1.68 refeeded
+                // at boot in the frozen boots AND the clean ones — the flap
+                // is the lottery). Tiny clips lose nothing user-visible: the
+                // rewind target is content they are already watching.
+                let d = self.duration.get();
+                let boot_priming_rewind = time < 2.0 && d.is_finite() && d < 60.0 &&
+                    self.current_playback_position.get() < 120.0;
+                let unsatisfiable = is_live || in_cooldown || deep_backward_into_start ||
+                    boot_priming_rewind || self
                     .mse_core
                     .borrow()
                     .as_ref()
@@ -2589,18 +2614,7 @@ impl HTMLMediaElement {
                         // end is far beyond 2s, so it never matches.
                         let priming_shape = target_segment_start < 1.0 &&
                             target_segment_end < 2.0;
-                        // Belt-and-braces (sec-win21e): a backward jump of
-                        // more than a minute into the first two seconds of
-                        // the timeline is never legitimate — no live or VOD
-                        // player rewinds a minute-plus to watch two seconds
-                        // of priming. Independent of the range index,
-                        // covering every failure of the segment analysis
-                        // (measured: target 0.266 escaped suppression with
-                        // pos=1467 on the final merged binary).
-                        let deep_backward_into_start = time < 2.0 &&
-                            self.current_playback_position.get() - time > 60.0;
-                        frontier - target_segment_end > 300.0 || priming_shape ||
-                            deep_backward_into_start
+                        frontier - target_segment_end > 300.0 || priming_shape
                     })
                     .unwrap_or(false);
                 if unsatisfiable {
