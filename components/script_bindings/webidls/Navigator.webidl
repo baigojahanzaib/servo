@@ -56,6 +56,13 @@ interface mixin NavigatorPlugins {
   readonly attribute boolean pdfViewerEnabled;
 };
 
+// https://w3c.github.io/webdriver/#dfn-webdriver-active-flag
+partial interface Navigator {
+  // Always false in feather: no automation driver. Defined (not undefined)
+  // because real browsers always define it — undefined is itself a signal.
+  readonly attribute boolean webdriver;
+};
+
 // https://html.spec.whatwg.org/multipage/#navigatorcookies
 interface mixin NavigatorCookies {
   readonly attribute boolean cookieEnabled;

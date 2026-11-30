@@ -414,8 +414,15 @@ impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-navigator-pdfviewerenabled>
-    fn PdfViewerEnabled(&self) -> bool {
+    /// <https://w3c.github.io/webdriver/#dfn-webdriver-active-flag>
+    fn Webdriver(&self) -> bool {
         false
+    }
+
+    fn PdfViewerEnabled(&self) -> bool {
+        // The shell's UA claims Chrome, where this is invariably true since the
+        // built-in PDF viewer became unremovable. False would contradict the UA.
+        true
     }
 
     /// <https://w3c.github.io/ServiceWorker/#navigator-service-worker-attribute>
