@@ -13501,3 +13501,54 @@ Measured after all four smoothness levers (#122, #123, #124, #126) and both inpu
 - **Grid-alignment slack is mandatory**: recurring timers reschedule a few ms after their ideal tick, so a strict ceil-to-grid skips a whole tick every fire (measured 2.0s cadence instead of 1Hz). Use slack-adjusted ceil (~100ms or grid/4 max). [source: devin-d3790f631f184a44862d36d5fb5f39e4; added: 2026-11-30; confidence: high]
 - **Throttling verification harness pattern**: setInterval(10ms) page + server-timestamped /fire endpoints; background via ctrl+t new tab; FEATHER_INTENSIVE_AFTER_SECS compresses the 5min escalation wait. [source: devin-d3790f631f184a44862d36d5fb5f39e4; added: 2026-11-30; confidence: high]
 - **X11 winit emits no Occluded event on minimize** — must poll window.is_minimized() on transition; the minimize moment always generates pump activity (focus/expose) so per-pass polling detects it promptly. [source: devin-d3790f631f184a44862d36d5fb5f39e4; added: 2026-11-30; confidence: high]
+
+## sec1zt630 — progressive pause/resume: ORIGINAL DIAGNOSIS WAS WRONG — corrected mechanism map (2026-11-30)
+
+**CORRECTION to sec1zt627**: the "watchdog misfire resets position" theory is DISPROVEN. Multi-hour instrumented investigation on the 60s-video harness; the truth is messier and mostly UNSOLVED — do not re-walk the wrong path.
+
+**Disproven**:
+- The pause-watchdog (BOTH the thread one and the inline position-update one) NEVER fires in any pause/resume harness run — zero fire lines across all logs. It is not the cause.
+- The 5s test.mp4 harness data was an EOS artifact: video ends at 5.0s, r2 samples land post-EOS. Any "reset to 0" measured on that video is contaminated. ALWAYS use /tmp/medtest/long.mp4 (60s).
+
+**Verified facts** (clean harness, working server):
+- Uninterrupted progressive playback is PERFECT — linear 1.0x, clock==pts==wall for 30+s.
+- Probe test: v.pause() at 5s DOES reach backend (update_media_state PAUSE → pause()), currentTime freezes approximately (small drift 4.0→4.4 over 2s — real minor leak, unfixed).
+- **RACY BOOT**: across identical harness launches behavior diverges wildly — sometimes position-update signal never fires at all (zero posdbg nonmse lines), sometimes flows perfectly. The unreliability is in the boot-time position reporting / pipeline startup race, NOT a deterministic state bug.
+- pause() reaching backend depends on whether playback actually started: update_media_state PAUSE branch requires is_playing (backend !paused) — if the pipeline never got playing, the pause intent is a no-op BY DESIGN of that gate, but the element still flips paused=true — the element/pipeline desync window lives HERE.
+- htmlmediaelement pause/play all funnel through update_media_state() — playback_intended vs is_playing two-branch gate (htmlmediaelement.rs:548). Any analysis of pause-fight must start there.
+
+**Still unexplained** (next session start here):
+- The exact-0.00 reset + 1/sec slope seen in early harness runs — never reproduced on the valid 60s harness with a WORKING server. May have been entirely the EOS artifact + broken-server pollution. REPRODUCE CLEANLY FIRST before any further theory.
+- Why position-update signal sometimes never fires after boot.
+- The 0.4s currentTime drift during a correct pause (position advances slightly post-pause).
+
+**Harness traps hit** (all in /tmp/medtest): (1) broken serve.py from a bad python edit — syntax-check after every edit, the server had a SyntaxError for ~4 runs and I chased phantom browser bugs; (2) stale /tmp/feather-1000.sock makes feather-ui exit silently instantly — rm it before every launch; (3) pkill -f patterns self-kill the invoking shell — use pkill -x feather-ui and fuser -k PORT/tcp; (4) nohup children die with the exec shell — use (setsid script &) wrapper; (5) verify server with curl BEFORE interpreting any harness result.
+
+**agy consultation #1**: timed out at 8min print-timeout mid-turn, zero usable output. For future agy use: bounded prompts need smaller scope OR longer/no timeout; agentic file-reading burns minutes before the analysis starts.
+
+The posdbg instrumentation (pause/play/seek/nonmse-report eprintlns) is committed on devin/progressive-resume-fix — reuse it, strip before PR. The 3-strike watchdog fix is also there: keep-or-revert is the finisher's call — the motivating diagnosis is dead, but the stricter evidence bar is defensible hardening IF the watchdog is kept at all.
+
+## sec1zt631 — pause/resume WORKS post-boot: defect is boot-window-only (2026-11-30)
+
+Clean probe on the 60s harness (pause at 6s, after boot settles): pre ct=5.03, paused2s ct=5.36 frozen (0.33 drift — minor leak), resume r1-r4 = 5.87/6.87/7.87/8.88 — PERFECT 1.0/sec continuity, zero reset, backend pause() fired exactly once. **The progressive pause/resume wedge does not exist outside the boot window.** The boot-window race (pause intent landing before pipeline reaches playing, element/pipeline desync at update_media_state) is the true residual defect — SAME endgame as the Windows lane's boot freeze, converging root. Additionally the full-harness report chain dies unreliably even when probe chains survive — suspected interaction between longer nested-timer chains and something in the media/script thread, itself worth a look; do not trust negative harness results without verifying the JS timeline actually ran (probe with immediate fetch first).
+
+## sec1zt632 — agy consult #1: boot-pause-race mechanism enumeration (2026-11-30)
+
+Second-opinion consultation (Gemini) on the live-MSE boot freeze. Top-3 ranked suspects with file:line evidence (full text in session attachment agy_consult1b.txt):
+1. internal_pause_steps clears autoplaying=false UNCONDITIONALLY (htmlmediaelement.rs:1066) before the paused check — a DOM remount across a microtask during boot kills autoplay forever, no resume path, not even a pause event; attribute_mutated("autoplay") never re-evaluates (L4516); advance_after_metadata never reset on reload.
+2. **connect_media_info_updated try_lock() bare-return DROPS MetadataUpdated during MSE burst-append contention (player.rs:2271-2273)** — readyState stuck HaveNothing, autoplay never fires, pipeline healthy underneath. Explains boot-window-only timing.
+3. reaches_the_end_steps sets paused=true WITHOUT update_media_state (L3061-3074) — EOS during boot/preroll/ad-transition latches DOM-paused while appendBuffer reopens a live pipeline.
+Decisive instrumentation recommended: log all 5 paused.set(true) + 2 paused.set(false) sites (only writes in engine) with ready/network state — one trace distinguishes active-pause vs missed-autoplay.
+
+## sec1zt633 — alpha content-correctness failures: reproduction evidence (2026-11-30)
+**GitHub.com blank-content REPRODUCED on Linux**: header/footer chrome renders (nav, sign-in buttons, footer strip) but entire main content area blank white — exactly the alpha report. Not a paint-caching artifact: fresh profile. Console shows only ::-webkit-pseudo-element selector rejections (cosmetic) + notable: **'scroll-padding-block' UnknownProperty** — logical scroll-padding props unsupported even though physical scroll-snap props parse ungated; relevant to scroll-snap spec AND potentially to pages depending on them. **Prime hypothesis: React hydration failure** — GitHub landing hero is client-rendered; a JS error during hydration leaves chrome SSR'd but content empty. NEXT: check page JS errors (devtools eval or console capture), then test whether content exists in DOM-but-unpainted vs never-created. NOT YET checked: cache-dependence, gmail, cluely.
+**Cluely.com + gmail correct-once-then-broken**: not yet reproduced — gmail regression points at disk/bytecode cache interaction (eff-4/eff-1 layers); bytecode cache validates by content hash so poisoning implies hash-collision-class bug or validation bypass — check bytecode-cache validation logic first, disk cache second.
+
+## sec1zt634 — github-blank root-cause class: react-app custom element mount (2026-11-30)
+GitHub SSR ships `<react-app app-name="landing-pages">` — the entire hero/content is a custom-element-mounted React app; header/footer are plain SSR (they render). Blank content == react-app never mounts. Suspect class: custom elements (web components) support missing/partial in servo — verify customElements existence in-page first. Explains shape exactly: chrome SSR renders, content blank. Also check PerformanceObserver entry types ('No valid entry type provided to observe()' console warn was the only page-level output) as a secondary hydration blocker. Cluely/gmail may share the web-components gap — most modern app shells are CE-based.
+
+## sec1zt635 — harness notes for alpha repro continuation (2026-11-30)
+- feather devtools server = FIREFOX protocol (not CDP json/list) — enable with FEATHER_DEVTOOLS=9223 env; token written to /tmp/feather-devtools-token. Evaluating JS needs the firefox remote protocol handshake — unsolved, next session.
+- feather instances need fresh /tmp/feather-1000.sock removal before every launch or they exit silently.
+- GitHub repro instance evidence: /tmp/gh-test.log, /tmp/gh-test2.log. SSR html fetch probe: react-app mount confirmed client-side.
+- agy scroll-snap consult output: /tmp/agy_consult2.txt (check before re-running).

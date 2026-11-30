@@ -1928,6 +1928,7 @@ impl GStreamerPlayer {
                 .spawn(move || {
                     let mut last_replay = std::time::Instant::now() - std::time::Duration::from_secs(10);
                     let mut last_state = gstreamer::State::Null;
+                    let mut paused_while_playing_ticks = 0u32;
                     loop {
                         std::thread::sleep(std::time::Duration::from_millis(1000));
                         let Some(inner) = weak_inner_wd.upgrade() else {
@@ -1948,11 +1949,27 @@ impl GStreamerPlayer {
                             );
                             last_state = state;
                         }
-                        if state == gstreamer::State::Paused &&
-                            !inner.paused.get() &&
+                        // The pause→playing transition is asynchronous: for a
+                        // second or two after a legitimate resume the pipeline
+                        // still reports Paused while servo bookkeeping already
+                        // says playing. Firing on first sight misread exactly
+                        // that window as a wedge and re-issued play() — which
+                        // restarted the pipeline and RESET POSITION TO ZERO
+                        // ~1.5 s after every user resume (measured on the
+                        // pause/freeze/resume harness: position 3.94 → 0.00).
+                        // The genuine wedge persists indefinitely, so require
+                        // three consecutive offending probes (~3 s) — the real
+                        // fix is delayed by seconds, the false positive dies.
+                        if state == gstreamer::State::Paused && !inner.paused.get() {
+                            paused_while_playing_ticks += 1;
+                        } else {
+                            paused_while_playing_ticks = 0;
+                        }
+                        if paused_while_playing_ticks >= 3 &&
                             last_replay.elapsed().as_millis() > 1500
                         {
                             last_replay = std::time::Instant::now();
+                            paused_while_playing_ticks = 0;
                             eprintln!("[player] pause watchdog: pipeline PAUSED while playing — re-issuing play()");
                             inner.player.play();
                         }
@@ -2190,7 +2207,7 @@ impl GStreamerPlayer {
                             present.max(0.0)
                         }
                     } else {
-                        offset + elapsed
+offset + elapsed
                     };
                     if let Some(inner) = weak_inner_pos.upgrade() {
                         if let Ok(i) = inner.try_lock() {
@@ -2251,8 +2268,29 @@ impl GStreamerPlayer {
                 let Some(inner_clone) = weak_inner.upgrade() else {
                     return;
                 };
-                let Ok(mut inner) = inner_clone.try_lock() else {
-                    return;
+                // Never drop the first metadata event on lock contention:
+                // during MSE burst appends push_data/seek paths hold this
+                // mutex in short windows, and a bare drop here means
+                // readyState never leaves HaveNothing — the element stays
+                // paused forever while the pipeline decodes healthy frames
+                // (the boot-time pause wedge; sec1zt632). try_lock is kept
+                // (not a blocking lock) because this callback runs on a gst
+                // streaming thread — blocking could deadlock against a lock
+                // holder waiting on that same thread. Bounded retry covers
+                // the burst windows while preserving the no-block guarantee.
+                let mut attempts = 0u32;
+                let mut inner = loop {
+                    match inner_clone.try_lock() {
+                        Ok(guard) => break guard,
+                        Err(_) if attempts < 20 => {
+                            attempts += 1;
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        },
+                        Err(_) => {
+                            eprintln!("[player] media-info-updated DROPPED after 200ms of lock contention — metadata lost");
+                            return;
+                        },
+                    }
                 };
 
                 if inner.last_metadata.as_ref() == Some(&metadata) {
@@ -2326,8 +2364,21 @@ impl GStreamerPlayer {
                 let Some(inner_clone) = weak_inner.upgrade() else {
                     return;
                 };
-                let Ok(mut inner) = inner_clone.try_lock() else {
-                    return;
+                // Same contention-retry as media-info-updated: a bare drop
+                // loses duration truth during MSE burst appends (sec1zt632).
+                let mut attempts = 0u32;
+                let mut inner = loop {
+                    match inner_clone.try_lock() {
+                        Ok(guard) => break guard,
+                        Err(_) if attempts < 20 => {
+                            attempts += 1;
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        },
+                        Err(_) => {
+                            eprintln!("[player] duration-changed DROPPED after 200ms of lock contention");
+                            return;
+                        },
+                    }
                 };
                 if let Some(ref mut metadata) = inner.last_metadata
                     && metadata.duration != duration
