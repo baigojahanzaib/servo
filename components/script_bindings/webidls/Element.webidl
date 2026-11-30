@@ -123,6 +123,18 @@ partial interface Element {
   readonly attribute long clientHeight;
 
   readonly attribute double currentCSSZoom;
+
+  // https://drafts.csswg.org/cssom-view-1/#dom-element-checkvisibility
+  boolean checkVisibility(optional CheckVisibilityOptions options = {});
+};
+
+dictionary CheckVisibilityOptions {
+  boolean contentVisibilityAuto = false;
+  boolean opacityProperty = false;
+  boolean visibilityProperty = false;
+  // Legacy aliases kept for compatibility with shipped content.
+  boolean checkOpacity = false;
+  boolean checkVisibilityCSS = false;
 };
 
 // https://html.spec.whatwg.org/multipage/#dom-parsing-and-serialization

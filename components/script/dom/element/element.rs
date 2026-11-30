@@ -88,8 +88,8 @@ use crate::dom::bindings::cell::AtomicSafeBorrowMut;
 use crate::dom::bindings::codegen::Bindings::AttrBinding::AttrMethods;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::ElementBinding::{
-    ElementMethods, FullscreenOptions, GetHTMLOptions, ScrollIntoViewContainer,
-    ScrollLogicalPosition, ShadowRootInit,
+    CheckVisibilityOptions, ElementMethods, FullscreenOptions, GetHTMLOptions,
+    ScrollIntoViewContainer, ScrollLogicalPosition, ShadowRootInit,
 };
 use crate::dom::bindings::codegen::Bindings::EventHandlerBinding::EventHandlerNonNull;
 use crate::dom::bindings::codegen::Bindings::FunctionBinding::Function;
@@ -3702,6 +3702,58 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
     ) -> DomRoot<HTMLCollection> {
         let window = self.owner_window();
         HTMLCollection::by_class_name(cx, &window, self.upcast(), classes)
+    }
+
+
+    /// <https://drafts.csswg.org/cssom-view/#dom-element-checkvisibility>
+    fn CheckVisibility(&self, options: &CheckVisibilityOptions) -> bool {
+        // Step 1: an element without an associated layout box is not visible —
+        // covers display:none on self or ancestors and detachment from the
+        // flat tree.
+        if !self.has_css_layout_box() {
+            return false;
+        }
+
+        let check_visibility_css = options.visibilityProperty || options.checkVisibilityCSS;
+        let check_opacity = options.opacityProperty || options.checkOpacity;
+        if !check_visibility_css && !check_opacity {
+            return true;
+        }
+
+        // Steps 2-3: visibility is inherited and opacity multiplies down the
+        // ancestor chain, so a hidden or fully-transparent ancestor makes the
+        // element invisible regardless of its own style. Walk inclusive
+        // ancestors' computed styles. Restyle is current: has_css_layout_box
+        // above already required up-to-date style data.
+        for node in self
+            .upcast::<Node>()
+            .inclusive_ancestors(crate::dom::iterators::ShadowIncluding::No)
+        {
+            let Some(element) = node.downcast::<Element>() else {
+                continue;
+            };
+            let Some(style) = element.style_without_reflow() else {
+                continue;
+            };
+            if check_visibility_css {
+                let visibility = style.get_inherited_box().visibility;
+                if visibility != style::computed_values::visibility::T::Visible {
+                    return false;
+                }
+            }
+            if check_opacity {
+                let opacity: f32 = style.get_effects().opacity.into();
+                if opacity == 0.0 {
+                    return false;
+                }
+            }
+        }
+
+        // contentVisibilityAuto is not honored: servo does not implement
+        // content-visibility skipped-state tracking yet, and treating such
+        // content as visible is the benign failure direction (sites use the
+        // check to decide whether offscreen work is needed).
+        true
     }
 
     /// <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>
