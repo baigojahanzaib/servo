@@ -24,8 +24,8 @@ use embedder_traits::{
     ConsoleLogLevel, EmbedderMsg, JavaScriptEvaluationError, ScriptToEmbedderChan,
 };
 use fonts::{FontContext, WebFontDocumentContext};
-use js::context::{JSContext, NoGC};
 use js::jsapi::StructuredCloneScope;
+use js::context::{JSContext, NoGC};
 use js::jsapi::{GetNonCCWObjectGlobal, HandleObject, Heap, JSObject};
 use js::jsval::UndefinedValue;
 use js::panic::maybe_resume_unwind;
@@ -188,13 +188,7 @@ pub(crate) struct GlobalScope {
     blob_state: DomRefCell<HashMapTracedValues<BlobId, BlobInfo, FxBuildHasher>>,
 
     /// MediaSource objects registered for blob-object-URL resolution.
-    mediasource_state: DomRefCell<
-        HashMapTracedValues<
-            uuid::Uuid,
-            Dom<crate::dom::media::mediasource::MediaSource>,
-            FxBuildHasher,
-        >,
-    >,
+    mediasource_state: DomRefCell<HashMapTracedValues<uuid::Uuid, Dom<crate::dom::media::mediasource::MediaSource>, FxBuildHasher>>,
 
     /// <https://w3c.github.io/ServiceWorker/#environment-settings-object-service-worker-registration-object-map>
     registration_map: DomRefCell<
@@ -363,8 +357,8 @@ impl GlobalScope {
     pub(crate) fn tear_down(&self) {
         self.fetch_group_mut().terminate(self);
         self.close_event_sources();
-        if let Some(window) = self.downcast::<Window>()
-            && let Some(cookie_store) = window.cookie_store()
+        if let Some(window) = self.downcast::<Window>() &&
+            let Some(cookie_store) = window.cookie_store()
         {
             cookie_store.clean_up();
         }
@@ -372,8 +366,8 @@ impl GlobalScope {
 
         // Dedicated and shared workers have their own font context (service workers share one),
         // so free the WebRender font resources it created.
-        if (self.is::<DedicatedWorkerGlobalScope>() || self.is::<SharedWorkerGlobalScope>())
-            && let Some(webview_id) = self.webview_id()
+        if (self.is::<DedicatedWorkerGlobalScope>() || self.is::<SharedWorkerGlobalScope>()) &&
+            let Some(webview_id) = self.webview_id()
         {
             self.font_context()
                 .remove_all_webrender_resources(webview_id.into());
@@ -969,8 +963,8 @@ impl GlobalScope {
     /// <https://html.spec.whatwg.org/multipage/#dom-messageport-close>
     pub(crate) fn close_message_port(&self, port_id: &MessagePortId) {
         if let MessagePortState::Managed(_id, message_ports) =
-            &mut *self.message_port_state.borrow_mut()
-            && let Some(managed_port) = message_ports.get_mut(port_id)
+            &mut *self.message_port_state.borrow_mut() &&
+            let Some(managed_port) = message_ports.get_mut(port_id)
         {
             if let Some(port_impl) = managed_port.port_impl.as_mut() {
                 port_impl.close();
@@ -1066,15 +1060,15 @@ impl GlobalScope {
         // Step 7, a few preliminary steps.
 
         // - Check the worker is not closing.
-        if let Some(worker) = self.downcast::<WorkerGlobalScope>()
-            && worker.is_closing()
+        if let Some(worker) = self.downcast::<WorkerGlobalScope>() &&
+            worker.is_closing()
         {
             return;
         }
 
         // - Check the associated document is fully-active.
-        if let Some(window) = self.downcast::<Window>()
-            && !window.Document().is_fully_active()
+        if let Some(window) = self.downcast::<Window>() &&
+            !window.Document().is_fully_active()
         {
             return;
         }
@@ -2126,16 +2120,7 @@ impl GlobalScope {
     /// was created in.
     #[expect(unsafe_code)]
     pub(crate) fn from_reflector<T: DomObject>(reflector: &T) -> DomRoot<Self> {
-        let mut obj = reflector.reflector().get_jsobject().get();
-        if obj.is_null() {
-            obj = unsafe {
-                script_bindings::reflector::unwrapped_owner_global_jsobject(
-                    reflector.reflector() as *const _ as *const std::ffi::c_void,
-                    reflector.reflector().proto_id(),
-                )
-            };
-        }
-        unsafe { GlobalScope::from_object(obj) }
+        unsafe { GlobalScope::from_object(*reflector.reflector().get_jsobject()) }
     }
 
     /// Returns the global scope of the realm that the given JS object was created in.
@@ -3054,8 +3039,8 @@ impl GlobalScope {
                 // Step 2. If the result of Is url potentially trustworthy?
                 // given environment's top-level creation URL is "Potentially Trustworthy", then return true.
                 // Step 3. Return false.
-                if top_level_creation_url.scheme() == "blob"
-                    && Some(true) == self.inherited_secure_context
+                if top_level_creation_url.scheme() == "blob" &&
+                    Some(true) == self.inherited_secure_context
                 {
                     return true;
                 }
@@ -3197,8 +3182,7 @@ impl GlobalScope {
                 .map(|js| js.get())
                 .collect::<Vec<_>>());
 
-        let data =
-            structuredclone::write(cx, value, Some(guard), StructuredCloneScope::SameProcess)?;
+        let data = structuredclone::write(cx, value, Some(guard), StructuredCloneScope::SameProcess)?;
 
         structuredclone::read(cx, self, data, retval)?;
 

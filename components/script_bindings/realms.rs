@@ -14,14 +14,8 @@ pub fn enter_auto_realm<'cx, D: DomTypes>(
     cx: &'cx mut JSContext,
     object: &impl DomObject,
 ) -> AutoRealm<'cx> {
-    let mut obj = object.reflector().get_jsobject().get();
-    if obj.is_null() {
-        obj = unsafe {
-            crate::reflector::unwrapped_owner_global_jsobject(
-                object.reflector() as *const _ as *const std::ffi::c_void,
-                object.reflector().proto_id(),
-            )
-        };
-    }
-    AutoRealm::new(cx, NonNull::new(obj).unwrap())
+    AutoRealm::new(
+        cx,
+        NonNull::new(object.reflector().get_jsobject().get()).unwrap(),
+    )
 }

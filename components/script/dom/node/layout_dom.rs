@@ -65,8 +65,8 @@ impl<'dom> LayoutDom<'dom, Node> {
     #[inline]
     pub(crate) fn composed_parent_node_ref(self) -> Option<LayoutDom<'dom, Node>> {
         let parent = self.parent_node_ref();
-        if let Some(parent) = parent
-            && let Some(shadow_root) = parent.downcast::<ShadowRoot>()
+        if let Some(parent) = parent &&
+            let Some(shadow_root) = parent.downcast::<ShadowRoot>()
         {
             return Some(shadow_root.get_host_for_layout().upcast());
         }
@@ -231,9 +231,8 @@ impl<'dom> LayoutDom<'dom, Node> {
         );
         // Currently `::placeholder` is only implemented for single line text input element.
         debug_assert!(
-            !is_single_line_text_inner_placeholder
-                || self
-                    .containing_shadow_root_for_layout()
+            !is_single_line_text_inner_placeholder ||
+                self.containing_shadow_root_for_layout()
                     .map(|root| root.get_host_for_layout())
                     .map(|host| host.downcast::<HTMLInputElement>())
                     .is_some()
@@ -262,8 +261,8 @@ impl<'dom> LayoutDom<'dom, Node> {
         }
 
         let unsafe_self = self.unsafe_get();
-        if !unsafe_self.get_flag(NodeFlags::OVERLAPS_DOCUMENT_SELECTION)
-            || unsafe_self.get_flag(NodeFlags::SELECTION_INHIBITED)
+        if !unsafe_self.get_flag(NodeFlags::OVERLAPS_DOCUMENT_SELECTION) ||
+            unsafe_self.get_flag(NodeFlags::SELECTION_INHIBITED)
         {
             return None;
         }
@@ -284,12 +283,11 @@ impl<'dom> LayoutDom<'dom, Node> {
 
     pub(crate) fn text_node_paints_caret(&self) -> bool {
         self.parent_node_ref()
-            .is_some_and(|parent| parent.is_text_container_of_single_line_input())
-            || (self
+            .is_some_and(|parent| parent.is_text_container_of_single_line_input()) ||
+            (self
                 .unsafe_get()
-                .get_flag(NodeFlags::OVERLAPS_DOCUMENT_SELECTION)
-                && self
-                    .owner_doc_for_layout()
+                .get_flag(NodeFlags::OVERLAPS_DOCUMENT_SELECTION) &&
+                self.owner_doc_for_layout()
                     .visible_selection_for_layout()
                     .is_some_and(|selection| selection.paints_caret_for_layout()))
     }
@@ -302,8 +300,8 @@ impl<'dom> LayoutDom<'dom, Node> {
 
     pub(crate) fn replaced_is_selected(&self) -> bool {
         let unsafe_self = self.unsafe_get();
-        if !unsafe_self.get_flag(NodeFlags::OVERLAPS_DOCUMENT_SELECTION)
-            || unsafe_self.get_flag(NodeFlags::SELECTION_INHIBITED)
+        if !unsafe_self.get_flag(NodeFlags::OVERLAPS_DOCUMENT_SELECTION) ||
+            unsafe_self.get_flag(NodeFlags::SELECTION_INHIBITED)
         {
             return false;
         }
@@ -377,7 +375,7 @@ impl<'dom> LayoutDom<'dom, Node> {
 
     #[expect(unsafe_code)]
     pub(crate) fn opaque(self) -> OpaqueNode {
-        OpaqueNode(self.unsafe_get() as *const Node as usize)
+        unsafe { OpaqueNode(self.get_jsobject() as usize) }
     }
 
     #[expect(unsafe_code)]
