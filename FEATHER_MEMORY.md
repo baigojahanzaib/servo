@@ -13319,3 +13319,96 @@ Measured after all four smoothness levers (#122, #123, #124, #126) and both inpu
 
 ||||||| 36c2664dc28
 ||||||| cfa444aab75
+
+---
+
+## Competitive Analysis Implementation Specs (Top 5 Non-Structural Daily-Driver Gaps) `sec-spec-comp-overview`
+- **Scope note:** Multi-process content isolation (`sec-comp-08`) and OS content sandboxing (`sec-comp-07`) are intentionally **excluded as out-of-scope structural rearchitecture** for this wave; already-specced items (`sec-spec-eff-1..5`, `sec-spec-lazy-wrappers`, `sec-spec-bfcache-cap`, `sec-spec-compat-1..4`) are not duplicated. Below are the **top 5 remaining highest-impact daily-driver specs** across Parts 1–10.
+
+---
+
+### Spec Comp-1: WebRender On-Disk Shader Cache + `<video>`/`<canvas>` `PREFER_COMPOSITOR_SURFACE` `sec-spec-comp-1`
+- **Problem & Chrome Baseline:** `paint_thread.rs:377-407` and `painter.rs:382-420` pass `cached_programs: None` + `shaders: None` (`gfx_precache_shaders: false`), paying 150–600 ms cold-start compile + mid-scroll jank on Windows/ANGLE/NVIDIA. Meanwhile `display_list/mod.rs:1084-1102` never sets `PrimitiveFlags::PREFER_COMPOSITOR_SURFACE`, so 60 fps `<video>`/`<canvas>` frames invalidate and re-rasterize overlapping 512×512 picture-cache tiles + player UI. Chrome persists compiled shaders on disk (ANGLE/Dawn cache) and promotes `<video>`/`<canvas>` to hardware overlays.
+- **Exact Files & Functions to Change:**
+  1. **New module `components/paint/shader_cache.rs`:** Implement `webrender::ProgramCacheObserver` (`DiskProgramCache`) keyed by `sha256(GL_VENDOR + GL_RENDERER + GL_VERSION + env!("CARGO_PKG_VERSION") + ProgramSourceDigest)` stored under `<config_dir>/shader_cache/<hash>.bin` (atomic write via `.tmp` + rename; 64 MiB LRU cap). Expose `DiskProgramCache::load_or_create(gl: &dyn gl::Gl, cache_dir: PathBuf) -> Rc<webrender::ProgramCache>`.
+  2. **`components/paint/paint_thread.rs:377-407` & `components/paint/painter.rs:382-420`:** When `!is_software_webrender`, pass `cached_programs: Some(DiskProgramCache::load_or_create(&*webrender_gl, cache_dir))` into `WebRenderOptions`.
+  3. **`components/layout/display_list/mod.rs:1070-1103` (`ImageFragment` / `push_yuv_image` / `push_image`):** For `ReplacedContents::Video` (and `push_yuv_image` frames) and active `<canvas>` (`ReplacedContents::Canvas`) whose rect area `>= 64*64` px and has no non-axis-aligned clip/mask, set `common.flags |= wr::PrimitiveFlags::PREFER_COMPOSITOR_SURFACE`.
+- **Edge Cases:**
+  - GPU driver upgrade or GL vendor/version change: cache key includes `GL_RENDERER`/`GL_VERSION` + Servo build ID -> automatic cache invalidation; corrupt/rejected `glProgramBinary` gracefully deletes the `.bin` file and falls back to source compile.
+  - `FEATHER_SOFTWARE_GL=1` (`swgl`): skip `ProgramCache` entirely (swgl uses build-time transpiled shaders).
+  - Video/canvas under `border-radius` or `opacity < 1.0`: WebRender automatically demotes `PREFER_COMPOSITOR_SURFACE` to normal picture-cache draw when clip/effect prevents surface promotion (safe no-op).
+- **Verification Harness:**
+  - Cold-start twice on Windows/Linux with `FEATHER_SHADER_CACHE_DBG=1`: run 1 logs `misses > 0, saved > 0`; run 2 logs `hits == total, misses == 0` and saves 150–600 ms to first paint.
+  - Play 1080p60 YouTube with WebRender `DebugFlags::PICTURE_CACHING_DBG`: video rect stays in its own compositor surface slice; player chrome tiles around it remain green (0 re-rasterizations/sec).
+
+---
+
+### Spec Comp-2: Container-Query O(page) Reflow Fix + Non-Replaced `aspect-ratio` + `@supports(mask-image)` Trap Fix `sec-spec-comp-2`
+- **Problem & Chrome Baseline:** (1) `layout_impl.rs:1389-1425` initializes `previous_container_sizes = Vec::new()` fresh on EVERY reflow, so on any site with `>= 1` `container-type: inline-size`/`size` element, iteration 1 unconditionally sets `RestyleHint::restyle_subtree()` on `root_element` -> **O(page) full-DOM restyle+layout+display-list on every single DOM mutation**. (2) `flow/mod.rs:331, 780` has `TODO: support preferred aspect ratios on non-replaced boxes` AND `layout_css_aspect_ratio_enabled` is OFF in `feather/shell-new/src/engine.rs`. (3) `feather/shell-new/src/engine.rs:598` enables `layout_css_masking_enabled = true` even though `components/layout` has 0 `mask-image` paint code -> `@supports(mask-image: ...)` lies and icons render as solid boxes.
+- **Exact Files & Functions to Change:**
+  1. **`components/layout/layout_impl.rs:330-380, 1389-1425`:** Store `previous_container_sizes: RefCell<FxHashMap<OpaqueNode, euclid::default::Size2D<Option<Au>>>>` on `Layout` struct (persisted across reflows, cleared only on document/viewport detach). In the convergence loop (`1392-1426`): compare `container_sizes` against `self.previous_container_sizes.borrow()`. If identical, `break` immediately on iteration 0 (**0 extra restyles!**). When a specific container's size *did* change, mark ONLY that changed container element's `RestyleHint::restyle_subtree()` (not `root_element`!) and update the persisted map.
+  2. **`components/layout/flow/mod.rs:330-349, 775-790`:** Resolve `style.preferred_aspect_ratio(pbm.padding_border_sums)` for non-replaced block boxes (reusing the exact helper already used in `taffy/layout.rs:197-198` and `flexbox/layout.rs:103`) and pass it into `ConstraintSpace::new(...)` and `content_box_sizes.inline.resolve(..., || ratio_dependent_block_size)`.
+  3. **`feather/shell-new/src/engine.rs:565-612`:** Flip `("layout_css_aspect_ratio_enabled", true)` ON, and flip `("layout_css_masking_enabled", false)` OFF until WebRender mask-image painting is wired in `display_list/mod.rs`.
+- **Edge Cases:**
+  - Container removed from DOM: prune stale `OpaqueNode` keys from `previous_container_sizes` after each pass (swap in the fresh map).
+  - Oscillating container queries (`@container (min-width: 300px)` shrinking itself): preserve the existing `iteration >= 4` cap.
+  - Non-replaced `aspect-ratio` with both definite `width` AND `height`, or `min-height`/`max-height` clamping: spec CSS Sizing 4 §5.2 — definite size on both axes ignores `aspect-ratio`; `min`/`max` transfer across the ratio.
+- **Verification Harness:**
+  - Microbenchmark: 5,000-node DOM with 1 `container-type: inline-size` wrapper; toggle a leaf element's `class` 100 times -> `iteration == 0` on 100/100 mutations (0 full-root restyles, >5× faster reflow).
+  - WPT `css/css-sizing/aspect-ratio/` non-replaced `<div>` tests + `@supports (mask-image: linear-gradient(black, transparent))` returns `false` on GitHub/YouTube until mask paint lands.
+
+---
+
+### Spec Comp-3: Media Event-Driven Presenter + Single Authoritative MSE Clock + `SourceBuffer.remove()` Flush `sec-spec-comp-3`
+- **Problem & Chrome Baseline:** (1) 5 busy-sleep loops (`player.rs:2256` 8 ms presenter, `2220` 10 ms full-stash, `1590` 10 ms audio backoff, `1842` 250 ms position timer, `1731` 1 s watchdog) burn ~130+ wakeups/sec per `<video>` even when paused. (2) Dual conflicting `PositionChanged` emitters (`player.rs:1841-1864` wall-clock `MediaClock` vs `1951-1976` `mse_present_pos`) advance `currentTime` past live `buffered.end(0)` when starved -> Rank #1 cause of the 8–10 min Twitch pause recurrence. (3) `SourceBuffer.remove()` (`sourcebuffer.rs:952-990`) never frees already-pushed bytes in GStreamer `appsrc` (`MAX_SRC_QUEUE_SIZE = 50 MiB`). Chrome uses a single audio-hardware clock, event-driven frame scheduling, and exact `SourceBufferStream::Remove()`.
+- **Exact Files & Functions to Change:**
+  1. **`components/media/backends/gstreamer/player.rs:2123-2351` (Video Presenter & Stash):** Replace `thread::sleep(Duration::from_millis(8))` and `thread::sleep(Duration::from_millis(10))` with a `(Mutex<VideoStashState>, Condvar)` pair (`stash_not_empty`, `stash_not_full`). When paused or stash is empty, the presenter blocks indefinitely on `condvar.wait` (**0 wakeups/sec**); when playing, it computes exact `next_pts - clock_now` and uses `condvar.wait_timeout(lock, delta)` (waking strictly once per video frame — 30/60 Hz — or immediately on seek/pause/shutdown).
+  2. **`components/media/backends/gstreamer/player.rs:1826-2008` (Single Authoritative MSE Clock):** Remove the independent 250 ms `MediaClock::now()` `PositionChanged` emitter (`1841-1864`) when `is_mse == true` (or clamp it strictly `<= last_presented_video_pts.max(last_presented_audio_pts)` and freeze `MediaClock` whenever `stash.is_empty()` / buffering). Emit `PositionChanged` from ONE monotonic source anchored to presented audio/video PTS.
+  3. **`components/media/backends/gstreamer/player.rs:1550-1635` (Audio Pacing):** Replace 10 ms sleep-retry loop with `Condvar` signaled on `need-data` / flush / shutdown.
+  4. **`components/script/dom/media/sourcebuffer.rs:951-999` & `components/media/backends/gstreamer/mse_source.rs:491-508`:** Send an explicit `MseSource::remove_range(start, end)` message that trims queued `VecDeque` buffers before `start` and, if removing ahead of `currentTime`, issues a flushing seek / `appsrc` queue trim so `MAX_SRC_QUEUE_SIZE` actually reclaims memory.
+- **Edge Cases:**
+  - Audio-only MSE streams (no video track): authoritative clock falls back to presented audio PTS.
+  - Seek / `SourceBuffer.abort()` / tab close: broadcast both `Condvar`s with `shutdown = true` so presenter/audio threads exit cleanly within <1 ms (zero deadlock).
+  - Unconditional `eprintln!` (`mse_source.rs:507`, `sourcebuffer.rs:837`) gated behind `FEATHER_MEDIA_DBG`.
+- **Verification Harness:**
+  - Paused `<video>` tab measured with `perf stat -e sched:sched_switch` / macOS `powermetrics`: `< 1` media thread wakeup/sec (down from ~130+/sec).
+  - 30-minute Twitch live soak: `currentTime` never exceeds `buffered.end(0)` during transient network jitter; 0 recurring 8–10 min live-edge stall pauses.
+  - Repeated `SourceBuffer.appendBuffer()` + `remove(0, t)` loop over 200 MiB: `appsrc` queue stays bounded below 50 MiB with 0 `QuotaExceededError`.
+
+---
+
+### Spec Comp-4: Feather Shell Direct WebView Composite (Zero FBO Copy) + `CursorMoved` Redraw Storm & Idle Timer Fixes `sec-spec-comp-4`
+- **Problem & Chrome Baseline:** (1) `feather/shell-new/src/engine.rs:4-7, 71` + `app.rs:1779-1792` renders Servo into one shared `OffscreenRenderingContext` FBO and blits the full viewport via `egui::PaintCallback` (`render_to_parent`) on every frame (~64 MB/frame extra VRAM bandwidth at 4K; breaks split-view because FBO origin is `(0,0)`). (2) `main.rs:719-730` passes `CursorMoved` inside web content to `gui.on_window_event`, which sets `response.repaint = true` -> full egui + blit + `present()` on every mouse pixel move! (3) `app.rs:1735-1741` calls `wv.show()`/`wv.hide()` on every webview every frame; `main.rs:453-502` (1 Hz watchdog) and `toolbar.rs:370` (500 ms download timer) wake forever at idle; `app.rs:598, 2036, 2042` do synchronous disk I/O on `RedrawRequested`.
+- **Exact Files & Functions to Change:**
+  1. **`feather/shell-new/src/main.rs:719-730` (`CursorMoved` Guard):** When `pointer_in_page && !any_overlay_or_menu_open` (no omnibox dropdown, context menu, or resize drag active), forward `CursorMoved` directly to Servo (`forward_page_input`) and **skip `gui.on_window_event`** -> 0 egui repaints when mousing over static web content. Emit `MouseLeftViewport` once on `pointer_in_page: true -> false` transition (`app.rs:2121`).
+  2. **`feather/shell-new/src/app.rs:1735-1741, 568-602, 2036-2042`:** Cache `last_visible_webviews: FxHashSet<u64>` and call `wv.show()`/`wv.hide()` ONLY on tab/workspace change (and stop killing live WebViews when switching workspaces at `app.rs:1882, 1957`). Offload `save_favicon_cache`, `history.record`, and `save_session` to a single background writer channel (`std::sync::mpsc`) with 2 s debounce.
+  3. **`feather/shell-new/src/main.rs:453-502` & `ui/toolbar.rs:370`:** Arm the watchdog timer ONLY while a navigation/frame-pump is in flight (disarm when idle); only request 500 ms repaint in `toolbar.rs:370` when `active_downloads > 0`.
+  4. **`feather/shell-new/src/engine.rs:71` & `app.rs:1756-1806` (Direct Composite / Per-Pane Viewport):** Replace the shared offscreen FBO blit with direct scissor-clipped `WindowRenderingContext` rendering at the exact content rect `glViewport`/`glScissor` (rendering egui chrome around/over the content rect without re-blitting the webview pixels), and allocate per-pane `RenderingContext` / viewport rect only when split-view is active.
+- **Edge Cases:**
+  - Egui popups/menus/tooltips overlapping web content: `any_overlay_or_menu_open` re-enables `gui.on_window_event` and draws egui *after* the direct WebRender pass so popups composite cleanly on top.
+  - HiDPI monitor changes: handle `WindowEvent::ScaleFactorChanged` to update `self.scale_factor` + `webview.set_hidpi_scale_factor`, and pass `self.modifiers` into `WheelEvent` (`app.rs:2230`).
+- **Verification Harness:**
+  - Move mouse continuously for 10 s over a static webpage: `RedrawRequested` count == 0 (down from 60–144/sec).
+  - Leave Feather idle for 60 s with 5 open tabs: shell wakeups == 0/sec, CPU < 0.1%.
+  - Open split-view with 2 live tabs: both panes render independently at their respective rects with 0 full-screen FBO blit copy.
+
+---
+
+### Spec Comp-5: CSS Scroll Snap (`scroll-snap-type`/`align`) + Chrome-Class Intensive Background & Occlusion Throttling `sec-spec-comp-5`
+- **Problem & Chrome Baseline:** (1) `components/layout` has 0% `scroll-snap-type` / `scroll-snap-align` implementation -> YouTube Shorts, Instagram/X/Google carousels, and modern horizontal galleries fail to snap. (2) Servo's background throttling (`timers.rs:583-585`, `prefs.rs:651`) only clamps hidden tabs to 1 Hz (`1000 ms`) with no cross-tab phase alignment and no OS window-minimize throttling. Chrome escalates hidden tabs after 5 minutes to **1 wakeup/minute (60,000 ms)**, aligns all background timers to shared ticks, and throttles minimized/occluded windows.
+- **Exact Files & Functions to Change:**
+  1. **CSS Scroll Snap (`components/layout/display_list/stacking_context.rs`, `components/paint/webview_renderer.rs`, `components/paint/painter.rs`):**
+     - Expose Stylo's `scroll-snap-type` (`none | x | y | block | inline | both`, `mandatory | proximity`) and `scroll-snap-align` (`none | start | end | center`) on `ScrollTree` nodes (`ScrollNodeInfo`) by collecting snap-point rects (`Vec<LayoutRect>` + alignment flags) during `StackingContextTree` / `ScrollTree` construction.
+     - In `components/paint/webview_renderer.rs` (on wheel/touch scroll end / fling settle): compute the nearest valid snap target within the scroll container's snapport (`mandatory` always snaps; `proximity` snaps if within `<= 25%` of container axis length) and animate a smooth ~180 ms ease-out scroll offset transition to the snap target via `painter.rs` APZ scroll offsets.
+  2. **Intensive Background Throttling + Phase Alignment (`components/script/event_loop/timers.rs:580-610, 910-935`, `components/config/prefs.rs:651`):**
+     - Track `throttled_since: Cell<Option<Instant>>` on `Window` / `JsTimers`.
+     - Stage 1 (`0..5 min` hidden): `min_duration = 1_000 ms`, aligned to wall-clock `1_000 ms` grid (`ceil(deadline / 1s) * 1s`) so all background tabs wake on the exact same OS tick.
+     - Stage 2 (`>= 5 min` hidden, no active WebRTC/audio/WebSocket): escalate `min_duration = 60_000 ms` (1 wakeup/min), aligned to 60 s grid. Reset to unthrottled immediately on `SetThrottled(false)`.
+  3. **OS Window Minimize / Occlusion (`feather/shell-new/src/main.rs`):**
+     - On `WindowEvent::Occluded(true)` or minimized window (`window.is_minimized() == Some(true)`), call `wv.hide()` on the active tab (triggering Servo's `SetThrottled(true)`); on `Occluded(false)` / restore, call `wv.show()`.
+- **Edge Cases:**
+  - Background audio playback (YouTube Music, Spotify, Twitch audio, WebRTC call): exempt pipelines with active audio output (`has_active_audio`) from Stage 2 60 s throttling (keep 1 Hz or unthrottled audio timers, matching Chrome's audio exemption).
+  - Scroll-snap with programmatic `scrollTo({ behavior: 'instant' })`: re-snap immediately after programmatic scroll without animation.
+- **Verification Harness:**
+  - WPT `css/css-scroll-snap/` basic `x mandatory`, `y mandatory`, `proximity`, and `scroll-snap-align: start/center/end` pass; YouTube Shorts vertical scroll snaps cleanly to each video.
+  - Background tab with `setInterval(fn, 10)` left hidden for 6 min: fires at 1 Hz during minutes 0–5, drops to 1/min after minute 5; minimizing Feather drops active-tab rAF/timers to 0/1 Hz immediately.
