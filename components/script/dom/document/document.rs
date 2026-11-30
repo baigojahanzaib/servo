@@ -8214,6 +8214,20 @@ impl DocumentMethods<crate::DomTypeHolder> for Document {
     fn Timeline(&self) -> DomRoot<DocumentTimeline> {
         self.timeline.as_rooted()
     }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-document-getanimations>
+    ///
+    /// v1 scope: script-driven (Web-Animations API) animations registered with
+    /// the document's animation manager. CSS animations and transitions are not
+    /// yet represented as script-visible `Animation` objects in this engine.
+    fn GetAnimations(&self) -> Vec<DomRoot<crate::dom::types::Animation>> {
+        self.animation_manager
+            .script_animations
+            .borrow()
+            .iter()
+            .map(|(animation, _effect)| animation.as_rooted())
+            .collect()
+    }
 }
 
 fn update_with_current_instant(marker: &Cell<Option<CrossProcessInstant>>) {

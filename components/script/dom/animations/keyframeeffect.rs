@@ -25,7 +25,10 @@ use script_bindings::codegen::GenericBindings::KeyframeEffectBinding::{
     BaseKeyframe, CompositeOperationOrAuto,
 };
 use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
-use script_bindings::codegen::GenericUnionTypes::UnrestrictedDoubleOrKeyframeEffectOptions;
+use script_bindings::codegen::GenericBindings::AnimationEffectBinding::OptionalEffectTiming;
+use script_bindings::codegen::GenericUnionTypes::{
+    UnrestrictedDoubleOrKeyframeEffectOptions, UnrestrictedDoubleOrString,
+};
 use script_bindings::conversions::StringificationBehavior;
 use script_bindings::error::{Error, Fallible};
 use script_bindings::inheritance::Castable;
@@ -73,6 +76,16 @@ pub(crate) struct KeyframeEffect {
 }
 
 impl KeyframeEffect {
+    /// The target element this effect animates, if any.
+    pub(crate) fn target_element(&self) -> Option<DomRoot<crate::dom::types::Element>> {
+        self.target_element.get()
+    }
+
+    /// The parsed keyframes (offsets, easings, declarations) for sampling.
+    pub(crate) fn keyframes_for_sampling(&self) -> std::cell::Ref<'_, Vec<Keyframe>> {
+        self.keyframes.borrow()
+    }
+
     pub(crate) fn new_inherited(window: &Window) -> Self {
         Self {
             animationeffect: AnimationEffect::new_inherited(window),
@@ -94,6 +107,17 @@ impl KeyframeEffect {
     }
 }
 
+/// Return the target element of a script-driven effect (downcasting the
+/// `AnimationEffect` to its `KeyframeEffect` implementation), if any.
+pub(crate) fn script_effect_target(
+    effect: &crate::dom::types::AnimationEffect,
+) -> Option<DomRoot<crate::dom::types::Element>> {
+    use crate::dom::bindings::inheritance::Castable;
+    effect
+        .downcast::<KeyframeEffect>()
+        .and_then(|keyframe_effect| keyframe_effect.target_element())
+}
+
 impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
     /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-keyframeeffect>
     fn Constructor(
@@ -102,8 +126,8 @@ impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
         _: Option<HandleObject>,
         target: Option<&Element>,
         keyframes: *mut JSObject,
-        _options: UnrestrictedDoubleOrKeyframeEffectOptions,
-    ) -> DomRoot<KeyframeEffect> {
+        options: UnrestrictedDoubleOrKeyframeEffectOptions,
+    ) -> Fallible<DomRoot<KeyframeEffect>> {
         // Step 1. Create a new KeyframeEffect object, effect.
         let effect = KeyframeEffect::new(cx, window);
 
@@ -113,12 +137,44 @@ impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
         // TODO: Step 3. Set the target pseudo-selector to the result corresponding to
         // the first matching condition below:
 
-        // TODO: Step 4. Let timing input be the result corresponding to the first matching
-        // condition below:
+        // Step 4. Let timing input be the result corresponding to the first matching
+        // condition below: if options is a KeyframeEffectOptions object, the timing
+        // members of options; otherwise the duration given by options.
+        let timing_input = match &options {
+            UnrestrictedDoubleOrKeyframeEffectOptions::UnrestrictedDouble(duration) => {
+                let mut timing = OptionalEffectTiming::empty();
+                timing.duration =
+                    Some(UnrestrictedDoubleOrString::UnrestrictedDouble(*duration));
+                timing
+            },
+            UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(options) => {
+                let timing = &options.parent;
+                let mut input = OptionalEffectTiming::empty();
+                input.delay = Some(timing.delay);
+                input.endDelay = Some(timing.endDelay);
+                input.fill = Some(timing.fill);
+                input.iterationStart = Some(timing.iterationStart);
+                input.iterations = Some(timing.iterations);
+                input.duration = Some(match &timing.duration {
+                    UnrestrictedDoubleOrString::UnrestrictedDouble(double) => {
+                        UnrestrictedDoubleOrString::UnrestrictedDouble(*double)
+                    },
+                    UnrestrictedDoubleOrString::String(string) => {
+                        UnrestrictedDoubleOrString::String(string.clone())
+                    },
+                });
+                input.direction = Some(timing.direction);
+                input.easing = Some(timing.easing.clone());
+                input
+            },
+        };
 
         // Step 5. Call the procedure to update the timing properties of an animation effect of
         // effect from timing input.
         // If that procedure causes an exception to be thrown, propagate the exception and abort this procedure.
+        effect
+            .upcast::<AnimationEffect>()
+            .update_the_timing_properties(&timing_input)?;
 
         // TODO: Step 6. If options is a KeyframeEffectOptions object, assign the composite property of effect
         // to the corresponding value from options.
@@ -131,7 +187,7 @@ impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
         // passing keyframes as the input.
         effect.SetKeyframes(cx, keyframes);
 
-        effect
+        Ok(effect)
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-getkeyframes>
@@ -303,21 +359,23 @@ fn process_a_keyframes_argument(
 
 /// <https://drafts.csswg.org/web-animations-1/#keyframe>
 #[derive(JSTraceable, MallocSizeOf)]
-struct Keyframe {
-    offset: Option<Finite<f64>>,
-    easing_function: DOMString,
-    composite: CompositeOperationOrAuto,
-    declarations: Vec<KeyframePropertyDeclaration>,
+pub(crate) struct Keyframe {
+    pub(crate) offset: Option<Finite<f64>>,
+    pub(crate) easing_function: DOMString,
+    #[expect(dead_code)]
+    pub(crate) composite: CompositeOperationOrAuto,
+    pub(crate) declarations: Vec<KeyframePropertyDeclaration>,
 }
 
 #[derive(JSTraceable, MallocSizeOf)]
-struct KeyframePropertyDeclaration {
+pub(crate) struct KeyframePropertyDeclaration {
     #[no_trace]
-    property_id: PropertyId,
+    #[expect(dead_code)]
+    pub(crate) property_id: PropertyId,
     /// The block is known to only contain declarations for `property_id`. There might
     /// be more than one value if `property_id` is a shorthand.
     #[no_trace]
-    block: PropertyDeclarationBlock,
+    pub(crate) block: PropertyDeclarationBlock,
 }
 
 /// <https://drafts.csswg.org/web-animations-1/#process-a-keyframe-like-object>

@@ -8,27 +8,30 @@
 interface Animation : EventTarget {
   constructor(optional AnimationEffect? effect = null,
               optional AnimationTimeline? timeline);
-  //          attribute DOMString                id;
-              attribute AnimationEffect?         effect;
-              attribute AnimationTimeline?       timeline;
-  //          attribute double?                  startTime;
-  //          attribute double?                  currentTime;
-  //          attribute double                   playbackRate;
-  // readonly attribute AnimationPlayState       playState;
+             attribute DOMString                id;
+             attribute AnimationEffect?         effect;
+             attribute AnimationTimeline?       timeline;
+             attribute double?                  startTime;
+  [Throws]   attribute double?                  currentTime;
+             attribute double                   playbackRate;
+  readonly attribute AnimationPlayState       playState;
   // readonly attribute AnimationReplaceState    replaceState;
-  // readonly attribute boolean                  pending;
+  readonly attribute boolean                  pending;
   // readonly attribute Promise<Animation>       ready;
-  // readonly attribute Promise<Animation>       finished;
-  //          attribute EventHandler             onfinish;
-  //          attribute EventHandler             oncancel;
+  readonly attribute Promise<Animation>       finished;
+             attribute EventHandler             onfinish;
+             attribute EventHandler             oncancel;
   //          attribute EventHandler             onremove;
-  // undefined cancel();
-  // undefined finish();
-  // undefined play();
-  // undefined pause();
+  undefined cancel();
+  undefined finish();
+  undefined play();
+  undefined pause();
   // undefined updatePlaybackRate(double playbackRate);
   // undefined reverse();
   // undefined persist();
   // [CEReactions]
   // undefined commitStyles();
 };
+
+// https://drafts.csswg.org/web-animations-1/#animationplaystate
+enum AnimationPlayState { "idle", "running", "paused", "finished" };

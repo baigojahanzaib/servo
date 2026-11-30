@@ -77,7 +77,7 @@ impl AnimationEffect {
                 start_delay: Default::default(),
                 end_delay: Default::default(),
                 fill_mode: FillMode::None,
-                iteration_count: Default::default(),
+                iteration_count: 1.0,
                 iteration_start: Default::default(),
                 iteration_duration: IterationDurationOrAuto::Auto,
                 playback_direction: PlaybackDirection::Normal,
@@ -88,6 +88,55 @@ impl AnimationEffect {
 
     pub(crate) fn window(&self) -> &Window {
         &self.window
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#end-time>
+    /// The end time of this effect in milliseconds: start delay + active duration + end delay.
+    pub(crate) fn end_time_ms(&self) -> f64 {
+        let timing = self.specified_timing_properties.borrow();
+        let iteration_duration = timing.iteration_duration.computed_value();
+        let active_duration = iteration_duration * timing.iteration_count.max(0.0);
+        (*timing.start_delay) + active_duration + (*timing.end_delay)
+    }
+
+    /// The specified timing properties, for sampling: (start_delay, duration per iteration,
+    /// iteration_count, fill_mode) in milliseconds / unitless.
+    pub(crate) fn timing_for_sampling(&self) -> (f64, f64, f64, FillMode) {
+        let timing = self.specified_timing_properties.borrow();
+        (
+            *timing.start_delay,
+            timing.iteration_duration.computed_value(),
+            timing.iteration_count,
+            timing.fill_mode,
+        )
+    }
+
+    /// Direction and easing for sampling — the easing is converted to its computed
+    /// form here, which is context-free for timing functions.
+    pub(crate) fn direction_easing_for_sampling(
+        &self,
+    ) -> (PlaybackDirection, style::values::computed::TimingFunction) {
+        let timing = self.specified_timing_properties.borrow();
+        (
+            timing.playback_direction,
+            timing.easing_function.to_computed_value_without_context(),
+        )
+    }
+
+    /// Register the owning animation with the document's animation machinery so ticks,
+    /// sampling, and restyle scheduling happen while it is playing.
+    pub(crate) fn register_with_animation_manager(&self, animation: &crate::dom::types::Animation) {
+        crate::dom::document::animation_manager::register_script_animation(self, animation);
+    }
+
+    /// Update the registration after a pause/finish state change.
+    pub(crate) fn update_animation_manager_registration(&self, animation: &crate::dom::types::Animation) {
+        crate::dom::document::animation_manager::update_script_animation(self, animation);
+    }
+
+    /// Remove the owning animation from the document's animation machinery.
+    pub(crate) fn unregister_from_animation_manager(&self, animation: &crate::dom::types::Animation) {
+        crate::dom::document::animation_manager::unregister_script_animation(self, animation);
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#update-the-timing-properties-of-an-animation-effect>
