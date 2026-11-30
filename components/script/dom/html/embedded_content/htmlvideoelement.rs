@@ -495,10 +495,13 @@ impl HTMLVideoElement {
         // same metadata. The interval is clamped to 100ms: anything longer
         // is a playback gap (pause, stall, registration gap), not a frame
         // interval, and treating it as one would throw the estimate seconds
-        // into the future. Falls back to 16.7ms before the second frame.
+        // into the future. The clamp sits at 1s rather than a frame-rate
+        // assumption: pause/stall gaps run seconds-to-minutes while genuine
+        // frame intervals even for severely low-frame-rate video stay well
+        // under it. Falls back to 16.7ms before the second frame.
         let last = self.last_presentation_ms.get();
         let interval = if last > 0.0 && presentation_ms > last {
-            (presentation_ms - last).min(100.0)
+            (presentation_ms - last).min(1000.0)
         } else {
             16.7
         };
