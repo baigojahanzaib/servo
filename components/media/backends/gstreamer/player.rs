@@ -851,6 +851,16 @@ impl PlayerInner {
     }
 
     pub fn stop(&mut self) -> Result<(), PlayerError> {
+        // Pre-flush before teardown: streaming threads blocked mid-push in
+        // full downstream queues must be unblocked or gst's internal stop
+        // deadlocks inside gst_element_set_state, wedging the calling
+        // script thread and with it pipeline exit / navigation (freeze-on-
+        // navigate-away class). FlushStart puts pads in flushing mode so
+        // blocked pushes return immediately and streaming threads can exit.
+        let _ = self
+            .player
+            .pipeline()
+            .send_event(gstreamer::event::FlushStart::new());
         self.player.stop();
         self.media_clock.lock().unwrap().set_playing(false);
         self.paused.set(true);
