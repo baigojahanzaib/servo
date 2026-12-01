@@ -255,3 +255,53 @@ Total: 24 crash-path markers across just 5 files. Hitting any of these panics th
 | Serial API | PARTIAL | `Serial` interface exists but no `SerialPort` — unusable |
 | wasm SIMD/threads/exceptions | unverified | no pref evidence found in quick scan — SpiderMonkey supports all three, but servo pref-gating needs verification |
 
+
+## Appendix G — CSS feature-gate verification (increment 8)
+
+Servo pref-gates 18+ CSS features with upstream defaults of **false** (const_default). Feather's shell explicitly opts in. Actual feather runtime state (shell-new/src/engine.rs):
+
+| feature | feather | impact verdict |
+|---|---|---|
+| container queries | **ENABLED** | IMPLEMENTED (verified in perf arc) |
+| backdrop-filter | ENABLED | PARTIAL — parses/composites; visual fidelity on real sites unverified |
+| has() selector | ENABLED | IMPLEMENTED breadth |
+| subgrid | ENABLED | PARTIAL — grid breadth verified, subgrid edge cases unverified |
+| writing-mode + text-orientation | ENABLED | IMPLEMENTED (CJK-capable) |
+| font-variations | ENABLED | IMPLEMENTED |
+| hyphens | ENABLED | IMPLEMENTED |
+| scroll-behavior smooth | ENABLED | IMPLEMENTED |
+| appearance | ENABLED | PARTIAL — native-widget theming approximate |
+| starting-style | ENABLED | IMPLEMENTED |
+| webkit-text-fill-color | ENABLED | IMPLEMENTED |
+| **masking** | **DISABLED** | **PARTIAL/ABSENT — mask-image/mask-composite don't render: sites with masked imagery (hero gradients, avatar crops) show unmasked or missing imagery. One-flag fix candidate** |
+| columns (multicol) | **DISABLED (default)** | PARTIAL — `columns`/`column-count` layouts degrade to block flow; affects magazine/news layouts |
+| ellipse-corners | disabled | P3 niche |
+| text-overflow, line-clamp | enabled | IMPLEMENTED |
+
+**Actionable**: masking + columns are single-flag opt-ins pending render-fidelity verification — cheap experiment: enable both, sweep, compare. If clean, they close a visible rendering-gap class for zero engine work.
+
+## Appendix H — wasm/editing/print/a11y depth (increment 9)
+
+| area | verdict | evidence |
+|---|---|---|
+| WebAssembly core + tiering | IMPLEMENTED | `js_wasm_enabled/baseline/ion` all default **true** — full SpiderMonkey wasm with both tiers; SIMD/threads/exceptions ride SpiderMonkey defaults (verification deep-dive not done) |
+| contenteditable/execCommand | IMPLEMENTED breadth | 27 dedicated command modules (bold/italic/insert*/indent/font*/hilite/sub/superscript etc) — the classic editing command surface is complete; modern InputEvent/beforeinput fidelity unverified (P1 verify for docs-class apps) |
+| print | **ABSENT functional** | no print pipeline in compositing/layout — window.print() has no backend; `@media print` stylesheets parse but nothing consumes them |
+| accessibility tree | PARTIAL | accesskit integrated in compositing+script (2 crate refs) — tree construction exists; node coverage/role completeness unverified end-to-end with a screen reader (P1 product-story verify) |
+
+## Synthesis — what the audit says about feather's position
+
+1. **Classic web surface is near-complete**: DOM, HTML, forms, CSS core, canvas, WebGL, WebAudio, storage, workers, events — implemented breadth across the board, verified on 15+ real sites.
+2. **The modern-app surface is the gap**: WebCodecs/EME/WebRTC/FileSystemAccess/WebGPU-absence block the 2020s application class (video editors, DRM streaming, video calls, local-file apps, ML demos).
+3. **Crash surface is tiny but pointed**: one `@counter-style` CSSOM access kills a script thread — cheap to fix (return empty rule objects), high value per line.
+4. **Single-flag wins exist**: masking + multicol are disabled-by-default opt-ins that downstream feather can enable after a verification sweep.
+5. **Media is the P0 frontier**: MSE large-seek (architectural), autoplay trigger-chain (lane-scale), EME (upstream-scale) — in that order of tractability.
+
+## Appendix I — correction to increment 8 (increment 10)
+
+The masking/columns "single-flag win" recommendation was wrong — corrected by feather shell's own documented pref audit (shell-new/src/engine.rs comments, citing sec-spec-comp-2 evidence):
+
+- **masking**: parsing-only — zero mask-image paint code exists in components/layout. Enabling the pref would make `@supports(mask-image)` lie and render icons as solid boxes. Verdict stays **ABSENT-functional**; the fix is WebRender mask painting (lane-scale-plus, not trivial but bounded).
+- **multicol**: parsing-only — zero multicol layout implementation. Same lying-supports failure mode. Verdict **ABSENT-functional**.
+
+**Revised actionable list**: no free flags remain — every disabled pref is disabled because the implementation behind it is absent. The cheap high-value items are instead: (1) `@counter-style` CSSOM crash fix (return empty rule objects rather than panic — small), (2) WebRender mask painting (bounded, visible win on icon-heavy sites), (3) autoplay trigger-chain dig (defect 7).
