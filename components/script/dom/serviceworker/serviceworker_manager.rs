@@ -238,6 +238,12 @@ pub struct ServiceWorkerManager {
     /// Directory for persisted registration records (None = no profile dir,
     /// persistence disabled). One file, rewritten on lifecycle transitions.
     sw_dir: Option<std::path::PathBuf>,
+    /// Install-completion conjunct tracking: activation proceeds only when
+    /// BOTH the constellation's state-propagation finish (FinishInstall) AND
+    /// the worker's waitUntil settlement signal (InstallEventSettled) have
+    /// arrived for a worker, in either order.
+    finish_install_received: std::collections::HashSet<ServiceWorkerId>,
+    install_settled_received: std::collections::HashSet<ServiceWorkerId>,
     /// A shared [`FontContext`] to use for all service workers spawned by this [`ServiceWorkerManager`].
     font_context: Arc<FontContext>,
 }
@@ -286,6 +292,8 @@ impl ServiceWorkerManager {
         ServiceWorkerManager {
             registrations,
             sw_dir,
+            finish_install_received: std::collections::HashSet::new(),
+            install_settled_received: std::collections::HashSet::new(),
             own_sender,
             constellation_sender,
             own_port: from_constellation_receiver,
@@ -391,23 +399,12 @@ impl ServiceWorkerManager {
                 }
             },
             ServiceWorkerMsg::FinishInstall(worker_id) => {
-                // Find the relevant worker in the registration map.
-                let mut url = None;
-                for (scope_url, registration) in self.registrations.iter() {
-                    if let Some(worker) = &registration.installing_worker &&
-                        worker.id == worker_id
-                    {
-                        url = Some(scope_url.clone());
-                        break;
-                    }
-                }
-                if let Some(url) = url {
-                    // <https://w3c.github.io/ServiceWorker/#install>
-                    // Now that the waiting condition of step 21 has been met,
-                    // we can continue.
-                    // Step 22: Invoke Try Activate with registration.
-                    self.try_activate_registration(url);
-                }
+                self.finish_install_received.insert(worker_id);
+                self.maybe_continue_install(worker_id);
+            },
+            ServiceWorkerMsg::InstallEventSettled(worker_id) => {
+                self.install_settled_received.insert(worker_id);
+                self.maybe_continue_install(worker_id);
             },
             ServiceWorkerMsg::ForwardWorkerMessage {
                 data,
@@ -501,6 +498,39 @@ impl ServiceWorkerManager {
             },
         }
         true
+    }
+
+    /// Install completion per spec waits on BOTH the propagation of the
+    /// "installed" state to clients (FinishInstall from the constellation)
+    /// AND settlement of the install event's waitUntil promises
+    /// (InstallEventSettled from the worker). Activation proceeds only when
+    /// both have arrived; either may arrive first.
+    fn maybe_continue_install(&mut self, worker_id: ServiceWorkerId) {
+        if !self.finish_install_received.contains(&worker_id) ||
+            !self.install_settled_received.contains(&worker_id)
+        {
+            return;
+        }
+        self.finish_install_received.remove(&worker_id);
+        self.install_settled_received.remove(&worker_id);
+
+        // Find the relevant worker in the registration map.
+        let mut url = None;
+        for (scope_url, registration) in self.registrations.iter() {
+            if let Some(worker) = &registration.installing_worker &&
+                worker.id == worker_id
+            {
+                url = Some(scope_url.clone());
+                break;
+            }
+        }
+        if let Some(url) = url {
+            // <https://w3c.github.io/ServiceWorker/#install>
+            // Now that the waiting condition of step 21 has been met,
+            // we can continue.
+            // Step 22: Invoke Try Activate with registration.
+            self.try_activate_registration(url);
+        }
     }
 
     /// <https://w3c.github.io/ServiceWorker/#try-activate>

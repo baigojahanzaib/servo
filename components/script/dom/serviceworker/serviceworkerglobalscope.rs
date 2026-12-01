@@ -688,8 +688,101 @@ impl ServiceWorkerGlobalScope {
 
     fn dispatch_install(&self, cx: &mut CurrentRealm) {
         let event = ExtendableEvent::new(cx, self, Atom::from("install"), false, false);
-        let event = (*event).upcast::<Event>();
-        event.dispatch(cx, self.upcast(), false);
+        let event_val = event.clone();
+        {
+            let ev = (*event).upcast::<Event>();
+            ev.dispatch(cx, self.upcast(), false);
+        }
+
+        // <https://w3c.github.io/ServiceWorker/#wait-until-method>
+        // The install event's extended lifetime: installation must not
+        // complete until every promise passed to waitUntil has settled.
+        // Without this, activation raced cache population — the canonical
+        // install-time addAll pattern could lose its writes.
+        let promise_values = event_val.take_extended_promises();
+        let total = promise_values.len();
+        let state = std::rc::Rc::new(InstallSettleState {
+            settled: std::cell::Cell::new(0),
+            failed: std::cell::Cell::new(false),
+        });
+        let worker_id = self.worker_id;
+        for val in promise_values {
+            if !val.is_object() {
+                // Non-promise values resolve immediately per spec's wrapping.
+                state.settled.set(state.settled.get() + 1);
+                continue;
+            }
+            rooted!(&in(cx) let obj = val.to_object());
+            let promise = Promise::new_with_js_promise(cx, obj.handle());
+            let global = self.upcast::<GlobalScope>();
+            let handler = PromiseNativeHandler::new(
+                cx,
+                global,
+                Some(Box::new(InstallSettleHandler {
+                    state: state.clone(),
+                    total,
+                    worker_id,
+                    swmanager_sender: self.swmanager_sender.clone(),
+                    rejected: false,
+                })),
+                Some(Box::new(InstallSettleHandler {
+                    state: state.clone(),
+                    total,
+                    worker_id,
+                    swmanager_sender: self.swmanager_sender.clone(),
+                    rejected: true,
+                })),
+            );
+            let mut realm = CurrentRealm::assert(cx);
+            promise.append_native_handler(&mut realm, &handler);
+        }
+        // Zero-promise installs (or all-immediate values) settle synchronously.
+        if state.settled.get() == total {
+            let _ = self
+                .swmanager_sender
+                .send(ServiceWorkerMsg::InstallEventSettled(worker_id));
+        }
+    }
+}
+
+/// Settlement handler for install-event waitUntil promises. Counts each
+/// settlement; when every promise the event collected has settled, signals
+/// the manager that the install event's extended lifetime is over. Rejection
+/// currently only marks state (install-failure semantics are follow-up —
+/// the completion ordering is the correctness fix).
+struct InstallSettleState {
+    settled: std::cell::Cell<usize>,
+    failed: std::cell::Cell<bool>,
+}
+
+#[derive(JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+struct InstallSettleHandler {
+    #[no_trace]
+    #[ignore_malloc_size_of = "Rc is not measurable"]
+    state: std::rc::Rc<InstallSettleState>,
+    total: usize,
+    #[no_trace]
+    #[ignore_malloc_size_of = "ids are not measurable"]
+    worker_id: ServiceWorkerId,
+    #[no_trace]
+    #[ignore_malloc_size_of = "channel"]
+    swmanager_sender: GenericSender<ServiceWorkerMsg>,
+    rejected: bool,
+}
+
+impl Callback for InstallSettleHandler {
+    fn callback(&self, _cx: &mut CurrentRealm, _v: js::rust::HandleValue) {
+        let settled = self.state.settled.get() + 1;
+        self.state.settled.set(settled);
+        if self.rejected {
+            self.state.failed.set(true);
+        }
+        if settled == self.total {
+            let _ = self
+                .swmanager_sender
+                .send(ServiceWorkerMsg::InstallEventSettled(self.worker_id));
+        }
     }
 }
 
