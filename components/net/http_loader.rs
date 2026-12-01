@@ -2791,6 +2791,12 @@ async fn http_network_fetch(
     if cancellation_listener.cancelled() {
         return Response::network_error(NetworkError::LoadCancelled);
     }
+    // The shared aborted flag must be set at the point cancellation is
+    // detected in the loader itself: consumers of the done channel may
+    // already have been dropped (tab closed, navigation away), in which
+    // case the consumer-side setter never runs and a partial/empty cached
+    // body would answer subsequent requests.
+    let response_aborted = response.aborted.clone();
 
     #[cfg(feature = "devtools")]
     let (devtools_request, status, headers, devtools_chan) = {
@@ -2843,6 +2849,7 @@ async fn http_network_fetch(
             .into_body()
             .try_fold(response_body, move |response_body_accumulator, chunk| {
                 if cancellation_listener.cancelled() {
+                    response_aborted.store(true, Ordering::Release);
                     *response_body_accumulator.lock() = ResponseBody::Done(vec![]);
                     let _ = done_sender.send(Data::Cancelled);
                     return future::ready(Err(std::io::Error::new(
