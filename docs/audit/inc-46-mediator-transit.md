@@ -34,4 +34,7 @@ covers the dominant routing use cases.
 swtransittest.html: page does `fetch("apiendpoint", {method: "POST", headers:
 {"X-Custom-Auth": "token-42"}})`; worker beacons `e.request.method` and
 `headers.get("x-custom-auth")` back. Pre-fix expectation: method=GET xcustom=null.
-Post-fix: method=POST xcustom=token-42. Result below when run.
+Post-fix VERIFIED: `transit-method=POST xcustom=token-42` — the worker observed
+the real POST method and the custom header value — plus `TRANSIT-GOT
+[API-RESPONSE]` (interception served content) with zero panics. Method/header-
+correct interception is live.
