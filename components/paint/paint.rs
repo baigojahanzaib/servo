@@ -16,7 +16,8 @@ use crossbeam_channel::Sender;
 use dpi::PhysicalSize;
 use embedder_traits::{
     EventLoopWaker, InputEventAndId, InputEventId, InputEventResult, PipelineRect,
-    ScreenshotCaptureError, Scroll, ShutdownState, ViewportDetails, WebViewPoint, WebViewRect,
+    ScreenshotCaptureError, ScreenshotReadiness, Scroll, ShutdownState, ViewportDetails,
+    WebViewPoint, WebViewRect,
 };
 use euclid::{Scale, Size2D};
 use image::RgbaImage;
@@ -644,9 +645,17 @@ impl Paint {
                     painter.set_viewport_description(webview_id, viewport_description);
                 }
             },
-            PaintMessage::ScreenshotReadinessReponse(webview_id, pipelines_and_epochs) => {
+            PaintMessage::ScreenshotReadinessReponse(
+                webview_id,
+                pipelines_and_epochs,
+                readiness,
+            ) => {
                 if let Some(painter) = self.maybe_painter(webview_id.into()) {
-                    painter.handle_screenshot_readiness_reply(webview_id, pipelines_and_epochs);
+                    painter.handle_screenshot_readiness_reply(
+                        webview_id,
+                        pipelines_and_epochs,
+                        readiness,
+                    );
                 }
             },
         }
@@ -948,10 +957,11 @@ impl Paint {
         &self,
         webview_id: WebViewId,
         rect: Option<WebViewRect>,
+        readiness: ScreenshotReadiness,
         callback: Box<dyn FnOnce(Result<RgbaImage, ScreenshotCaptureError>) + 'static>,
     ) {
         self.painter(webview_id.into())
-            .request_screenshot(webview_id, rect, callback);
+            .request_screenshot(webview_id, rect, readiness, callback);
     }
 
     pub fn notify_input_event_handled(

@@ -14,8 +14,9 @@ use dpi::PhysicalSize;
 use embedder_traits::{
     ContextMenuAction, ContextMenuItem, Cursor, EmbedderControlId, EmbedderControlRequest, Image,
     InputEvent, InputEventAndId, InputEventId, JSValue, JavaScriptEvaluationError, LoadStatus,
-    MediaSessionActionType, NewWebViewDetails, ScreenGeometry, ScreenshotCaptureError, Scroll,
-    Theme, TraversalId, UrlRequest, ViewportDetails, WebViewPoint, WebViewRect,
+    MediaSessionActionType, NewWebViewDetails, ScreenGeometry, ScreenshotCaptureError,
+    ScreenshotReadiness, Scroll, Theme, TraversalId, UrlRequest, ViewportDetails, WebViewPoint,
+    WebViewRect,
 };
 use euclid::{Scale, Size2D};
 use image::RgbaImage;
@@ -795,9 +796,23 @@ impl WebView {
         rect: Option<WebViewRect>,
         callback: impl FnOnce(Result<RgbaImage, ScreenshotCaptureError>) + 'static,
     ) {
+        self.take_screenshot_with_readiness(rect, ScreenshotReadiness::Complete, callback);
+    }
+
+    /// Take a screenshot of this [`WebView`] using the provided readiness mode.
+    ///
+    /// [`ScreenshotReadiness::CurrentRendering`] does not wait for the document `load` event or
+    /// for still-loading resources, making it appropriate for WebDriver captures of pages that
+    /// intentionally remain incomplete or keep loading resources.
+    pub fn take_screenshot_with_readiness(
+        &self,
+        rect: Option<WebViewRect>,
+        readiness: ScreenshotReadiness,
+        callback: impl FnOnce(Result<RgbaImage, ScreenshotCaptureError>) + 'static,
+    ) {
         self.servo()
             .paint()
-            .request_screenshot(self.id(), rect, Box::new(callback));
+            .request_screenshot(self.id(), rect, readiness, Box::new(callback));
     }
 
     pub(crate) fn set_history(self, new_back_forward_list: Vec<ServoUrl>, new_index: usize) {

@@ -426,7 +426,11 @@ pub enum PaintMessage {
     Viewport(WebViewId, ViewportDescription),
     /// Let `Paint` know that the given WebView is ready to have a screenshot taken
     /// after the given pipeline's epochs have been rendered.
-    ScreenshotReadinessReponse(WebViewId, FxHashMap<PipelineId, Epoch>),
+    ScreenshotReadinessReponse(
+        WebViewId,
+        FxHashMap<PipelineId, Epoch>,
+        embedder_traits::ScreenshotReadiness,
+    ),
 }
 
 impl Debug for PaintMessage {

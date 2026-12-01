@@ -26,8 +26,8 @@ use cssparser::SourceLocation;
 use dom_struct::dom_struct;
 use embedder_traits::user_contents::UserScript;
 use embedder_traits::{
-    AlertResponse, ConfirmResponse, EmbedderMsg, LoadStatus, PromptResponse, ScriptToEmbedderChan,
-    SimpleDialogRequest, Theme, UntrustedNodeAddress, ViewportDetails,
+    AlertResponse, ConfirmResponse, EmbedderMsg, LoadStatus, PromptResponse, ScreenshotReadiness,
+    ScriptToEmbedderChan, SimpleDialogRequest, Theme, UntrustedNodeAddress, ViewportDetails,
 };
 use euclid::{Point2D, Rect, Scale, Size2D, Vector2D};
 use fonts::{CspViolationHandler, FontContext, NetworkTimingHandler, WebFontSetDifference};
@@ -520,8 +520,8 @@ pub(crate) struct Window {
     #[conditional_malloc_size_of]
     script_window_proxies: Rc<ScriptWindowProxies>,
 
-    /// Whether or not this [`Window`] has a pending screenshot readiness request.
-    has_pending_screenshot_readiness_request: Cell<bool>,
+    /// Bitmask of pending screenshot readiness requests, indexed by [`ScreenshotReadiness`].
+    pending_screenshot_readiness_requests: Cell<u8>,
 
     /// Visual viewport interface that is associated to this [`Window`].
     /// <https://drafts.csswg.org/cssom-view/#dom-window-visualviewport>
@@ -3104,67 +3104,88 @@ impl Window {
         )
     }
 
-    pub(crate) fn request_screenshot_readiness(&self, cx: &mut JSContext) {
-        self.has_pending_screenshot_readiness_request.set(true);
+    fn screenshot_readiness_bit(readiness: ScreenshotReadiness) -> u8 {
+        match readiness {
+            ScreenshotReadiness::Complete => 1 << 0,
+            ScreenshotReadiness::CurrentRendering => 1 << 1,
+        }
+    }
+
+    pub(crate) fn request_screenshot_readiness(
+        &self,
+        cx: &mut JSContext,
+        readiness: ScreenshotReadiness,
+    ) {
+        let pending = self.pending_screenshot_readiness_requests.get() |
+            Self::screenshot_readiness_bit(readiness);
+        self.pending_screenshot_readiness_requests.set(pending);
         self.maybe_resolve_pending_screenshot_readiness_requests(cx);
     }
 
     pub(crate) fn maybe_resolve_pending_screenshot_readiness_requests(&self, cx: &mut JSContext) {
-        let pending_request = self.has_pending_screenshot_readiness_request.get();
-        if !pending_request {
-            return;
+        for readiness in [
+            ScreenshotReadiness::Complete,
+            ScreenshotReadiness::CurrentRendering,
+        ] {
+            let bit = Self::screenshot_readiness_bit(readiness);
+            if self.pending_screenshot_readiness_requests.get() & bit == 0 {
+                continue;
+            }
+
+            let document = self.Document();
+            if readiness == ScreenshotReadiness::Complete {
+                if document.ReadyState() != DocumentReadyState::Complete {
+                    continue;
+                }
+
+                if document.render_blocking_element_count() > 0 {
+                    continue;
+                }
+
+                // Checks if the html element has reftest-wait attribute present.
+                // See http://testthewebforward.org/docs/reftests.html
+                // and https://web-platform-tests.org/writing-tests/crashtest.html
+                if document.GetDocumentElement().is_some_and(|elem| {
+                    elem.has_class(&atom!("reftest-wait"), CaseSensitivity::CaseSensitive) ||
+                        elem.has_class(&Atom::from("test-wait"), CaseSensitivity::CaseSensitive)
+                }) {
+                    continue;
+                }
+
+                if self.font_context().web_fonts_still_loading() != 0 {
+                    continue;
+                }
+
+                if self.Document().Fonts(cx).waiting_to_fullfill_promise() {
+                    continue;
+                }
+
+                if !self.pending_layout_images.borrow().is_empty() ||
+                    !self.pending_images_for_rasterization.borrow().is_empty()
+                {
+                    continue;
+                }
+            }
+
+            if document.needs_rendering_update(cx.no_gc()) {
+                continue;
+            }
+
+            // When all conditions for this readiness mode are met, notify the Constellation
+            // that we are ready to have our screenshot taken when the given layout Epoch has
+            // been rendered.
+            let epoch = document.current_rendering_epoch();
+            let pipeline_id = self.pipeline_id();
+            debug!("Ready to take screenshot of {pipeline_id:?} at epoch={epoch:?}");
+
+            self.send_to_constellation(
+                ScriptToConstellationMessage::RespondToScreenshotReadinessRequest(
+                    ScreenshotReadinessResponse::Ready(epoch, readiness),
+                ),
+            );
+            self.pending_screenshot_readiness_requests
+                .set(self.pending_screenshot_readiness_requests.get() & !bit);
         }
-
-        let document = self.Document();
-        if document.ReadyState() != DocumentReadyState::Complete {
-            return;
-        }
-
-        if document.render_blocking_element_count() > 0 {
-            return;
-        }
-
-        // Checks if the html element has reftest-wait attribute present.
-        // See http://testthewebforward.org/docs/reftests.html
-        // and https://web-platform-tests.org/writing-tests/crashtest.html
-        if document.GetDocumentElement().is_some_and(|elem| {
-            elem.has_class(&atom!("reftest-wait"), CaseSensitivity::CaseSensitive) ||
-                elem.has_class(&Atom::from("test-wait"), CaseSensitivity::CaseSensitive)
-        }) {
-            return;
-        }
-
-        if self.font_context().web_fonts_still_loading() != 0 {
-            return;
-        }
-
-        if self.Document().Fonts(cx).waiting_to_fullfill_promise() {
-            return;
-        }
-
-        if !self.pending_layout_images.borrow().is_empty() ||
-            !self.pending_images_for_rasterization.borrow().is_empty()
-        {
-            return;
-        }
-
-        let document = self.Document();
-        if document.needs_rendering_update(cx.no_gc()) {
-            return;
-        }
-
-        // When all these conditions are met, notify the Constellation that we are ready to
-        // have our screenshot taken, when the given layout Epoch has been rendered.
-        let epoch = document.current_rendering_epoch();
-        let pipeline_id = self.pipeline_id();
-        debug!("Ready to take screenshot of {pipeline_id:?} at epoch={epoch:?}");
-
-        self.send_to_constellation(
-            ScriptToConstellationMessage::RespondToScreenshotReadinessRequest(
-                ScreenshotReadinessResponse::Ready(epoch),
-            ),
-        );
-        self.has_pending_screenshot_readiness_request.set(false);
     }
 
     /// If parsing has taken a long time and reflows are still waiting for the `load` event,
@@ -4527,7 +4548,7 @@ impl Window {
             report_list: Default::default(),
             endpoints_list: Default::default(),
             script_window_proxies: ScriptThread::window_proxies(),
-            has_pending_screenshot_readiness_request: Default::default(),
+            pending_screenshot_readiness_requests: Default::default(),
             visual_viewport: Default::default(),
             weak_script_thread,
             has_changed_visual_viewport_dimension: Default::default(),

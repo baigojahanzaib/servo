@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use embedder_traits::ScreenshotReadiness;
 use rustc_hash::FxHashMap;
 use servo_base::Epoch;
 use servo_base::id::PipelineId;
@@ -27,5 +28,6 @@ pub(crate) enum ScreenshotRequestState {
 
 pub(crate) struct ScreenshotReadinessRequest {
     pub state: ScreenshotRequestState,
+    pub readiness: ScreenshotReadiness,
     pub pipeline_states: FxHashMap<PipelineId, Option<Epoch>>,
 }

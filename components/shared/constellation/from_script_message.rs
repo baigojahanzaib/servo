@@ -660,11 +660,11 @@ pub enum KeyboardScroll {
     End,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub enum ScreenshotReadinessResponse {
     /// The Pipeline associated with this response, is ready for a screenshot at the
-    /// provided [`Epoch`].
-    Ready(Epoch),
+    /// provided [`Epoch`] for the provided [`ScreenshotReadiness`] mode.
+    Ready(Epoch, embedder_traits::ScreenshotReadiness),
     /// The Pipeline associated with this response is no longer active and should be
     /// ignored for the purposes of the screenshot.
     NoLongerActive,
