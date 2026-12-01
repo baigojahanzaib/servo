@@ -377,6 +377,16 @@ impl ServiceWorkerManager {
                     warn!("Failed to forward message from worker to script.");
                 }
             },
+            ServiceWorkerMsg::SkipWaiting(scope_url) => {
+                // <https://w3c.github.io/ServiceWorker/#service-worker-global-scope-skipwaiting>
+                // skipWaiting bypasses the no-controlled-clients wait that
+                // activation otherwise defers on: retry activation for this
+                // scope ignoring the presence of an active worker. Note the
+                // displaced active worker is replaced rather than explicitly
+                // redundant-ed — acceptable first cut since worker state
+                // redundancy has no observable surface in the tree yet.
+                self.try_activate_registration_impl(scope_url, true);
+            },
             ServiceWorkerMsg::HandleAlgorithm(algorithm) => match algorithm {
                 ServiceWorkerAlgorithm::StartRegister(job) => {
                     self.handle_register_job(job);
@@ -417,6 +427,10 @@ impl ServiceWorkerManager {
 
     /// <https://w3c.github.io/ServiceWorker/#try-activate>
     fn try_activate_registration(&mut self, url: ServoUrl) {
+        self.try_activate_registration_impl(url, false);
+    }
+
+    fn try_activate_registration_impl(&mut self, url: ServoUrl, bypass_active_check: bool) {
         // Step 1: If registration's waiting worker is null, return.
         // Step 2 (paraphrased): if registration's active worker is non-null,
         // activation must wait until no clients are controlled by it — the
@@ -426,7 +440,7 @@ impl ServiceWorkerManager {
             let Some(registration) = self.registrations.get_mut(&url) else {
                 return;
             };
-            if registration.active_worker.is_some() {
+            if registration.active_worker.is_some() && !bypass_active_check {
                 // TODO: implement the spec's no-controlled-clients check and
                 // activate as soon as the last controllee unloads, instead of
                 // deferring forever for update-registered workers.
