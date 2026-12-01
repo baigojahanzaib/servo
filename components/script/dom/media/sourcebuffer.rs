@@ -643,12 +643,22 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
     }
 
     /// <https://w3c.github.io/media-source/#dom-sourcebuffer-appendwindowend>
-    fn GetAppendWindowEnd(&self) -> Fallible<Finite<f64>> {
-        Ok(Finite::wrap(f64::INFINITY))
+    fn GetAppendWindowEnd(&self) -> Fallible<f64> {
+        // The spec default is positive infinity — representable only because
+        // the IDL type is `unrestricted double`. (The previous finite-typed
+        // implementation panicked in Finite::wrap on every read, which any
+        // MSE player library like dash.js triggers during initialization.)
+        Ok(f64::INFINITY)
     }
 
     /// <https://w3c.github.io/media-source/#dom-sourcebuffer-appendwindowend>
-    fn SetAppendWindowEnd(&self, _value: Finite<f64>) -> ErrorResult {
+    fn SetAppendWindowEnd(&self, value: f64) -> ErrorResult {
+        // Spec step: throw TypeError if the value is NaN. (The append window
+        // is not yet honoured by the append machinery — the value is
+        // validated but not stored, matching the prior no-op behaviour.)
+        if value.is_nan() {
+            return Err(Error::Type(c"appendWindowEnd must not be NaN".to_owned()));
+        }
         Ok(())
     }
 
