@@ -548,7 +548,31 @@ impl rustls::client::danger::ServerCertVerifier for CertificateVerificationOverr
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.main_verifier.supported_verify_schemes()
+        // Chrome-alignment: rustls's default list advertises P-521, Ed25519, and
+        // draft post-quantum ML_DSA schemes that no Chrome ClientHello contains —
+        // a machine-checkable fingerprint tell. Intersect the verifier's supported
+        // schemes with Chrome's exact 8-scheme wire list (ascending wire order):
+        // ecdsa_secp256r1_sha256, rsa_pss_rsae_sha256, rsa_pkcs1_sha256,
+        // ecdsa_secp384r1_sha384, rsa_pss_rsae_sha384, rsa_pkcs1_sha384,
+        // rsa_pss_rsae_sha512, rsa_pkcs1_sha512. Verification capability is
+        // unchanged for all mainstream RSA/ECDSA certs.
+        use rustls::SignatureScheme as S;
+        const CHROME_SCHEMES: &[S] = &[
+            S::ECDSA_NISTP256_SHA256,
+            S::RSA_PSS_SHA256,
+            S::RSA_PKCS1_SHA256,
+            S::ECDSA_NISTP384_SHA384,
+            S::RSA_PSS_SHA384,
+            S::RSA_PKCS1_SHA384,
+            S::RSA_PSS_SHA512,
+            S::RSA_PKCS1_SHA512,
+        ];
+        let supported = self.main_verifier.supported_verify_schemes();
+        CHROME_SCHEMES
+            .iter()
+            .copied()
+            .filter(|scheme| supported.contains(scheme))
+            .collect()
     }
 
     fn verify_server_cert(
