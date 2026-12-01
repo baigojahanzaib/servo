@@ -13,6 +13,7 @@ use crossbeam_channel::{Receiver, Sender, after};
 #[cfg(feature = "devtools")]
 use devtools_traits::DevtoolScriptControlMsg;
 use dom_struct::dom_struct;
+use stylo_atoms::Atom;
 use fonts::FontContext;
 use js::context::{JSContext, RawJSContext};
 use js::realm::CurrentRealm;
@@ -610,7 +611,7 @@ impl ServiceWorkerGlobalScope {
     }
 
     fn dispatch_install(&self, cx: &mut CurrentRealm) {
-        let event = ExtendableEvent::new(cx, self, atom!("install"), false, false);
+        let event = ExtendableEvent::new(cx, self, Atom::from("install"), false, false);
         let event = (*event).upcast::<Event>();
         event.dispatch(cx, self.upcast(), false);
     }
