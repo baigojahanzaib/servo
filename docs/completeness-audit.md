@@ -319,8 +319,60 @@ The masking/columns "single-flag win" recommendation was wrong — corrected by 
 - **multicol**: parsing-only — zero multicol layout implementation. Same lying-supports failure mode. Verdict **ABSENT-functional**.
 **Revised actionable list**: no free flags remain — every disabled pref is disabled because the implementation behind it is absent. The cheap high-value items are instead: (1) `@counter-style` CSSOM crash fix (return empty rule objects rather than panic — small), (2) WebRender mask painting (bounded, visible win on icon-heavy sites), (3) autoplay trigger-chain dig (defect 7).
 
+## Appendix L-correction — IDBIndex scope reassessment (increment 15)
+
+Increment 13's "backend already maintains index tables, implementation is plumbing" was **wrong** — verified false on implementation attempt:
+- `index_data`/`unique_index_data` tables exist in schema (create.rs:55-69) but are **never written** — zero INSERT statements anywhere in the backend; only deletion cascades reference them.
+- `create_index` only registers metadata in `object_store_index` — no backfill of existing records.
+- Index keys cannot be extracted backend-side: values are opaque structured-clone blobs; key-path evaluation is script-side knowledge that must be computed at write time and passed with PutItem — script-side write path doesn't do this today.
+- Even index **cursors** are suspect: `AsyncReadOnlyOperation::Iterate` carries no index-vs-store discriminator — an index cursor's backend iterate targets the object store, so ordering/keys are wrong-by-construction for index iteration, not just the commented-out methods.
+
+True scope: index-key extraction on writes + backend index-table maintenance + create_index backfill + query plumbing + script methods + WebIDL — multi-session, borderline upstream-scale. **Reclassified OUT of lane-scale P0**; the audit's P0 lane-scale slot is now empty. Recommendation: treat as a planned feature arc if IDB-dependent app-class sites justify it, not a quick win.
+
 ## Appendix M — SW activation stall root cause pinpointed (increment 14)
 
 `serviceworker_manager.rs:418` — `try_activate_registration` is literally `// TODO: implement.` (empty body, unused param). The install→activate lifecycle dead-ends by construction: FinishInstall messages arrive, find the registration, call try_activate, which does nothing. Workers stall in `installing` forever, exactly as measured.
 
 Scope estimate for real SW activation: the spec Try Activate steps are bounded (waiting-worker transition, activate event dispatch, controllee claiming) but activation is useless without fetch interception — which is the bigger half (navigation/resource routing through active workers). Honest sizing: activation alone lane-scale (~half day incl. verification), activation+interception multi-day/upstream-scale. Recommend: implement activation + activate-event first as a standalone correctness increment (unblocks SW-dependent sites' non-fetch paths), scope interception separately.
+
+## Appendix N — empirical API presence matrix (increment 16, measured not assumed)
+
+Runtime feature-detection on feather debug build (apitest harness, localhost secure-ish context). Corrects several assumption-based verdicts:
+
+**Present that the audit had marked absent** (presence ≠ function — stub status unverified): `serial`, `usb`, `hid`, `wakelock` (navigator.wakeLock), `share` (navigator.share), `gamepad`, `BroadcastChannel`, `SharedWorker`, Notification (permission=default — full API surface present).
+**Confirmed absent**: File System Access (showOpenFilePicker/showDirectoryPicker), Navigation API, WebCodecs (VideoEncoder), WebTransport, speech recognition + synthesis, MIDI, bluetooth, vibrate, DeviceMotion, EyeDropper.
+**pointerlock**: `"pointerLockElement" in document` false — confirmed absent.
+**clipboard**: present including readText — functional verification still needed (presence of the object proves nothing about the permission/IO path).
+**webrtc/webauthn/webgpu**: present as interfaces — consistent with the audit's present-but-stubbed verdicts.
+
+Correction applied: the "55 absent interfaces" census overstates absence for serial/usb/hid/wakelock/share — those interfaces EXIST; their verdict class shifts to unverified-stub. The accurate absence list narrows to: FS Access, Navigation API, WebCodecs, WebTransport, pointer lock, speech (both), MIDI, bluetooth, EyeDropper, PaymentRequest, PushManager.
+
+## Appendix O — functional discrimination of present interfaces (increment 17, measured)
+
+Promise-level probing (functest harness) — presence-vs-function verdicts:
+
+**Real implementations** (calls resolve with meaningful results):
+- **clipboard writeText + readText** — full round-trip works
+- **wakeLock.request("screen")** — resolves with sentinel object
+- **storage.persist/estimate** — persist resolves true, quota ~1GB
+- **permissions.query** — resolves states
+- **gamepad API** — present, functional shape (0 slots on VM expected)
+
+**Misleading shells** — interfaces exist but methods missing entirely (`getDevices is not a function` on usb/serial/hid): these are empty object shells, worse than honest absence — feature detection passes then blows up at call time. Sites doing `if (navigator.usb)` then calling methods will throw. Verdict: STUBBED-hostile, should either implement or hide.
+
+**Spec-mandated throws**: navigator.share → NotSupportedError (correct behavior for unsupported, but functionally absent).
+
+**webgpu**: requestAdapter resolves null — no GPU backend behind the interface (expected on VM but the null-resolution path confirms no software fallback wired).
+
+**sw-controller**: not-controlled after activation — consistent with the documented controllee-claiming gap; SW activation (#276/#277) does not yet make pages controlled.
+
+## Appendix P — second empirical round: modern UI primitives + boundary APIs (increment 18, measured)
+
+**Present**: popover, CloseWatcher, DragEvent/InputEvent constructors, beforeinput, selection API, all observer classes incl. ReportingObserver, webauthn platform-authenticator surface, SharedWorker construction (constructs successfully).
+**Absent**: View Transitions, ScrollTimeline, PaymentRequest, PushManager, IdleDetector, ContactPicker, documentPictureInPicture.
+**Boundary verdicts**:
+- fullscreen: rejects without user gesture (spec-plausible path — API machinery exists, gesture-gated behavior unverified)
+- notifications: requestPermission resolves granted (promise machinery works; real prompt UX untested in auto-grant env)
+- **WebRTC honest error confirmed**: `NotSupportedError WebRTC is not available: backend failed to initialize` — the no-transport verdict is exact: construction itself fails cleanly, so sites can feature-detect failure via try/catch but NOT via interface presence (misleading-shell class again, though it at least errors on construction rather than later).
+
+**Net correction to the master list**: the modern-app-surface gap is confirmed as WebCodecs/EME/WebRTC-transport/FSAccess/WebGPU-backend/Navigation-API; the modern-UI-primitive surface (popover/closewatcher/observers/clipboard/wakelock) is largely PRESENT — feather's app-compat gap is narrower than raw interface counting suggested: concentrated in media/DRM/transport/file-access, not UI primitives.
