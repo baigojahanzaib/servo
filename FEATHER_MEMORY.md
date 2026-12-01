@@ -13744,3 +13744,19 @@ verdict: NOT A SERVO DEFECT — full exoneration chain. In isolation every layer
 lesson: viewport-geometry artifacts dominate autoplay/visibility-trigger defects in small test windows — ALWAYS check getBoundingClientRect vs intersection thresholds before digging engine logic. Also: preload=metadata reaches rs=4 in ~128ms in servo — no lazy-readiness gap.
 tooling win: servo devtools (Firefox protocol) live-js-eval harness proven — python length-prefixed-json client (windows VM: work/dt.py), flow: listTabs → TabDescriptorActor.getTarget → frame.consoleActor → evaluateJS/evaluateJSAsync. This is THE durable capability for site-compat digs — replaces guesswork with live-page introspection.
 negative-results: NOT servo autoplay-policy (none enforced — js-play always allowed), NOT IO availability/firing, NOT react hydration failure, NOT reduced-motion/visibility-state, NOT media-pipeline readiness, NOT AV1 codec support.
+
+## sec-win33 (2026-12-01) — orphaned iframe navigation panic + ad-text artifact eliminations
+
+**Symptom: "Servo crashed" on ad-heavy sites (weather.com 100% repro), panic `script_thread.rs:4105:26: Must either have a frame element or remote proxy`**
+- Root cause: cross-origin iframe navigation completion asserted the window proxy still had a parent. Ad iframes are detached mid-navigation constantly; constellation still reports parent pipeline fully active but the proxy parent is gone → panic kills the whole script thread, taking every document in the tab.
+- Fix: skip parent pipeline-id update for orphaned navigations + warn (servo#274). Verified weather.com renders fully post-fix.
+- Suspect locations for this crash class: `handle_update_pipeline_id` / navigation completion in `components/script/event_loop/script_thread.rs` (~line 4100); any `.expect()` on window_proxy parent/frame-element presence is fragile under iframe churn.
+
+**Symptom: ad-tech tracking URLs render as visible text mid-page (defect-6) — partial eliminations**
+- twitch.tv top-of-page: does NOT reproduce on release-tip binary — iframes correctly sized/hidden (amazon 1x1 opacity:0.01, display:none variants all correct), no visible blob text nodes in top document. Scoreboard noted msn artifact already gone. Possibly fixed collaterally by other rendering fixes, or reproduces only inside ad iframes/lower page regions or specific ad creatives.
+- Negative result (mandatory entry): blob-text scan of weather.com top document pre-crash-fix found zero matches — artifact is not in top-document text nodes there either.
+- Open: needs a reproducing capture before a mechanism dig is possible; suspect classes remain hidden-iframe-sizing or document.write fallback content inside ad iframes.
+
+**Harness notes**
+- feather single-instance IPC: booting a second feather-ui.exe forwards the URL to the running instance and exits — taskkill the old instance before probe boots or logs stay empty.
+- devtools evaluateJS harness (work/dt.py) keeps working post-#269; probe scripts in work/probe*.py.
