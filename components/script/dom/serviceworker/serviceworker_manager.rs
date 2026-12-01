@@ -324,6 +324,7 @@ impl ServiceWorkerManager {
                 }
             },
             ServiceWorkerMsg::FinishInstall(worker_id) => {
+                eprintln!("[swdbg] FinishInstall received");
                 // Find the relevant worker in the registration map.
                 let mut url = None;
                 for (scope_url, registration) in self.registrations.iter() {
@@ -415,8 +416,52 @@ impl ServiceWorkerManager {
     }
 
     /// <https://w3c.github.io/ServiceWorker/#try-activate>
-    fn try_activate_registration(&mut self, _url: ServoUrl) {
-        // TODO: implement.
+    fn try_activate_registration(&mut self, url: ServoUrl) {
+        // Step 1: If registration's waiting worker is null, return.
+        // Step 2 (paraphrased): if registration's active worker is non-null,
+        // activation must wait until no clients are controlled by it — the
+        // controllee tracking needed for that check is not yet implemented,
+        // so conservatively defer activation whenever an active worker exists.
+        let waiting = {
+            let Some(registration) = self.registrations.get_mut(&url) else {
+                return;
+            };
+            if registration.active_worker.is_some() {
+                // TODO: implement the spec's no-controlled-clients check and
+                // activate as soon as the last controllee unloads, instead of
+                // deferring forever for update-registered workers.
+                return;
+            }
+            registration.waiting_worker.take()
+        };
+        let Some(mut worker) = waiting else {
+            eprintln!("[swdbg] try_activate: no waiting worker");
+            return;
+        };
+        eprintln!("[swdbg] try_activate: activating worker");
+
+        // Run the Update Worker State algorithm with "activating", then
+        // "activated". The worker state propagation to DOM-side ServiceWorker
+        // objects is keyed by worker id through the constellation, so both
+        // transitions reach clients in order.
+        self.update_worker_state(&mut worker, ServiceWorkerState::Activating);
+        self.update_worker_state(&mut worker, ServiceWorkerState::Activated);
+
+        // Note: the activate event itself is currently dispatched by the
+        // worker global scope right after script evaluation rather than at
+        // this point in the lifecycle — see dispatch_activate in
+        // serviceworkerglobalscope.rs. Moving it here is deliberately left
+        // for follow-up since worker startup timing is intertwined with the
+        // install flow.
+
+        // Invoke Activate: set registration's active worker to the waiting
+        // worker (the waiting slot was cleared above).
+        if let Some(registration) = self.registrations.get_mut(&url) {
+            registration.update_registration_state(
+                RegistrationUpdateTarget::Active,
+                Some(worker),
+            );
+        }
     }
 
     /// <https://w3c.github.io/ServiceWorker/#unregister>
