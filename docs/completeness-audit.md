@@ -214,3 +214,17 @@ Interfaces with no direct same-named impl file: 36 of 608 (mixins, codegen-only,
 ## Appendix C caveat (increment 4b)
 
 The census counts include spec-mandated `NotSupportedError` throws (e.g. CustomElementRegistry's spec-required duplicate-definition throw) — those are correct behavior, not gaps. The true gap signal is `unimplemented!()`/`todo!()`/`not yet supported` only; treat the table as an upper bound and cross-check per interface before acting on any row.
+
+## Appendix D — true crash-path census (increment 5, unimplemented!/todo! only)
+
+Total: 24 crash-path markers across just 5 files. Hitting any of these panics the script thread — the worst failure class (one stylesheet feature can take down the entire page's JS):
+
+| markers | impl file | what crashes |
+|---|---|---|
+| 19 | css/cssrule.rs | CSSOM access to `@view-transition`, `@scope`, `@position-try`, `@margin`, `@font-palette-values`, `@document`, `@custom-media`, `@counter-style` rules — note: stylo PARSES these fine; the crash is when JS reads them through CSSOM (cssRules iteration). Mostly modern/niche features except `@counter-style` |
+| 2 | webxr/xrlayer.rs | XR layer paths (niche) |
+| 1 | webxr/xrreferencespace.rs | XR reference space (niche) |
+| 1 | servoparser/mod.rs | XML tokenizer plaintext state (XHTML edge) |
+| 1 | indexeddb/key.rs | IDB multiEntry index keys |
+
+**Key insight**: the crash surface is remarkably narrow — servo's implementation breadth is high; the gaps are almost entirely silent-absence (missing interfaces per Appendix A/inventory) rather than crash-paths. The one daily-driver-relevant crash class is `@counter-style` via CSSOM; the rest are niche.
