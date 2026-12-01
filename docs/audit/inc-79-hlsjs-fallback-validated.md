@@ -14,6 +14,8 @@ Windows lane, 2026-12-02. Direct empirical validation of the chain the inc-77 ca
 
 hls.js emitted recoverable noise en route (`bufferFullError` — benign buffer saturation; `bufferAppendNoProgress`/`bufferSeekOverHole` — consistent with the catalogued MSE seek-family quirks) yet playback advanced continuously. For live-edge content — the dominant HLS use case — the near-playhead MSE path that twitch already proves is the operative one.
 
+Visual proof: `inc79-hls-playing.png` � Big Buck Bunny frames painting inside native video controls (00:42/10:35 on the progress bar) in the feather chrome.
+
 ## Why this matters
 
 HLS is the dominant adaptive-streaming format on the web. Before inc-77+79: every HLS page either errored (native path always broken) or, worse, sites *detected* phantom native support and never even tried their working fallback. After: sites take the hls.js path automatically — zero per-site work needed, this is exactly the mechanism-level shape the workflow rules demand. Combined with twitch's native-MSE playback, the effective video-site coverage of the browser materially expands in build 7.
