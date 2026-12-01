@@ -12,7 +12,7 @@ interface ServiceWorkerGlobalScope : WorkerGlobalScope {
   //[SameObject] readonly attribute Clients clients;
   //[SameObject] readonly attribute ServiceWorkerRegistration registration;
 
-  [NewObject] Promise<undefined> skipWaiting();
+  Promise<undefined> skipWaiting();
 
   //attribute EventHandler oninstall;
   //attribute EventHandler onactivate;

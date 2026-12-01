@@ -15,9 +15,9 @@ use devtools_traits::DevtoolScriptControlMsg;
 use dom_struct::dom_struct;
 use fonts::FontContext;
 use js::context::{JSContext, RawJSContext};
+use js::realm::CurrentRealm;
 use js::jsapi::JS_AddInterruptCallback;
 use js::jsval::UndefinedValue;
-use js::realm::CurrentRealm;
 use net_traits::CustomResponseMediator;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{
@@ -620,8 +620,8 @@ unsafe extern "C" fn interrupt_callback(cx: *mut RawJSContext) -> bool {
 
 impl ServiceWorkerGlobalScopeMethods<crate::DomTypeHolder> for ServiceWorkerGlobalScope {
     /// <https://w3c.github.io/ServiceWorker/#service-worker-global-scope-skipwaiting>
-    fn SkipWaiting(&self, cx: &mut JSContext) -> RootedPromise {
-        let promise = Promise::new(cx, &self.global());
+    fn SkipWaiting(&self, cx: &mut CurrentRealm) -> RootedPromise {
+        let promise = Promise::new_in_realm(cx);
         // Fire-and-forget into the manager: activation is retried bypassing
         // the no-controlled-clients wait. Deviation from spec: the promise
         // resolves immediately rather than after activation completes —
