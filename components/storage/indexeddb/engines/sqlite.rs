@@ -350,6 +350,43 @@ impl SqliteEngine {
                 params![store.id, serialized_key, value],
             )?;
         }
+        // Unique constraints are pre-checked before any write: the backend has no
+        // transaction machinery, so a violation discovered mid-write would leave
+        // the object row and a nondeterministic subset of index entries behind
+        // (index processing order is not stable). Pre-checking makes the put
+        // atomic with respect to unique violations. A conflicting entry belonging
+        // to this same record (overwrite re-put) is not a violation.
+        for (index_name, keys) in &index_entries {
+            let resolved = connection
+                .prepare(
+                    "SELECT id, unique_index FROM object_store_index                      WHERE object_store_id = ? AND name = ?",
+                )
+                .and_then(|mut stmt| {
+                    stmt.query_row(params![store.id, index_name], |row| {
+                        Ok((row.get::<_, i32>(0)?, row.get::<_, bool>(1)?))
+                    })
+                    .optional()
+                })?;
+            let Some((index_id, unique)) = resolved else {
+                continue;
+            };
+            if !unique {
+                continue;
+            }
+            for index_key in keys {
+                let serialized_index_key = encoding::serialize(index_key);
+                let conflict = connection
+                    .prepare(
+                        "SELECT 1 FROM unique_index_data                          WHERE index_id = ? AND value = ? AND object_data_key != ?",
+                    )
+                    .and_then(|mut stmt| {
+                        stmt.exists(params![index_id, serialized_index_key, serialized_key])
+                    })?;
+                if conflict {
+                    return Err(rusqlite::Error::InvalidQuery);
+                }
+            }
+        }
         // Index maintenance: overwrite purges this record's prior entries, then
         // the new entries are written per index. Unique violations surface as
         // errors, failing the put.
