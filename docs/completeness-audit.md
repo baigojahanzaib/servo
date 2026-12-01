@@ -157,3 +157,57 @@ Correction to §6: `@counter-style`/`@font-palette-values` are ABSENT (crash-cla
 
 - **IndexedDB upgraded**: there IS a dedicated durable backend — `components/storage/` with rusqlite/sea-query and an `indexeddb/` submodule. Verdict: **IMPLEMENTED-core** — durable sqlite-backed storage with full object-store/index/transaction structure; the concrete gaps are narrower: multiEntry index keys unsupported (crash-path in key.rs) and edge-case conformance. Remaining risk is conformance-class, not absence-class.
 - Fullscreen: `fullscreenEnabled` machinery present in document.rs — PARTIAL stands, shell-level fullscreen presentation untested.
+
+## Appendix C — per-interface stub census (increment 4, automated)
+
+Impl files containing unimplemented!/todo!/NotSupported markers (count is marker occurrences — proxy for partial implementation, not exact method coverage):
+
+| interface | markers | impl file |
+|---|---|---|
+| CustomElementRegistry | 21 | node/customelementregistry.rs |
+| CSSRule | 19 | css/cssrule.rs |
+| HTMLElement | 12 | html/htmlelement.rs |
+| ElementInternals | 11 | html/internals/elementinternals.rs |
+| ConvolverNode | 8 | audio/convolvernode.rs |
+| HTMLMediaElement | 8 | html/embedded_content/htmlmediaelement.rs |
+| Document | 7 | document/document.rs |
+| XRWebGLBinding | 7 | webxr/xrwebglbinding.rs |
+| AudioNode | 6 | audio/audionode.rs |
+| XRSession | 5 | webxr/xrsession.rs |
+| BluetoothRemoteGATTCharacteristic | 4 | bluetooth/bluetoothremotegattcharacteristic.rs |
+| CredentialsContainer | 4 | credentialmanagement/credentialscontainer.rs |
+| DedicatedWorkerGlobalScope | 4 | workers/dedicatedworkerglobalscope.rs |
+| Navigator | 4 | navigator/navigator.rs |
+| BaseAudioContext | 3 | audio/baseaudiocontext.rs |
+| DOMException | 3 | domexception.rs |
+| PannerNode | 3 | audio/pannernode.rs |
+| StereoPannerNode | 3 | audio/stereopannernode.rs |
+| XRMediaBinding | 3 | webxr/xrmediabinding.rs |
+| EventTarget | 2 | event/eventtarget.rs |
+| FakeXRDevice | 2 | webxr/fakexrdevice.rs |
+| IIRFilterNode | 2 | audio/iirfilternode.rs |
+| LockManager | 2 | lockmanager.rs |
+| Range | 2 | range/range.rs |
+| Request | 2 | fetch/request.rs |
+| XRLayer | 2 | webxr/xrlayer.rs |
+| AnalyserNode | 1 | audio/analysernode.rs |
+| AudioBuffer | 1 | audio/audiobuffer.rs |
+| AudioBufferSourceNode | 1 | audio/audiobuffersourcenode.rs |
+| BiquadFilterNode | 1 | audio/biquadfilternode.rs |
+| Bluetooth | 1 | bluetooth/bluetooth.rs |
+| ChannelMergerNode | 1 | audio/channelmergernode.rs |
+| ChannelSplitterNode | 1 | audio/channelsplitternode.rs |
+| CompressionStream | 1 | stream/compressionstream.rs |
+| ConstantSourceNode | 1 | audio/constantsourcenode.rs |
+| DataTransfer | 1 | datatransfer/datatransfer.rs |
+| DecompressionStream | 1 | stream/decompressionstream.rs |
+| DelayNode | 1 | audio/delaynode.rs |
+| FontFaceSet | 1 | css/fontfaceset.rs |
+| GainNode | 1 | audio/gainnode.rs |
+| GamepadHapticActuator | 1 | gamepad/gamepadhapticactuator.rs |
+| HTMLIFrameElement | 1 | html/embedded_content/htmliframeelement.rs |
+| HTMLInputElement | 1 | html/form_controls/htmlinputelement.rs |
+| HTMLVideoElement | 1 | html/embedded_content/htmlvideoelement.rs |
+| ImageBitmap | 1 | canvas/imagebitmap.rs |
+
+Interfaces with no direct same-named impl file: 36 of 608 (mixins, codegen-only, or renamed impls — weak signal, not evidence of absence).
