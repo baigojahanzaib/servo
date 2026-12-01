@@ -249,6 +249,8 @@ pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext)
                     load_url: request.current_url(),
                     method: request.method.clone().to_string(),
                     headers: request.headers.clone(),
+                    mode: request.mode.clone(),
+                    destination: request.destination,
                 };
                 if manager.send(mediator).is_ok() {
                     let answer = tokio::task::spawn_blocking(move || receiver.recv()).await;

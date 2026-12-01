@@ -611,6 +611,7 @@ impl ServiceWorkerGlobalScope {
                 if let Ok(method) = http::Method::from_bytes(mediator.method.as_bytes()) {
                     request.override_method_and_headers(cx, method, mediator.headers.clone());
                 }
+                request.override_mode_and_destination(mediator.mode.clone(), mediator.destination);
                 let request_dom = Dom::from_ref(&*request);
                 let event = FetchEvent::new(
                     cx,
