@@ -228,3 +228,18 @@ Total: 24 crash-path markers across just 5 files. Hitting any of these panics th
 | 1 | indexeddb/key.rs | IDB multiEntry index keys |
 
 **Key insight**: the crash surface is remarkably narrow — servo's implementation breadth is high; the gaps are almost entirely silent-absence (missing interfaces per Appendix A/inventory) rather than crash-paths. The one daily-driver-relevant crash class is `@counter-style` via CSSOM; the rest are niche.
+
+## Appendix E — forms/DOM breadth verification (increment 6)
+
+| area | verdict | evidence |
+|---|---|---|
+| HTML input types | IMPLEMENTED (22 types) | full `form_controls/input_type/` modules: button checkbox color date datetime-local email file hidden image month number password radio range reset search submit tel text time url week — full spec coverage including the rare ones |
+| HTML elements | IMPLEMENTED breadth | 72 HTML*Element WebIDL interfaces — near-complete HTML5 surface |
+| DOM events | IMPLEMENTED breadth | 63 Event interfaces |
+| Shadow DOM | IMPLEMENTED | `attach_shadow` in element.rs:699 + ShadowRoot IDL — verified working implicitly across sweep (site UI components render) |
+| Custom elements | PARTIAL | CustomElementRegistry present with spec-mandated validation; ElementInternals carries the highest unimplemented-marker count (11) — form-associated custom elements incomplete |
+| dynamic import() | IMPLEMENTED | 7 refs in script module machinery — post-#259 modules execute |
+| popover | PARTIAL | htmlelement refs present; anchor-positioning integration unverified |
+| contenteditable/execCommand | PARTIAL | dedicated execcommand/contenteditable module exists — editing fidelity untested in session (critical for docs/notion-class apps, P1 verification candidate) |
+
+**Pattern across increments 4-6**: servo's DOM/HTML/forms breadth is high — the failure modes are concentrated in (a) entirely absent interface families (WebCodecs/EME/FSAccess/etc), (b) a small set of CSSOM crash paths, (c) deep-feature fidelity within otherwise-implemented areas (editing, custom-element internals, accessibility tree). This inverts the naive expectation: feather is closer to completeness on the classic-web surface than on the modern-app surface.
