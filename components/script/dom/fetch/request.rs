@@ -613,6 +613,18 @@ impl Request {
         self.Headers(cx).set_headers(headers);
     }
 
+    /// Populate mode + destination on the inner net request — same internal
+    /// construction use case as `override_method_and_headers`. The DOM getters
+    /// convert from the inner request, so nothing else needs populating.
+    pub(crate) fn override_mode_and_destination(
+        &self,
+        mode: NetTraitsRequestMode,
+        destination: net_traits::request::Destination,
+    ) {
+        self.request.borrow_mut().mode = mode;
+        self.request.borrow_mut().destination = destination;
+    }
+
     /// Step 11 of <https://fetch.spec.whatwg.org/#dom-global-fetch>
     pub(crate) fn abort_fetch(
         &self,

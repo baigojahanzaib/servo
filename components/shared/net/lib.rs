@@ -131,6 +131,11 @@ pub struct CustomResponseMediator {
         serialize_with = "::hyper_serde::serialize"
     )]
     pub headers: HeaderMap,
+    /// The original request's mode — `mode === 'navigate'` discrimination is
+    /// the standard app-shell routing pattern in service workers.
+    pub mode: crate::request::RequestMode,
+    /// The original request's destination (script/img/document/...).
+    pub destination: crate::request::Destination,
 }
 
 /// [Policies](https://w3c.github.io/webappsec-referrer-policy/#referrer-policy-states)
