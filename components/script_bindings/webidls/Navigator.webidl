@@ -94,3 +94,19 @@ interface mixin NavigatorContentUtils {
   [Throws, SecureContext, Pref="dom_navigator_protocol_handlers_enabled"] undefined registerProtocolHandler(DOMString scheme, USVString url);
   [Throws, SecureContext, Pref="dom_navigator_protocol_handlers_enabled"] undefined unregisterProtocolHandler(DOMString scheme, USVString url);
 };
+
+// Device-object surfaces Chrome defines on every navigator. Absence is a
+// non-Chrome fingerprint to sign-in/anti-fraud probes; the objects exist but
+// their methods would only ever report "no devices".
+partial interface Navigator {
+  [SameObject, SecureContext] readonly attribute HID hid;
+  [SameObject, SecureContext] readonly attribute USB usb;
+  [SameObject, SecureContext] readonly attribute Serial serial;
+  [SecureContext, Throws] Promise<undefined> share(optional ShareData data = {});
+};
+
+dictionary ShareData {
+  DOMString title;
+  USVString url;
+  DOMString text;
+};

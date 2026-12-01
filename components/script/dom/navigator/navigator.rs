@@ -56,7 +56,10 @@ use crate::dom::navigatorinfo;
 use crate::dom::performance::performanceresourcetiming::InitiatorType;
 use crate::dom::permissions::Permissions;
 use crate::dom::pluginarray::PluginArray;
+use crate::dom::hid::HID;
+use crate::dom::serial::Serial;
 use crate::dom::serviceworkercontainer::ServiceWorkerContainer;
+use crate::dom::usb::USB;
 use crate::dom::servointernals::ServoInternals;
 use crate::dom::storagemanager::StorageManager;
 use crate::dom::types::UserActivation;
@@ -126,6 +129,9 @@ pub(crate) struct Navigator {
     plugins: MutNullableDom<PluginArray>,
     mime_types: MutNullableDom<MimeTypeArray>,
     service_worker: MutNullableDom<ServiceWorkerContainer>,
+    hid: MutNullableDom<HID>,
+    usb: MutNullableDom<USB>,
+    serial: MutNullableDom<Serial>,
     #[cfg(feature = "webxr")]
     xr: MutNullableDom<XRSystem>,
     mediadevices: MutNullableDom<MediaDevices>,
@@ -160,6 +166,9 @@ impl Navigator {
             plugins: Default::default(),
             mime_types: Default::default(),
             service_worker: Default::default(),
+            hid: Default::default(),
+            usb: Default::default(),
+            serial: Default::default(),
             #[cfg(feature = "webxr")]
             xr: Default::default(),
             mediadevices: Default::default(),
@@ -429,6 +438,34 @@ impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
     fn ServiceWorker(&self, cx: &mut js::context::JSContext) -> DomRoot<ServiceWorkerContainer> {
         self.service_worker
             .or_init(|| ServiceWorkerContainer::new(cx, &self.global()))
+    }
+
+    // <https://wicg.github.io/webhid/#dom-navigator-hid> — object surface only
+    fn Hid(&self, cx: &mut js::context::JSContext) -> DomRoot<HID> {
+        self.hid.or_init(|| HID::new(cx, &self.global()))
+    }
+
+    // <https://wicg.github.io/webusb/#dom-navigator-usb> — object surface only
+    fn Usb(&self, cx: &mut js::context::JSContext) -> DomRoot<USB> {
+        self.usb.or_init(|| USB::new(cx, &self.global()))
+    }
+
+    // <https://wicg.github.io/serial/#dom-navigator-serial> — object surface only
+    fn Serial(&self, cx: &mut js::context::JSContext) -> DomRoot<Serial> {
+        self.serial.or_init(|| Serial::new(cx, &self.global()))
+    }
+
+    // <https://w3c.github.io/web-share/#dom-navigator-share> — exists in every
+    // Chrome; rejects NotSupportedError since no share backend exists.
+    fn Share(
+        &self,
+        cx: &mut js::realm::CurrentRealm,
+        _data: &crate::script_bindings::codegen::GenericBindings::NavigatorBinding::ShareData,
+    ) -> script_bindings::error::Fallible<crate::dom::promise::promise::RootedPromise> {
+        use crate::dom::promise::promise::Promise;
+        let promise = Promise::new_in_realm(cx);
+        promise.reject_error(cx, Error::NotSupported(None));
+        Ok(promise)
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-navigator-cookieenabled>
