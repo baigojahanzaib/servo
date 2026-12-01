@@ -334,22 +334,6 @@ impl SqliteEngine {
                 })
                 .optional()
             })?;
-        if existing_item.is_some() {
-            if no_overwrite {
-                return Ok(PutItemResult::CannotOverwrite);
-            }
-            // Preserve `put()` semantics by replacing the stored value when the primary
-            // key already exists.
-            connection.execute(
-                "UPDATE object_data SET data = ? WHERE object_store_id = ? AND key = ?",
-                params![value, store.id, serialized_key],
-            )?;
-        } else {
-            connection.execute(
-                "INSERT INTO object_data (object_store_id, key, data) VALUES (?, ?, ?)",
-                params![store.id, serialized_key, value],
-            )?;
-        }
         // Unique constraints are pre-checked before any write: the backend has no
         // transaction machinery, so a violation discovered mid-write would leave
         // the object row and a nondeterministic subset of index entries behind
@@ -386,6 +370,22 @@ impl SqliteEngine {
                     return Err(rusqlite::Error::InvalidQuery);
                 }
             }
+        }
+        if existing_item.is_some() {
+            if no_overwrite {
+                return Ok(PutItemResult::CannotOverwrite);
+            }
+            // Preserve `put()` semantics by replacing the stored value when the primary
+            // key already exists.
+            connection.execute(
+                "UPDATE object_data SET data = ? WHERE object_store_id = ? AND key = ?",
+                params![value, store.id, serialized_key],
+            )?;
+        } else {
+            connection.execute(
+                "INSERT INTO object_data (object_store_id, key, data) VALUES (?, ?, ?)",
+                params![store.id, serialized_key, value],
+            )?;
         }
         // Index maintenance: overwrite purges this record's prior entries, then
         // the new entries are written per index. Unique violations surface as
@@ -1900,6 +1900,22 @@ mod tests {
             conflict,
         );
         assert!(result.is_err(), "unique index conflict must error");
+        // Atomicity: the failed put must leave no footprint — no object row and
+        // no index entries for the rejected record.
+        let orphan_rows: i64 = db
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM object_data WHERE key = ?",
+                rusqlite::params![encoding::serialize(&IndexedDBKeyType::Number(2.0))],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(orphan_rows, 0, "violated put must not persist the object row");
+        assert_eq!(
+            count_rows("unique_index_data"),
+            1,
+            "violated put must not add unique index entries"
+        );
 
         // multiEntry: multiple keys per record, duplicates collapse.
         SqliteEngine::create_index(
