@@ -66,9 +66,12 @@ Genuine feature implementation, engine-core, multi-session:
    backend speaks index.
 
 Recommend scheduling as a dedicated engine arc rather than folding into lane
-sweeps. Verifying first whether index entries are even written correctly on
-`put` (unverified here — the tables may also be write-stubs) is the natural
-first step of that arc.
+sweeps. Follow-up verification (same day, code read): `put_item` writes ONLY to
+`object_data` — it never touches `index_data`/`unique_index_data` at all. The only
+references to those tables in the engine are DELETE cleanup on store/index drop.
+Confirmed: the index tables are pure schema decoration — entries are never
+written, never read. The repair arc therefore starts from zero index state,
+not from correcting existing maintenance.
 
 ## Harness notes (banked)
 
