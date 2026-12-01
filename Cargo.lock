@@ -9810,6 +9810,7 @@ dependencies = [
 name = "servo-storage"
 version = "0.8.0"
 dependencies = [
+ "bincode",
  "libc",
  "log",
  "malloc_size_of_derive",
