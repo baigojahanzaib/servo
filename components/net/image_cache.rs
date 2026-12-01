@@ -979,6 +979,7 @@ impl ImageCacheStore {
         if resident_total <= *RESIDENT_BYTE_BUDGET {
             return;
         }
+        let mut total_freed = 0usize;
         // Coldest-first: iterate the LRU from the front.
         let keys: Vec<ImageKey> = self.completed_loads_lru.iter().cloned().collect();
         for key in keys {
@@ -1005,6 +1006,16 @@ impl ImageCacheStore {
                             continue;
                         }
                     }
+                    // Already-evicted images can never free anything —
+                    // skip them before the no-op eviction attempt so
+                    // repeated enforcement passes do not churn on the
+                    // permanently-evicted cohort.
+                    if matches!(
+                        &*image.decoded_residency.read().unwrap(),
+                        pixels::DecodedBytes::Evicted
+                    ) {
+                        continue;
+                    }
                     let freed = image.evict_decoded();
                     if freed > 0 {
                         // Eviction unit: the WR key must die with the bytes — in
@@ -1021,9 +1032,18 @@ impl ImageCacheStore {
                             eprintln!("IMGMEM evicted {freed} decoded bytes for key {:?}", image.id);
                         }
                         resident_total = resident_total.saturating_sub(freed);
+                        total_freed += freed;
                     }
                 }
             }
+        }
+        // Byte eviction frees Rust heap allocations, but jemalloc retains the
+        // dirty pages in its arenas — RSS does not drop on its own (measured:
+        // 987MB pinned while the resident counter fell by half). Purge arenas
+        // after any pass that actually freed bytes so eviction returns memory
+        // to the OS instead of only rebalancing logical counters.
+        if total_freed > 0 {
+            servo_allocator::purge_arenas();
         }
     }
 
