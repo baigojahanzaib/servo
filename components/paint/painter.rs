@@ -25,7 +25,7 @@ use paint_api::display_list::{
 use paint_api::rendering_context::RenderingContext;
 use paint_api::viewport_description::ViewportDescription;
 use paint_api::{
-    CoalescingImageUpdateQueue, ImageUpdate, PipelineExitSource, SendableFrameTree,
+    CoalescingImageUpdateQueue, ImageUpdate, PaintProxy, PipelineExitSource, SendableFrameTree,
     SerializableDisplayListPayload, SerializableImageData, WebRenderExternalImageHandlers,
     WebRenderImageHandlerType, WebViewTrait,
 };
@@ -197,6 +197,15 @@ pub(crate) struct Painter {
     /// Backpressure state for coalesced video-frame transactions:
     /// `Idle -> AwaitingPublish -> AwaitingRender(target_gen) -> Idle`.
     video_frame_in_flight: Cell<VideoFrameInFlight>,
+
+    /// A sender for messages back to `Paint`, used to arm the one-shot timer
+    /// that flushes display lists deferred by the churn rate-limiter.
+    paint_proxy: PaintProxy,
+
+    /// Whether a deferred-display-list flush timer is already armed. Reset when
+    /// the flush runs; while armed, additional deferrals only replace their
+    /// pipeline stashes (which is the coalescing behavior the limiter wants).
+    deferred_flush_pending: Cell<bool>,
 }
 
 impl Drop for Painter {
@@ -478,6 +487,8 @@ impl Painter {
             last_async_render_start: Cell::new(None),
             coalesced_image_updates: paint.paint_proxy.coalesced_image_updates.clone(),
             video_frame_in_flight: Cell::new(VideoFrameInFlight::Idle),
+            paint_proxy: paint.paint_proxy.clone(),
+            deferred_flush_pending: Cell::new(false),
         };
         if painter.paint_thread.borrow().is_none() {
             painter.assert_gl_framebuffer_complete();
@@ -1694,10 +1705,31 @@ impl Painter {
                 .unwrap_or(50)
         });
         if let Some(last) = details.last_display_list_sent {
-            if last.elapsed() < std::time::Duration::from_millis(*MIN_INTERVAL_MS) {
+            let elapsed = last.elapsed();
+            if elapsed < std::time::Duration::from_millis(*MIN_INTERVAL_MS) {
+                // Defer rather than drop: a burst's *final* list has no strictly
+                // newer follow-up (the mutate-exactly-once case — ad creatives
+                // written during parse), so dropping it loses content forever.
+                // Stash it and arm a one-shot flush timer; newer lists for this
+                // pipeline replace the stash, preserving the rate limit under
+                // continuous churn while guaranteeing the last list always lands.
+                details.deferred_display_list = Some((epoch, pipeline_id, built_display_list));
+                if !self.deferred_flush_pending.replace(true) {
+                    let paint_proxy = self.paint_proxy.clone();
+                    let delay = std::time::Duration::from_millis(*MIN_INTERVAL_MS) - elapsed;
+                    std::thread::spawn(move || {
+                        std::thread::sleep(delay);
+                        paint_proxy.send(paint_api::PaintMessage::FlushDeferredDisplayLists(
+                            webview_id,
+                        ));
+                    });
+                }
                 return;
             }
         }
+        // This list is outside the rate-limit window and goes out immediately,
+        // so it strictly supersedes any stashed older list for this pipeline.
+        details.deferred_display_list = None;
         details.last_display_list_sent = Some(std::time::Instant::now());
 
         let mut transaction = Transaction::new();
@@ -1709,6 +1741,38 @@ impl Painter {
         transaction.set_display_list(epoch, (pipeline_id, built_display_list));
 
         self.update_transaction_with_all_scroll_offsets(&mut transaction);
+        self.send_transaction(transaction);
+    }
+
+    /// Flush display lists stashed by the churn rate-limiter. Invoked by the
+    /// one-shot timer message armed when the first deferral in a burst happens.
+    /// Every stashed list is the newest for its pipeline (newer arrivals replace
+    /// stashes), so flushing all of them preserves the rate limit while
+    /// guaranteeing that a burst's final list always reaches WebRender — the
+    /// fix for written-during-parse iframe content never painting.
+    pub(crate) fn flush_deferred_display_lists(&mut self, webview_id: WebViewId) {
+        self.deferred_flush_pending.set(false);
+        let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
+            return;
+        };
+
+        let mut stashed = Vec::new();
+        for details in webview_renderer.pipelines.values_mut() {
+            if let Some(deferred) = details.deferred_display_list.take() {
+                details.last_display_list_sent = Some(std::time::Instant::now());
+                stashed.push(deferred);
+            }
+        }
+        if stashed.is_empty() {
+            return;
+        }
+
+        let mut transaction = Transaction::new();
+        for (epoch, pipeline_id, built_display_list) in stashed {
+            transaction.set_display_list(epoch, (pipeline_id, built_display_list));
+        }
+        self.update_transaction_with_all_scroll_offsets(&mut transaction);
+        self.generate_frame(&mut transaction, RenderReasons::SCENE);
         self.send_transaction(transaction);
     }
 
