@@ -314,9 +314,17 @@ impl ModuleTree {
                 }
             }
 
-            let compiled_stencil: Option<Stencil>;
+            // stencil-compile wedge fix: CompileModuleScriptToStencil hangs
+            // permanently on any module content (total script-thread wedge,
+            // isolated on trivial inline-module repros). Restore the pre-#177
+            // direct compile path unconditionally until the stencil path is
+            // fixed upstream of this call.
+            #[allow(unused_mut)]
+            let mut compiled_stencil: Option<Stencil> = None;
             rooted!(&in(cx) let mut module_script = {
-                if let Some(stencil) = decoded_stencil.as_ref() {
+                if std::env::var("SERVO_MODULE_STENCIL").is_err() {
+                    CompileModule1(cx, compile_options.ptr, &mut source)
+                } else if let Some(stencil) = decoded_stencil.as_ref() {
                     compiled_stencil = None;
                     let instantiate_options = instantiate_options_from(compile_options.ptr);
                     InstantiateModuleStencil(
