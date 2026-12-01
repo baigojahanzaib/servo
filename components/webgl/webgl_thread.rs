@@ -87,6 +87,43 @@ pub struct ReadbackFrame {
 /// CPU rasterizer, so frames travel as memory instead.
 pub type WebGLContextReadbackMap = Arc<RwLock<HashMap<WebGLContextId, ReadbackFrame>>>;
 
+
+#[cfg(target_vendor = "apple")]
+mod apple_vertex_array {
+    use glow::NativeVertexArray;
+    use std::num::NonZeroU32;
+
+    #[link(name = "OpenGL", kind = "framework")]
+    unsafe extern "C" {
+        fn glGenVertexArraysAPPLE(n: i32, arrays: *mut u32);
+        fn glDeleteVertexArraysAPPLE(n: i32, arrays: *const u32);
+        fn glBindVertexArrayAPPLE(array: u32);
+    }
+
+    pub(super) unsafe fn create() -> Option<NativeVertexArray> {
+        let mut array = 0;
+        unsafe { glGenVertexArraysAPPLE(1, &mut array) };
+        NonZeroU32::new(array).map(NativeVertexArray)
+    }
+
+    pub(super) unsafe fn delete(array: NativeVertexArray) {
+        unsafe { glDeleteVertexArraysAPPLE(1, &array.0.get()) };
+    }
+
+    pub(super) unsafe fn bind(array: Option<NativeVertexArray>) {
+        unsafe { glBindVertexArrayAPPLE(array.map(|array| array.0.get()).unwrap_or(0)) };
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+fn use_apple_vertex_array_abi(gl: &Gl) -> bool {
+    // macOS exports the core VAO entry points even for legacy GL2.1
+    // contexts, but using them there produces GL_INVALID_OPERATION. glow
+    // only tests whether the core symbol loaded, so WebGL1 compatibility
+    // contexts must explicitly use the APPLE extension ABI instead.
+    gl.version().major < 3
+}
+
 pub(crate) struct GLContextData {
     pub(crate) ctx: Context,
     pub(crate) gl: Rc<glow::Context>,
@@ -2013,10 +2050,24 @@ impl WebGLImpl {
                 let _ = chan.send(id);
             },
             WebGLCommand::DeleteVertexArray(id) => {
+                #[cfg(target_vendor = "apple")]
+                if use_apple_vertex_array_abi(gl) {
+                    unsafe { apple_vertex_array::delete(id.glow()) };
+                } else {
+                    unsafe { gl.delete_vertex_array(id.glow()) };
+                }
+                #[cfg(not(target_vendor = "apple"))]
                 unsafe { gl.delete_vertex_array(id.glow()) };
             },
             WebGLCommand::BindVertexArray(id) => {
                 let id = id.map(WebGLVertexArrayId::glow).or(state.default_vao);
+                #[cfg(target_vendor = "apple")]
+                if use_apple_vertex_array_abi(gl) {
+                    unsafe { apple_vertex_array::bind(id) };
+                } else {
+                    unsafe { gl.bind_vertex_array(id) }
+                }
+                #[cfg(not(target_vendor = "apple"))]
                 unsafe { gl.bind_vertex_array(id) }
             },
             WebGLCommand::GetParameterBool(param, ref sender) => {
@@ -3101,6 +3152,15 @@ impl WebGLImpl {
     }
 
     fn create_vertex_array(gl: &Gl) -> Option<WebGLVertexArrayId> {
+        #[cfg(target_vendor = "apple")]
+        let vao = if use_apple_vertex_array_abi(gl) {
+            unsafe { apple_vertex_array::create() }.map(WebGLVertexArrayId::from_glow)
+        } else {
+            unsafe { gl.create_vertex_array() }
+                .ok()
+                .map(WebGLVertexArrayId::from_glow)
+        };
+        #[cfg(not(target_vendor = "apple"))]
         let vao = unsafe { gl.create_vertex_array() }
             .ok()
             .map(WebGLVertexArrayId::from_glow);
