@@ -139,3 +139,16 @@ Broad CSS2.1+CSS3 base is IMPLEMENTED (15+ major sites render correctly).
 9. **P2: File System Access, WebCodecs, MediaRecorder, pointer lock, WebAuthn bridge, push, Navigation API, bg-clip:text glyph path.**
 10. **P3: everything else in the tables above.**
 
+
+## Appendix A — concrete stub evidence (increment 2)
+
+Hard `unimplemented!()`/`todo!()` sites in script/dom (crash-on-hit, not silent gaps):
+
+| site | verdict detail |
+|---|---|
+| cssrule.rs ×10 | `StyleCssRule::CounterStyle`, `Document`, `FontPaletteValues` (+others) — hitting these CSS rule types in CSSOM panics the script thread: `@counter-style`/`@document`/`@font-palette-values` rules ABSENT-with-crash |
+| indexeddb/key.rs | multiEntry index keys unsupported — IDB PARTIAL confirmed concretely |
+| servoparser/mod.rs | XML tokenizer plaintext state — XHTML edge |
+| webxr/xrlayer.rs, xrreferencespace.rs | XR niche paths |
+
+Correction to §6: `@counter-style`/`@font-palette-values` are ABSENT (crash-class), not merely unverified.
