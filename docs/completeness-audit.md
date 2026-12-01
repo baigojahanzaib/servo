@@ -318,3 +318,9 @@ The masking/columns "single-flag win" recommendation was wrong — corrected by 
 - **masking**: parsing-only — zero mask-image paint code exists in components/layout. Enabling the pref would make `@supports(mask-image)` lie and render icons as solid boxes. Verdict stays **ABSENT-functional**; the fix is WebRender mask painting (lane-scale-plus, not trivial but bounded).
 - **multicol**: parsing-only — zero multicol layout implementation. Same lying-supports failure mode. Verdict **ABSENT-functional**.
 **Revised actionable list**: no free flags remain — every disabled pref is disabled because the implementation behind it is absent. The cheap high-value items are instead: (1) `@counter-style` CSSOM crash fix (return empty rule objects rather than panic — small), (2) WebRender mask painting (bounded, visible win on icon-heavy sites), (3) autoplay trigger-chain dig (defect 7).
+
+## Appendix M — SW activation stall root cause pinpointed (increment 14)
+
+`serviceworker_manager.rs:418` — `try_activate_registration` is literally `// TODO: implement.` (empty body, unused param). The install→activate lifecycle dead-ends by construction: FinishInstall messages arrive, find the registration, call try_activate, which does nothing. Workers stall in `installing` forever, exactly as measured.
+
+Scope estimate for real SW activation: the spec Try Activate steps are bounded (waiting-worker transition, activate event dispatch, controllee claiming) but activation is useless without fetch interception — which is the bigger half (navigation/resource routing through active workers). Honest sizing: activation alone lane-scale (~half day incl. verification), activation+interception multi-day/upstream-scale. Recommend: implement activation + activate-event first as a standalone correctness increment (unblocks SW-dependent sites' non-fetch paths), scope interception separately.
