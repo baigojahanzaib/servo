@@ -349,7 +349,19 @@ impl ServiceWorkerManager {
                 source,
                 origin,
             } => {
-                let Some(registration) = self.registrations.get(&url) else {
+                // The url here is the client page's own URL, while the
+                // registrations map is keyed by scope URL — an exact lookup
+                // only succeeds when the page URL happens to equal the scope
+                // exactly, so virtually every worker-to-client message was
+                // dropped silently. Spec routing follows control: the client
+                // is controlled by the registration whose scope longest-prefix
+                // matches its URL.
+                let Some((_, registration)) = self
+                    .registrations
+                    .iter()
+                    .filter(|(scope, _)| longest_prefix_match(scope, &url))
+                    .max_by_key(|(scope, _)| scope.path().len())
+                else {
                     warn!("No registration found for scope URL when forwarding message to worker.");
                     return true;
                 };
