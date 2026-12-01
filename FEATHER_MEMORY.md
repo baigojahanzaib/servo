@@ -13715,3 +13715,18 @@ Symptom: bot-defense dead-variant serving (document+2 images fetch 200 then zero
 Symptom: warm-cache boot wedges on heavy pages → check: before ANY cache-theory, verify the boot isn't broken for unrelated reasons (module wedge masked everything; cache-poisoning-partial-body theory was ruled out — store filters is_done). Residual genuine cache defect: UNVERIFIED/UNCONFIRMED — may not exist.
 
 Verification infrastructure banked (windows lane work/): modtest family harnesses (inline/external module markers), datatest/timertest/animtest minimal repros in bench/cachetest/ on :8936, washell mirror family in bench/ (washell_probe.html state-probe injection, washell_bisect.html per-script SC-start/end markers — the decisive bisect pattern), bundle compile-throughput test (13.5MB whatsapp js = 10s compile+execute — compile throughput is NOT a bottleneck), per-thread CPU sampling powershell one-liner (thread-count-burn discriminates script-loop vs layout-pool-thrash: 1 thread at 100% = script/microtask; N threads moderate = parallel pool).
+
+## sec-win30 — ws-proxy chain: symptom-index entries (2026-12-01)
+
+symptom: websocket connect starts ('starting WS connection' logged) then total silence — no error, no establish, no reset; ws errors are invisible because http_loader returns them to script as network_error with NO net-side logging.
+suspect: (1) escaping corruption in handwritten protocol literals — python-heredoc-written patches can embed REAL LF bytes where 
+ escape text was intended; survives compile, evades review, byte-verify with repr() after writing; (2) proxy CONNECT tunnel never answering because the peer waits for CRLF termination; (3) silent-error class generally — for ws always add explicit warn!/trace! at decision points before concluding 'hang'.
+resolution: servo PR #261 (ws CONNECT-tunnel proxy support, honours network_https_proxy_uri).
+
+symptom: through a MITM rewriting proxy, ws upgrade reaches upstream but fails 'http2: invalid Connection request header: [Upgrade]'.
+suspect: upstream leg negotiated h2 (chrome hello advertises h2); websockets are h1-only pre-RFC8441. Fix: force h1 upstream for ws upgrades by cloning the uTLS spec (UTLSIdToSpec) and swapping the ALPN extension to http/1.1-only — this IS real chrome behavior for classic ws.
+
+symptom: ws 101 succeeds through splice proxy but connection resets within the same second.
+suspect: proxy handler returned after spawning splice goroutines — deferred conn.Close() in the handler kills the tunnel. Splice must block in the handler. ALSO: whatsapp opens redundant endpoints (443+5222) and drops one — a single ResetWithoutClosingHandshake is NORMAL client behavior, not a defect signal; verify frame flow before treating resets as failure.
+
+positive-control: whatsapp QR end-to-end renders through feather ws CONNECT tunnel + MITM chrome-shaped proxy + forced-h1 upgrade + splice (sec-win30, screenshots in windows session artifacts).
