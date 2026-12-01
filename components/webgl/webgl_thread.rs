@@ -377,9 +377,26 @@ impl WebGLThread {
     fn process(&mut self) {
         let webgl_chan = WebGLChan(self.sender.clone());
         while let Ok(Ok(msg)) = self.receiver.recv() {
-            let exit = self.handle_msg(msg, &webgl_chan);
-            if exit {
-                break;
+            // Panic containment (sec crash-isolation): a panic while applying
+            // one canvas's GL commands must not kill the WebGL thread — its
+            // death silently blackholes every canvas in every tab for the
+            // rest of the session (no recovery path exists, and there is no
+            // out-of-process GL mode). The panicking context's own GL state
+            // may be inconsistent afterwards, but every other context keeps
+            // working. Note this only helps rust panics: hardware-level
+            // SIGSEGV/SIGBUS inside GL remains process-fatal in-process —
+            // the architectural fix for that is out-of-process GL.
+            let exit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.handle_msg(msg, &webgl_chan)
+            }));
+            match exit {
+                Ok(true) => break,
+                Ok(false) => {},
+                Err(_) => {
+                    log::error!(
+                        "WebGL thread survived a panic while handling a canvas message —                          continuing; the involved context may be inconsistent"
+                    );
+                },
             }
         }
     }
