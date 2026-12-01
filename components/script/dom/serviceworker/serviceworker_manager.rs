@@ -324,7 +324,6 @@ impl ServiceWorkerManager {
                 }
             },
             ServiceWorkerMsg::FinishInstall(worker_id) => {
-                eprintln!("[swdbg] FinishInstall received");
                 // Find the relevant worker in the registration map.
                 let mut url = None;
                 for (scope_url, registration) in self.registrations.iter() {
@@ -461,10 +460,8 @@ impl ServiceWorkerManager {
             registration.waiting_worker.take()
         };
         let Some(mut worker) = waiting else {
-            eprintln!("[swdbg] try_activate: no waiting worker");
             return;
         };
-        eprintln!("[swdbg] try_activate: activating worker");
 
         // Run the Update Worker State algorithm with "activating", then
         // "activated". The worker state propagation to DOM-side ServiceWorker

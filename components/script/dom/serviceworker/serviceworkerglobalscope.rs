@@ -635,7 +635,6 @@ impl ServiceWorkerGlobalScope {
                         // non-promise value) resolves immediately. A Response
                         // object is never a promise, so discriminate by trying
                         // the direct extraction first.
-                        eprintln!("[rwchain] respondWith value present, direct-response={}", unsafe { root_from_object_static::<crate::dom::fetch::response::Response>(obj.get()) }.is_ok());
                         if unsafe { root_from_object_static::<crate::dom::fetch::response::Response>(obj.get()) }.is_ok() {
                             handle_respond_with_value(cx, obj.handle(), &mediator.response_chan);
                         } else {
@@ -760,11 +759,9 @@ fn handle_respond_with_value(
     chan: &GenericCallback<Option<CustomResponse>>,
 ) {
     let Ok(response) = (unsafe { root_from_object_static::<crate::dom::fetch::response::Response>(obj.get()) }) else {
-        eprintln!("[rwchain] extraction failed — not a Response");
         let _ = chan.send(None);
         return;
     };
-    eprintln!("[rwchain] extraction ok, consuming body");
     let status = response.status_snapshot();
     let headers = response.headers_snapshot(cx);
     // The body lives in a stream — consume it asynchronously and answer
@@ -805,7 +802,6 @@ struct RespondWithBodyHandler {
 #[expect(unsafe_code)]
 impl Callback for RespondWithBodyHandler {
     fn callback(&self, cx: &mut CurrentRealm, v: HandleValue) {
-        eprintln!("[rwchain] body handler fired, is_string={}", v.get().is_string());
         let body = if v.get().is_string() {
             rooted!(&in(cx) let s = v.get().to_string());
             match std::ptr::NonNull::new(s.get()) {
@@ -815,7 +811,6 @@ impl Callback for RespondWithBodyHandler {
         } else {
             vec![]
         };
-        eprintln!("[rwchain] answering mediator with {} bytes", body.len());
         let _ = self.chan.send(Some(CustomResponse::new(
             self.headers.clone(),
             (self.status.code(), String::from_utf8_lossy(self.status.message()).into_owned()),
@@ -836,7 +831,6 @@ struct RespondWithRejectionHandler {
 
 impl Callback for RespondWithRejectionHandler {
     fn callback(&self, _cx: &mut CurrentRealm, _v: HandleValue) {
-        eprintln!("[rwchain] rejection handler fired — network fallback");
         let _ = self.chan.send(None);
     }
 }
