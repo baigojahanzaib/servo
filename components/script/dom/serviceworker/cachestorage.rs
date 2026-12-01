@@ -22,6 +22,8 @@ use crate::dom::bindings::str::DOMString;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::serviceworker::cache::Cache;
 use crate::dom::{Promise, RootedPromise, TracedPromise};
+use crate::dom::bindings::codegen::UnionTypes::RequestOrUSVString;
+use crate::dom::fetch::response::Response;
 
 /// <https://w3c.github.io/ServiceWorker/#cachestorage>
 #[dom_struct]
@@ -135,8 +137,26 @@ impl CacheStorage {
             },
             // <https://w3c.github.io/ServiceWorker/#cache-storage-open>
             // the steps resolving the promise with the result.
+            CacheStorageThreadResponse::MatchEntryResult(result) => {
+                let Some(promise) = self
+                    .pending_promises
+                    .borrow_mut()
+                    .pop_front()
+                    .map(|promise| promise.root(cx))
+                else {
+                    debug_assert!(false, "No pending promise for CacheStorage MatchEntryResult response.");
+                    return;
+                };
+                match result {
+                    Ok(Some(entry)) => match Response::new_cached_response(cx, &self.global(), &entry) {
+                        Ok(response) => promise.resolve_native(cx, &response),
+                        Err(err) => promise.reject_error(cx, err),
+                    },
+                    Ok(None) => promise.resolve_native(cx, &()),
+                    Err(err) => promise.reject_error(cx, Error::Operation(Some(err))),
+                }
+            },
             CacheStorageThreadResponse::PutEntryResult(_)
-            | CacheStorageThreadResponse::MatchEntryResult(_)
             | CacheStorageThreadResponse::DeleteEntryResult(_) => debug_assert!(
                 false,
                 "Unexpected entry-op response in CacheStorage handle_response."
@@ -309,6 +329,58 @@ impl CacheStorageMethods<crate::DomTypeHolder> for CacheStorage {
             .push_back(promise.to_traced());
 
         // Step 3: Return promise.
+        promise
+    }
+
+    /// <https://w3c.github.io/ServiceWorker/#dom-cachestorage-match>
+    fn Match(
+        &self,
+        cx: &mut JSContext,
+        request: Option<RequestOrUSVString>,
+        _options: &crate::dom::bindings::codegen::GenericBindings::CacheBinding::CacheQueryOptions,
+    ) -> RootedPromise {
+        let global = self.global();
+        let promise = Promise::new(cx, &global);
+
+        let Some(request) = request else {
+            promise.reject_error(cx, Error::Type(c"Request argument is required".to_owned()));
+            return promise;
+        };
+        // Spec: string input parses against the relevant realm's API base URL —
+        // relative keys are the dominant convention.
+        let key = match request {
+            RequestOrUSVString::Request(request) => request.request().url().to_string(),
+            RequestOrUSVString::USVString(s) => match global.api_base_url().join(&s) {
+                Ok(url) => url.to_string(),
+                Err(_) => {
+                    promise.reject_error(cx, Error::Type(c"Invalid URL".to_owned()));
+                    return promise;
+                },
+            },
+        };
+
+        let callback = self.get_or_setup_callback();
+        let origin = global.origin().immutable().clone();
+        if global
+            .storage_threads()
+            .send(CacheStorageThreadMessage::MatchAnyCache {
+                url: key,
+                callback,
+                origin,
+            })
+            .is_err()
+        {
+            promise.reject_error(
+                cx,
+                Error::Operation(Some("Could not run the parallel steps.".to_string())),
+            );
+            return promise;
+        }
+
+        self.pending_promises
+            .borrow_mut()
+            .push_back(promise.to_traced());
+
         promise
     }
 

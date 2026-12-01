@@ -60,6 +60,14 @@ trait CacheStorageEngine {
     ) -> Result<(), CacheStorageError<Self::Error>>;
 
     /// <https://w3c.github.io/ServiceWorker/#cache-match>
+    /// <https://w3c.github.io/ServiceWorker/#cache-storage-match>
+    /// Cross-cache match over every cache of the origin.
+    fn match_entry_any(
+        &mut self,
+        origin: ImmutableOrigin,
+        url: &str,
+    ) -> Result<Option<CachedResponse>, CacheStorageError<Self::Error>>;
+
     fn match_entry(
         &mut self,
         origin: ImmutableOrigin,
@@ -244,6 +252,26 @@ impl CacheStorageEngine for MemCacheStorageEngine {
 
     /// <https://w3c.github.io/ServiceWorker/#cache-match>
     /// Simplified exact-url matching.
+    /// Simplified: iteration order is the HashMap's, not creation order —
+    /// first-hit priority across multiple caches is unspecified (single-cache
+    /// usage, the dominant real-world pattern, is unaffected).
+    fn match_entry_any(
+        &mut self,
+        origin: ImmutableOrigin,
+        url: &str,
+    ) -> Result<Option<CachedResponse>, CacheStorageError<Self::Error>> {
+        for ((entry_origin, _name), cache) in &self.name_to_cache_map {
+            if *entry_origin == origin {
+                for entry in &cache.list {
+                    if entry.url == url {
+                        return Ok(Some(entry.clone()));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
     fn match_entry(
         &mut self,
         origin: ImmutableOrigin,
@@ -436,6 +464,21 @@ where
                         .is_err()
                     {
                         error!("Failed to send response to script for MatchEntry message.");
+                    }
+                },
+                CacheStorageThreadMessage::MatchAnyCache {
+                    url,
+                    callback,
+                    origin,
+                } => {
+                    let result = self.engine.match_entry_any(origin.clone(), &url);
+                    if callback
+                        .send(CacheStorageThreadResponse::MatchEntryResult(
+                            result.map_err(|e| format!("{:?}", e)),
+                        ))
+                        .is_err()
+                    {
+                        error!("Failed to send response to script for MatchAnyCache message.");
                     }
                 },
                 CacheStorageThreadMessage::DeleteEntry {
