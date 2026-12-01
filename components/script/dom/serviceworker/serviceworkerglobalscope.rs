@@ -13,6 +13,7 @@ use crossbeam_channel::{Receiver, Sender, after};
 #[cfg(feature = "devtools")]
 use devtools_traits::DevtoolScriptControlMsg;
 use dom_struct::dom_struct;
+use stylo_atoms::Atom;
 use fonts::FontContext;
 use js::context::{JSContext, RawJSContext};
 use js::realm::CurrentRealm;
@@ -488,6 +489,13 @@ impl ServiceWorkerGlobalScope {
                         RethrowErrors::No,
                         None, // return_value
                     );
+                    // Spec ordering: the install event fires before activate.
+                    // Deviation: activation is not yet gated on the install
+                    // event's waitUntil promises settling — the ExtendableEvent
+                    // promise-tracking needed for that is follow-up work — but
+                    // install handlers (the core SW caching use case) now run
+                    // in the correct order.
+                    service_worker_global_scope.dispatch_install(&mut realm);
                     service_worker_global_scope.dispatch_activate(&mut realm);
                 }
 
@@ -598,6 +606,12 @@ impl ServiceWorkerGlobalScope {
 
     fn dispatch_activate(&self, cx: &mut CurrentRealm) {
         let event = ExtendableEvent::new(cx, self, atom!("activate"), false, false);
+        let event = (*event).upcast::<Event>();
+        event.dispatch(cx, self.upcast(), false);
+    }
+
+    fn dispatch_install(&self, cx: &mut CurrentRealm) {
+        let event = ExtendableEvent::new(cx, self, Atom::from("install"), false, false);
         let event = (*event).upcast::<Event>();
         event.dispatch(cx, self.upcast(), false);
     }
