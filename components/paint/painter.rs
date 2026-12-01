@@ -12,7 +12,7 @@ use crossbeam_channel::Sender;
 use dpi::PhysicalSize;
 use embedder_traits::{
     InputEvent, InputEventAndId, InputEventId, InputEventResult, PaintHitTestResult,
-    ScreenshotCaptureError, Scroll, ViewportDetails, WebViewPoint, WebViewRect,
+    ScreenshotCaptureError, ScreenshotReadiness, Scroll, ViewportDetails, WebViewPoint, WebViewRect,
 };
 use euclid::{Point2D, Rect, Scale, Size2D};
 use gleam::gl::RENDERER;
@@ -2057,9 +2057,14 @@ impl Painter {
         &self,
         webview_id: WebViewId,
         expected_epochs: FxHashMap<PipelineId, Epoch>,
+        readiness: ScreenshotReadiness,
     ) {
-        self.screenshot_taker
-            .handle_screenshot_readiness_reply(webview_id, expected_epochs, self);
+        self.screenshot_taker.handle_screenshot_readiness_reply(
+            webview_id,
+            expected_epochs,
+            readiness,
+            self,
+        );
     }
 
     pub(crate) fn add_webview(
@@ -2265,6 +2270,7 @@ impl Painter {
         &self,
         webview_id: WebViewId,
         rect: Option<WebViewRect>,
+        readiness: ScreenshotReadiness,
         callback: Box<dyn FnOnce(Result<RgbaImage, ScreenshotCaptureError>) + 'static>,
     ) {
         let Some(webview) = self.webview_renderers.get(&webview_id) else {
@@ -2273,9 +2279,9 @@ impl Painter {
 
         let rect = rect.map(|rect| rect.as_device_rect(webview.device_pixels_per_page_pixel()));
         self.screenshot_taker
-            .request_screenshot(webview_id, rect, callback);
+            .request_screenshot(webview_id, rect, readiness, callback);
         self.send_to_constellation(EmbedderToConstellationMessage::RequestScreenshotReadiness(
-            webview_id,
+            webview_id, readiness,
         ));
     }
 

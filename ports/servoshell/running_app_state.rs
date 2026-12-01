@@ -31,8 +31,9 @@ use servo::{
     AllowOrDenyRequest, AuthenticationRequest, BluetoothDeviceSelectionRequest, CSSPixel,
     ConsoleLogLevel, CreateNewWebViewRequest, DeviceIntPoint, DeviceIntSize, EmbedderControl,
     EmbedderControlId, EventLoopWaker, GenericSender, InputEvent, InputEventId, InputEventResult,
-    JSValue, LoadStatus, PermissionRequest, PrefValue, Preferences, ScreenshotCaptureError, Servo,
-    ServoDelegate, ServoError, UserContentManager, WebDriverCommandMsg, WebDriverJSResult,
+    JSValue, LoadStatus, PermissionRequest, PrefValue, Preferences, ScreenshotCaptureError,
+    ScreenshotReadiness, Servo, ServoDelegate, ServoError, UserContentManager, WebDriverCommandMsg,
+    WebDriverJSResult,
     WebDriverLoadStatus, WebDriverLoadStatusMessage, WebDriverScriptCommand, WebDriverSenders,
     WebView, WebViewDelegate, WebViewId,
 };
@@ -617,11 +618,15 @@ impl RunningAppState {
     ) {
         if let Some(webview) = self.webview_by_id(webview_id) {
             let rect = rect.map(|rect| rect.to_box2d().into());
-            webview.take_screenshot(rect, move |result| {
-                if let Err(error) = result_sender.send(result) {
-                    warn!("Failed to send response to TakeScreenshot: {error}");
-                }
-            });
+            webview.take_screenshot_with_readiness(
+                rect,
+                ScreenshotReadiness::CurrentRendering,
+                move |result| {
+                    if let Err(error) = result_sender.send(result) {
+                        warn!("Failed to send response to TakeScreenshot: {error}");
+                    }
+                },
+            );
         } else if let Err(error) =
             result_sender.send(Err(ScreenshotCaptureError::WebViewDoesNotExist))
         {

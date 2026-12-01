@@ -45,7 +45,7 @@ use embedder_traits::user_contents::{UserContentManagerId, UserContents, UserScr
 use embedder_traits::{
     EmbedderControlId, EmbedderControlResponse, EmbedderMsg, FocusSequenceNumber,
     InputEventOutcome, JavaScriptEvaluationError, JavaScriptEvaluationId, MediaSessionActionType,
-    ViewportDetails, WebDriverScriptCommand,
+    ScreenshotReadiness, ViewportDetails, WebDriverScriptCommand,
 };
 use encoding_rs::Encoding;
 use fonts::{FontContext, FontFaceRuleId, SystemFontServiceProxy, WebFontLoadEvent};
@@ -2210,8 +2210,8 @@ impl ScriptThread {
                     document.event_handler().do_keyboard_scroll(cx, scroll);
                 }
             },
-            ScriptThreadMessage::RequestScreenshotReadiness(webview_id, pipeline_id) => {
-                self.handle_request_screenshot_readiness(cx, webview_id, pipeline_id);
+            ScriptThreadMessage::RequestScreenshotReadiness(webview_id, pipeline_id, readiness) => {
+                self.handle_request_screenshot_readiness(cx, webview_id, pipeline_id, readiness);
             },
             ScriptThreadMessage::EmbedderControlResponse(id, response) => {
                 self.handle_embedder_control_response(cx, id, response);
@@ -5044,6 +5044,7 @@ impl ScriptThread {
         cx: &mut JSContext,
         webview_id: WebViewId,
         pipeline_id: PipelineId,
+        readiness: ScreenshotReadiness,
     ) {
         let Some(window) = self.documents.borrow().find_window(pipeline_id) else {
             let _ = self.senders.pipeline_to_constellation_sender.send((
@@ -5055,7 +5056,7 @@ impl ScriptThread {
             ));
             return;
         };
-        window.request_screenshot_readiness(cx);
+        window.request_screenshot_readiness(cx, readiness);
     }
 
     fn handle_embedder_control_response(

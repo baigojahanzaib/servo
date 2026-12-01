@@ -194,11 +194,12 @@ impl Handler {
         // Step 9.1. Let strategy be the result of getting property "pageLoadStrategy" from capabilities.
         match capabilities.get("pageLoadStrategy") {
             // If strategy is a string, set the session's page loading strategy to strategy.
-            Some(strategy) => match strategy.to_string().as_str() {
+            Some(Value::String(strategy)) => match strategy.as_str() {
                 "none" => session.page_loading_strategy = PageLoadStrategy::None,
                 "eager" => session.page_loading_strategy = PageLoadStrategy::Eager,
                 _ => session.page_loading_strategy = PageLoadStrategy::Normal,
             },
+            Some(_) => session.page_loading_strategy = PageLoadStrategy::Normal,
             // Otherwise, set the page loading strategy to normal and set a property of capabilities
             // with name "pageLoadStrategy" and value "normal".
             None => {

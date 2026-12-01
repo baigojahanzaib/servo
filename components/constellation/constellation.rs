@@ -1517,9 +1517,10 @@ where
                     ));
                 }
             },
-            EmbedderToConstellationMessage::RequestScreenshotReadiness(webview_id) => {
+            EmbedderToConstellationMessage::RequestScreenshotReadiness(webview_id, readiness) => {
                 if let Some(webview) = self.webviews.get_mut(&webview_id) {
                     webview.handle_screenshot_readiness_request(
+                        readiness,
                         &self.browsing_contexts,
                         &self.pipelines,
                     );

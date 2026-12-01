@@ -20,8 +20,8 @@ use embedder_traits::user_contents::{
 };
 use embedder_traits::{
     EmbedderControlId, EmbedderControlResponse, InputEventAndId, JavaScriptEvaluationId,
-    MediaSessionActionType, NewWebViewDetails, PaintHitTestResult, Theme, TraversalId, UrlRequest,
-    ViewportDetails, WebDriverCommandMsg,
+    MediaSessionActionType, NewWebViewDetails, PaintHitTestResult, ScreenshotReadiness, Theme,
+    TraversalId, UrlRequest, ViewportDetails, WebDriverCommandMsg,
 };
 pub use from_script_message::*;
 use malloc_size_of_derive::MallocSizeOf;
@@ -113,7 +113,7 @@ pub enum EmbedderToConstellationMessage {
     PreferencesUpdated(Vec<(&'static str, PrefValue)>),
     /// Request preparation for a screenshot of the given WebView. The Constellation will
     /// send a message to the Embedder when the screenshot is ready to be taken.
-    RequestScreenshotReadiness(WebViewId),
+    RequestScreenshotReadiness(WebViewId, ScreenshotReadiness),
     /// A response to a request to show an embedder user interface control.
     EmbedderControlResponse(EmbedderControlId, EmbedderControlResponse),
     /// An action to perform on the given `UserContentManagerId`.
