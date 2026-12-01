@@ -21,7 +21,9 @@ use crate::dom::bindings::codegen::Bindings::PerformanceBinding::DOMHighResTimeS
 use crate::dom::bindings::codegen::Bindings::PerformanceEntryBinding::PerformanceEntryMethods;
 use crate::dom::bindings::codegen::Bindings::PerformanceNavigationTimingBinding::PerformanceNavigationTimingMethods;
 use crate::dom::bindings::codegen::Bindings::PerformanceResourceTimingBinding::PerformanceResourceTimingMethods;
+use script_bindings::reflector::reflect_dom_object_with_proto;
 use crate::dom::bindings::reflector::DomGlobal;
+use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::str::DOMString;
 use crate::dom::performance::performancenavigationtiming::PerformanceNavigationTiming;
 use crate::dom::performance::performanceresourcetiming::PerformanceResourceTiming;
@@ -31,6 +33,7 @@ use crate::dom::performance::performanceresourcetiming::PerformanceResourceTimin
 pub(crate) enum EntryType {
     ContainerTiming,
     LargestContentfulPaint,
+    Longtask,
     Mark,
     Measure,
     Navigation,
@@ -46,6 +49,7 @@ impl EntryType {
             EntryType::Measure => "measure",
             EntryType::Mark => "mark",
             EntryType::LargestContentfulPaint => "largest-contentful-paint",
+            EntryType::Longtask => "longtask",
             EntryType::Paint => "paint",
             EntryType::Navigation => "navigation",
             EntryType::Resource => "resource",
@@ -63,6 +67,7 @@ impl<'a> TryFrom<&'a str> for EntryType {
             "measure" => EntryType::Measure,
             "mark" => EntryType::Mark,
             "largest-contentful-paint" => EntryType::LargestContentfulPaint,
+            "longtask" => EntryType::Longtask,
             "paint" => EntryType::Paint,
             "navigation" => EntryType::Navigation,
             "resource" => EntryType::Resource,
@@ -77,6 +82,32 @@ impl<'a> TryFrom<&'a str> for EntryType {
 pub(crate) enum NameOrUrl {
     Url(ServoUrl),
     Name(TracedDOMString),
+}
+
+impl PerformanceEntry {
+    /// Create a plain buffered performance entry (no subclass interface), used
+    /// for entry types measured by the engine itself (e.g. longtask) where the
+    /// base startTime/duration surface is what observers consume.
+    pub(crate) fn new_buffered(
+        cx: &mut js::context::JSContext,
+        global: &crate::dom::globalscope::GlobalScope,
+        name: &str,
+        entry_type: EntryType,
+        start_time: CrossProcessInstant,
+        duration: Duration,
+    ) -> DomRoot<PerformanceEntry> {
+        reflect_dom_object_with_proto(
+            cx,
+            Box::new(PerformanceEntry::new_inherited(
+                NameOrUrl::Name(DOMString::from(name).traced()),
+                entry_type,
+                Some(start_time),
+                duration,
+            )),
+            global,
+            None,
+        )
+    }
 }
 
 #[expect(unsafe_code)]
