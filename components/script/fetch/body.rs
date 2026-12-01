@@ -374,6 +374,23 @@ pub(crate) struct ExtractedBody {
     pub(crate) content_type: Option<DOMString>,
 }
 
+/// Build an in-memory extracted body from raw bytes — used by service worker
+/// interception to reconstruct the original request body worker-side.
+pub(crate) fn extracted_body_from_bytes(
+    cx: &mut js::context::JSContext,
+    global: &GlobalScope,
+    bytes: Vec<u8>,
+) -> Fallible<ExtractedBody> {
+    let total_bytes = bytes.len();
+    let stream = stream_from_body_init_bytes(cx, global, bytes)?;
+    Ok(ExtractedBody {
+        stream,
+        total_bytes: Some(total_bytes),
+        content_type: None,
+        source: BodySource::Object,
+    })
+}
+
 impl ExtractedBody {
     /// Build a request body from the extracted body,
     /// to be sent over IPC to net to use with `concept-request-transmit-body`,

@@ -603,15 +603,16 @@ impl ServiceWorkerGlobalScope {
             },
             Response(mediator) => {
                 // Dispatch a real FetchEvent for the intercepted load.
-                // The request is populated with the real method + headers from
-                // the mediator; the body does not transit yet (bodies are
-                // streaming channel constructs net-side — materializing them is
-                // follow-up work), so intercepted POSTs arrive bodiless.
+                // The request is populated with the real method, headers,
+                // mode, destination, and materialized body from the mediator.
                 let request = Request::new(cx, self.upcast(), None, mediator.load_url.clone(), None);
                 if let Ok(method) = http::Method::from_bytes(mediator.method.as_bytes()) {
                     request.override_method_and_headers(cx, method, mediator.headers.clone());
                 }
                 request.override_mode_and_destination(mediator.mode.clone(), mediator.destination);
+                if !mediator.body.is_empty() {
+                    request.override_body(cx, mediator.body.clone());
+                }
                 let request_dom = Dom::from_ref(&*request);
                 let event = FetchEvent::new(
                     cx,
