@@ -12,7 +12,7 @@ pub mod tag;
 
 use std::ops::Deref;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 pub use font_descriptor::*;
 pub use font_identifier::*;
@@ -94,9 +94,20 @@ impl Deref for SkrifaFont {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, MallocSizeOf, PartialEq, Serialize)]
+pub struct FontFaceRuleId(u64);
+
+impl FontFaceRuleId {
+    pub fn new() -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT_ID.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum WebFontLoadEvent {
-    LoadedSuccessfully,
+    LoadedSuccessfully(FontFaceRuleId),
+    Failed(FontFaceRuleId),
     UnblockedFontReadyPromise,
 }
 
@@ -212,6 +223,8 @@ impl WebFontSetDifference {
 
 #[derive(MallocSizeOf)]
 pub struct FontFaceRuleInfo {
+    /// A process-unique identifier for this entry in the active `@font-face` set.
+    pub id: FontFaceRuleId,
     /// The index of this `@font-face` in the cascade, relative to all
     /// other `@font-face` rules.
     pub cascade_index: AtomicUsize,

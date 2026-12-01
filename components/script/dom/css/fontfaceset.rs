@@ -6,7 +6,7 @@ use std::cell::Cell;
 
 use cssparser::{Parser, UnicodeRange};
 use dom_struct::dom_struct;
-use fonts::FontFaceRuleInfo;
+use fonts::{FontFaceRuleId, FontFaceRuleInfo};
 use js::context::JSContext;
 use js::gc::Handle;
 use js::jsapi::Value;
@@ -259,9 +259,13 @@ impl FontFaceSet {
         true
     }
 
-    /// Synchronize CSS-connected `FontFace` objects with stylesheet font
-    /// loads that have already completed in the `FontContext`.
-    pub(crate) fn synchronize_loaded_stylesheet_fonts(&self, cx: &mut JSContext) {
+    /// Mark the CSS-connected `FontFace` for a successfully loaded
+    /// stylesheet font as loaded.
+    pub(crate) fn finish_stylesheet_font_load(
+        &self,
+        cx: &mut JSContext,
+        font_face_rule_id: FontFaceRuleId,
+    ) {
         let entries: Vec<DomRoot<FontFace>> = self
             .set_entries
             .borrow()
@@ -276,11 +280,38 @@ impl FontFaceSet {
             let Some(font_face_rule) = font_face.css_font_face_rule().as_ref().cloned() else {
                 continue;
             };
+            if font_face_rule.id != font_face_rule_id {
+                continue;
+            }
             if let Some((family_name, template)) = global
                 .font_context()
                 .template_for_font_face_rule(&font_face_rule)
             {
                 font_face.finish_loading_from_stylesheet(cx, family_name, template);
+            }
+        }
+    }
+
+    /// Mark the CSS-connected `FontFace` for a failed stylesheet font load
+    /// as errored.
+    pub(crate) fn fail_stylesheet_font_load(
+        &self,
+        cx: &mut JSContext,
+        font_face_rule_id: FontFaceRuleId,
+    ) {
+        let entries: Vec<DomRoot<FontFace>> = self
+            .set_entries
+            .borrow()
+            .iter()
+            .map(|font_face| font_face.as_rooted())
+            .collect();
+        for font_face in entries {
+            let matches_rule = font_face
+                .css_font_face_rule()
+                .as_ref()
+                .is_some_and(|font_face_rule| font_face_rule.id == font_face_rule_id);
+            if matches_rule {
+                font_face.fail_loading_from_stylesheet(cx);
             }
         }
     }
@@ -709,6 +740,19 @@ impl Setlike for FontFaceSet {
         self.set_entries
             .safe_borrow_mut(cx.no_gc())
             .push(face.as_traced());
+        self.handle_font_face_status_changed(cx, &face);
+
+        // A rule can already have a template if it was removed and reinserted
+        // after its font data finished loading.
+        if let Some(font_face_rule) = face.css_font_face_rule().as_ref().cloned() {
+            if let Some((family_name, template)) = self
+                .global()
+                .font_context()
+                .template_for_font_face_rule(&font_face_rule)
+            {
+                face.finish_loading_from_stylesheet(cx, family_name, template);
+            }
+        }
     }
 
     #[inline(always)]

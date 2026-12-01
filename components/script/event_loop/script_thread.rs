@@ -48,7 +48,7 @@ use embedder_traits::{
     ViewportDetails, WebDriverScriptCommand,
 };
 use encoding_rs::Encoding;
-use fonts::{FontContext, SystemFontServiceProxy, WebFontLoadEvent};
+use fonts::{FontContext, FontFaceRuleId, SystemFontServiceProxy, WebFontLoadEvent};
 use headers::{HeaderMapExt, LastModified, ReferrerPolicy as ReferrerPolicyHeader};
 use http::header::REFRESH;
 use hyper_serde::Serde;
@@ -2095,11 +2095,16 @@ impl ScriptThread {
                 self.handle_webdriver_msg(cx, pipeline_id, msg)
             },
             ScriptThreadMessage::WebFontLoadFinished(pipeline_id, event) => {
-                // If the font load did not succeed then this message only serves to bump the script thread
-                // so it attempts to resolve the document.fonts.ready promise. This happens as a result
-                // of processing this message, so there's nothing more to do.
-                if event == WebFontLoadEvent::LoadedSuccessfully {
-                    self.handle_web_font_loaded(cx, pipeline_id)
+                match event {
+                    WebFontLoadEvent::LoadedSuccessfully(font_face_rule_id) => {
+                        self.handle_web_font_loaded(cx, pipeline_id, font_face_rule_id)
+                    },
+                    WebFontLoadEvent::Failed(font_face_rule_id) => {
+                        self.handle_web_font_load_failed(cx, pipeline_id, font_face_rule_id)
+                    },
+                    // This message only serves to bump the script thread so it attempts to
+                    // resolve the document.fonts.ready promise.
+                    WebFontLoadEvent::UnblockedFontReadyPromise => {},
                 }
             },
             ScriptThreadMessage::IFrameLoadFinished {
@@ -3668,13 +3673,20 @@ impl ScriptThread {
     }
 
     /// Handles a Web font being loaded. Does nothing if the page no longer exists.
-    fn handle_web_font_loaded(&self, cx: &mut JSContext, pipeline_id: PipelineId) {
+    fn handle_web_font_loaded(
+        &self,
+        cx: &mut JSContext,
+        pipeline_id: PipelineId,
+        font_face_rule_id: FontFaceRuleId,
+    ) {
         let Some(document) = self.documents.borrow().find_document(pipeline_id) else {
             warn!("Web font loaded in closed pipeline {}.", pipeline_id);
             return;
         };
 
-        document.Fonts(cx).synchronize_loaded_stylesheet_fonts(cx);
+        document
+            .Fonts(cx)
+            .finish_stylesheet_font_load(cx, font_face_rule_id);
 
         // TODO: This should only dirty nodes that are waiting for a web font to finish loading!
         document.dirty_all_nodes(cx.no_gc());
@@ -3683,6 +3695,22 @@ impl ScriptThread {
             .window()
             .font_context()
             .decrement_count_of_loading_fonts_by_one();
+    }
+
+    fn handle_web_font_load_failed(
+        &self,
+        cx: &mut JSContext,
+        pipeline_id: PipelineId,
+        font_face_rule_id: FontFaceRuleId,
+    ) {
+        let Some(document) = self.documents.borrow().find_document(pipeline_id) else {
+            warn!("Web font failed to load in closed pipeline {}.", pipeline_id);
+            return;
+        };
+
+        document
+            .Fonts(cx)
+            .fail_stylesheet_font_load(cx, font_face_rule_id);
     }
 
     /// Handles a worklet being loaded by triggering a relayout of the page. Does nothing if the

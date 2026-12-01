@@ -14,7 +14,7 @@ use app_units::Au;
 use content_security_policy::Violation;
 use fonts_traits::{
     CSSFontFaceDescriptors, FontDescriptor, FontFaceRuleInfo, FontIdentifier, FontTemplate,
-    FontTemplateDescriptor, FontTemplateRef, FontTemplateRefMethods,
+    FontFaceRuleId, FontTemplateDescriptor, FontTemplateRef, FontTemplateRefMethods,
     StylesheetWebFontLoadFinishedCallback, WebFontLoadEvent, WebFontSetDifference,
 };
 use log::{debug, trace};
@@ -790,7 +790,9 @@ impl WebFontDownloadState {
                 // Note: We intentionally do not call decrement_count_of_loading_fonts_by_one here.
                 // That is handled in the callback, which avoids document.fonts.ready being resolved
                 // prematurely.
-                (initiator.callback)(WebFontLoadEvent::LoadedSuccessfully);
+                (initiator.callback)(WebFontLoadEvent::LoadedSuccessfully(
+                    initiator.font_face_rule.id,
+                ));
             },
             WebFontLoadInitiator::Script(callback) => {
                 self.font_context.decrement_count_of_loading_fonts_by_one();
@@ -804,12 +806,14 @@ impl WebFontDownloadState {
         let family_name = self.css_font_face_descriptors.family_name.clone();
         match self.initiator {
             WebFontLoadInitiator::Stylesheet(initiator) => {
-                if self
+                let was_last_loading_font = self
                     .font_context
                     .number_of_loading_web_fonts
                     .fetch_sub(1, Ordering::SeqCst) ==
-                    1
-                {
+                    1;
+                if self.font_context.is_font_active(&initiator.font_face_rule) {
+                    (initiator.callback)(WebFontLoadEvent::Failed(initiator.font_face_rule.id));
+                } else if was_last_loading_font {
                     // This was the last loading font - we must inform the script thread that the load
                     // has finished because this an opportunity to resolve document.fonts.ready.
                     (initiator.callback)(WebFontLoadEvent::UnblockedFontReadyPromise);
@@ -1755,6 +1759,7 @@ impl KnownFontFaceRules {
             } else {
                 // This is a new rule that does not conflict with anything that previously existed, so insert it.
                 let font_face_rule_entry = ServoArc::new(FontFaceRuleInfo {
+                    id: FontFaceRuleId::new(),
                     cascade_index: AtomicUsize::new(cascade_index),
                     descriptors: borrowed_rule.descriptors.clone(),
                     rule: rule_with_origin.rule,
