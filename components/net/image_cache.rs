@@ -1037,6 +1037,56 @@ impl ImageCacheStore {
                 }
             }
         }
+        // Pressure valve (inc-49): when the unprotected cohort cannot satisfy
+        // the budget — the infinite-feed failure mode, where protection-pinned
+        // mass grows without bound — evict coldest-first images in the
+        // hysteresis band (eviction_protected but NOT near_viewport). The tight
+        // band is never touched: those images are visible or one viewport away.
+        // Scroll-triggered re-upload (verified zero-corruption) restores them
+        // if the user scrolls back before they enter the tight band.
+        if resident_total > *RESIDENT_BYTE_BUDGET {
+            let keys: Vec<ImageKey> = self.completed_loads_lru.iter().cloned().collect();
+            for key in keys {
+                if resident_total <= *RESIDENT_BYTE_BUDGET {
+                    break;
+                }
+                if let Some(load) = self.completed_loads.get(&key) {
+                    if let ImageResponse::Loaded(Image::Raster(image), _) = &load.image_response {
+                        let Some(upload_key) = image.id else {
+                            continue;
+                        };
+                        let in_hysteresis_band = pixels::IMAGE_GEOMETRY
+                            .read()
+                            .unwrap()
+                            .get(&upload_key)
+                            .map(|record| record.eviction_protected && !record.near_viewport)
+                            .unwrap_or(false);
+                        if !in_hysteresis_band {
+                            continue;
+                        }
+                        if matches!(
+                            &*image.decoded_residency.read().unwrap(),
+                            pixels::DecodedBytes::Evicted
+                        ) {
+                            continue;
+                        }
+                        let freed = image.evict_decoded();
+                        if freed > 0 {
+                            self.paint_api.update_images(
+                                self.webview_id.into(),
+                                vec![ImageUpdate::DeleteImage(upload_key)].into(),
+                            );
+                            self.evicted_upload_keys.insert(upload_key);
+                            if *IMGMEM_DEBUG {
+                                eprintln!("IMGMEM pressure-valve evicted {freed} bytes for key {upload_key:?}");
+                            }
+                            resident_total = resident_total.saturating_sub(freed);
+                            total_freed += freed;
+                        }
+                    }
+                }
+            }
+        }
         // Byte eviction frees Rust heap allocations, but jemalloc retains the
         // dirty pages in its arenas — RSS does not drop on its own (measured:
         // 987MB pinned while the resident counter fell by half). Purge arenas
