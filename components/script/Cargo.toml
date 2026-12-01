@@ -87,6 +87,7 @@ html5ever = { workspace = true }
 http = { workspace = true }
 httparse = { workspace = true }
 hyper_serde = { workspace = true }
+bincode = { workspace = true }
 icu_locale_core = { workspace = true }
 indexmap = { workspace = true }
 ipc-channel = { workspace = true }
