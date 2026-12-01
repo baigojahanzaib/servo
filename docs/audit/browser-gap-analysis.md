@@ -21,18 +21,19 @@ Feather is **a strong browser core with a browser-shell feature set stuck at ent
 8. **Reader mode absent** (§1). Lower frequency but a loved feature. *Lane-scale (readability algorithm is portable).*
 9. **Translation absent** (§1). Users who need it NEED it; others never notice. *External API dependency — strategic decision needed (privacy posture vs Google/MS APIs).*
 
-### Tier 2 — engine performance truth (§5)
-10. **JS throughput unproven, expected poor.** Never measured; modern sites are JS-bound. If servo runs JS at half Chrome's speed, every interactive site feels sluggish regardless of how good idle numbers are. **The measurement itself is the first deliverable — lane-scale harness work — and the outcome determines whether this is a tuning project or an existential one.**
-11. **Raster/scroll performance unproven.** Same shape: unmeasured, expected behind Chrome's tuned compositor.
-12. **Idle RAM floor ~180-255MB vs <150MB budget** — behind big-4 low end, structural runtime floor. *Multi-session SpiderMonkey/stylo/webrender footprint work.*
+### Tier 2 — engine performance truth (§5, MEASURED 2026-12-01 — §5a/b/c/d)
+10. **DOM mutation cost 4-8x slower than chrome — THE interactive-performance gap (measured, §5c/§5d).** Speedometer-class batteries: row creation ~7x, removal ~7x, mixed framework-shaped churn ~7.7x. Bisect pins it precisely: per-NODE structural cost (refcounted Rust nodes + reflector pairing, tree bookkeeping) — NOT FFI call overhead (only 1.9x) and NOT the JS engine. A ~2000-node framework render pass: servo 30-50ms vs chrome 5-7ms — perceptible on heavy SPAs, fine on simpler sites. *Core-architecture, multi-year-class to close fully; no lane-scale lever. Expectation-setting + workload mitigation, not engine rewrites.*
+11. **JS engine EXONERATED (measured, §5a/§5b/§5d)**: numeric compute 2.5x FASTER than chrome, strings faster, regex at parity, property reads ~9x faster, pure object allocation 1.7x behind after GC tuning plateau (§:sweep). The "JS expected poor" assumption was wrong — SpiderMonkey-in-servo is competitive-to-faster everywhere except allocation bursts, and that residual is upstream-mozjs scale.
+12. **Frame cadence 48.5fps vs chrome's 60 (measured, §5e)** — pipeline-clock-limited, not workload-limited: even trivial frames cost a flat 20.6ms. Perceptible as slight scroll roughness in side-by-side, not broken. *Lane-scale dig would pin whether it's a pacing constant or flat present cost — but the user-visible number is established either way.*
+13. **Idle RAM floor ~180-255MB vs <150MB budget** — behind big-4 low end, structural runtime floor. *Multi-session SpiderMonkey/stylo/webrender footprint work.*
 
 ### Tier 3 — architectural liabilities (§2, §4) — don't block personal daily-driving, block any real user base
-13. **No sandboxing / no site isolation** — single process, full privileges. One mozjs/GL/gstreamer exploit = every tab's data + the filesystem. *Multi-month-to-multi-quarter architectural program (multiprocess exists as bit-rotted feature; site isolation upstream-scale; sandboxing greenfield).*
-14. **No phishing/malware protection** — lane-scale fix available (Safe Browsing API integration). Cheapest meaningful security win.
-15. **Signal-class crashes kill the whole browser** (same root as 13), no crash aggregation — can't even measure real-world reliability.
+14. **No sandboxing / no site isolation** — single process, full privileges. One mozjs/GL/gstreamer exploit = every tab's data + the filesystem. *Multi-month-to-multi-quarter architectural program (multiprocess exists as bit-rotted feature; site isolation upstream-scale; sandboxing greenfield).*
+15. **No phishing/malware protection** — lane-scale fix available (Safe Browsing API integration). Cheapest meaningful security win.
+16. **Signal-class crashes kill the whole browser** (same root as 14), no crash aggregation — can't even measure real-world reliability.
 
 ### Tier 4 — polish gaps (§3) — cheap wins first
-16. Media keys absent (MPRIS lane-scale). 17. Notification actions/click-to-focus. 18. Set-as-default flow. 19. Spellcheck absent. 20. Tab-management depth items (search, pinning).
+17. Media keys absent (MPRIS lane-scale). 18. Notification actions/click-to-focus. 19. Set-as-default flow. 20. Spellcheck absent. 21. Tab-management depth items (search, pinning).
 
 ## What is NOT a gap — counterweights worth remembering
 - **Idle CPU 0.0% + hidden-tab gates**: structurally better than every big-4 browser — the design goal delivered (§5).
