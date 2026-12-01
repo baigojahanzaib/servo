@@ -1,0 +1,141 @@
+# Feather/servo completeness audit — master roadmap inventory
+
+Systematic inventory of missing/partial web platform capability in servo
+`feather-engine` vs what Chrome ships. Ground truth: the 608 WebIDL interface
+files in `components/script_bindings/webidls/` for interface existence, plus
+the engine implementation state verified in the Linux lane's compat work
+(scoreboard, perf arc, media arc). Verdicts:
+
+- **IMPLEMENTED** — works on real sites (verified or strong evidence)
+- **PARTIAL** — ships but with significant gaps (named)
+- **STUBBED** — interface exists, throws or no-ops behind it
+- **ABSENT** — no interface at all
+
+Daily-driver impact ranking: **P0** breaks common sites outright, **P1**
+degrades major-site UX visibly, **P2** niche/modern-feature absence,
+**P3** edge or enterprise.
+
+## 1. Storage
+
+| API | verdict | impact | evidence |
+|---|---|---|---|
+| localStorage/sessionStorage (`Storage`) | IMPLEMENTED | P0 | WebIDL + used across all swept sites |
+| IndexedDB (full IDB* family) | PARTIAL | **P0** | all 11 IDB interfaces present; transaction/versionchange surface exists — but durability/corruption edge cases and some cursor/index paths incomplete; sites using heavy IDB (notion-class) untested |
+| CacheStorage/Cache | PARTIAL | P1 | interface present; primarily matters with service workers |
+| CookieStore | IMPLEMENTED | P3 | present |
+| StorageManager (estimate/persist) | PARTIAL | P2 | interface present, quota accounting approximate |
+| FileSystemHandle family (showOpenFilePicker etc) | **ABSENT** | P2 | no WebIDL — File System Access API missing entirely |
+
+## 2. Workers & service workers
+
+| API | verdict | impact | evidence |
+|---|---|---|---|
+| Dedicated workers | IMPLEMENTED | P0 | full Worker/DedicatedWorkerGlobalScope; used by youtube/twitch |
+| Shared workers | PARTIAL | P2 | SharedWorker IDL present; rare on real sites |
+| Service workers | PARTIAL | **P1** | full SW interface family (ServiceWorker/Container/Registration/GlobalScope) present — registration/messaging infrastructure exists but offline-fetch interception coverage incomplete; sites with SW-first loading (twitter/pinterest shells) can hit empty-cache states |
+| Worklets (paint/audio) | PARTIAL | P3 | PaintWorkletGlobalScope/TestWorklet present; AudioWorklet absent |
+| WebAssembly | IMPLEMENTED | P0 | SpiderMonkey provides core wasm; threads/SIMD/exception-handling feature-gated |
+| WebTransport | **ABSENT** | P3 | no WebIDL |
+
+## 3. Media
+
+| capability | verdict | impact | evidence |
+|---|---|---|---|
+| Progressive media (h264/HEVC/mp4/webm) | IMPLEMENTED | P0 | verified: plays across test matrix (gstreamer backend) |
+| MSE (MediaSource/SourceBuffer) | PARTIAL | **P0** | youtube plays end-to-end — but **large seeks (>30s/backward) terminally break playback**; architectural, docs/mse-seek-analysis.md. Small near-playhead seeks work |
+| Adaptive bitrate switching | PARTIAL | P1 | quality-selector present on twitch/youtube; mid-stream init-segment switches partially handled (resequence machinery) |
+| EME/DRM (Widevine/PlayReady) | **STUBBED** | **P1** | only `EncryptedMediaExtensions.webidl` skeleton; no MediaKeys/MediaEncryptedEvent — netflix/prime-video-class playback impossible |
+| WebCodecs (AudioDecoder/VideoDecoder/VideoFrame/encoders) | **ABSENT** | P2 | no WebIDL at all — breaks modern editors/players (mux.js-free pipelines) |
+| MediaRecorder | **ABSENT** | P2 | no WebIDL |
+| WebRTC (RTCPeerConnection family) | **STUBBED** | **P1** | full interface family present but no real transport stack — no video calls (meet/zoom/discord impossible) |
+| MediaDevices/getUserMedia | PARTIAL | P2 | MediaDevices/MediaDeviceInfo present; camera/mic capture unverified on Linux lane |
+| MediaSession | PARTIAL | P3 | metadata surface present |
+| Audio (WebAudio full graph) | IMPLEMENTED | P1 | full AudioNode family present |
+| Autoplay policy | PARTIAL | P1 | attribute-autoplay implemented; js-play works when invoked, but site-js autoplay trigger chains fail on github/twitch (defect 7, untriaged) |
+
+## 4. Graphics
+
+| API | verdict | impact | evidence |
+|---|---|---|---|
+| Canvas 2D | IMPLEMENTED | P0 | full interface; verified across sweep |
+| WebGL1/2 | IMPLEMENTED | P1 | full interface family incl. extensions; presentation verified in workers (#244/#246) |
+| WebGPU | **STUBBED** | P2 | single `WebGPU` interface file; no GPU/GPUAdapter/GPUDevice — shader demos fail (vercel hero) |
+| OffscreenCanvas | IMPLEMENTED | P2 | closed in #244/#246 arc |
+| ImageBitmap/ImageCapture | PARTIAL/ABSENT | P3 | ImageBitmap present, ImageCapture absent |
+
+## 5. Permissions-gated APIs
+
+| API | verdict | impact | evidence |
+|---|---|---|---|
+| Notifications | PARTIAL | P2 | interface present; delivery path unverified |
+| Clipboard | IMPLEMENTED | P1 | interface present; read/write works in shell |
+| Geolocation | IMPLEMENTED | P2 | shell-new has geolocate.rs |
+| Fullscreen | PARTIAL | P1 | no dedicated interface but fullscreenelement machinery exists — youtube fullscreen button untested |
+| Pointer lock | **ABSENT** | P2 | no WebIDL — breaks gaming/3D sites |
+| WakeLock | PARTIAL | P3 | interface present |
+| WebShare | **ABSENT** | P3 | no WebIDL |
+| BatteryManager | **ABSENT** | P3 | no WebIDL |
+| Vibration | **ABSENT** | P3 | mobile-only, no WebIDL |
+| PushManager | **ABSENT** | P2 | no push infrastructure |
+| USB/HID/Serial/NFC | **ABSENT** | P3 | no WebIDL (Bluetooth family present!) |
+| Gamepad | IMPLEMENTED | P3 | full interface family |
+| WebXR | PARTIAL | P3 | XR interfaces + FakeXR test infrastructure present |
+| Sensors (accelerometer etc) | **ABSENT** | P3 | no WebIDL |
+
+## 6. CSS
+
+Verified session evidence: container queries implemented (#240-series);
+bg-clip:text renders as solid block (PARTIAL — no glyph-clip path);
+backdrop-filter/filter/mask/aspect-ratio/gap/subgrid/has()/color-mix/
+scroll-timeline/content-visibility all parse in vendored stylo (presence in
+stylo ≠ always correct render — per-feature verification outstanding).
+Broad CSS2.1+CSS3 base is IMPLEMENTED (15+ major sites render correctly).
+
+| feature | verdict | impact |
+|---|---|---|
+| core cascade/flex/grid | IMPLEMENTED | P0 |
+| animations/transitions | IMPLEMENTED | P1 — compositor-driven transform/opacity animation ABSENT (all animation is main-thread; cost measured in perf arc) |
+| bg-clip:text | PARTIAL | P2 — solid-block artifact (instagram tagline) |
+| compositor animations | **ABSENT** | P1 — structural; the animation-heavy page cost verdict |
+| print/media print | **STUBBED** | P3 — no print pipeline |
+
+## 7. Platform misc
+
+| API | verdict | impact | evidence |
+|---|---|---|---|
+| Navigation API | **ABSENT** | P2 | no NavigateEvent/Navigation — SPA frameworks fall back to history API (works) |
+| Drag & drop | PARTIAL | P2 | DataTransfer family present; input-event wedge historically fixed |
+| Accessibility tree | PARTIAL | P1 | accesskit integration exists (ReflowPhasesRun accessibility paths); completeness unverified |
+| IntersectionObserver/ResizeObserver/MutationObserver | IMPLEMENTED | P0 | all present, used by major sites |
+| PerformanceObserver | PARTIAL | P2 | longtask added (#258); layout-shift/event/first-input absent (engine-deep) |
+| EyeDropper/IdleDetector/ScreenDetailed | **ABSENT** | P3 | no WebIDL |
+| PaymentRequest | **ABSENT** | P2 | no WebIDL |
+| WebAuthn/passkeys | **STUBBED** | P2 | PublicKeyCredential/CredentialsContainer present but no platform authenticator bridge |
+| Popover API | PARTIAL | P2 | attribute-based; CloseWatcher present |
+| document.write in iframes | IMPLEMENTED (fixed #263) | P0 | was the defect-6 root cause — churn-limiter drop fixed |
+| multi-process iframes | IMPLEMENTED | P0 | verified across sweep |
+
+## 8. Networking/security
+
+| capability | verdict | impact |
+|---|---|---|
+| HTTP/HTTPS+h2 | IMPLEMENTED | P0 |
+| TLS fingerprint vs Chrome | PARTIAL | P1 — ClientHello hygiene shipped (#255); residual fingerprinting surface documented in #252 — datacenter-IP bot walls remain environmental, not engine |
+| WebSocket | IMPLEMENTED | P0 — WS shipped in earlier arc |
+| Fetch/XHR | IMPLEMENTED | P0 |
+| CSP | IMPLEMENTED | P1 — CSPViolationReportBody present |
+| cookies/SameSite | IMPLEMENTED | P0 |
+
+## Ranked daily-driver gaps (the master priority list)
+
+1. **P0: MSE large-seek** — youtube scrubbing breaks playback. Architectural (multi-week, qtdemux push-mode).
+2. **P0: IndexedDB completeness verification** — present but unverified under real app load; the next class of site breakage after media.
+3. **P1: EME/DRM absence** — netflix/prime-class impossible. Upstream-scale (CDM integration).
+4. **P1: WebRTC stub** — no video calling. Upstream-scale.
+5. **P1: compositor-driven animations** — animation-heavy pages cost main-thread; structural absence in servo.
+6. **P1: service worker completion** — SW-first sites hit cache-edge states.
+7. **P1: autoplay trigger chain** (defect 7) — hero/background video doesn't auto-start on github/twitch. Lane-scale dig, entry points banked in scoreboard.
+8. **P1: accessibility tree completeness** — unverified, matters for the product story.
+9. **P2: File System Access, WebCodecs, MediaRecorder, pointer lock, WebAuthn bridge, push, Navigation API, bg-clip:text glyph path.**
+10. **P3: everything else in the tables above.**
+
