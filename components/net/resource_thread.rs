@@ -629,6 +629,7 @@ impl ResourceChannelManager {
             CoreResourceMsg::NetworkMediator(mediator_chan, origin) => {
                 self.resource_manager
                     .sw_managers
+                    .write()
                     .insert(origin, mediator_chan);
             },
             CoreResourceMsg::ListCookies(sender) => {
@@ -754,7 +755,7 @@ type DevtoolsMessage = ();
 
 pub struct CoreResourceManager {
     devtools_sender: Option<crossbeam_channel::Sender<DevtoolsMessage>>,
-    sw_managers: HashMap<ImmutableOrigin, GenericSender<CustomResponseMediator>>,
+    sw_managers: Arc<parking_lot::RwLock<HashMap<ImmutableOrigin, GenericSender<CustomResponseMediator>>>>,
     filemanager: FileManager,
     request_interceptor: RequestInterceptor,
     ca_certificates: CACertificates<'static>,
@@ -880,6 +881,7 @@ impl CoreResourceManager {
         let ignore_certificate_errors = self.ignore_certificate_errors;
         let in_flight_keep_alive_records = self.in_flight_keep_alive_records.clone();
         let preloaded_resources = self.preloaded_resources.clone();
+        let sw_managers = self.sw_managers.clone();
         if let Some(ref preload_id) = request.preload_id {
             let mut preloaded_resources = self.preloaded_resources.lock().unwrap();
             let entry = PreloadEntry::new(request.integrity_metadata.clone());
@@ -906,6 +908,7 @@ impl CoreResourceManager {
                 ignore_certificate_errors,
                 preloaded_resources: preloaded_resources.clone(),
                 in_flight_keep_alive_records,
+                sw_managers,
             };
 
             match res_init_ {
@@ -1006,6 +1009,9 @@ impl CoreResourceManager {
                         ignore_certificate_errors,
                         preloaded_resources,
                         in_flight_keep_alive_records,
+                        // Service workers never intercept websocket
+                        // handshakes — pass an empty manager map.
+                        sw_managers: Default::default(),
                     };
                     fetch(request, &mut event_sender, &context).await;
                 },
