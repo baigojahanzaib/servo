@@ -229,10 +229,11 @@ pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext)
     // origin, the load is offered to the active worker first. A Some()
     // answer carries a fully materialized response (the worker's respondWith
     // result); None means fall through to the network. Limitations of this
-    // first cut: the mediator carries only the URL (plain GET worker-side);
-    // requests originating inside the worker are not yet exempt, so a worker
-    // that blindly re-fetches every intercepted URL can recurse — the spec's
-    // skip-service-worker flag is follow-up work.
+    // first cut: the mediator carries url+method+headers but NOT the body
+    // (bodies are streaming channel constructs — materializing them for the
+    // worker is follow-up work), so intercepted POSTs currently arrive
+    // bodiless worker-side. Worker-originated fetches are exempt via
+    // ServiceWorkersMode::None (script-side fetch() step 6).
     if matches!(request.current_url().scheme(), "http" | "https") &&
         request.service_workers_mode == ServiceWorkersMode::All
     {
@@ -246,6 +247,8 @@ pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext)
                 let mediator = CustomResponseMediator {
                     response_chan,
                     load_url: request.current_url(),
+                    method: request.method.clone().to_string(),
+                    headers: request.headers.clone(),
                 };
                 if manager.send(mediator).is_ok() {
                     let answer = tokio::task::spawn_blocking(move || receiver.recv()).await;

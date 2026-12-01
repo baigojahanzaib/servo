@@ -603,11 +603,14 @@ impl ServiceWorkerGlobalScope {
             },
             Response(mediator) => {
                 // Dispatch a real FetchEvent for the intercepted load.
-                // Limitations: the mediator carries only the URL —
-                // method/headers/body don't transit yet, so the request is a
-                // plain GET with an empty clientId. Sufficient for the
-                // dominant static-asset caching use case.
+                // The request is populated with the real method + headers from
+                // the mediator; the body does not transit yet (bodies are
+                // streaming channel constructs net-side — materializing them is
+                // follow-up work), so intercepted POSTs arrive bodiless.
                 let request = Request::new(cx, self.upcast(), None, mediator.load_url.clone(), None);
+                if let Ok(method) = http::Method::from_bytes(mediator.method.as_bytes()) {
+                    request.override_method_and_headers(cx, method, mediator.headers.clone());
+                }
                 let request_dom = Dom::from_ref(&*request);
                 let event = FetchEvent::new(
                     cx,
