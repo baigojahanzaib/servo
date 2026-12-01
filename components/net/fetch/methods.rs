@@ -257,7 +257,7 @@ pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext)
                         response.status =
                             HttpStatus::new(custom.raw_status.0, custom.raw_status.1.into_bytes());
                         response.headers = custom.headers;
-                        *response.body.lock() = ResponseBody::Done(custom.body);
+                        *response.body.lock() = ResponseBody::Done(custom.body.clone());
                         // Drive the consumer protocol exactly as the normal
                         // tail of this function does: headers, body chunks,
                         // eof. The body is fully materialized — delivered as
