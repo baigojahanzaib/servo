@@ -1,0 +1,48 @@
+<!doctype html><html><head><meta charset="utf-8"></head><body><pre id="out">RUNNING</pre><script>
+function bench(name, fn) {
+  fn(true);
+  var best = Infinity;
+  for (var rep = 0; rep < 3; rep++) {
+    var t0 = performance.now();
+    fn(false);
+    var dt = performance.now() - t0;
+    if (dt < best) best = dt;
+  }
+  return name + "=" + Math.round(best);
+}
+var results = [];
+// A. allocation only — no subsequent access pass
+results.push(bench("alloconly", function(w) {
+  var arr = [];
+  for (var i = 0; i < 300000; i++) { arr.push({a: i, b: i * 2, c: "x" + i, d: {e: i}}); }
+  if (arr.length === -1 && !w) document.title = "a";
+}));
+// B. access only — allocate ONCE outside timing is impossible per-rep; instead allocate fewer, access many
+results.push(bench("accessheavy", function(w) {
+  var arr = [];
+  for (var i = 0; i < 20000; i++) { arr.push({a: i, b: i * 2, c: "x" + i, d: {e: i}}); }
+  var sum = 0;
+  for (var r = 0; r < 40; r++) {
+    for (var j = 0; j < arr.length; j++) { sum += arr[j].a + arr[j].d.e; }
+  }
+  if (sum === -1 && !w) document.title = "b";
+}));
+// C. megamorphic access — shapes vary per element (worst case for ICs)
+results.push(bench("megamorphic", function(w) {
+  var arr = [];
+  for (var i = 0; i < 20000; i++) {
+    var o = {};
+    o["k" + (i % 13)] = i;  // varying keys defeat shape sharing
+    o.a = i;
+    arr.push(o);
+  }
+  var sum = 0;
+  for (var r = 0; r < 40; r++) {
+    for (var j = 0; j < arr.length; j++) { sum += arr[j].a; }
+  }
+  if (sum === -1 && !w) document.title = "c";
+}));
+var line = "JSBENCH2 " + results.join(" ");
+document.getElementById("out").textContent = line;
+fetch("/swlog?r=" + encodeURIComponent(line)).catch(function(){});
+</script></body></html>
