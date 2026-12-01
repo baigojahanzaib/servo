@@ -264,6 +264,13 @@ impl RequestListener {
                             Self::handle_async_request_error(&global, cx, request, e, self.request_id);
                             return;
                         }
+                        // Queuing the backfill write happens while processing a
+                        // request of this transaction — per spec the transaction
+                        // is active for the duration of request callbacks, but the
+                        // completion of earlier operations (e.g. the schema write)
+                        // may already have cleared the flag. Restore it so the
+                        // internal write is accepted.
+                        transaction.set_active_flag(true);
                         let index_name = backfill.index_name.clone();
                         let write_result = IDBRequest::execute_async(
                             cx,
