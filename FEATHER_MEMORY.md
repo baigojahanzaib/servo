@@ -13633,3 +13633,7 @@ Indexed by mechanism: animation tick restyle / CascadeWithReplacements / restyle
 **bg-clip:text correction**: contrary to the earlier catalog entry, `Clip::Text` IS parsed and reaches components/layout/display_list/background.rs:74-110 — painting area falls back to border_rect and clip() has `unreachable!("Should be disabled behind a pref")`. Solid-block rendering confirmed on instagram; real fix needs glyph-mask generation — cosmetic-narrow, medium-large.
 
 **Traps**: `cargo build 2>&1 | tail` masks cargo's exit code (pipe) — check the log file or use PIPESTATUS. stylo denies missing_docs on pub fns. Disk filled mid-link again: zombie feather bench instances + go toolchain caches freed 6.7GB; check `df -h /` before any rebuild.
+
+## sec1zt680 — longtask performance entries implemented (servo#258)
+
+Indexed by mechanism: PerformanceObserver / event-loop task timing. `EntryType::Longtask` + generation in `profile_event` (script_thread.rs) — tasks >50ms recorded without JSContext, flushed to real entries in `handle_msg_from_script`. Verified: 120ms busy loop → exactly one entry duration:121 startTime:550. PerformanceLongTaskTiming subclass (attribution) deliberately out of scope. Remaining missing types: layout-shift/event/first-input — engine-deep measurement, not lane-scale.
