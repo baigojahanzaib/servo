@@ -256,10 +256,32 @@ Total: 24 crash-path markers across just 5 files. Hitting any of these panics th
 | wasm SIMD/threads/exceptions | unverified | no pref evidence found in quick scan — SpiderMonkey supports all three, but servo pref-gating needs verification |
 
 
+## Appendix J — empirical verification results (increment 11)
+
+Harnesses: /tmp/restylebench/idbtest.html, swtest.html over localhost http. Debug binary of feather-engine tip.
+
+| API | prior verdict | empirical result | upgraded verdict |
+|---|---|---|---|
+| IndexedDB basic ops | IMPLEMENTED-core | upgrade/write/count/read all pass | IMPLEMENTED (confirmed) |
+| **IndexedDB index queries** | (untested) | CORRECTED (increment 12): not a hang — the entire IDBIndex query surface (get/getKey/getAll/getAllKeys/getAllRecords/count) is **commented out in the WebIDL**; only openCursor/openKeyCursor exist. The test threw TypeError immediately (getAll undefined). ObjectStore has the full surface | **PARTIAL-severe — index direct lookups impossible; only cursor iteration. P0 for app-class sites. Bounded fix: sqlite backend get_all machinery exists (engines/sqlite.rs:178) — the plumbing is absent, not the capability. Lane-scale implementation candidate** |
+| Service worker registration | PARTIAL | `navigator.serviceWorker.register()` resolves, correct scope | IMPLEMENTED (registration) |
+| **Service worker activation** | PARTIAL | **stalls in `installing` state forever — never reaches `active` despite skipWaiting(); fetch interception never engages** | **PARTIAL-confirmed — SW-first sites can't use offline/cache strategies; the registration surface is a facade over a stalled lifecycle** |
+
+Two new concrete lane-scale dig targets surfaced: (1) IDB index query hang — likely backend query path or event completion, (2) SW install→activate stall — lifecycle state machine. Both are bounded engine investigations with reliable 10-second repro harnesses.
+
+## Appendix K — correction note (increment 12)
+
+The increment-11 "index queries hang" diagnosis was wrong: ground-truth WebIDL inspection shows IDBIndex's query methods are commented out entirely — `getAll` is undefined, so the harness threw TypeError rather than hanging. Lesson applied: empirical harnesses need try/catch around every step to distinguish absence-class from hang-class failures. The SW activation stall verdict stands (state observable, no exception involved).
+
+## Appendix L — IDBIndex implementation dig notes (increment 13, execution-ready)
+
+- Script side: `idbindex.rs` has only openCursor/openKeyCursor; mirror IDBObjectStore's Get/GetAll pattern (convert_value_to_key_range + IDBRequest::execute_async with AsyncReadOnlyOperation::{GetItem,GetAllItems,Count,GetKey,GetAllKeys}).
+- Async ops are generic and already exist (components/shared/storage/indexeddb.rs:286) — but they carry no index-vs-store discriminator; the enum or execute path needs an index-name/object-store-source parameter.
+- Backend: sqlite schema already maintains `index_data` and `unique_index_data` tables (engines/sqlite.rs:347-351 deletion paths) + `object_store_index_model` module — index writes are maintained; what's missing is query support against them in `get_all`/get paths (sqlite.rs:178-228) which currently target the object store only.
+- Scope estimate: half-day lane-scale — plumb source discriminator through execute_async → backend query dispatch → index tables; mirror 6 methods in idbindex.rs; uncomment WebIDL. Repro harness ready: /tmp/restylebench/idbtest.html (index getAll).
+||||||| 947ef310846
 ## Appendix G — CSS feature-gate verification (increment 8)
-
 Servo pref-gates 18+ CSS features with upstream defaults of **false** (const_default). Feather's shell explicitly opts in. Actual feather runtime state (shell-new/src/engine.rs):
-
 | feature | feather | impact verdict |
 |---|---|---|
 | container queries | **ENABLED** | IMPLEMENTED (verified in perf arc) |
@@ -277,31 +299,28 @@ Servo pref-gates 18+ CSS features with upstream defaults of **false** (const_def
 | columns (multicol) | **DISABLED (default)** | PARTIAL — `columns`/`column-count` layouts degrade to block flow; affects magazine/news layouts |
 | ellipse-corners | disabled | P3 niche |
 | text-overflow, line-clamp | enabled | IMPLEMENTED |
-
 **Actionable**: masking + columns are single-flag opt-ins pending render-fidelity verification — cheap experiment: enable both, sweep, compare. If clean, they close a visible rendering-gap class for zero engine work.
-
 ## Appendix H — wasm/editing/print/a11y depth (increment 9)
-
 | area | verdict | evidence |
 |---|---|---|
 | WebAssembly core + tiering | IMPLEMENTED | `js_wasm_enabled/baseline/ion` all default **true** — full SpiderMonkey wasm with both tiers; SIMD/threads/exceptions ride SpiderMonkey defaults (verification deep-dive not done) |
 | contenteditable/execCommand | IMPLEMENTED breadth | 27 dedicated command modules (bold/italic/insert*/indent/font*/hilite/sub/superscript etc) — the classic editing command surface is complete; modern InputEvent/beforeinput fidelity unverified (P1 verify for docs-class apps) |
 | print | **ABSENT functional** | no print pipeline in compositing/layout — window.print() has no backend; `@media print` stylesheets parse but nothing consumes them |
 | accessibility tree | PARTIAL | accesskit integrated in compositing+script (2 crate refs) — tree construction exists; node coverage/role completeness unverified end-to-end with a screen reader (P1 product-story verify) |
-
 ## Synthesis — what the audit says about feather's position
-
 1. **Classic web surface is near-complete**: DOM, HTML, forms, CSS core, canvas, WebGL, WebAudio, storage, workers, events — implemented breadth across the board, verified on 15+ real sites.
 2. **The modern-app surface is the gap**: WebCodecs/EME/WebRTC/FileSystemAccess/WebGPU-absence block the 2020s application class (video editors, DRM streaming, video calls, local-file apps, ML demos).
 3. **Crash surface is tiny but pointed**: one `@counter-style` CSSOM access kills a script thread — cheap to fix (return empty rule objects), high value per line.
 4. **Single-flag wins exist**: masking + multicol are disabled-by-default opt-ins that downstream feather can enable after a verification sweep.
 5. **Media is the P0 frontier**: MSE large-seek (architectural), autoplay trigger-chain (lane-scale), EME (upstream-scale) — in that order of tractability.
-
 ## Appendix I — correction to increment 8 (increment 10)
-
 The masking/columns "single-flag win" recommendation was wrong — corrected by feather shell's own documented pref audit (shell-new/src/engine.rs comments, citing sec-spec-comp-2 evidence):
-
 - **masking**: parsing-only — zero mask-image paint code exists in components/layout. Enabling the pref would make `@supports(mask-image)` lie and render icons as solid boxes. Verdict stays **ABSENT-functional**; the fix is WebRender mask painting (lane-scale-plus, not trivial but bounded).
 - **multicol**: parsing-only — zero multicol layout implementation. Same lying-supports failure mode. Verdict **ABSENT-functional**.
-
 **Revised actionable list**: no free flags remain — every disabled pref is disabled because the implementation behind it is absent. The cheap high-value items are instead: (1) `@counter-style` CSSOM crash fix (return empty rule objects rather than panic — small), (2) WebRender mask painting (bounded, visible win on icon-heavy sites), (3) autoplay trigger-chain dig (defect 7).
+
+## Appendix M — SW activation stall root cause pinpointed (increment 14)
+
+`serviceworker_manager.rs:418` — `try_activate_registration` is literally `// TODO: implement.` (empty body, unused param). The install→activate lifecycle dead-ends by construction: FinishInstall messages arrive, find the registration, call try_activate, which does nothing. Workers stall in `installing` forever, exactly as measured.
+
+Scope estimate for real SW activation: the spec Try Activate steps are bounded (waiting-worker transition, activate event dispatch, controllee claiming) but activation is useless without fetch interception — which is the bigger half (navigation/resource routing through active workers). Honest sizing: activation alone lane-scale (~half day incl. verification), activation+interception multi-day/upstream-scale. Recommend: implement activation + activate-event first as a standalone correctness increment (unblocks SW-dependent sites' non-fetch paths), scope interception separately.
