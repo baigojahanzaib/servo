@@ -189,11 +189,11 @@ impl AnimationManager {
         // hold a static style — re-dirtying their elements every tick forced
         // a full restyle of each such subtree on every animation frame
         // forever, a major restyle-amplifier on animation-heavy pages
-        // (measured: styling is 70-80% of saturated layout cost). Any later
-        // state change (play/reverse/cancel) arrives as a script input,
-        // which re-dirties the element through the script_inputs path.
+        // (measured: styling is 70-80% of saturated layout cost). Sets marked
+        // dirty by a lifecycle transition still receive one final restyle so
+        // finished non-filling animations stop applying their last keyframe.
         for (key, set) in sets.iter() {
-            if !set.needs_animation_ticks() {
+            if !set.needs_animation_ticks() && !set.dirty {
                 continue;
             }
             if let Some(node) = rooted_nodes.get(&NoTrace(key.node)) {
@@ -503,6 +503,7 @@ impl AnimationManager {
         for animation in set.animations.iter_mut() {
             if animation.state == AnimationState::Running && animation.has_ended(now) {
                 animation.state = AnimationState::Finished;
+                set.dirty = true;
                 if animation.is_script {
                     // Web-Animations API entries do not fire CSS animation events;
                     // notify the owning script Animation object so it can latch
@@ -523,6 +524,7 @@ impl AnimationManager {
         for transition in set.transitions.iter_mut() {
             if transition.state == AnimationState::Running && transition.has_ended(now) {
                 transition.state = AnimationState::Finished;
+                set.dirty = true;
                 self.add_transition_event(
                     key,
                     transition,
