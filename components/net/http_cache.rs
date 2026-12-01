@@ -677,6 +677,40 @@ fn get_stale_while_revalidate(headers: &HeaderMap) -> ApproxDuration {
     ApproxDuration::zero()
 }
 
+
+/// Whether a media response belongs to the bounded reusable subset admitted
+/// to the HTTP cache. Unknown-length streaming media is never admitted: it
+/// can remain unfinished forever and therefore cannot be evicted. Short-lived
+/// media is also skipped because admitting it would spend cache budget without
+/// a plausible reuse win. Long-lived bounded media is capped well inside the
+/// memory budget so one asset cannot displace the entire cache at once.
+fn media_response_is_reusable(response: &Response, byte_budget: u64) -> bool {
+    // Partial media responses are range slices, not reusable complete objects.
+    if response.status != StatusCode::OK {
+        return false;
+    }
+    let Some(cache_control) = response.headers.typed_get::<CacheControl>() else {
+        return false;
+    };
+    let long_lived = cache_control.immutable() ||
+        cache_control
+            .max_age()
+            .or(cache_control.s_max_age())
+            .is_some_and(|max_age| max_age >= Duration::from_secs(60 * 60));
+    if !long_lived {
+        return false;
+    }
+    let Some(content_length) = response
+        .headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+    else {
+        return false;
+    };
+    content_length <= byte_budget / 4
+}
+
 /// Determine whether the request itself demands revalidation.
 /// <https://www.rfc-editor.org/rfc/rfc9111.html#section-5.2.1>
 fn request_demands_revalidation(request: &Request) -> bool {
@@ -1357,16 +1391,20 @@ impl<'a> CachedResourcesOrGuard<'a> {
         if !response_is_cacheable(&metadata) {
             return;
         }
-        // Media payloads and other large responses are single-use streams in
-        // practice — MSE segments, progressive video, large downloads are never
-        // re-requested, and the cache is entry-count-capped rather than
-        // byte-capped, so each one parks megabytes in memory for the lifetime
-        // of the cache (measured: +2.1GB in 10min of live twitch — the dominant
-        // memory-growth category). The memory cache exists for small shared
-        // resources (scripts, styles, images); keep those, skip the rest.
+        // Media payloads are often single-use or unbounded streams, so they
+        // are not admitted merely because they are technically cacheable
+        // (measured: +2.1GB in 10min of live twitch — the dominant memory-
+        // growth category). Bounded long-lived media is different: looping
+        // progressive clips are intentionally re-requested, and immutable
+        // static assets can be reused without revalidation. Admit only that
+        // bounded long-lived subset; live/chunked/short-lived media remains
+        // excluded.
+        let byte_budget: u64 = pref!(network_http_cache_memory_max_bytes);
         if let Some(content_type) = metadata.content_type.as_ref() {
             let mime = content_type.to_string();
-            if mime.starts_with("video/") || mime.starts_with("audio/") {
+            if (mime.starts_with("video/") || mime.starts_with("audio/")) &&
+                !media_response_is_reusable(response, byte_budget)
+            {
                 return;
             }
         }
@@ -1381,7 +1419,6 @@ impl<'a> CachedResourcesOrGuard<'a> {
         // Entries heavier than the entire budget can never be memory-resident
         // (and exceed the disk per-entry cap in practice), so those are still
         // skipped.
-        let byte_budget: u64 = pref!(network_http_cache_memory_max_bytes);
         if let Some(len) = response
             .headers
             .get(header::CONTENT_LENGTH)
