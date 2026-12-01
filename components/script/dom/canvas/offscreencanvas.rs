@@ -497,6 +497,9 @@ impl OffscreenCanvasMethods<crate::DomTypeHolder> for OffscreenCanvas {
             OffscreenRenderingContextId::Experimental_webgl2 => Ok(self
                 .get_or_init_webgl2_context(cx, options)
                 .map(RootedOffscreenRenderingContext::WebGL2RenderingContext)),
+            // WebGPU is not implemented — return null per spec so callers
+            // fall back to other context types.
+            OffscreenRenderingContextId::Webgpu => Ok(None),
         }
     }
 
