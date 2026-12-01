@@ -1,0 +1,59 @@
+<!doctype html><html><head><meta charset="utf-8"></head><body><pre id="out">RUNNING</pre><script>
+function bench(name, fn) {
+  // warmup
+  fn(true);
+  var best = Infinity;
+  for (var rep = 0; rep < 3; rep++) {
+    var t0 = performance.now();
+    fn(false);
+    var dt = performance.now() - t0;
+    if (dt < best) best = dt;
+  }
+  return name + "=" + Math.round(best);
+}
+var results = [];
+// 1. numeric: fibonacci-ish loop + math
+results.push(bench("numeric", function(w) {
+  var x = 0;
+  for (var i = 0; i < 3000000; i++) { x += Math.sqrt(i % 1000) * Math.sin(i % 100); }
+  if (x === 42 && !w) document.title = "x";
+}));
+// 2. string building + manipulation
+results.push(bench("string", function(w) {
+  var s = "";
+  for (var i = 0; i < 20000; i++) { s += "abc" + i; if (s.length > 50000) s = s.slice(100); }
+  var r = s.replace(/abc/g, "xyz").toUpperCase().split("1").length;
+  if (r === -1 && !w) document.title = "s";
+}));
+// 3. object allocation + property access (shape/IC stress)
+results.push(bench("objects", function(w) {
+  var arr = [];
+  for (var i = 0; i < 300000; i++) { arr.push({a: i, b: i * 2, c: "x" + i, d: {e: i}}); }
+  var sum = 0;
+  for (var j = 0; j < arr.length; j++) { sum += arr[j].a + arr[j].d.e; }
+  if (sum === -1 && !w) document.title = "o";
+}));
+// 4. json roundtrip
+results.push(bench("json", function(w) {
+  var obj = [];
+  for (var i = 0; i < 5000; i++) obj.push({id: i, name: "item" + i, tags: [i, i+1, i+2], nest: {x: i, y: {z: i}}});
+  var total = 0;
+  for (var r = 0; r < 200; r++) { total += JSON.parse(JSON.stringify(obj)).length; }
+  if (total === -1 && !w) document.title = "j";
+}));
+// 5. regex stress
+results.push(bench("regex", function(w) {
+  var text = "";
+  for (var i = 0; i < 2000; i++) text += "The quick brown fox " + i + " jumps over 42 lazy dogs. ";
+  var n = 0;
+  for (var r = 0; r < 300; r++) {
+    n += (text.match(/\b\w{4}\b/g) || []).length;
+    n += text.replace(/\d+/g, "#").length % 97;
+  }
+  if (n === -1 && !w) document.title = "r";
+}));
+var line = "JSBENCH " + results.join(" ");
+document.getElementById("out").textContent = line;
+fetch("/swlog?r=" + encodeURIComponent(line)).catch(function(){});
+document.title = "BENCHDONE";
+</script></body></html>
