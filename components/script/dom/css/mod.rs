@@ -10,6 +10,7 @@ pub(crate) mod cssfontfacedescriptors;
 pub(crate) mod cssfontfacerule;
 pub(crate) mod cssfontfeaturevaluesmap;
 pub(crate) mod cssfontfeaturevaluesrule;
+pub(crate) mod cssgenericrule;
 pub(crate) mod cssgroupingrule;
 pub(crate) mod cssimportrule;
 pub(crate) mod csskeyframerule;
