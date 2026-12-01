@@ -114,6 +114,36 @@ impl ServiceWorkerRegistration {
         self.installing.set(Some(worker));
     }
 
+    pub(crate) fn set_waiting(&self, worker: &ServiceWorker) {
+        self.waiting.set(Some(worker));
+    }
+
+    pub(crate) fn set_active(&self, worker: &ServiceWorker) {
+        self.active.set(Some(worker));
+    }
+
+    pub(crate) fn clear_installing(&self) {
+        self.installing.set(None);
+    }
+
+    pub(crate) fn clear_waiting(&self) {
+        self.waiting.set(None);
+    }
+
+    /// True if the given worker id occupies the installing slot.
+    pub(crate) fn installing_is(&self, worker_id: servo_base::id::ServiceWorkerId) -> bool {
+        self.installing
+            .get()
+            .is_some_and(|worker| worker.worker_id() == worker_id)
+    }
+
+    /// True if the given worker id occupies the waiting slot.
+    pub(crate) fn waiting_is(&self, worker_id: servo_base::id::ServiceWorkerId) -> bool {
+        self.waiting
+            .get()
+            .is_some_and(|worker| worker.worker_id() == worker_id)
+    }
+
     pub(crate) fn get_navigation_preload_header_value(&self) -> ByteString {
         self.navigation_preload_header_value.borrow().clone()
     }
