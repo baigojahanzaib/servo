@@ -98,6 +98,9 @@ pub(crate) enum ServiceWorkerScriptMsg {
     WakeUp,
     /// Message to set online state on service worker
     SetNetworkOnlineState(bool),
+    /// Dispatch the activate event — sent by the manager when activation
+    /// actually completes, rather than at worker boot.
+    DispatchActivate,
 }
 
 impl QueuedTaskConversion for ServiceWorkerScriptMsg {
@@ -516,7 +519,10 @@ impl ServiceWorkerGlobalScope {
                     // install handlers (the core SW caching use case) now run
                     // in the correct order.
                     service_worker_global_scope.dispatch_install(&mut realm);
-                    service_worker_global_scope.dispatch_activate(&mut realm);
+                    // The activate event is NOT dispatched here: it fires when
+                    // activation actually completes (manager sends
+                    // DispatchActivate), which is what cache-cleanup ordering
+                    // in real PWAs depends on.
                 }
 
                 let reporter_name = format!("service-worker-reporter-{}", random::<u64>());
@@ -669,6 +675,12 @@ impl ServiceWorkerGlobalScope {
                 }
             },
             WakeUp => {},
+            DispatchActivate => {
+                let scope = self.upcast::<WorkerGlobalScope>();
+                let mut realm = enter_auto_realm(cx, scope);
+                let mut realm = realm.current_realm();
+                self.dispatch_activate(&mut realm);
+            },
             SetNetworkOnlineState(online) => {
                 self.upcast::<WorkerGlobalScope>()
                     .set_network_online_state(online);
