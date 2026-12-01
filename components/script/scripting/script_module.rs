@@ -366,15 +366,18 @@ impl ModuleTree {
                 }
             }
 
-            // stencil-compile wedge fix: CompileModuleScriptToStencil hangs
-            // permanently on any module content (total script-thread wedge,
-            // isolated on trivial inline-module repros). Restore the pre-#177
-            // direct compile path unconditionally until the stencil path is
-            // fixed upstream of this call.
+            // Stencil path enabled by default: the original wedge (compile
+            // hanging on any module content) was the FFI return-ABI mismatch
+            // pinned in sec-win36 — already_AddRefed<Stencil> returned by value
+            // across the FFI boundary — which the per-platform shim in this file
+            // now handles correctly. Verified end-to-end on windows: trivial
+            // inline modules with static imports execute, and module-heavy
+            // production sites complete with full hydration. SERVO_MODULE_STENCIL_OFF
+            // remains as an escape hatch back to the direct compile path.
             #[allow(unused_mut)]
             let mut compiled_stencil: Option<Stencil> = None;
             rooted!(&in(cx) let mut module_script = {
-                if std::env::var("SERVO_MODULE_STENCIL").is_err() {
+                if std::env::var("SERVO_MODULE_STENCIL_OFF").is_ok() {
                     CompileModule1(cx, compile_options.ptr, &mut source)
                 } else if let Some(stencil) = decoded_stencil.as_ref() {
                     compiled_stencil = None;
