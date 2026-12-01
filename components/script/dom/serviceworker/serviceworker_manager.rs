@@ -574,6 +574,9 @@ impl ServiceWorkerManager {
         // for follow-up since worker startup timing is intertwined with the
         // install flow.
 
+        // The activate event fires NOW — activation has actually completed.
+        worker.send_message(ServiceWorkerScriptMsg::DispatchActivate);
+
         // Invoke Activate: set registration's active worker to the waiting
         // worker (the waiting slot was cleared above).
         if let Some(registration) = self.registrations.get_mut(&url) {
