@@ -1188,21 +1188,6 @@ impl LayoutThread {
         true
     }
 
-    /// The high-level routine that performs layout.
-    #[servo_tracing::instrument(
-        skip_all,
-        fields(
-            goal = tracing::field::debug(&reflow_request.reflow_goal),
-            webview_id = tracing::field::display(self.webview_id),
-        )
-    )]
-
-    /// Collect the sizes of all size-containment containers in the tree, as of
-    /// the most recently completed layout pass. Container size queries are
-    /// evaluated during style resolution using these persisted sizes, so the
-    /// result of one layout pass feeds the query evaluation of the next; the
-    /// container-query restyle loop in `handle_reflow` iterates this to a
-    /// fixed point.
     /// Collect the sizes of all size-containment containers in the tree, as of
     /// the most recently completed layout pass. Container size queries are
     /// evaluated during style resolution using these persisted sizes, so the
@@ -1271,6 +1256,14 @@ impl LayoutThread {
         }
     }
 
+    /// The high-level routine that performs layout.
+    #[servo_tracing::instrument(
+        skip_all,
+        fields(
+            goal = tracing::field::debug(&reflow_request.reflow_goal),
+            webview_id = tracing::field::display(self.webview_id),
+        )
+    )]
     fn handle_reflow(&mut self, mut reflow_request: ReflowRequest) -> Option<ReflowResult> {
         self.maybe_print_reflow_event(&reflow_request);
 
