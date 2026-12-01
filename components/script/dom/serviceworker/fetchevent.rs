@@ -44,6 +44,16 @@ pub(crate) struct FetchEvent {
 }
 
 impl FetchEvent {
+    /// The value passed to respondWith, if it was called — consumed by the
+    /// worker global scope to answer the resource-load mediator.
+    pub(crate) fn respond_with_value(&self) -> Option<JSVal> {
+        if self.respond_with_called.get() {
+            Some(self.respond_with.get())
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn new_inherited(
         request: &Dom<Request>,
         client_id: DOMString,
