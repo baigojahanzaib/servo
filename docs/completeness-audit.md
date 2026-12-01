@@ -76,8 +76,8 @@ degrades major-site UX visibly, **P2** niche/modern-feature absence,
 | WebShare | **ABSENT** | P3 | no WebIDL |
 | BatteryManager | **ABSENT** | P3 | no WebIDL |
 | Vibration | **ABSENT** | P3 | mobile-only, no WebIDL |
-| PushManager | **ABSENT** | P2 | no push infrastructure |
-| USB/HID/Serial/NFC | **ABSENT** | P3 | no WebIDL (Bluetooth family present!) |
+| PushManager | **ABSENT** | P2 | confirmed absent at runtime (increment 18) |
+| USB/HID/Serial/NFC | **STUBBED-hostile** | P3 | interface objects exist but methods missing entirely — empty WebIDL shells; feature detection passes then throws at call time (increment 16/17) |
 | Gamepad | IMPLEMENTED | P3 | full interface family |
 | WebXR | PARTIAL | P3 | XR interfaces + FakeXR test infrastructure present |
 | Sensors (accelerometer etc) | **ABSENT** | P3 | no WebIDL |
@@ -109,7 +109,7 @@ Broad CSS2.1+CSS3 base is IMPLEMENTED (15+ major sites render correctly).
 | IntersectionObserver/ResizeObserver/MutationObserver | IMPLEMENTED | P0 | all present, used by major sites |
 | PerformanceObserver | PARTIAL | P2 | longtask added (#258); layout-shift/event/first-input absent (engine-deep) |
 | EyeDropper/IdleDetector/ScreenDetailed | **ABSENT** | P3 | no WebIDL |
-| PaymentRequest | **ABSENT** | P2 | no WebIDL |
+| PaymentRequest | **ABSENT** | P2 | confirmed absent at runtime (increment 18) |
 | WebAuthn/passkeys | **STUBBED** | P2 | PublicKeyCredential/CredentialsContainer present but no platform authenticator bridge |
 | Popover API | PARTIAL | P2 | attribute-based; CloseWatcher present |
 | document.write in iframes | IMPLEMENTED (fixed #263) | P0 | was the defect-6 root cause — churn-limiter drop fixed |
@@ -307,6 +307,8 @@ Servo pref-gates 18+ CSS features with upstream defaults of **false** (const_def
 | contenteditable/execCommand | IMPLEMENTED breadth | 27 dedicated command modules (bold/italic/insert*/indent/font*/hilite/sub/superscript etc) — the classic editing command surface is complete; modern InputEvent/beforeinput fidelity unverified (P1 verify for docs-class apps) |
 | print | **ABSENT functional** | no print pipeline in compositing/layout — window.print() has no backend; `@media print` stylesheets parse but nothing consumes them |
 | accessibility tree | PARTIAL | accesskit integrated in compositing+script (2 crate refs) — tree construction exists; node coverage/role completeness unverified end-to-end with a screen reader (P1 product-story verify) |
+> **Reader note**: increments 15-18 (appendices L-correction/N/O/P) are empirical corrections — where they contradict the base tables, the appendices win. Key net correction: USB/HID/Serial/WakeLock/Share interfaces EXIST (shells or real); the true absence list is narrower (FS Access, Navigation API, WebCodecs, WebTransport, pointer lock, speech, MIDI, bluetooth, Push, Payment).
+
 ## Synthesis — what the audit says about feather's position
 1. **Classic web surface is near-complete**: DOM, HTML, forms, CSS core, canvas, WebGL, WebAudio, storage, workers, events — implemented breadth across the board, verified on 15+ real sites.
 2. **The modern-app surface is the gap**: WebCodecs/EME/WebRTC/FileSystemAccess/WebGPU-absence block the 2020s application class (video editors, DRM streaming, video calls, local-file apps, ML demos).
