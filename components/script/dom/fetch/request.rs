@@ -87,12 +87,26 @@ impl Request {
         url: ServoUrl,
         state: Option<&FetchCallState>,
     ) -> DomRoot<Request> {
-        reflect_dom_object_with_proto(
+        let request = reflect_dom_object_with_proto(
             cx,
             Box::new(Request::new_inherited(global, url, state)),
             global,
             proto,
-        )
+        );
+        // Every Request object must carry a non-null signal — `Signal()` and
+        // the spec constructor's step 6.3 rely on it unconditionally. The spec
+        // constructor and `Clone()` overwrite this with the correct dependent
+        // signal, but internal construction paths (service worker fetch-event
+        // dispatch, `from_net_request` users that never re-enter the
+        // constructor) would otherwise leave it null and panic on first use.
+        request
+            .signal
+            .set(Some(&AbortSignal::create_dependent_abort_signal(
+                cx,
+                vec![],
+                global,
+            )));
+        request
     }
 
     fn from_net_request(
