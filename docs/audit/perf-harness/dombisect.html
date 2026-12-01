@@ -1,0 +1,80 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>
+<div id="sink"></div><pre id="out"></pre>
+<script>
+// per-operation DOM cost bisect: isolate each primitive to separate per-CALL (FFI)
+// cost from per-NODE (allocation/teardown) cost.
+function bench(name, fn) {
+  fn();
+  let best = 1e9;
+  for (let r = 0; r < 3; r++) {
+    let t0 = performance.now();
+    fn();
+    let dt = performance.now() - t0;
+    if (dt < best) best = dt;
+  }
+  return name + "=" + Math.round(best * 100) / 100;
+}
+const sink = document.getElementById("sink");
+// pre-build a large detached tree for pure-append tests
+function buildDetached(n) {
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < n; i++) {
+    const li = document.createElement("li");
+    li.textContent = "x" + i;
+    frag.appendChild(li);
+  }
+  return frag;
+}
+let res = [];
+try {
+// 1. pure JS object allocation baseline (no DOM at all) — control
+res.push(bench("jsobj100k", () => { let a=[]; for (let i=0;i<100000;i++) a.push({a:i,b:i}); }));
+// 2. createElement cost alone (no insertion) — per-node allocation
+res.push(bench("create10k", () => { for (let i=0;i<10000;i++) document.createElement("div"); }));
+// 3. create+append to detached parent (no document, no rendering implications)
+res.push(bench("appenddetached10k", () => {
+  const d = document.createElement("div");
+  for (let i=0;i<10000;i++) d.appendChild(document.createElement("span"));
+}));
+// 4. append SAME pre-built nodes into live document — insertion-cost-only, no creation
+res.push(bench("insertlive2k", () => {
+  const nodes = [];
+  for (let i=0;i<2000;i++) nodes.push(document.createElement("b"));
+  for (let i=0;i<2000;i++) sink.appendChild(nodes[i]);
+  while (sink.firstChild) sink.removeChild(sink.firstChild);
+}));
+// 5. pure attribute set cost on existing nodes — per-call cost with zero structural change
+res.push(bench("attr100k", () => {
+  const d = document.createElement("div");
+  for (let i=0;i<100000;i++) d.setAttribute("data-x", i);
+}));
+// 6. pure className write cost
+res.push(bench("classwrite100k", () => {
+  const d = document.createElement("div");
+  for (let i=0;i<100000;i++) d.className = "c" + (i % 7);
+}));
+// 7. textContent write cost on existing node
+res.push(bench("textwrite50k", () => {
+  const d = document.createElement("div");
+  for (let i=0;i<50000;i++) d.textContent = "v" + i;
+}));
+// 8. removeChild cost on pre-built live tree
+res.push(bench("remove5k", () => {
+  const d = document.createElement("div");
+  sink.appendChild(d);
+  for (let i=0;i<5000;i++) d.appendChild(document.createElement("i"));
+  while (d.firstChild) d.removeChild(d.firstChild);
+  sink.removeChild(d);
+}));
+// 9. property READ cost control (no mutation at all)
+res.push(bench("read100k", () => {
+  const d = document.createElement("div");
+  let s = 0;
+  for (let i=0;i<100000;i++) s += d.nodeType;
+  return s;
+}));
+} catch(e) { res.push("ERROR:" + e.message); }
+const line = "DOMBISECT " + res.join(" ");
+document.getElementById("out").textContent = line;
+fetch("/swlog?r=" + encodeURIComponent(line)).catch(()=>{});
+</script></body></html>
