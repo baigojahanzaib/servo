@@ -429,10 +429,41 @@ impl SqliteEngine {
             for index_key in keys {
                 let serialized_index_key = encoding::serialize(&index_key);
                 if unique {
-                    connection.execute(
-                        "INSERT INTO unique_index_data                          (index_id, value, object_store_id, object_data_key)                          VALUES (?, ?, ?, ?)",
-                        params![index_id, serialized_index_key, store.id, serialized_pk],
-                    )?;
+                    // A record written after the createIndex (but before this
+                    // backfill lands) already carries its own entry for the new
+                    // index — re-inserting it is not a conflict. A conflicting
+                    // entry for a DIFFERENT record is a genuine unique violation.
+                    let existing_pk = connection
+                        .prepare(
+                            "SELECT object_data_key FROM unique_index_data                              WHERE index_id = ? AND value = ?",
+                        )
+                        .and_then(|mut stmt| {
+                            stmt.query_row(
+                                params![index_id, serialized_index_key],
+                                |row| row.get::<_, Vec<u8>>(0),
+                            )
+                            .optional()
+                        })?;
+                    match existing_pk {
+                        Some(existing) if existing == serialized_pk => {},
+                        Some(_) => {
+                            // Genuine unique violation: a different record already
+                            // holds this index value. Any error type works here —
+                            // it is stringified into the backend error regardless.
+                            return Err(rusqlite::Error::InvalidQuery);
+                        },
+                        None => {
+                            connection.execute(
+                                "INSERT INTO unique_index_data                                  (index_id, value, object_store_id, object_data_key)                                  VALUES (?, ?, ?, ?)",
+                                params![
+                                    index_id,
+                                    serialized_index_key,
+                                    store.id,
+                                    serialized_pk
+                                ],
+                            )?;
+                        },
+                    }
                 } else {
                     connection.execute(
                         "INSERT OR IGNORE INTO index_data                          (index_id, value, object_store_id, object_data_key)                          VALUES (?, ?, ?, ?)",
