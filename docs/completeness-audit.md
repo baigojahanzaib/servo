@@ -263,8 +263,12 @@ Harnesses: /tmp/restylebench/idbtest.html, swtest.html over localhost http. Debu
 | API | prior verdict | empirical result | upgraded verdict |
 |---|---|---|---|
 | IndexedDB basic ops | IMPLEMENTED-core | upgrade/write/count/read all pass | IMPLEMENTED (confirmed) |
-| **IndexedDB index queries** | (untested) | **getAll() on an index never resolves — no success, no error, hangs permanently** | **PARTIAL-with-defect — P0 for app-class sites: indexes are ubiquitous in real IDB usage (notion/discord-class). Not the multiEntry limitation — plain single-key index queries hang** |
+| **IndexedDB index queries** | (untested) | CORRECTED (increment 12): not a hang — the entire IDBIndex query surface (get/getKey/getAll/getAllKeys/getAllRecords/count) is **commented out in the WebIDL**; only openCursor/openKeyCursor exist. The test threw TypeError immediately (getAll undefined). ObjectStore has the full surface | **PARTIAL-severe — index direct lookups impossible; only cursor iteration. P0 for app-class sites. Bounded fix: sqlite backend get_all machinery exists (engines/sqlite.rs:178) — the plumbing is absent, not the capability. Lane-scale implementation candidate** |
 | Service worker registration | PARTIAL | `navigator.serviceWorker.register()` resolves, correct scope | IMPLEMENTED (registration) |
 | **Service worker activation** | PARTIAL | **stalls in `installing` state forever — never reaches `active` despite skipWaiting(); fetch interception never engages** | **PARTIAL-confirmed — SW-first sites can't use offline/cache strategies; the registration surface is a facade over a stalled lifecycle** |
 
 Two new concrete lane-scale dig targets surfaced: (1) IDB index query hang — likely backend query path or event completion, (2) SW install→activate stall — lifecycle state machine. Both are bounded engine investigations with reliable 10-second repro harnesses.
+
+## Appendix K — correction note (increment 12)
+
+The increment-11 "index queries hang" diagnosis was wrong: ground-truth WebIDL inspection shows IDBIndex's query methods are commented out entirely — `getAll` is undefined, so the harness threw TypeError rather than hanging. Lesson applied: empirical harnesses need try/catch around every step to distinguish absence-class from hang-class failures. The SW activation stall verdict stands (state observable, no exception involved).
