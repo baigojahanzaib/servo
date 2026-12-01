@@ -23,8 +23,11 @@ enum OffscreenRenderingContextId {
   "webgl",
   "webgl2",
   "experimental-webgl",
-  "experimental-webgl2"
+  "experimental-webgl2",
   // skip-unless CARGO_FEATURE_WEBGL end
+  // Recognized so contexts can return null per spec instead of throwing on
+  // the enum conversion — WebGPU itself is not implemented.
+  "webgpu"
 };
 
 [Exposed=(Window,Worker), Transferable, Pref="dom_offscreen_canvas_enabled"]
