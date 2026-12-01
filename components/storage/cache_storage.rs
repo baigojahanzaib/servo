@@ -93,6 +93,54 @@ pub struct RequestResponseList {
 pub struct MemCacheStorageEngine {
     /// <https://w3c.github.io/ServiceWorker/#dfn-name-to-cache-map>
     name_to_cache_map: HashMap<(ImmutableOrigin, String), RequestResponseList>,
+    /// Per-cache bottle directories (the client-storage registry hands one to
+    /// every cache at open time). Presence of a dir entry means the cache is
+    /// write-through persisted; absence (tests/memory mode) means pure memory.
+    dirs: HashMap<(ImmutableOrigin, String), PathBuf>,
+}
+
+impl MemCacheStorageEngine {
+    /// Write-through persist a cache's entries into its bottle directory.
+    /// Best-effort: persistence failure degrades to in-memory behavior rather
+    /// than failing the operation.
+    fn persist_cache(&self, key: &(ImmutableOrigin, String)) {
+        let (Some(dir), Some(cache)) = (self.dirs.get(key), self.name_to_cache_map.get(key)) else {
+            return;
+        };
+        let _ = std::fs::create_dir_all(dir);
+        match bincode::serialize(&cache.list) {
+            Ok(bytes) => {
+                let tmp = dir.join("entries.bin.tmp");
+                if std::fs::write(&tmp, bytes).is_ok() {
+                    let _ = std::fs::rename(&tmp, dir.join("entries.bin"));
+                }
+            },
+            Err(err) => error!("Failed to serialize cache entries: {err:?}"),
+        }
+    }
+
+    /// Load persisted entries for a cache, if any. Returns the number loaded.
+    fn load_cache(&mut self, key: &(ImmutableOrigin, String)) -> usize {
+        let Some(dir) = self.dirs.get(key).cloned() else {
+            return 0;
+        };
+        let path = dir.join("entries.bin");
+        let Ok(bytes) = std::fs::read(&path) else {
+            return 0;
+        };
+        let Ok(list) = bincode::deserialize::<Vec<CachedResponse>>(&bytes) else {
+            return 0;
+        };
+        let count = list.len();
+        if count > 0 {
+            if let Some(cache) = self.name_to_cache_map.get_mut(key) {
+                if cache.list.is_empty() {
+                    cache.list = list;
+                }
+            }
+        }
+        count
+    }
 }
 
 impl CacheStorageEngine for MemCacheStorageEngine {
@@ -151,7 +199,12 @@ impl CacheStorageEngine for MemCacheStorageEngine {
         if response.is_err() {
             return Err(CacheStorageError::Internal(()));
         }
-        self.name_to_cache_map.insert((origin, cache_name), cache);
+        let key = (origin, cache_name);
+        if let Ok((dir, _newly_created)) = response {
+            self.dirs.insert(key.clone(), dir);
+        }
+        self.name_to_cache_map.insert(key.clone(), cache);
+        self.load_cache(&key);
 
         // Step 2.4: Resolve promise with a new Cache object that represents cache.
         // Note: promise resolved in script.
@@ -239,14 +292,13 @@ impl CacheStorageEngine for MemCacheStorageEngine {
         cache_name: &str,
         entry: CachedResponse,
     ) -> Result<(), CacheStorageError<Self::Error>> {
-        let Some(cache) = self
-            .name_to_cache_map
-            .get_mut(&(origin, cache_name.to_string()))
-        else {
+        let key = (origin, cache_name.to_string());
+        let Some(cache) = self.name_to_cache_map.get_mut(&key) else {
             return Err(CacheStorageError::Internal(()));
         };
         cache.list.retain(|existing| existing.url != entry.url);
         cache.list.push(entry);
+        self.persist_cache(&key);
         Ok(())
     }
 
@@ -299,15 +351,17 @@ impl CacheStorageEngine for MemCacheStorageEngine {
         cache_name: &str,
         url: &str,
     ) -> Result<bool, CacheStorageError<Self::Error>> {
-        let Some(cache) = self
-            .name_to_cache_map
-            .get_mut(&(origin, cache_name.to_string()))
-        else {
+        let key = (origin, cache_name.to_string());
+        let Some(cache) = self.name_to_cache_map.get_mut(&key) else {
             return Err(CacheStorageError::Internal(()));
         };
         let before = cache.list.len();
         cache.list.retain(|entry| entry.url != url);
-        Ok(cache.list.len() != before)
+        let changed = cache.list.len() != before;
+        if changed {
+            self.persist_cache(&key);
+        }
+        Ok(changed)
     }
 }
 
@@ -325,6 +379,7 @@ impl CacheStorageThreadFactory for CacheStorageThreadHandle {
             .spawn(move || {
                 let engine = MemCacheStorageEngine {
                     name_to_cache_map: Default::default(),
+                    dirs: Default::default(),
                 };
                 let mut cache_storage_thread =
                     CacheStorageThread::new(sender_clone, generic_receiver, engine);
