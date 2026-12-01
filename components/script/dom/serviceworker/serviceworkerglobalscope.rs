@@ -56,7 +56,10 @@ use crate::dom::dedicatedworkerglobalscope::AutoWorkerReset;
 use crate::dom::event::Event;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::extendableevent::ExtendableEvent;
+use crate::dom::bindings::root::Dom;
 use crate::dom::extendablemessageevent::ExtendableMessageEvent;
+use crate::dom::fetch::request::Request;
+use crate::dom::fetchevent::FetchEvent;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::{Promise, RootedPromise};
 #[cfg(feature = "webgpu")]
@@ -586,10 +589,27 @@ impl ServiceWorkerGlobalScope {
                 self.upcast::<WorkerGlobalScope>().process_event(msg, cx);
             },
             Response(mediator) => {
-                // TODO XXXcreativcoder This will eventually use a FetchEvent interface to fire event
-                // when we have the Request and Response dom api's implemented
-                // https://w3c.github.io/ServiceWorker/#fetchevent-interface
-                self.upcast::<EventTarget>().fire_event(cx, atom!("fetch"));
+                // Dispatch a real FetchEvent for the intercepted load.
+                // First-cut limitations: the mediator carries only the URL —
+                // method/headers/body don't transit yet, so the request is a
+                // plain GET with an empty clientId. Sufficient for the
+                // dominant static-asset caching use case. The respondWith
+                // value is not yet consumed (network fallback always) — that
+                // wiring is the next stage.
+                let request = Request::new(cx, self.upcast(), None, mediator.load_url.clone(), None);
+                let request_dom = Dom::from_ref(&*request);
+                let event = FetchEvent::new(
+                    cx,
+                    self,
+                    Atom::from("fetch"),
+                    false,
+                    false,
+                    &request_dom,
+                    DOMString::new(),
+                    DOMString::new(),
+                    false,
+                );
+                (*event).upcast::<Event>().dispatch(cx, self.upcast(), false);
                 let _ = mediator.response_chan.send(None);
             },
             WakeUp => {},
