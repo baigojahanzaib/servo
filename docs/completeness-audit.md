@@ -296,3 +296,12 @@ Servo pref-gates 18+ CSS features with upstream defaults of **false** (const_def
 3. **Crash surface is tiny but pointed**: one `@counter-style` CSSOM access kills a script thread — cheap to fix (return empty rule objects), high value per line.
 4. **Single-flag wins exist**: masking + multicol are disabled-by-default opt-ins that downstream feather can enable after a verification sweep.
 5. **Media is the P0 frontier**: MSE large-seek (architectural), autoplay trigger-chain (lane-scale), EME (upstream-scale) — in that order of tractability.
+
+## Appendix I — correction to increment 8 (increment 10)
+
+The masking/columns "single-flag win" recommendation was wrong — corrected by feather shell's own documented pref audit (shell-new/src/engine.rs comments, citing sec-spec-comp-2 evidence):
+
+- **masking**: parsing-only — zero mask-image paint code exists in components/layout. Enabling the pref would make `@supports(mask-image)` lie and render icons as solid boxes. Verdict stays **ABSENT-functional**; the fix is WebRender mask painting (lane-scale-plus, not trivial but bounded).
+- **multicol**: parsing-only — zero multicol layout implementation. Same lying-supports failure mode. Verdict **ABSENT-functional**.
+
+**Revised actionable list**: no free flags remain — every disabled pref is disabled because the implementation behind it is absent. The cheap high-value items are instead: (1) `@counter-style` CSSOM crash fix (return empty rule objects rather than panic — small), (2) WebRender mask painting (bounded, visible win on icon-heavy sites), (3) autoplay trigger-chain dig (defect 7).
