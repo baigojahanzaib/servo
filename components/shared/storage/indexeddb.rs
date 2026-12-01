@@ -288,30 +288,42 @@ pub enum AsyncReadOnlyOperation {
     GetKey {
         callback: GenericCallback<BackendResult<Option<IndexedDBKeyType>>>,
         key_range: IndexedDBKeyRange,
+        /// When set, the operation reads through this index (by name) instead
+        /// of the object store: the key range applies to index keys and rows
+        /// come out in index-key order.
+        index_name: Option<String>,
     },
     GetItem {
         callback: GenericCallback<BackendResult<Option<Vec<u8>>>>,
         key_range: IndexedDBKeyRange,
+        index_name: Option<String>,
     },
 
     GetAllKeys {
         callback: GenericCallback<BackendResult<Vec<IndexedDBKeyType>>>,
         key_range: IndexedDBKeyRange,
         count: Option<u32>,
+        index_name: Option<String>,
     },
     GetAllItems {
         callback: GenericCallback<BackendResult<Vec<Vec<u8>>>>,
         key_range: IndexedDBKeyRange,
         count: Option<u32>,
+        index_name: Option<String>,
     },
 
     Count {
         callback: GenericCallback<BackendResult<u64>>,
         key_range: IndexedDBKeyRange,
+        index_name: Option<String>,
     },
     Iterate {
         callback: GenericCallback<BackendResult<Vec<IndexedDBRecord>>>,
         key_range: IndexedDBKeyRange,
+        /// When set, iterate through this index in index-key order instead of
+        /// the object store in primary-key order; records carry the index key
+        /// in `key` and the object-store key in `primary_key`.
+        index_name: Option<String>,
     },
 }
 
@@ -338,6 +350,9 @@ pub enum AsyncReadWriteOperation {
         should_overwrite: bool,
         /// New object store key generator current number to persist if the put succeeds.
         key_generator_current_number: Option<i64>,
+        /// Index entries to maintain for this record: (index name, extracted keys).
+        /// Empty for stores without indexes. multiEntry indexes yield multiple keys.
+        index_entries: Vec<(String, Vec<IndexedDBKeyType>)>,
     },
 
     /// Removes the key/value pair for the given key in the associated idb data
