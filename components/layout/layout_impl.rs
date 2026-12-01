@@ -1585,7 +1585,14 @@ impl LayoutThread {
             self.have_added_user_agent_stylesheets = true;
         }
 
-        if reflow_request.stylesheets_changed() {
+        // Only opaque stylesheet edits (CSSOM rule mutations, media attribute
+        // changes) require fully invalidating the author origin. Sheet-level
+        // additions and removals are already mirrored exactly into the stylist's
+        // stylesheet set, so `flush` below computes fine-grained per-selector
+        // invalidations for them — avoiding a full-document restyle_subtree on
+        // every <style> insertion (YouTube/Polymer insert sheets during scroll;
+        // restyle is 70-80% of saturated layout cost).
+        if reflow_request.stylesheets_force_invalidated() {
             self.stylist
                 .force_stylesheet_origins_dirty(Origin::Author.into());
         }

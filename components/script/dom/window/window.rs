@@ -2923,7 +2923,8 @@ impl Window {
                 document.dirty_all_nodes(cx.no_gc());
             }
 
-            let stylesheets_changed = document.flush_stylesheets_for_reflow();
+            let (stylesheets_changed, stylesheets_force_invalidated) =
+                document.flush_stylesheets_for_reflow();
             let pending_restyles = document.drain_pending_restyles(cx.no_gc());
             let dirty_root = document
                 .take_dirty_root()
@@ -2935,6 +2936,7 @@ impl Window {
                 reason: restyle_reason,
                 dirty_root,
                 stylesheets_changed,
+                stylesheets_force_invalidated,
                 pending_restyles,
             })
         } else {

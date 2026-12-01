@@ -508,6 +508,12 @@ pub(crate) struct Document {
     /// List of stylesheets associated with nodes in this document. |None| if the list needs to be refreshed.
     #[custom_trace]
     stylesheets: DomRefCell<DocumentStylesheetSet<ServoStylesheetInDocument>>,
+    /// Whether stylesheet changes since the last reflow include opaque edits
+    /// (CSSOM rule mutations, media attribute changes, link reloads) requiring
+    /// full stylesheet invalidation. Sheet-level additions/removals do NOT set
+    /// this — they are mirrored exactly into layout's stylesheet set, which
+    /// can compute fine-grained invalidations itself.
+    stylesheets_force_invalidated: Cell<bool>,
     stylesheet_list: MutNullableDom<StyleSheetList>,
     ready_state: Cell<DocumentReadyState>,
     /// <https://html.spec.whatwg.org/multipage/#autofocus-candidates>
@@ -2182,6 +2188,7 @@ impl Document {
 
     pub(crate) fn invalidate_stylesheets(&self, no_gc: &NoGC) {
         self.stylesheets.borrow_mut().force_dirty(OriginSet::all());
+        self.stylesheets_force_invalidated.set(true);
 
         // Mark the document element dirty so a reflow will be performed.
         //
@@ -4762,6 +4769,7 @@ impl Document {
             iframes: IFrameCollection::new(),
             shared_style_locks,
             stylesheets: DomRefCell::new(DocumentStylesheetSet::new()),
+            stylesheets_force_invalidated: Cell::new(false),
             stylesheet_list: MutNullableDom::new(None),
             // https://html.spec.whatwg.org/multipage/#current-document-readiness
             // > Each Document has a current document readiness, a string, initially "complete".
@@ -5234,7 +5242,7 @@ impl Document {
     }
 
     /// Flushes the stylesheet list, and returns whether any stylesheet changed.
-    pub(crate) fn flush_stylesheets_for_reflow(&self) -> bool {
+    pub(crate) fn flush_stylesheets_for_reflow(&self) -> (bool, bool) {
         // NOTE(emilio): The invalidation machinery is used on the replicated
         // list in layout.
         //
@@ -5244,7 +5252,8 @@ impl Document {
         let mut stylesheets = self.stylesheets.borrow_mut();
         let have_changed = stylesheets.has_changed();
         stylesheets.flush_without_invalidation();
-        have_changed
+        let force_invalidated = self.stylesheets_force_invalidated.replace(false);
+        (have_changed, force_invalidated)
     }
 
     pub(crate) fn salvageable(&self) -> bool {
