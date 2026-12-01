@@ -235,8 +235,11 @@ impl Cache {
                 Some(request.request().url().to_string())
             },
             RequestOrUSVString::USVString(request_string) => {
-                match ServoUrl::parse(&request_string) {
-                    Ok(_) => Some(request_string.0),
+                // Spec: the input is parsed with the relevant realm's API base
+                // URL — relative cache keys are the common convention in
+                // offline recipes ("/shell.html", "assets/app.js").
+                match self.global().api_base_url().join(&request_string) {
+                    Ok(url) => Some(url.to_string()),
                     Err(_) => {
                         promise.reject_error(cx, Error::Type(c"Invalid URL".to_owned()));
                         None
@@ -277,7 +280,7 @@ impl CacheMethods<crate::DomTypeHolder> for Cache {
                 // Step 2.2.1: Set r to the associated request of the result of
                 // invoking the initial value of Request as
                 // constructor with request as its argument.
-                let Ok(url) = ServoUrl::parse(&request_string) else {
+                let Ok(url) = global.api_base_url().join(&request_string) else {
                     // If this throws an exception, return a promise rejected with that exception.
                     // Note: only the url parse can error.
                     promise.reject_error(cx, Error::Type(c"Invalid URL".to_owned()));
