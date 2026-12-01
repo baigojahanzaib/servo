@@ -272,3 +272,10 @@ Two new concrete lane-scale dig targets surfaced: (1) IDB index query hang — l
 ## Appendix K — correction note (increment 12)
 
 The increment-11 "index queries hang" diagnosis was wrong: ground-truth WebIDL inspection shows IDBIndex's query methods are commented out entirely — `getAll` is undefined, so the harness threw TypeError rather than hanging. Lesson applied: empirical harnesses need try/catch around every step to distinguish absence-class from hang-class failures. The SW activation stall verdict stands (state observable, no exception involved).
+
+## Appendix L — IDBIndex implementation dig notes (increment 13, execution-ready)
+
+- Script side: `idbindex.rs` has only openCursor/openKeyCursor; mirror IDBObjectStore's Get/GetAll pattern (convert_value_to_key_range + IDBRequest::execute_async with AsyncReadOnlyOperation::{GetItem,GetAllItems,Count,GetKey,GetAllKeys}).
+- Async ops are generic and already exist (components/shared/storage/indexeddb.rs:286) — but they carry no index-vs-store discriminator; the enum or execute path needs an index-name/object-store-source parameter.
+- Backend: sqlite schema already maintains `index_data` and `unique_index_data` tables (engines/sqlite.rs:347-351 deletion paths) + `object_store_index_model` module — index writes are maintained; what's missing is query support against them in `get_all`/get paths (sqlite.rs:178-228) which currently target the object store only.
+- Scope estimate: half-day lane-scale — plumb source discriminator through execute_async → backend query dispatch → index tables; mirror 6 methods in idbindex.rs; uncomment WebIDL. Repro harness ready: /tmp/restylebench/idbtest.html (index getAll).
