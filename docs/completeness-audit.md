@@ -346,3 +346,22 @@ Runtime feature-detection on feather debug build (apitest harness, localhost sec
 **webrtc/webauthn/webgpu**: present as interfaces — consistent with the audit's present-but-stubbed verdicts.
 
 Correction applied: the "55 absent interfaces" census overstates absence for serial/usb/hid/wakelock/share — those interfaces EXIST; their verdict class shifts to unverified-stub. The accurate absence list narrows to: FS Access, Navigation API, WebCodecs, WebTransport, pointer lock, speech (both), MIDI, bluetooth, EyeDropper, PaymentRequest, PushManager.
+
+## Appendix O — functional discrimination of present interfaces (increment 17, measured)
+
+Promise-level probing (functest harness) — presence-vs-function verdicts:
+
+**Real implementations** (calls resolve with meaningful results):
+- **clipboard writeText + readText** — full round-trip works
+- **wakeLock.request("screen")** — resolves with sentinel object
+- **storage.persist/estimate** — persist resolves true, quota ~1GB
+- **permissions.query** — resolves states
+- **gamepad API** — present, functional shape (0 slots on VM expected)
+
+**Misleading shells** — interfaces exist but methods missing entirely (`getDevices is not a function` on usb/serial/hid): these are empty object shells, worse than honest absence — feature detection passes then blows up at call time. Sites doing `if (navigator.usb)` then calling methods will throw. Verdict: STUBBED-hostile, should either implement or hide.
+
+**Spec-mandated throws**: navigator.share → NotSupportedError (correct behavior for unsupported, but functionally absent).
+
+**webgpu**: requestAdapter resolves null — no GPU backend behind the interface (expected on VM but the null-resolution path confirms no software fallback wired).
+
+**sw-controller**: not-controlled after activation — consistent with the documented controllee-claiming gap; SW activation (#276/#277) does not yet make pages controlled.
