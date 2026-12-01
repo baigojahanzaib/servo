@@ -249,6 +249,7 @@ pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext)
                 };
                 if manager.send(mediator).is_ok() {
                     let answer = tokio::task::spawn_blocking(move || receiver.recv()).await;
+                    eprintln!("[swint] mediator answer arrived: {:?}", answer.is_ok());
                     if let Ok(Ok(Some(custom))) = answer {
                         let mut response = Response::new(
                             request.current_url(),
@@ -258,8 +259,10 @@ pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext)
                             HttpStatus::new(custom.raw_status.0, custom.raw_status.1.into_bytes());
                         response.headers = custom.headers;
                         *response.body.lock() = ResponseBody::Done(custom.body);
+                        eprintln!("[swint] returning intercepted response");
                         return response;
                     }
+                    eprintln!("[swint] answer shape unmatched — falling through to network");
                 }
             }
         }

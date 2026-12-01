@@ -5,6 +5,7 @@
 #![cfg_attr(crown, allow(crown::jscontext_first_arg))]
 
 use std::sync::Arc;
+use std::ops::DerefMut;
 use std::sync::atomic::AtomicBool;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -16,8 +17,10 @@ use dom_struct::dom_struct;
 use stylo_atoms::Atom;
 use fonts::FontContext;
 use js::context::{JSContext, RawJSContext};
+use js::conversions::jsstr_to_string;
 use js::realm::CurrentRealm;
-use js::jsapi::JS_AddInterruptCallback;
+use js::rust::HandleValue;
+use js::jsapi::{IsPromiseObject, JS_AddInterruptCallback};
 use js::jsval::UndefinedValue;
 use net_traits::CustomResponseMediator;
 use net_traits::blob_url_store::UrlWithBlobClaim;
@@ -32,6 +35,9 @@ use servo_config::pref;
 use servo_constellation_traits::{
     ScopeThings, ServiceWorkerMsg, WorkerGlobalScopeInit, WorkerScriptLoadOrigin,
 };
+use net_traits::CustomResponse;
+use net_traits::http_status::HttpStatus;
+use servo_base::generic_channel::GenericCallback;
 use servo_url::{MutableOrigin, ServoUrl};
 use style::thread_state::{self, ThreadState};
 
@@ -43,6 +49,7 @@ use crate::dom::bindings::codegen::Bindings::ServiceWorkerGlobalScopeBinding::Se
 use crate::dom::bindings::codegen::Bindings::WorkerBinding::WorkerType;
 use crate::dom::bindings::codegen::UnionTypes::ClientOrServiceWorkerOrMessagePort;
 use crate::dom::bindings::inheritance::Castable;
+use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::str::DOMString;
 use crate::dom::bindings::structuredclone;
@@ -59,6 +66,10 @@ use crate::dom::extendableevent::ExtendableEvent;
 use crate::dom::bindings::root::Dom;
 use crate::dom::extendablemessageevent::ExtendableMessageEvent;
 use crate::dom::fetch::request::Request;
+use crate::dom::fetch::response::Response;
+use crate::dom::promisenativehandler::{Callback, PromiseNativeHandler};
+use crate::dom::bindings::conversions::root_from_object_static;
+use crate::fetch::body::{BodyType, consume_body};
 use crate::dom::fetchevent::FetchEvent;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::{Promise, RootedPromise};
@@ -528,6 +539,7 @@ impl ServiceWorkerGlobalScope {
             .expect("Thread spawning failed")
     }
 
+    #[expect(unsafe_code)]
     fn handle_mixed_message(&self, msg: MixedMessage, cx: &mut JSContext) -> bool {
         match msg {
             #[cfg(feature = "devtools")]
@@ -550,6 +562,7 @@ impl ServiceWorkerGlobalScope {
         false
     }
 
+    #[expect(unsafe_code)]
     fn handle_script_event(&self, msg: ServiceWorkerScriptMsg, cx: &mut JSContext) {
         use self::ServiceWorkerScriptMsg::*;
 
@@ -610,7 +623,42 @@ impl ServiceWorkerGlobalScope {
                     false,
                 );
                 (*event).upcast::<Event>().dispatch(cx, self.upcast(), false);
-                let _ = mediator.response_chan.send(None);
+                // Consume respondWith: if the handler stored a value, wrap it
+                // as a promise and chain the response extraction through
+                // native handlers — the mediator channel is answered whenever
+                // the promise settles. Anything else falls back to network.
+                match event.respond_with_value() {
+                    Some(val) if val.is_object() => {
+                        rooted!(&in(cx) let obj = val.to_object());
+                        // The respondWith argument is awaited per spec — it is
+                        // usually a promise, but a direct Response (or any
+                        // non-promise value) resolves immediately. A Response
+                        // object is never a promise, so discriminate by trying
+                        // the direct extraction first.
+                        eprintln!("[rwchain] respondWith value present, direct-response={}", unsafe { root_from_object_static::<crate::dom::fetch::response::Response>(obj.get()) }.is_ok());
+                        if unsafe { root_from_object_static::<crate::dom::fetch::response::Response>(obj.get()) }.is_ok() {
+                            handle_respond_with_value(cx, obj.handle(), &mediator.response_chan);
+                        } else {
+                            let promise = Promise::new_with_js_promise(cx, obj.handle());
+                            let global = self.upcast::<GlobalScope>();
+                            let handler = PromiseNativeHandler::new(
+                                cx,
+                                global,
+                                Some(Box::new(RespondWithFulfillmentHandler {
+                                    chan: mediator.response_chan.clone(),
+                                })),
+                                Some(Box::new(RespondWithRejectionHandler {
+                                    chan: mediator.response_chan,
+                                })),
+                            );
+                            let mut realm = CurrentRealm::assert(cx);
+                            promise.append_native_handler(&mut realm, &handler);
+                        }
+                    },
+                    _ => {
+                        let _ = mediator.response_chan.send(None);
+                    },
+                }
             },
             WakeUp => {},
             SetNetworkOnlineState(online) => {
@@ -674,6 +722,123 @@ impl ServiceWorkerGlobalScopeMethods<crate::DomTypeHolder> for ServiceWorkerGlob
 
     // https://w3c.github.io/ServiceWorker/#dom-serviceworkerglobalscope-onmessageerror
     event_handler!(messageerror, GetOnmessageerror, SetOnmessageerror);
+}
+
+/// Fulfilled handler for the respondWith promise: extracts status, headers
+/// and (asynchronously) body from the resolved Response and answers the
+/// resource-load mediator. Rejection or a non-Response resolution falls back
+/// to the network (spec would synthesize a network error — documented
+/// first-cut deviation).
+#[derive(JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+struct RespondWithFulfillmentHandler {
+    #[no_trace]
+    #[ignore_malloc_size_of = "channel"]
+    chan: GenericCallback<Option<CustomResponse>>,
+}
+
+#[expect(unsafe_code)]
+impl Callback for RespondWithFulfillmentHandler {
+    fn callback(&self, cx: &mut CurrentRealm, v: HandleValue) {
+        if !v.get().is_object() {
+            let _ = self.chan.send(None);
+            return;
+        }
+        rooted!(&in(cx) let obj = v.get().to_object());
+        handle_respond_with_value(cx.deref_mut(), obj.handle(), &self.chan);
+    }
+}
+
+/// Shared extraction for a resolved respondWith object (either the direct
+/// argument or a promise's resolution value): if it is a Response, chain the
+/// asynchronous body consumption and answer the mediator when the bytes
+/// arrive; anything else falls back to the network.
+#[expect(unsafe_code)]
+fn handle_respond_with_value(
+    cx: &mut JSContext,
+    obj: js::rust::HandleObject,
+    chan: &GenericCallback<Option<CustomResponse>>,
+) {
+    let Ok(response) = (unsafe { root_from_object_static::<crate::dom::fetch::response::Response>(obj.get()) }) else {
+        eprintln!("[rwchain] extraction failed — not a Response");
+        let _ = chan.send(None);
+        return;
+    };
+    eprintln!("[rwchain] extraction ok, consuming body");
+    let status = response.status_snapshot();
+    let headers = response.headers_snapshot(cx);
+    // The body lives in a stream — consume it asynchronously and answer
+    // the mediator when the bytes arrive.
+    let body_promise = consume_body(cx, &*response, BodyType::Text);
+    let global = response.global();
+    let handler = PromiseNativeHandler::new(
+        cx,
+        &global,
+        Some(Box::new(RespondWithBodyHandler {
+            chan: chan.clone(),
+            status,
+            headers,
+        })),
+        Some(Box::new(RespondWithRejectionHandler { chan: chan.clone() })),
+    );
+    let mut realm = CurrentRealm::assert(cx);
+    body_promise.append_native_handler(&mut realm, &handler);
+}
+
+/// Fulfilled handler for the body-consumption promise: the resolution value
+/// is the body text (BodyType::Text first cut — binary bodies survive as
+/// their UTF-8 decoding; byte-fidelity is a contained follow-up).
+#[derive(JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+struct RespondWithBodyHandler {
+    #[no_trace]
+    #[ignore_malloc_size_of = "channel"]
+    chan: GenericCallback<Option<CustomResponse>>,
+    #[no_trace]
+    #[ignore_malloc_size_of = "status"]
+    status: HttpStatus,
+    #[no_trace]
+    #[ignore_malloc_size_of = "headers"]
+    headers: http::HeaderMap,
+}
+
+#[expect(unsafe_code)]
+impl Callback for RespondWithBodyHandler {
+    fn callback(&self, cx: &mut CurrentRealm, v: HandleValue) {
+        eprintln!("[rwchain] body handler fired, is_string={}", v.get().is_string());
+        let body = if v.get().is_string() {
+            rooted!(&in(cx) let s = v.get().to_string());
+            match std::ptr::NonNull::new(s.get()) {
+                Some(s) => unsafe { jsstr_to_string(cx, s) }.into_bytes(),
+                None => vec![],
+            }
+        } else {
+            vec![]
+        };
+        eprintln!("[rwchain] answering mediator with {} bytes", body.len());
+        let _ = self.chan.send(Some(CustomResponse::new(
+            self.headers.clone(),
+            (self.status.code(), String::from_utf8_lossy(self.status.message()).into_owned()),
+            body,
+        )));
+    }
+}
+
+/// Shared rejection path: any failure in the respondWith chain falls back to
+/// the network.
+#[derive(JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+struct RespondWithRejectionHandler {
+    #[no_trace]
+    #[ignore_malloc_size_of = "channel"]
+    chan: GenericCallback<Option<CustomResponse>>,
+}
+
+impl Callback for RespondWithRejectionHandler {
+    fn callback(&self, _cx: &mut CurrentRealm, _v: HandleValue) {
+        eprintln!("[rwchain] rejection handler fired — network fallback");
+        let _ = self.chan.send(None);
+    }
 }
 
 impl HasOrigin for ServiceWorkerGlobalScope {
