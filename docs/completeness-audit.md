@@ -211,3 +211,6 @@ Impl files containing unimplemented!/todo!/NotSupported markers (count is marker
 | ImageBitmap | 1 | canvas/imagebitmap.rs |
 
 Interfaces with no direct same-named impl file: 36 of 608 (mixins, codegen-only, or renamed impls — weak signal, not evidence of absence).
+## Appendix C caveat (increment 4b)
+
+The census counts include spec-mandated `NotSupportedError` throws (e.g. CustomElementRegistry's spec-required duplicate-definition throw) — those are correct behavior, not gaps. The true gap signal is `unimplemented!()`/`todo!()`/`not yet supported` only; treat the table as an upper bound and cross-check per interface before acting on any row.
