@@ -10731,3 +10731,10 @@ Post-merge replication on the merged tip (10 consecutive runs of the exact harne
 - secondary cost factor: fragments rebuilt per mutation → scrollable_overflow caches cold → recursive recompute during first cull queries (O(n) unions).
 - scrollable_overflow cached per-fragment (box_fragment.rs:705, AtomicBool up-to-date); calculate_scrollable_overflow recursive union over children.
 - LANE VERDICT: display-list lever family exhausted at lane scale except margin tuning (margin_y=3x vh, trade emission vs rebuild frequency). Remaining lane-realistic styling work: CascadeWithReplacements + dirty-bit narrowing (residual styling 650-1100ms/10s on benches).
+
+## sec1zt677 — TLS hygiene + harness lessons (2026-12-01)
+- TLS ClientHello verification harness: `sudo tcpdump -i any -w /tmp/ch.pcap -c 400 'tcp port 443'` + python /tmp/parse_ch.py — crude byte-scan parser, sufficient to verify cipher count/ext list/sigalgs/groups/keyshares. False-positive scans exist; the real feather hello is the one WITH ALPN ext 0x10.
+- verified on wire: prefer-post-quantum → 1472-1489B records with 1216B X25519MLKEM768 share; brotli → ext 0x1b; sig-scheme intersection → exactly Chrome's 8 in order. rustls 0.23.46 already shuffles extension order per connection (order_seed) — older assumptions about fixed order are stale.
+- DISK TRAP RECURRENCE: target/debug/incremental hit 12GB mid-build and filled disk (208K free) causing servo-layout compile failure with no useful error. CARGO_INCREMENTAL=0 builds fine in ~6min and avoids the bomb — use it for all shell-new builds.
+- FETCH_HEAD overwrite trap hit AGAIN (3rd time): `git fetch origin <branch>` overwrites FETCH_HEAD — a branch created off FETCH_HEAD afterwards roots on the WRONG base. Rule refinement: IMMEDIATELY after fetching feather-engine, create the feature branch in the SAME command chain; never let another fetch intervene. Squash-merges mean local pre-merge commits are always non-ancestral — verify with merge-base --is-ancestor.
+- agy tls analysis verdicts banked in-tree at docs/fingerprinting/tls-clienthello-analysis.md (#252 merged).
