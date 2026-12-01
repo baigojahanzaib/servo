@@ -25,10 +25,12 @@ use net_traits::policy_container::PolicyContainer;
 use net_traits::request::{
     BodyChunkRequest, BodyChunkResponse, CredentialsMode, Destination, Initiator,
     InsecureRequestsPolicy, InternalRequest, Origin, ParserMetadata, RedirectMode, Referrer,
-    Request, RequestBody, RequestId, RequestMode, ResponseTainting, UpgradeInsecureNavigations,
+    Request, RequestBody, RequestId, RequestMode, ResponseTainting, ServiceWorkersMode,
+    UpgradeInsecureNavigations,
     is_cors_safelisted_method, is_cors_safelisted_request_header,
 };
 use net_traits::response::{Response, ResponseBody, ResponseType, TerminationReason};
+use net_traits::CustomResponseMediator;
 use net_traits::{
     FetchTaskTarget, NetworkError, ReferrerPolicy, ResourceAttribute, ResourceFetchTiming,
     ResourceFetchTimingContainer, ResourceTimeValue, ResourceTimingType, WebSocketDomAction,
@@ -39,7 +41,7 @@ use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
 use rustc_hash::FxHashMap;
 use rustls_pki_types::CertificateDer;
 use serde::{Deserialize, Serialize};
-use servo_base::generic_channel::CallbackSetter;
+use servo_base::generic_channel::{CallbackSetter, GenericCallback, GenericSender};
 use servo_base::id::PipelineId;
 use servo_url::{Host, ImmutableOrigin, ServoUrl};
 use tokio::sync::Mutex as TokioMutex;
@@ -112,6 +114,11 @@ pub struct FetchContext {
     pub ignore_certificate_errors: bool,
     pub preloaded_resources: SharedPreloadedResources,
     pub in_flight_keep_alive_records: SharedInflightKeepAliveRecords,
+    /// Service worker managers registered per-origin. Consulted at fetch
+    /// entry: a registered manager is offered the load for interception
+    /// before the network is hit.
+    pub sw_managers:
+        Arc<parking_lot::RwLock<std::collections::HashMap<ImmutableOrigin, GenericSender<CustomResponseMediator>>>>,
 }
 
 #[derive(Default)]
@@ -218,6 +225,46 @@ async fn acquire_host_fetch_permit(
 }
 
 pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext) -> Response {
+    // Service worker interception: if a manager is registered for this
+    // origin, the load is offered to the active worker first. A Some()
+    // answer carries a fully materialized response (the worker's respondWith
+    // result); None means fall through to the network. Limitations of this
+    // first cut: the mediator carries only the URL (plain GET worker-side);
+    // requests originating inside the worker are not yet exempt, so a worker
+    // that blindly re-fetches every intercepted URL can recurse — the spec's
+    // skip-service-worker flag is follow-up work.
+    if matches!(request.current_url().scheme(), "http" | "https") &&
+        request.service_workers_mode == ServiceWorkersMode::All
+    {
+        let manager = context
+            .sw_managers
+            .read()
+            .get(&ImmutableOrigin::new(request.current_url().as_url()))
+            .cloned();
+        if let Some(manager) = manager {
+            if let Ok((response_chan, receiver)) = GenericCallback::new_blocking() {
+                let mediator = CustomResponseMediator {
+                    response_chan,
+                    load_url: request.current_url(),
+                };
+                if manager.send(mediator).is_ok() {
+                    let answer = tokio::task::spawn_blocking(move || receiver.recv()).await;
+                    if let Ok(Ok(Some(custom))) = answer {
+                        let mut response = Response::new(
+                            request.current_url(),
+                            ResourceFetchTiming::new(request.timing_type()),
+                        );
+                        response.status =
+                            HttpStatus::new(custom.raw_status.0, custom.raw_status.1.into_bytes());
+                        response.headers = custom.headers;
+                        *response.body.lock() = ResponseBody::Done(custom.body);
+                        return response;
+                    }
+                }
+            }
+        }
+    }
+
     let _host_permit = if matches!(request.current_url().scheme(), "http" | "https") {
         acquire_host_fetch_permit(&request.current_url(), request.internal_priority).await
     } else {
