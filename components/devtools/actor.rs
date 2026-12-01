@@ -345,12 +345,14 @@ impl ActorRegistry {
     }
 
     pub(crate) fn set_inline_source_content(&self, pipeline_id: PipelineId, content: String) {
-        assert!(
-            self.write()
-                .inline_source_content
-                .insert(pipeline_id, content)
-                .is_none()
-        );
+        // Tolerate repeat calls: a pipeline can report inline source content more
+        // than once (e.g. several inline scripts each finishing parse), and the
+        // fallback only needs the first copy, matching how existing source actors
+        // are populated above.
+        self.write()
+            .inline_source_content
+            .entry(pipeline_id)
+            .or_insert(content);
     }
 
     pub(crate) fn inline_source_content(&self, pipeline_id: PipelineId) -> Option<String> {
