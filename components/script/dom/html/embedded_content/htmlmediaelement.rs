@@ -13,7 +13,7 @@ use bytes::Bytes;
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use dom_struct::dom_struct;
 use embedder_traits::{MediaPositionState, MediaSessionEvent, MediaSessionPlaybackState};
-use headers::{ContentLength, ContentRange, HeaderMapExt, Range as RangeHeader};
+use headers::{AcceptRanges, ContentLength, ContentRange, HeaderMapExt, Range as RangeHeader};
 use html5ever::{LocalName, Prefix, local_name};
 use http::StatusCode;
 use http::header::HeaderMap;
@@ -1695,7 +1695,12 @@ impl HTMLMediaElement {
             HTMLMediaElementTypeId::HTMLVideoElement => Destination::Video,
         };
         let mut headers = HeaderMap::new();
-        if let Ok(range_header_value) = RangeHeader::bytes(offset.unwrap_or(0)..) {
+        // A zero-offset fetch is an ordinary full-object GET. Sending
+        // `Range: bytes=0-` turns loop restarts into partial-content
+        // transactions that HTTP caches generally cannot reuse.
+        if offset.unwrap_or(0) != 0 &&
+            let Ok(range_header_value) = RangeHeader::bytes(offset.unwrap_or(0)..)
+        {
             headers.typed_insert(range_header_value);
         }
         let url = match self.resource_url.borrow().as_ref() {
@@ -4967,7 +4972,15 @@ impl FetchResponseListener for HTMLMediaElementFetchListener {
                 .as_ref()
                 .map_or((false, false), |metadata: &Metadata| {
                     let status = &metadata.status;
-                    (status.is_success(), *status == StatusCode::PARTIAL_CONTENT)
+                    let accepts_bytes = metadata
+                        .headers
+                        .as_ref()
+                        .and_then(|headers| headers.typed_get::<AcceptRanges>())
+                        .is_some_and(|accept_ranges| accept_ranges.is_bytes());
+                    (
+                        status.is_success(),
+                        *status == StatusCode::PARTIAL_CONTENT || accepts_bytes,
+                    )
                 });
 
         // <https://html.spec.whatwg.org/multipage/#media-data-processing-steps-list>
