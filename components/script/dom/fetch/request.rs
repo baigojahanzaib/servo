@@ -616,6 +616,19 @@ impl Request {
     /// Populate mode + destination on the inner net request — same internal
     /// construction use case as `override_method_and_headers`. The DOM getters
     /// convert from the inner request, so nothing else needs populating.
+    /// Service worker interception support: attach a body reconstructed from
+    /// the materialized bytes that transited the mediator. Populates both the
+    /// inner net request (so `fetch(e.request)` re-transmits it) and the DOM
+    /// body stream (so `e.request.arrayBuffer()` etc. work).
+    pub(crate) fn override_body(&self, cx: &mut JSContext, bytes: Vec<u8>) {
+        let global = self.global();
+        if let Ok(extracted) = crate::fetch::body::extracted_body_from_bytes(cx, &global, bytes) {
+            let (net_body, stream) = extracted.into_net_request_body(cx);
+            self.body_stream.set(Some(&*stream));
+            self.request.borrow_mut().body = Some(net_body);
+        }
+    }
+
     pub(crate) fn override_mode_and_destination(
         &self,
         mode: NetTraitsRequestMode,

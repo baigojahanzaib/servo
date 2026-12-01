@@ -224,7 +224,7 @@ async fn acquire_host_fetch_permit(
     semaphore.acquire_owned().await.ok()
 }
 
-pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext) -> Response {
+pub async fn fetch(mut request: Request, target: Target<'_>, context: &FetchContext) -> Response {
     // Service worker interception: if a manager is registered for this
     // origin, the load is offered to the active worker first. A Some()
     // answer carries a fully materialized response (the worker's respondWith
@@ -244,6 +244,42 @@ pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext)
             .cloned();
         if let Some(manager) = manager {
             if let Ok((response_chan, receiver)) = GenericCallback::new_blocking() {
+                // Materialize the request body for worker transit. Bodies are
+                // pull-protocol streams owned by the source script process
+                // (net holds no bytes); drain via Connect+Chunk before
+                // consulting the worker. If the worker does not intervene,
+                // the stream is re-extracted below so the network fallback
+                // still uploads the body (in-memory sources only — true
+                // ReadableStream bodies cannot re-extract, a documented edge).
+                let mut body_bytes = Vec::new();
+                let mut body_drained = false;
+                if let Some(body) = request.body.as_ref() {
+                    let stream = body.clone_stream();
+                    let mut lock = stream.lock();
+                    if let Some(chunk_requester) = lock.as_mut() {
+                        let (body_chan, body_port) = ipc::channel().unwrap();
+                        if chunk_requester
+                            .send(BodyChunkRequest::Connect(body_chan))
+                            .is_ok()
+                        {
+                            loop {
+                                if chunk_requester.send(BodyChunkRequest::Chunk).is_err() {
+                                    break;
+                                }
+                                match body_port.recv() {
+                                    Ok(BodyChunkResponse::Chunk(bytes)) => {
+                                        body_bytes.extend_from_slice(&bytes);
+                                    },
+                                    Ok(BodyChunkResponse::Done) => {
+                                        body_drained = true;
+                                        break;
+                                    },
+                                    _ => break,
+                                }
+                            }
+                        }
+                    }
+                }
                 let mediator = CustomResponseMediator {
                     response_chan,
                     load_url: request.current_url(),
@@ -251,6 +287,7 @@ pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext)
                     headers: request.headers.clone(),
                     mode: request.mode.clone(),
                     destination: request.destination,
+                    body: body_bytes,
                 };
                 if manager.send(mediator).is_ok() {
                     let answer = tokio::task::spawn_blocking(move || receiver.recv()).await;
@@ -274,6 +311,18 @@ pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext)
                         );
                         target.process_response_eof(&request, &response);
                         return response;
+                    }
+                }
+                if body_drained {
+                    // The worker did not intervene: the network fallback must
+                    // still transmit the body, but the drain above consumed
+                    // the stream. Re-extract it from the source exactly as
+                    // redirect handling does (script resets the in-memory
+                    // done flag and re-serves the bytes).
+                    if let Some(body) = request.body.as_mut() {
+                        if !body.source_is_null() {
+                            body.extract_source();
+                        }
                     }
                 }
             }

@@ -136,6 +136,10 @@ pub struct CustomResponseMediator {
     pub mode: crate::request::RequestMode,
     /// The original request's destination (script/img/document/...).
     pub destination: crate::request::Destination,
+    /// The materialized request body (empty for bodyless requests). Drained
+    /// from the streaming chunk protocol before worker consultation — see
+    /// fetch/methods.rs interception block.
+    pub body: Vec<u8>,
 }
 
 /// [Policies](https://w3c.github.io/webappsec-referrer-policy/#referrer-policy-states)
