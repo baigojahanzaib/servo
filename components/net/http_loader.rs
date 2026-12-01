@@ -2902,11 +2902,17 @@ async fn http_network_fetch(
                 }
                 debug!("finished response for {:?}", url2);
                 let mut body = response_body2.lock();
-                let completed_body = match *body {
-                    ResponseBody::Receiving(ref mut body) => std::mem::take(body),
-                    _ => vec![],
-                };
-                *body = ResponseBody::Done(completed_body);
+                // A body stream that errors mid-response is truncated, not complete.
+                // Finalizing it as Done here poisons the http cache: the entry is
+                // served as a complete resource on later requests in-session and —
+                // because the disk store serializes only is_done() entries — across
+                // restarts as well, permanently wedging pages on truncated js/css
+                // (RFC 9111: a cache MUST NOT use an incomplete response). Mark it
+                // non-done instead: incomplete entries are never served, never
+                // persisted, and are eviction-eligible. In-session delivery to the
+                // current consumer is unaffected — that is signalled through
+                // done_sender3, not the body variant.
+                *body = ResponseBody::Empty;
                 timing_ptr3.set_attribute(ResourceAttribute::ResponseEnd);
                 let _ = done_sender3.send(Data::Done);
             }),
