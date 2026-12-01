@@ -1811,6 +1811,141 @@ async fn http_network_or_cache_fetch(
         http_request
             .headers
             .typed_insert::<UserAgent>(ua.parse().unwrap());
+
+        // Low-entropy client hints: Chrome sends sec-ch-ua / sec-ch-ua-mobile /
+        // sec-ch-ua-platform on every top-level request. Claiming a Chrome UA
+        // while omitting them is a server-side bot tell — verified causal A/B
+        // at web.whatsapp.com: with the headers, the real ~1.1MB app shell is
+        // served; without, a dead error page. Emit them only when the UA we
+        // actually send is Chrome-flavor (the honest-UA policy above sends
+        // Firefox flavor on walled hosts, and Firefox does not send these
+        // headers — consistency is the entire point). Brand list and version
+        // derivation mirror navigator.userAgentData exactly (script/dom/
+        // navigator/navigatoruadata.rs) so the wire and JS surfaces can never
+        // contradict each other.
+        if ua.contains("Chrome/") {
+            let major = ua
+                .split("Chrome/")
+                .nth(1)
+                .and_then(|rest| rest.split_whitespace().next())
+                .and_then(|v| v.split('.').next())
+                .unwrap_or("");
+            let brands = format!(
+                "\"Not/A)Brand\";v=\"99\", \"Chromium\";v=\"{major}\", \"Google Chrome\";v=\"{major}\""
+            );
+            let platform = if ua.contains("Windows") {
+                "Windows"
+            } else if ua.contains("Macintosh") || ua.contains("Mac OS X") {
+                "macOS"
+            } else if ua.contains("Android") {
+                "Android"
+            } else {
+                "Linux"
+            };
+            let platform_value = format!("\"{platform}\"");
+            for (name, value) in [
+                (HeaderName::from_static("sec-ch-ua"), brands.as_str()),
+                (HeaderName::from_static("sec-ch-ua-mobile"), "?0"),
+                (HeaderName::from_static("sec-ch-ua-platform"), platform_value.as_str()),
+            ] {
+                if !http_request.headers.contains_key(&name) &&
+                    let Ok(value) = HeaderValue::from_str(value)
+                {
+                    http_request.headers.insert(name, value);
+                }
+            }
+        }
+    }
+
+    // sec-fetch-* metadata: both Chrome and Firefox send these on essentially
+    // every request; complete absence is a server-side bot tell — verified
+    // causal A/B at web.whatsapp.com (sec-ch-ua + sec-fetch-mode or -site
+    // flips a dead error page to the real app shell). Values follow the Fetch
+    // spec derivation from the request's own destination/mode/referrer.
+    {
+        let dest = match http_request.destination {
+            Destination::None => "empty",
+            Destination::Audio => "audio",
+            Destination::AudioWorklet => "audioworklet",
+            Destination::Document => "document",
+            Destination::Embed => "embed",
+            Destination::Font => "font",
+            Destination::Frame => "frame",
+            Destination::IFrame => "iframe",
+            Destination::Image => "image",
+            Destination::Json => "json",
+            Destination::Manifest => "manifest",
+            Destination::Object => "object",
+            Destination::PaintWorklet => "paintworklet",
+            Destination::Report => "report",
+            Destination::Script => "script",
+            Destination::ServiceWorker => "serviceworker",
+            Destination::SharedWorker => "sharedworker",
+            Destination::Style => "style",
+            Destination::Text => "text",
+            Destination::Track => "track",
+            Destination::Video => "video",
+            Destination::WebIdentity => "webidentity",
+            Destination::Worker => "worker",
+            Destination::Xslt => "xslt",
+        };
+        let mode = match http_request.mode {
+            RequestMode::Navigate => "navigate",
+            RequestMode::SameOrigin => "same-origin",
+            RequestMode::NoCors => "no-cors",
+            RequestMode::CorsMode => "cors",
+            RequestMode::WebSocket { .. } => "websocket",
+        };
+        // sec-fetch-site: navigation without a referer is user-triggered
+        // ("none"); otherwise compare the target host against the referer
+        // host. Host equality -> same-origin; suffix relation -> same-site;
+        // else cross-site. Not PSL-accurate but structurally correct, and a
+        // best-effort value beats absence at bot walls.
+        let site = if http_request.mode == RequestMode::Navigate &&
+            http_request.referrer == net_traits::request::Referrer::NoReferrer
+        {
+            "none"
+        } else {
+            let target_url = http_request.current_url();
+            let target_host = target_url.host_str().unwrap_or_default();
+            let referrer_host = match &http_request.referrer {
+                net_traits::request::Referrer::ReferrerUrl(url) |
+                net_traits::request::Referrer::Client(url) => url.host_str().unwrap_or_default(),
+                _ => "",
+            };
+            if !referrer_host.is_empty() && referrer_host == target_host {
+                "same-origin"
+            } else if !referrer_host.is_empty() &&
+                (target_host.ends_with(&format!(".{referrer_host}")) ||
+                    referrer_host.ends_with(&format!(".{target_host}")))
+            {
+                "same-site"
+            } else {
+                "cross-site"
+            }
+        };
+        let is_navigation = http_request.mode == RequestMode::Navigate;
+        for (name, value) in [
+            (HeaderName::from_static("sec-fetch-dest"), dest),
+            (HeaderName::from_static("sec-fetch-mode"), mode),
+            (HeaderName::from_static("sec-fetch-site"), site),
+        ] {
+            if !http_request.headers.contains_key(&name) &&
+                let Ok(value) = HeaderValue::from_str(value)
+            {
+                http_request.headers.insert(name, value);
+            }
+        }
+        if is_navigation &&
+            !http_request
+                .headers
+                .contains_key(HeaderName::from_static("sec-fetch-user")) &&
+            let Ok(value) = HeaderValue::from_str("?1")
+        {
+            http_request
+                .headers
+                .insert(HeaderName::from_static("sec-fetch-user"), value);
+        }
     }
 
     // Steps 8.16 to 8.18
