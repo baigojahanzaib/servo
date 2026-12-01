@@ -488,6 +488,13 @@ impl ServiceWorkerGlobalScope {
                         RethrowErrors::No,
                         None, // return_value
                     );
+                    // Spec ordering: the install event fires before activate.
+                    // Deviation: activation is not yet gated on the install
+                    // event's waitUntil promises settling — the ExtendableEvent
+                    // promise-tracking needed for that is follow-up work — but
+                    // install handlers (the core SW caching use case) now run
+                    // in the correct order.
+                    service_worker_global_scope.dispatch_install(&mut realm);
                     service_worker_global_scope.dispatch_activate(&mut realm);
                 }
 
@@ -598,6 +605,12 @@ impl ServiceWorkerGlobalScope {
 
     fn dispatch_activate(&self, cx: &mut CurrentRealm) {
         let event = ExtendableEvent::new(cx, self, atom!("activate"), false, false);
+        let event = (*event).upcast::<Event>();
+        event.dispatch(cx, self.upcast(), false);
+    }
+
+    fn dispatch_install(&self, cx: &mut CurrentRealm) {
+        let event = ExtendableEvent::new(cx, self, atom!("install"), false, false);
         let event = (*event).upcast::<Event>();
         event.dispatch(cx, self.upcast(), false);
     }
