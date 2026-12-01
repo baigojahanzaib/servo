@@ -84,6 +84,10 @@ impl ServiceWorker {
         service_worker.upcast().fire_event(cx, atom!("error"));
     }
 
+    pub(crate) fn worker_id(&self) -> ServiceWorkerId {
+        self.worker_id
+    }
+
     pub(crate) fn get_script_url(&self) -> ServoUrl {
         ServoUrl::parse(&self.script_url.borrow().clone()).unwrap()
     }
