@@ -2060,7 +2060,22 @@ impl GStreamerPlayer {
         // Handle `error` signal
         signal_adapter.connect_error(move |_self, error, _details| {
             run_callback_guarded(|| {
-                let _ = notify!(observer, PlayerEvent::Error(error.to_string()));
+                let msg = error.to_string();
+                // Seek failures are non-fatal: nothing in the media element
+                // model allows a failed currentTime set to error the element
+                // (chrome/firefox keep playing). gst-play reports them with a
+                // stable "Failed to seek to" message — the typical trigger is
+                // player JS firing its init/loop seek before the pipeline has
+                // prerolled, where playback then continues fine at the correct
+                // position. Surfacing them as PlayerEvent::Error kills the
+                // element with MEDIA_ERR_DECODE for a no-op (measured: cnn.com
+                // hero clips die on `Failed to seek to 0:00:00` while sibling
+                // clips in the same page play). Swallow with evidence.
+                if msg.starts_with("Failed to seek") {
+                    eprintln!("[media] non-fatal seek failure swallowed: {msg}");
+                    return;
+                }
+                let _ = notify!(observer, PlayerEvent::Error(msg));
             });
         });
 
