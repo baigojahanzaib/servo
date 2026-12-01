@@ -319,6 +319,16 @@ The masking/columns "single-flag win" recommendation was wrong — corrected by 
 - **multicol**: parsing-only — zero multicol layout implementation. Same lying-supports failure mode. Verdict **ABSENT-functional**.
 **Revised actionable list**: no free flags remain — every disabled pref is disabled because the implementation behind it is absent. The cheap high-value items are instead: (1) `@counter-style` CSSOM crash fix (return empty rule objects rather than panic — small), (2) WebRender mask painting (bounded, visible win on icon-heavy sites), (3) autoplay trigger-chain dig (defect 7).
 
+## Appendix L-correction — IDBIndex scope reassessment (increment 15)
+
+Increment 13's "backend already maintains index tables, implementation is plumbing" was **wrong** — verified false on implementation attempt:
+- `index_data`/`unique_index_data` tables exist in schema (create.rs:55-69) but are **never written** — zero INSERT statements anywhere in the backend; only deletion cascades reference them.
+- `create_index` only registers metadata in `object_store_index` — no backfill of existing records.
+- Index keys cannot be extracted backend-side: values are opaque structured-clone blobs; key-path evaluation is script-side knowledge that must be computed at write time and passed with PutItem — script-side write path doesn't do this today.
+- Even index **cursors** are suspect: `AsyncReadOnlyOperation::Iterate` carries no index-vs-store discriminator — an index cursor's backend iterate targets the object store, so ordering/keys are wrong-by-construction for index iteration, not just the commented-out methods.
+
+True scope: index-key extraction on writes + backend index-table maintenance + create_index backfill + query plumbing + script methods + WebIDL — multi-session, borderline upstream-scale. **Reclassified OUT of lane-scale P0**; the audit's P0 lane-scale slot is now empty. Recommendation: treat as a planned feature arc if IDB-dependent app-class sites justify it, not a quick win.
+
 ## Appendix M — SW activation stall root cause pinpointed (increment 14)
 
 `serviceworker_manager.rs:418` — `try_activate_registration` is literally `// TODO: implement.` (empty body, unused param). The install→activate lifecycle dead-ends by construction: FinishInstall messages arrive, find the registration, call try_activate, which does nothing. Workers stall in `installing` forever, exactly as measured.
