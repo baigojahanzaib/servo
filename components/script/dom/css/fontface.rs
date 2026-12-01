@@ -501,6 +501,22 @@ impl FontFace {
         }
     }
 
+    /// Mark a CSS-connected font face as failed after its stylesheet-initiated
+    /// font load exhausted all usable sources.
+    pub(crate) fn fail_loading_from_stylesheet(&self, cx: &mut JSContext) {
+        if self.status.get() != FontFaceLoadStatus::Loading {
+            return;
+        }
+        self.status.set(FontFaceLoadStatus::Error);
+        self.font_status_promise.reject_error(
+            cx,
+            Error::Network(Some("Failed to load font data".into())),
+        );
+        if let Some(font_face_set) = self.font_face_set.get() {
+            font_face_set.handle_font_face_status_changed(cx, self);
+        }
+    }
+
     /// Implements the body of the setter for the descriptor attributes of the [`FontFace`] interface.
     ///
     /// <https://drafts.csswg.org/css-font-loading/#fontface-interface>:
