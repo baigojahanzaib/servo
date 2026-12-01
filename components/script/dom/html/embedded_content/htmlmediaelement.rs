@@ -3176,6 +3176,19 @@ impl HTMLMediaElement {
     fn playback_error(&self, cx: &mut JSContext, error: &str) {
         error!("Player error: {:?}", error);
 
+        // A progressive push-mode seek after natural EOF can lose qtdemux's
+        // movie index before appsrc restarts the byte fetch. gst reports that
+        // translation failure as a seek error. It is recoverable for a loop
+        // restart because the target is always the earliest position.
+        if self.Loop() && !self.is_mse_backed() && error.starts_with("Failed to seek") {
+            // Rebuild through the complete media load state machine;
+            // progressive loops whose demuxer retained its index continue to
+            // use the cheap in-place seek path and never reach this branch.
+            self.media_element_load_algorithm(cx);
+            self.internal_play_steps(cx);
+            return;
+        }
+
         // If we have already flagged an error condition while processing
         // the network response, we should silently skip any observable
         // errors originating while decoding the erroneous response.
@@ -3645,6 +3658,17 @@ impl HTMLMediaElement {
     }
 
     fn playback_position_changed(&self, cx: &mut JSContext, position: f64) {
+        // Progressive backends can continue reporting pipeline clock time
+        // after natural EOF while loop recovery is being rebuilt. That time
+        // is not media presentation time: no frames beyond duration exist.
+        // Preserve the media-element invariant that finite progressive
+        // currentTime never runs past the end of the resource. MSE/live
+        // positions use their own presentation-time truth and are exempt.
+        let position = if !self.is_mse_backed() && self.duration.get().is_finite() {
+            position.min(self.duration.get())
+        } else {
+            position
+        };
         // Abort the following steps of the current time update if seeking is in progress.
         // MSE exception: the seeking gate exists for seekable-file semantics where
         // the engine's position is indeterminate mid-seek. Servo MSE seeks are
