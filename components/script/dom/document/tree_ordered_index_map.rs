@@ -6,6 +6,7 @@ use std::cell::{Cell, Ref};
 use std::collections::hash_map::Entry;
 
 use js::context::NoGC;
+use log::warn;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use script_bindings::assert::assert_in_script;
 use script_bindings::cell::DomRefCell;
@@ -184,7 +185,13 @@ impl TreeOrderedIndexMap {
 
         let mut map = self.map.borrow_mut();
         let Entry::Occupied(mut occupied_entry) = map.entry(key.clone()) else {
-            unreachable!("Tried to remove unknown id or name entry: {key}");
+            // Bookkeeping can desync on real pages (attribute mutation ordering,
+            // adoption, incomplete removal chains): a missing entry means there
+            // is nothing to remove, which is already the desired end state.
+            // Crashing the script thread over it kills the whole page (linkedin
+            // reproduces reliably), so warn instead of panicking.
+            warn!("Tried to remove unknown id or name entry: {key}");
+            return;
         };
         if !occupied_entry.get_mut().remove() {
             occupied_entry.remove();
