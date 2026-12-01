@@ -20,7 +20,7 @@ use js::context::{JSContext, RawJSContext};
 use js::conversions::jsstr_to_string;
 use js::realm::CurrentRealm;
 use js::rust::HandleValue;
-use js::jsapi::JS_AddInterruptCallback;
+use js::jsapi::{IsPromiseObject, JS_AddInterruptCallback};
 use js::jsval::UndefinedValue;
 use net_traits::CustomResponseMediator;
 use net_traits::blob_url_store::UrlWithBlobClaim;
@@ -49,6 +49,7 @@ use crate::dom::bindings::codegen::Bindings::ServiceWorkerGlobalScopeBinding::Se
 use crate::dom::bindings::codegen::Bindings::WorkerBinding::WorkerType;
 use crate::dom::bindings::codegen::UnionTypes::ClientOrServiceWorkerOrMessagePort;
 use crate::dom::bindings::inheritance::Castable;
+use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::str::DOMString;
 use crate::dom::bindings::structuredclone;
@@ -538,6 +539,7 @@ impl ServiceWorkerGlobalScope {
             .expect("Thread spawning failed")
     }
 
+    #[expect(unsafe_code)]
     fn handle_mixed_message(&self, msg: MixedMessage, cx: &mut JSContext) -> bool {
         match msg {
             #[cfg(feature = "devtools")]
@@ -560,6 +562,7 @@ impl ServiceWorkerGlobalScope {
         false
     }
 
+    #[expect(unsafe_code)]
     fn handle_script_event(&self, msg: ServiceWorkerScriptMsg, cx: &mut JSContext) {
         use self::ServiceWorkerScriptMsg::*;
 
@@ -627,20 +630,29 @@ impl ServiceWorkerGlobalScope {
                 match event.respond_with_value() {
                     Some(val) if val.is_object() => {
                         rooted!(&in(cx) let obj = val.to_object());
-                        let promise = Promise::new_with_js_promise(cx, obj.handle());
-                        let global = self.upcast::<GlobalScope>();
-                        let handler = PromiseNativeHandler::new(
-                            cx,
-                            global,
-                            Some(Box::new(RespondWithFulfillmentHandler {
-                                chan: mediator.response_chan.clone(),
-                            })),
-                            Some(Box::new(RespondWithRejectionHandler {
-                                chan: mediator.response_chan,
-                            })),
-                        );
-                        let mut realm = CurrentRealm::assert(cx);
-                        promise.append_native_handler(&mut realm, &handler);
+                        // The respondWith argument is awaited per spec — it is
+                        // usually a promise, but a direct Response (or any
+                        // non-promise value) resolves immediately. A Response
+                        // object is never a promise, so discriminate by trying
+                        // the direct extraction first.
+                        if unsafe { root_from_object_static::<crate::dom::fetch::response::Response>(obj.get()) }.is_ok() {
+                            handle_respond_with_value(cx, obj.handle(), &mediator.response_chan);
+                        } else {
+                            let promise = Promise::new_with_js_promise(cx, obj.handle());
+                            let global = self.upcast::<GlobalScope>();
+                            let handler = PromiseNativeHandler::new(
+                                cx,
+                                global,
+                                Some(Box::new(RespondWithFulfillmentHandler {
+                                    chan: mediator.response_chan.clone(),
+                                })),
+                                Some(Box::new(RespondWithRejectionHandler {
+                                    chan: mediator.response_chan,
+                                })),
+                            );
+                            let mut realm = CurrentRealm::assert(cx);
+                            promise.append_native_handler(&mut realm, &handler);
+                        }
                     },
                     _ => {
                         let _ = mediator.response_chan.send(None);
@@ -731,38 +743,43 @@ impl Callback for RespondWithFulfillmentHandler {
             let _ = self.chan.send(None);
             return;
         }
-        let obj = v.get().to_object();
-        let Ok(response) = (unsafe { root_from_object_static::<Response>(obj) }) else {
-            let _ = self.chan.send(None);
-            return;
-        };
-        let global = GlobalScope::from_current_realm(cx);
-        let handler;
-        let body_promise;
-        let status;
-        let headers;
-        {
-            let cx2: &mut JSContext = cx.deref_mut();
-            status = response.status_snapshot();
-            headers = response.headers_snapshot(cx2);
-            // The body lives in a stream — consume it asynchronously and
-            // answer the mediator when the bytes arrive.
-            body_promise = consume_body(cx2, &*response, BodyType::Text);
-            handler = PromiseNativeHandler::new(
-            cx2,
-            &global,
-            Some(Box::new(RespondWithBodyHandler {
-                chan: self.chan.clone(),
-                status,
-                headers,
-            })),
-            Some(Box::new(RespondWithRejectionHandler {
-                chan: self.chan.clone(),
-            })),
-        );
-        }
-        body_promise.append_native_handler(cx, &handler);
+        rooted!(&in(cx) let obj = v.get().to_object());
+        handle_respond_with_value(cx.deref_mut(), obj.handle(), &self.chan);
     }
+}
+
+/// Shared extraction for a resolved respondWith object (either the direct
+/// argument or a promise's resolution value): if it is a Response, chain the
+/// asynchronous body consumption and answer the mediator when the bytes
+/// arrive; anything else falls back to the network.
+#[expect(unsafe_code)]
+fn handle_respond_with_value(
+    cx: &mut JSContext,
+    obj: js::rust::HandleObject,
+    chan: &GenericCallback<Option<CustomResponse>>,
+) {
+    let Ok(response) = (unsafe { root_from_object_static::<crate::dom::fetch::response::Response>(obj.get()) }) else {
+        let _ = chan.send(None);
+        return;
+    };
+    let status = response.status_snapshot();
+    let headers = response.headers_snapshot(cx);
+    // The body lives in a stream — consume it asynchronously and answer
+    // the mediator when the bytes arrive.
+    let body_promise = consume_body(cx, &*response, BodyType::Text);
+    let global = response.global();
+    let handler = PromiseNativeHandler::new(
+        cx,
+        &global,
+        Some(Box::new(RespondWithBodyHandler {
+            chan: chan.clone(),
+            status,
+            headers,
+        })),
+        Some(Box::new(RespondWithRejectionHandler { chan: chan.clone() })),
+    );
+    let mut realm = CurrentRealm::assert(cx);
+    body_promise.append_native_handler(&mut realm, &handler);
 }
 
 /// Fulfilled handler for the body-consumption promise: the resolution value
