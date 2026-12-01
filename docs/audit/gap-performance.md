@@ -40,12 +40,13 @@ Sources: feather docs/benchmarks.md measurements (Linux VM llvmpipe + macOS arm6
 30 navs, macOS: feather full-stack grows 411→2299MB with bounded sawtooth vs stock servo's monotone 411→3355MB. No published big-4 apples-to-apples figure, but Chrome/FF long-session stability is mature — they do not grow unboundedly. **Verdict: bounded but not yet big-4-tight; the floor after churn is higher than it should be.**
 
 ## Unmeasured — honest gaps in the performance picture
-1. **JS throughput (JetStream/Speedometer-class)**: never measured in this fleet. Expectation is POOR vs big-4: servo runs SpiderMonkey but historically without the full tiering strategy tuned, no optimized IC paths proven, and Speedometer requires sustained correctness across frameworks servo only partially renders. This is likely the single largest real-world perf gap — modern sites are JS-bound. **Highest-priority measurement gap.**
+1. **JS throughput — MEASURED 2026-12-01, expectation REFUTED** (§5a/§5b): numeric compute 2.5x FASTER than chrome, strings faster, regex parity, object allocation 1.7x behind after tuning plateau (upstream-scale residual). The JS engine is competitive-to-faster.
+1b. **DOM mutation throughput — MEASURED, this is the real gap** (§5c/§5d): 4-8x slower than chrome across all mutation shapes; bisect pins per-node structural cost (not FFI, not JS). Speedometer-shaped mixed churn 7.7x. **This is the single largest real-world perf gap — modern interactive sites are DOM-mutation-bound.**
 2. **Raster/scroll fps**: no frame-pacing measurements exist. Anecdotal: scrolling works but llvmpipe numbers are meaningless; real-GPU raster throughput vs Chrome's mature compositor (decades of driver-specific tuning) is unknown-but-probably-behind.
 3. **Page-load wall time on real sites**: never measured against big-4 on identical hardware/network. The crawler sweep data is qualitative (renders/doesn't), not timed.
 4. **WebGL throughput**: exists but never benchmarked.
 
 ## Performance verdict summary
 - **Strengths**: cold start (at parity-or-better), idle CPU (structurally better), multi-tab memory scaling (structurally better shape).
-- **Weaknesses**: idle RAM floor (behind, needs runtime-floor work), JS throughput (unmeasured, expected poor — the biggest risk), raster tuning (unmeasured, expected behind), page-load wall time (unmeasured).
+- **Weaknesses**: idle RAM floor (behind, needs runtime-floor work), DOM mutation cost (measured 4-8x — the biggest risk); JS throughput measured competitive-to-faster, raster tuning (unmeasured, expected behind), page-load wall time (unmeasured).
 - **Net**: feather is already better than big-4 on exactly the dimensions it was designed for (idle behavior, memory scaling shape) and unproven-or-behind on exactly the dimensions users feel during active use (JS speed, raster, load time). The measurement gaps themselves are a finding: no performance CI exists at all — regressions land undetected.
