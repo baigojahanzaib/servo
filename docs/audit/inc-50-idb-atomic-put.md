@@ -29,7 +29,17 @@ regardless: partial writes persist in the database file.
 Unique constraints are now pre-checked before any write in `put_item`
 (servo commit in the atomic-put PR). A conflicting entry belonging to the same
 record (overwrite re-put with unchanged unique keys) is correctly excluded.
-Post-fix: the same 5-run loop passes 5/5.
+Implementation note: the first-pass pre-check was positioned after the
+object-row write and still leaked the row — caught by extending
+`test_index_maintenance` with atomicity assertions (object row absent, unique
+index count unchanged). Final position: before any write in `put_item`.
+
+Harness correction: initial end-to-end verification was invalidated by a shell
+defect — session-restore reopens stale tabs alongside the probe start URL, so
+two concurrent copies of the test page race against the same database (and the
+shared-profile database accumulates pollution across runs). Deterministic
+backend unit tests are the correct atomicity verification; the e2e harness now
+deletes session.json before boot.
 
 ## Architectural gap documented (not fixed — out of lane scale)
 
