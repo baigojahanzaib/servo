@@ -1,0 +1,48 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+#mover { position: absolute; top: 50px; left: 0; width: 200px; height: 200px; background: linear-gradient(45deg, red, blue); will-change: transform; }
+#mover2 { position: absolute; top: 300px; left: 0; width: 200px; height: 200px; background: linear-gradient(45deg, green, yellow); }
+body { height: 5000px; }
+#out { position: fixed; top: 0; right: 0; background: white; z-index: 99; }
+</style></head><body>
+<div id="mover"></div><div id="mover2"></div><pre id="out"></pre>
+<script>
+// frame-cadence probe: measures the composite/raster pipeline's ability to sustain rAF.
+// battery A: compositor-only transform animation (should be cheap on a threaded compositor)
+// battery B: layout-driven animation (left/top writes force reflow every frame — raster+layout stress)
+function measure(label, drive, ms, done) {
+  const frames = [];
+  let last = 0, start = 0;
+  function tick(t) {
+    if (!start) { start = t; last = t; }
+    frames.push(t - last);
+    last = t;
+    drive(t - start);
+    if (t - start < ms) requestAnimationFrame(tick);
+    else {
+      frames.shift();
+      frames.sort((a,b)=>a-b);
+      const n = frames.length;
+      const med = frames[Math.floor(n/2)];
+      const p90 = frames[Math.floor(n*0.9)];
+      const fps = Math.round(10000/med)/10;
+      done(label + "=fps" + fps + "/med" + (Math.round(med*10)/10) + "/p90 " + (Math.round(p90*10)/10) + "/n" + n);
+    }
+  }
+  requestAnimationFrame(tick);
+}
+const m1 = document.getElementById("mover"), m2 = document.getElementById("mover2");
+const results = [];
+measure("compositor-transform", (el) => {
+  m1.style.transform = "translateX(" + (200 + 150*Math.sin(el/300)) + "px)";
+}, 3000, (r) => {
+  results.push(r);
+  measure("layout-driven", (el) => {
+    m2.style.left = (200 + 150*Math.sin(el/300)) + "px";
+  }, 3000, (r2) => {
+    results.push(r2);
+    const line = "FRAMEBENCH " + results.join(" ");
+    document.getElementById("out").textContent = line;
+    fetch("/swlog?r=" + encodeURIComponent(line)).catch(()=>{});
+  });
+});
+</script></body></html>
