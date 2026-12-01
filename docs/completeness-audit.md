@@ -279,3 +279,20 @@ Servo pref-gates 18+ CSS features with upstream defaults of **false** (const_def
 | text-overflow, line-clamp | enabled | IMPLEMENTED |
 
 **Actionable**: masking + columns are single-flag opt-ins pending render-fidelity verification — cheap experiment: enable both, sweep, compare. If clean, they close a visible rendering-gap class for zero engine work.
+
+## Appendix H — wasm/editing/print/a11y depth (increment 9)
+
+| area | verdict | evidence |
+|---|---|---|
+| WebAssembly core + tiering | IMPLEMENTED | `js_wasm_enabled/baseline/ion` all default **true** — full SpiderMonkey wasm with both tiers; SIMD/threads/exceptions ride SpiderMonkey defaults (verification deep-dive not done) |
+| contenteditable/execCommand | IMPLEMENTED breadth | 27 dedicated command modules (bold/italic/insert*/indent/font*/hilite/sub/superscript etc) — the classic editing command surface is complete; modern InputEvent/beforeinput fidelity unverified (P1 verify for docs-class apps) |
+| print | **ABSENT functional** | no print pipeline in compositing/layout — window.print() has no backend; `@media print` stylesheets parse but nothing consumes them |
+| accessibility tree | PARTIAL | accesskit integrated in compositing+script (2 crate refs) — tree construction exists; node coverage/role completeness unverified end-to-end with a screen reader (P1 product-story verify) |
+
+## Synthesis — what the audit says about feather's position
+
+1. **Classic web surface is near-complete**: DOM, HTML, forms, CSS core, canvas, WebGL, WebAudio, storage, workers, events — implemented breadth across the board, verified on 15+ real sites.
+2. **The modern-app surface is the gap**: WebCodecs/EME/WebRTC/FileSystemAccess/WebGPU-absence block the 2020s application class (video editors, DRM streaming, video calls, local-file apps, ML demos).
+3. **Crash surface is tiny but pointed**: one `@counter-style` CSSOM access kills a script thread — cheap to fix (return empty rule objects), high value per line.
+4. **Single-flag wins exist**: masking + multicol are disabled-by-default opt-ins that downstream feather can enable after a verification sweep.
+5. **Media is the P0 frontier**: MSE large-seek (architectural), autoplay trigger-chain (lane-scale), EME (upstream-scale) — in that order of tractability.
