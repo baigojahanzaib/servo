@@ -403,6 +403,78 @@ impl SqliteEngine {
         Ok(PutItemResult::Key(key))
     }
 
+    /// Write backfilled index entries for existing records (versionchange
+    /// createIndex on a populated store). Rows are (primary key, index keys).
+    fn backfill_index(
+        connection: &Connection,
+        store: object_store_model::Model,
+        index_name: &str,
+        rows: Vec<(IndexedDBKeyType, Vec<IndexedDBKeyType>)>,
+    ) -> Result<(), Error> {
+        let resolved = connection
+            .prepare(
+                "SELECT id, unique_index FROM object_store_index                  WHERE object_store_id = ? AND name = ?",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_row(params![store.id, index_name], |row| {
+                    Ok((row.get::<_, i32>(0)?, row.get::<_, bool>(1)?))
+                })
+                .optional()
+            })?;
+        let Some((index_id, unique)) = resolved else {
+            return Ok(());
+        };
+        for (primary_key, keys) in rows {
+            let serialized_pk = encoding::serialize(&primary_key);
+            for index_key in keys {
+                let serialized_index_key = encoding::serialize(&index_key);
+                if unique {
+                    // A record written after the createIndex (but before this
+                    // backfill lands) already carries its own entry for the new
+                    // index — re-inserting it is not a conflict. A conflicting
+                    // entry for a DIFFERENT record is a genuine unique violation.
+                    let existing_pk = connection
+                        .prepare(
+                            "SELECT object_data_key FROM unique_index_data                              WHERE index_id = ? AND value = ?",
+                        )
+                        .and_then(|mut stmt| {
+                            stmt.query_row(
+                                params![index_id, serialized_index_key],
+                                |row| row.get::<_, Vec<u8>>(0),
+                            )
+                            .optional()
+                        })?;
+                    match existing_pk {
+                        Some(existing) if existing == serialized_pk => {},
+                        Some(_) => {
+                            // Genuine unique violation: a different record already
+                            // holds this index value. Any error type works here —
+                            // it is stringified into the backend error regardless.
+                            return Err(rusqlite::Error::InvalidQuery);
+                        },
+                        None => {
+                            connection.execute(
+                                "INSERT INTO unique_index_data                                  (index_id, value, object_store_id, object_data_key)                                  VALUES (?, ?, ?, ?)",
+                                params![
+                                    index_id,
+                                    serialized_index_key,
+                                    store.id,
+                                    serialized_pk
+                                ],
+                            )?;
+                        },
+                    }
+                } else {
+                    connection.execute(
+                        "INSERT OR IGNORE INTO index_data                          (index_id, value, object_store_id, object_data_key)                          VALUES (?, ?, ?, ?)",
+                        params![index_id, serialized_index_key, store.id, serialized_pk],
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn delete_item(
         connection: &Connection,
         store: object_store_model::Model,
@@ -825,6 +897,16 @@ impl KvsEngine for SqliteEngine {
                         };
                         let _ = callback
                             .send(result.map_err(|e| BackendError::DbErr(format!("{:?}", e))));
+                    },
+                    AsyncOperation::ReadWrite(AsyncReadWriteOperation::BackfillIndex {
+                        callback,
+                        index_name,
+                        rows,
+                    }) => {
+                        let _ = callback.send(
+                            Self::backfill_index(&connection, object_store, &index_name, rows)
+                                .map_err(|e| BackendError::DbErr(format!("{:?}", e))),
+                        );
                     },
                     AsyncOperation::ReadWrite(AsyncReadWriteOperation::RemoveItem {
                         callback,
