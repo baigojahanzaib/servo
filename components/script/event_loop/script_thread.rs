@@ -309,6 +309,12 @@ pub struct ScriptThread {
     /// A list of data pertaining to loads that have not yet received a network response
     incomplete_loads: DomRefCell<Vec<InProgressLoad>>,
 
+    /// Longtask measurements recorded in `profile_event` (which has no
+    /// JSContext), flushed into real PerformanceEntry objects at the next
+    /// message handling point that has one. (pipeline, start, duration)
+    #[no_trace]
+    pending_longtasks: RefCell<Vec<(Option<PipelineId>, CrossProcessInstant, time::Duration)>>,
+
     /// A vector containing parser contexts which have not yet been fully processed
     incomplete_parser_contexts: IncompleteParserContexts,
 
@@ -995,6 +1001,7 @@ impl ScriptThread {
                     last_render_duration: Cell::new(Duration::ZERO),
                     window_proxies: Default::default(),
                     incomplete_loads: DomRefCell::new(vec![]),
+                    pending_longtasks: RefCell::new(vec![]),
                     incomplete_parser_contexts: IncompleteParserContexts(RefCell::new(vec![])),
                     senders,
                     receivers,
@@ -1924,6 +1931,17 @@ impl ScriptThread {
             f()
         };
         let task_duration = start.elapsed();
+        // Long Tasks API: report tasks exceeding 50ms as `longtask`
+        // performance entries. Recorded here and flushed where a JSContext is
+        // available (profile_event doesn't receive one).
+        const LONGTASK_THRESHOLD_MS: u128 = 50;
+        if task_duration.as_millis() > LONGTASK_THRESHOLD_MS {
+            let end = CrossProcessInstant::now();
+            let duration = time::Duration::nanoseconds(task_duration.as_nanos() as i64);
+            self.pending_longtasks
+                .borrow_mut()
+                .push((pipeline_id, end - duration, duration));
+        }
         for (doc_id, doc) in self.documents.borrow().iter() {
             if let Some(pipeline_id) = pipeline_id &&
                 pipeline_id == doc_id &&
@@ -2302,6 +2320,27 @@ impl ScriptThread {
     }
 
     fn handle_msg_from_script(&self, cx: &mut JSContext, msg: MainThreadScriptMsg) {
+        // Flush pending longtask measurements into performance entries.
+        if !self.pending_longtasks.borrow().is_empty() {
+            let pending: Vec<_> = self.pending_longtasks.borrow_mut().drain(..).collect();
+            for (pipeline_id, start_time, duration) in pending {
+                let Some(pipeline_id) = pipeline_id else {
+                    continue;
+                };
+                let Some(global) = self.documents.borrow().find_global(pipeline_id) else {
+                    continue;
+                };
+                let entry = crate::dom::performance::performanceentry::PerformanceEntry::new_buffered(
+                    cx,
+                    &global,
+                    "unknown",
+                    crate::dom::performance::performanceentry::EntryType::Longtask,
+                    start_time,
+                    duration,
+                );
+                global.performance(cx).queue_entry(&entry);
+            }
+        }
         match msg {
             MainThreadScriptMsg::Common(CommonScriptMsg::Task(_, task, pipeline_id, _)) => {
                 let global_scope =
