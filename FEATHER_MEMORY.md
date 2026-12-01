@@ -13770,3 +13770,13 @@ negative-results: NOT servo autoplay-policy (none enforced — js-play always al
 - Suspect locations: webrender texture_cache eviction/alloc for external images; servo compositing display-list embedding of video external images into intermediate surfaces (components/compositing, media-thread/lib.rs WebRenderExternalImageHandlers).
 - Negative results mandatory: (a) wrapper-only blank page paints fine; (b) wrapper+real-asset blank page paints fine; (c) canvas pixel-sampling dead end — cross-origin media taints (same as chrome).
 - Harness: work/bench/blackpaint*.html + ghhero.mp4, cap2.py pixel-diff, probes probe11-16.py.
+
+## sec-win35 (2026-12-01) — cache-poisoning root cause + fix (backlog item 3)
+
+**Symptom: warm boots wedge or misrender after network-interrupted sessions; cleared cache restores health**
+- Root cause: `http_loader` body-stream error path finalized partial accumulated bytes as `ResponseBody::Done`. Cache insertion happens at response start, so any mid-body network abort produced a cache entry with truncated body marked complete — served in-session AND persisted to disk (store filters only is_done entries). RFC 9111: MUST NOT use incomplete responses.
+- Fix servo#296: body marked non-done (Empty) on stream error — never served/persisted, eviction-eligible. Verified with always-truncating server harness: second boot refetches instead of serving cache.
+- Suspect locations for this class: `components/net/http_loader.rs` body-stream map_err finalization; anything writing `ResponseBody::Done` outside the success path. Disk persistence in `components/net/disk_cache.rs` writes through at insert-time (not just shutdown) — taskkill does NOT prevent persistence.
+- Behavioral note: servo retries errored body fetches in-session (observed 2 hits/boot against always-truncating server).
+- Consumer-facing leniency (Data::Done signalled on truncated bodies, so truncated scripts still execute in-session) deliberately unchanged — spec-questionable, followup candidate with wider blast radius.
+- Harness: feather work/bench/cachepoison/server.py pattern — always-truncate with cacheable headers, hit-count discriminates.
