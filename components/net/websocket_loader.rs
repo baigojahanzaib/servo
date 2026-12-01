@@ -353,7 +353,7 @@ pub(crate) async fn start_websocket(
         // NB: servo normalizes ws/wss urls to http/https upstream of this
         // function, so the scheme check is against http(s), not ws(s).
         let use_proxy = matches!(url.scheme(), "https" | "http") && !proxy_uri.is_empty();
-        warn!(
+        trace!(
             "ws-connect decision for {}: scheme={} proxy_uri={:?} use_proxy={}",
             url,
             url.scheme(),
@@ -409,7 +409,7 @@ pub(crate) async fn start_websocket(
                     head.lines().next().unwrap_or("")
                 ))));
             }
-            warn!("ws CONNECT tunnel established via proxy for {}", url);
+            debug!("ws CONNECT tunnel established via proxy for {}", url);
             stream
         } else {
             TcpStream::connect((&*domain.to_string(), port))
