@@ -3032,8 +3032,21 @@ impl Document {
     ) {
         {
             let mut blocking_script = self.pending_parsing_blocking_script.borrow_mut();
-            let entry = blocking_script.as_mut().unwrap();
-            assert!(&*entry.element == element);
+            // The spec assumes this callback only fires for the current pending
+            // parsing-blocking script, but the slot can already be gone in
+            // practice: the pending entry is consumed when the script executes,
+            // and asynchronous completion (notably module fetches) can still
+            // deliver a callback afterwards — e.g. when the element was removed
+            // or the document moved on. Executing the payload again in that
+            // state would be wrong, and panicking takes down the whole page
+            // (web.whatsapp.com hit this intermittently), so the callback is
+            // simply dropped.
+            let Some(entry) = blocking_script.as_mut() else {
+                return;
+            };
+            if &*entry.element != element {
+                return;
+            }
             entry.loaded(result);
         }
         self.process_pending_parsing_blocking_script(cx);
