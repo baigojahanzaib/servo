@@ -180,11 +180,20 @@ impl GStreamerRegistryScanner {
             self.supported_mime_types.insert("video/x-msvideo");
         }
 
-        if has_element_for_media_type(&demux_factories, "application/x-hls") {
-            self.supported_mime_types
-                .insert("application/vnd.apple.mpegurl");
-            self.supported_mime_types.insert("application/x-mpegurl");
-        }
+        // Deliberately NOT registering the HLS container types even though
+        // the demuxer factory exists in the plugin set: playback through the
+        // servosrc push-feed indirection is architecturally broken for
+        // adaptive playlists (the demuxer resolves relative segment/variant
+        // URLs against the meaningless `servosrc://` pipeline URI — see
+        // docs/audit/inc-77). Claiming support here makes canPlayType answer
+        // "maybe", which tells sites native HLS works and suppresses their
+        // hls.js+MSE fallback path that would actually play. Returning ""
+        // is strictly closer to a working browser.
+        // if has_element_for_media_type(&demux_factories, "application/x-hls") {
+        //     self.supported_mime_types
+        //         .insert("application/vnd.apple.mpegurl");
+        //     self.supported_mime_types.insert("application/x-mpegurl");
+        // }
 
         if has_element_for_media_type(&demux_factories, "application/x-wav") ||
             has_element_for_media_type(&demux_factories, "audio/x-wav")
