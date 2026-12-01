@@ -598,6 +598,21 @@ impl Request {
         self.request.borrow()
     }
 
+    /// Populate the inner net request's method + headers and the DOM Headers
+    /// object in one step — used by internal construction paths (service
+    /// worker fetch-event dispatch) that must faithfully reflect an
+    /// intercepted client request.
+    pub(crate) fn override_method_and_headers(
+        &self,
+        cx: &mut JSContext,
+        method: HttpMethod,
+        headers: http::HeaderMap,
+    ) {
+        self.request.borrow_mut().method = method;
+        self.request.borrow_mut().headers = headers.clone();
+        self.Headers(cx).set_headers(headers);
+    }
+
     /// Step 11 of <https://fetch.spec.whatwg.org/#dom-global-fetch>
     pub(crate) fn abort_fetch(
         &self,

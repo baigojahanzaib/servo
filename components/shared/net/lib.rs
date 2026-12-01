@@ -121,6 +121,16 @@ impl CustomResponse {
 pub struct CustomResponseMediator {
     pub response_chan: GenericCallback<Option<CustomResponse>>,
     pub load_url: ServoUrl,
+    /// The original request's method, verbatim (e.g. "POST") — the worker's
+    /// fetch event must see the real method, not a fabricated GET.
+    pub method: String,
+    /// The original request's headers — the worker's `request.headers` must
+    /// reflect what the client actually sent.
+    #[serde(
+        deserialize_with = "::hyper_serde::deserialize",
+        serialize_with = "::hyper_serde::serialize"
+    )]
+    pub headers: HeaderMap,
 }
 
 /// [Policies](https://w3c.github.io/webappsec-referrer-policy/#referrer-policy-states)
