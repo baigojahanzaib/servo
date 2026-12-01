@@ -5,3 +5,7 @@
 pub(crate) mod credential;
 pub(crate) mod credentialscontainer;
 pub(crate) mod passwordcredential;
+pub(crate) mod federatedcredential;
+pub(crate) mod identitycredential;
+pub(crate) mod otpcredential;
+pub(crate) mod publickeycredential;
