@@ -334,3 +334,15 @@ True scope: index-key extraction on writes + backend index-table maintenance + c
 `serviceworker_manager.rs:418` — `try_activate_registration` is literally `// TODO: implement.` (empty body, unused param). The install→activate lifecycle dead-ends by construction: FinishInstall messages arrive, find the registration, call try_activate, which does nothing. Workers stall in `installing` forever, exactly as measured.
 
 Scope estimate for real SW activation: the spec Try Activate steps are bounded (waiting-worker transition, activate event dispatch, controllee claiming) but activation is useless without fetch interception — which is the bigger half (navigation/resource routing through active workers). Honest sizing: activation alone lane-scale (~half day incl. verification), activation+interception multi-day/upstream-scale. Recommend: implement activation + activate-event first as a standalone correctness increment (unblocks SW-dependent sites' non-fetch paths), scope interception separately.
+
+## Appendix N — empirical API presence matrix (increment 16, measured not assumed)
+
+Runtime feature-detection on feather debug build (apitest harness, localhost secure-ish context). Corrects several assumption-based verdicts:
+
+**Present that the audit had marked absent** (presence ≠ function — stub status unverified): `serial`, `usb`, `hid`, `wakelock` (navigator.wakeLock), `share` (navigator.share), `gamepad`, `BroadcastChannel`, `SharedWorker`, Notification (permission=default — full API surface present).
+**Confirmed absent**: File System Access (showOpenFilePicker/showDirectoryPicker), Navigation API, WebCodecs (VideoEncoder), WebTransport, speech recognition + synthesis, MIDI, bluetooth, vibrate, DeviceMotion, EyeDropper.
+**pointerlock**: `"pointerLockElement" in document` false — confirmed absent.
+**clipboard**: present including readText — functional verification still needed (presence of the object proves nothing about the permission/IO path).
+**webrtc/webauthn/webgpu**: present as interfaces — consistent with the audit's present-but-stubbed verdicts.
+
+Correction applied: the "55 absent interfaces" census overstates absence for serial/usb/hid/wakelock/share — those interfaces EXIST; their verdict class shifts to unverified-stub. The accurate absence list narrows to: FS Access, Navigation API, WebCodecs, WebTransport, pointer lock, speech (both), MIDI, bluetooth, EyeDropper, PaymentRequest, PushManager.
