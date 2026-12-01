@@ -78,6 +78,54 @@ use crate::dom::types::{
 use crate::dom::window::Window;
 use crate::fetch::network_listener::{self, FetchResponseListener, ResourceTimingListener};
 use crate::realms::enter_auto_realm;
+
+// The generated mozjs binding for CompileModuleScriptToStencil returns
+// already_AddRefed<Stencil> directly. That is not ABI-safe: the C++ class is
+// non-trivially-copyable, so native ABIs return it through a hidden memory
+// output pointer while the small Rust repr(C) type is classified as a
+// register return. Calling the same mangled symbol with an oversized repr(C)
+// return forces the same memory-return classification on both sides; the
+// initialized already_AddRefed occupies the first machine word on SysV and
+// aarch64. This avoids needing a mozjs-internal C++ shim or vendoring mozjs.
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct ModuleStencilAbiReturn {
+    stencil: js::jsapi::already_AddRefed<js::jsapi::JS::Stencil>,
+    _pad: [usize; 2],
+}
+
+#[cfg(target_os = "windows")]
+#[expect(unsafe_code)]
+unsafe extern "C" {
+    #[link_name = "\u{1}__ZN2JS28CompileModuleScriptToStencilEP9JSContextRKNS_22ReadOnlyCompileOptionsERNS_10SourceTextIN7mozilla8Utf8UnitEEE"]
+    fn CompileModuleScriptToStencilAbi(
+        cx: *mut js::jsapi::JSContext,
+        options: *const js::jsapi::JS::ReadOnlyCompileOptions,
+        src_buf: *mut js::jsapi::JS::SourceText<js::jsapi::mozilla::Utf8Unit>,
+    ) -> ModuleStencilAbiReturn;
+}
+
+#[expect(unsafe_code)]
+fn compile_module_script_to_stencil(
+    cx: &mut JSContext,
+    options: *const js::jsapi::JS::ReadOnlyCompileOptions,
+    src_buf: *mut js::jsapi::JS::SourceText<js::jsapi::mozilla::Utf8Unit>,
+) -> js::jsapi::already_AddRefed<js::jsapi::JS::Stencil> {
+    // In non-debug Unix-like ABIs already_AddRefed is returned in registers:
+    // its move constructor and destructor are trivial unless DEBUG is defined.
+    // The ordinary binding is therefore correct outside Windows. MSVC still
+    // uses a hidden return slot for this class, so Windows needs the oversized
+    // return trick below.
+    #[cfg(not(target_os = "windows"))]
+    {
+        unsafe { CompileModuleScriptToStencil(cx, options, src_buf) }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let cx = unsafe { cx.raw_cx() };
+        unsafe { CompileModuleScriptToStencilAbi(cx, options, src_buf) }.stencil
+    }
+}
 use crate::runtime::script_runtime::IntroductionType;
 use crate::scripting::fetching_options::{BaseScript, ScriptFetchOptions};
 use crate::scripting::import_map::{ImportMap, ReferringScript};
@@ -334,7 +382,7 @@ impl ModuleTree {
                         storage.as_mut_ptr(),
                     )
                 } else {
-                    let raw = CompileModuleScriptToStencil(cx, compile_options.ptr, &mut source);
+                    let raw = compile_module_script_to_stencil(cx, compile_options.ptr, &mut source);
                     let stencil = Stencil::from_raw(raw);
                     if stencil.is_null() {
                         compiled_stencil = None;
