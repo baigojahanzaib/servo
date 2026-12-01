@@ -1,4 +1,4 @@
-# Increment 22 — drag-drop real-mouse discrimination: PARTIAL, gap pinpointed
+# Increment 22 — drag-drop real-mouse discrimination: PARTIAL
 
 Two real-mouse drags (xdotool mousedown + granular moves + mouseup over drop zone):
 
@@ -6,6 +6,6 @@ Two real-mouse drags (xdotool mousedown + granular moves + mouseup over drop zon
 
 **Broken**: session progression — `dragover`/`drop` never fire despite correct aim and slow granular pointer movement over the target.
 
-**Gap pinpointed**: the spec processing model IS implemented (`components/script/drag/html_drag.rs` — full state machine with dragenter/dragover/drop dispatch logic) but nothing outside `drag/` references it: document/input-event handling never forwards subsequent pointer moves to the active DragSession. The session initiates then goes deaf. Dig entry point: mousemove/mouseup processing in document input handling needs to route to the active drag session — likely lane-scale plumbing since the state machine itself is complete.
+**Gap analysis** (corrected after deeper dig): input plumbing DOES exist — `document_event_handler.rs` tracks `drag_gesture` and forwards every mousemove to `DragGesture::handle_mouse_move_event` with hit-test integration (lines 662-695). The spec state machine also exists (`drag/html_drag.rs` — full dragenter/dragover/drop dispatch logic). So both halves exist but don't produce events in practice — the defect is subtler than unwiring: candidates are (a) DragGesture/session progression logic dropping the session early (the `is_some_and` false-path clears the gesture), (b) hit-test results during drag missing what the session needs, (c) the session firing events at wrong targets. Next dig step: instrument `handle_mouse_move_event` + the html_drag session dispatch with eprintln and observe a real drag — 7-second repro loop with xdotool.
 
-Verdict: drag-drop **PARTIAL** — initiation real, completion unwired. Revises increment 19b's presumed-implemented downward.
+Verdict: drag-drop **PARTIAL** — initiation real, completion broken, both machinery halves present.
