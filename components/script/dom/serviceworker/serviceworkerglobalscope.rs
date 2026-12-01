@@ -5,6 +5,7 @@
 #![cfg_attr(crown, allow(crown::jscontext_first_arg))]
 
 use std::sync::Arc;
+use std::ops::DerefMut;
 use std::sync::atomic::AtomicBool;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -18,6 +19,7 @@ use fonts::FontContext;
 use js::context::{JSContext, RawJSContext};
 use js::conversions::jsstr_to_string;
 use js::realm::CurrentRealm;
+use js::rust::HandleValue;
 use js::jsapi::JS_AddInterruptCallback;
 use js::jsval::UndefinedValue;
 use net_traits::CustomResponseMediator;
@@ -722,8 +724,9 @@ struct RespondWithFulfillmentHandler {
     chan: GenericCallback<Option<CustomResponse>>,
 }
 
+#[expect(unsafe_code)]
 impl Callback for RespondWithFulfillmentHandler {
-    fn callback(&self, cx: &mut CurrentRealm, v: Handle<Value>) {
+    fn callback(&self, cx: &mut CurrentRealm, v: HandleValue) {
         if !v.get().is_object() {
             let _ = self.chan.send(None);
             return;
@@ -733,14 +736,19 @@ impl Callback for RespondWithFulfillmentHandler {
             let _ = self.chan.send(None);
             return;
         };
-        let cx2: &mut JSContext = cx.deref_mut();
-        let status = response.status_snapshot();
-        let headers = response.headers_snapshot(cx2);
-        // The body lives in a stream — consume it asynchronously and answer
-        // the mediator when the bytes arrive.
-        let body_promise = consume_body(cx2, &*response, BodyType::Text);
         let global = GlobalScope::from_current_realm(cx);
-        let handler = PromiseNativeHandler::new(
+        let handler;
+        let body_promise;
+        let status;
+        let headers;
+        {
+            let cx2: &mut JSContext = cx.deref_mut();
+            status = response.status_snapshot();
+            headers = response.headers_snapshot(cx2);
+            // The body lives in a stream — consume it asynchronously and
+            // answer the mediator when the bytes arrive.
+            body_promise = consume_body(cx2, &*response, BodyType::Text);
+            handler = PromiseNativeHandler::new(
             cx2,
             &global,
             Some(Box::new(RespondWithBodyHandler {
@@ -752,6 +760,7 @@ impl Callback for RespondWithFulfillmentHandler {
                 chan: self.chan.clone(),
             })),
         );
+        }
         body_promise.append_native_handler(cx, &handler);
     }
 }
@@ -773,8 +782,9 @@ struct RespondWithBodyHandler {
     headers: http::HeaderMap,
 }
 
+#[expect(unsafe_code)]
 impl Callback for RespondWithBodyHandler {
-    fn callback(&self, cx: &mut CurrentRealm, v: Handle<Value>) {
+    fn callback(&self, cx: &mut CurrentRealm, v: HandleValue) {
         let body = if v.get().is_string() {
             rooted!(&in(cx) let s = v.get().to_string());
             match std::ptr::NonNull::new(s.get()) {
@@ -803,7 +813,7 @@ struct RespondWithRejectionHandler {
 }
 
 impl Callback for RespondWithRejectionHandler {
-    fn callback(&self, _cx: &mut CurrentRealm, _v: Handle<Value>) {
+    fn callback(&self, _cx: &mut CurrentRealm, _v: HandleValue) {
         let _ = self.chan.send(None);
     }
 }
