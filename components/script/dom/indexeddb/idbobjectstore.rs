@@ -46,7 +46,7 @@ use crate::dom::indexeddb::idbrequest::IDBRequest;
 use crate::dom::indexeddb::idbtransaction::IDBTransaction;
 use crate::dom::indexeddb::key::{
     ExtractionResult, can_inject_key_into_value, convert_value_to_key, convert_value_to_key_range,
-    extract_key, inject_key_into_value, is_valid_key_path,
+    extract_index_keys, extract_key, inject_key_into_value, is_valid_key_path,
 };
 
 #[derive(Clone, JSTraceable, MallocSizeOf)]
@@ -368,6 +368,24 @@ impl IDBObjectStore {
     }
 
     /// <https://www.w3.org/TR/IndexedDB-3/#add-or-put>
+    /// Extract this record's key(s) for every index on the store so the backend
+    /// can maintain index entries. Extraction failure or an invalid key means
+    /// the record is simply not indexed for that index (spec behaviour).
+    pub(crate) fn extract_index_entries(
+        &self,
+        cx: &mut JSContext,
+        value: HandleValue,
+    ) -> Fallible<Vec<(String, Vec<IndexedDBKeyType>)>> {
+        let mut index_entries = vec![];
+        for index in self.index_set.borrow().values() {
+            let keys = extract_index_keys(cx, value, index.key_path(), index.multi_entry())?;
+            if !keys.is_empty() {
+                index_entries.push((index.index_name().to_string(), keys));
+            }
+        }
+        Ok(index_entries)
+    }
+
     fn put(
         &self,
         cx: &mut JSContext,
@@ -472,6 +490,7 @@ impl IDBObjectStore {
         let Ok(serialized_value) = postcard::to_stdvec(&cloned_value) else {
             return Err(Error::InvalidState(None));
         };
+        let index_entries = self.extract_index_entries(cx, cloned_js_value.handle())?;
         // Step 12. Let operation be an algorithm to run store a record into an object store with
         // store, clone, key, and no-overwrite flag.
         let request = IDBRequest::execute_async(
@@ -484,6 +503,7 @@ impl IDBObjectStore {
                     value: serialized_value,
                     should_overwrite: !no_overwrite,
                     key_generator_current_number: key_generator_current_number_for_put,
+                    index_entries,
                 })
             },
             None,
@@ -572,6 +592,7 @@ impl IDBObjectStore {
                 AsyncOperation::ReadOnly(AsyncReadOnlyOperation::Iterate {
                     callback,
                     key_range: range,
+                    index_name: None,
                 })
             },
             None,
@@ -742,6 +763,7 @@ impl IDBObjectStoreMethods<crate::DomTypeHolder> for IDBObjectStore {
                     AsyncOperation::ReadOnly(AsyncReadOnlyOperation::GetItem {
                         callback,
                         key_range: q,
+                        index_name: None,
                     })
                 },
                 None,
@@ -774,6 +796,7 @@ impl IDBObjectStoreMethods<crate::DomTypeHolder> for IDBObjectStore {
                     AsyncOperation::ReadOnly(AsyncReadOnlyOperation::GetKey {
                         callback,
                         key_range: q,
+                        index_name: None,
                     })
                 },
                 None,
@@ -812,6 +835,7 @@ impl IDBObjectStoreMethods<crate::DomTypeHolder> for IDBObjectStore {
                         callback,
                         key_range: q,
                         count,
+                        index_name: None,
                     })
                 },
                 None,
@@ -850,6 +874,7 @@ impl IDBObjectStoreMethods<crate::DomTypeHolder> for IDBObjectStore {
                         callback,
                         key_range: q,
                         count,
+                        index_name: None,
                     })
                 },
                 None,
@@ -881,6 +906,7 @@ impl IDBObjectStoreMethods<crate::DomTypeHolder> for IDBObjectStore {
                     AsyncOperation::ReadOnly(AsyncReadOnlyOperation::Count {
                         callback,
                         key_range: q,
+                        index_name: None,
                     })
                 },
                 None,

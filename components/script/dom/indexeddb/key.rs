@@ -636,6 +636,70 @@ pub(crate) enum ExtractionResult {
     Failure,
 }
 
+/// Extract the index keys for a value given an index key path, implementing
+/// <https://w3c.github.io/IndexedDB/#convert-a-value-to-a-multientry-key> for
+/// multiEntry indexes. Returns an empty vec when the record is not indexed for
+/// this index (key path evaluation failure or invalid key).
+#[expect(unsafe_code)]
+pub(crate) fn extract_index_keys(
+    cx: &mut JSContext,
+    value: HandleValue,
+    key_path: &KeyPath,
+    multi_entry: bool,
+) -> Result<Vec<IndexedDBKeyType>, Error> {
+    rooted!(&in(cx) let mut evaluated = UndefinedValue());
+    if let EvaluationResult::Failure =
+        evaluate_key_path_on_value(cx, value, key_path, evaluated.handle_mut())?
+    {
+        return Ok(vec![]);
+    }
+    let handle = evaluated.handle();
+    let mut is_array = false;
+    if multi_entry && handle.is_object() {
+        unsafe {
+            if !IsArrayObject(cx, handle, &mut is_array) {
+                return Err(Error::JSFailed);
+            }
+        }
+    }
+    if !multi_entry || !is_array {
+        // Non-multiEntry indexes, and multiEntry indexes whose evaluated value
+        // is not an array, index by the single converted key.
+        return match convert_value_to_key(cx, handle, None)? {
+            ConversionResult::Valid(key) => Ok(vec![key]),
+            ConversionResult::Invalid => Ok(vec![]),
+        };
+    }
+    // multiEntry over an array value: one entry per element; invalid elements are
+    // skipped. Duplicate elimination happens implicitly in the storage layer.
+    rooted!(&in(cx) let object = handle.to_object());
+    let mut len = 0;
+    unsafe {
+        if !GetArrayLength(cx, object.handle(), &mut len) {
+            return Err(Error::JSFailed);
+        }
+    }
+    let mut keys = vec![];
+    for index in 0..len {
+        rooted!(&in(cx) let mut id: PropertyKey);
+        unsafe {
+            if !JS_IndexToId(cx, index, id.handle_mut()) {
+                return Err(Error::JSFailed);
+            }
+        }
+        rooted!(&in(cx) let mut entry = UndefinedValue());
+        unsafe {
+            if !JS_GetPropertyById(cx, object.handle(), id.handle(), entry.handle_mut()) {
+                return Err(Error::JSFailed);
+            }
+        }
+        if let ConversionResult::Valid(key) = convert_value_to_key(cx, entry.handle(), None)? {
+            keys.push(key);
+        }
+    }
+    Ok(keys)
+}
+
 /// <https://w3c.github.io/IndexedDB/#check-that-a-key-could-be-injected-into-a-value>
 pub(crate) fn can_inject_key_into_value(
     cx: &mut JSContext,
