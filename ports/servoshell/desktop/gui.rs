@@ -688,7 +688,7 @@ impl Gui {
                 egui::Tooltip::always_open(
                     ctx.clone(),
                     LayerId::new(Order::Tooltip, Id::new("tooltip")),
-                    "tooltip layer".into(),
+                    Id::unique("tooltip layer"),
                     webview_rect.right_bottom(),
                 )
                 .show(|ui| ui.add(Label::new(status_text.clone()).extend()));
