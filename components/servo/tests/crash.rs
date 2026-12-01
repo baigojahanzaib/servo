@@ -11,12 +11,12 @@ use std::rc::Rc;
 use dpi::PhysicalSize;
 use euclid::default::Point2D;
 use log::error;
-use servo::{DeviceIntRect, DevicePoint, MouseButton, Opts, WebViewBuilder};
+use servo::{DeviceIntRect, DevicePoint, JSValue, MouseButton, Opts, WebViewBuilder};
 use servo_config::prefs::Preferences;
 use url::Url;
 
 use crate::common::{
-    ServoTest, WebViewDelegateImpl, click_at_point,
+    ServoTest, WebViewDelegateImpl, click_at_point, evaluate_javascript,
     show_webview_and_wait_for_rendering_to_be_ready, wait_for_webview_scene_to_be_up_to_date,
 };
 
@@ -71,6 +71,36 @@ fn test_crash_in_webview() {
         1,
         "A forced crash triggers only a single crash notification"
     );
+
+    let crash_button = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.querySelector('button').textContent",
+    );
+    assert_eq!(crash_button, Ok(JSValue::String("Reload".into())));
+
+    delegate.reset();
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.querySelector('button').click()",
+    );
+    let mut reloaded = false;
+    for _ in 0..10_000 {
+        servo_test.servo().spin_event_loop();
+        if delegate.load_status_changed.get() {
+            reloaded = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(reloaded, "The crash page Reload button should reload the page");
+    let restored_button = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.querySelector('button').textContent",
+    );
+    assert_eq!(restored_button, Ok(JSValue::String("crash".into())));
 
     webview.resize(PhysicalSize::new(300, 300));
     wait_for_webview_scene_to_be_up_to_date(&servo_test, &webview);
