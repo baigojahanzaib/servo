@@ -9335,6 +9335,7 @@ dependencies = [
  "sea-query",
  "sea-query-rusqlite",
  "serde",
+ "servo-allocator",
  "servo-base",
  "servo-config",
  "servo-default-resources",
