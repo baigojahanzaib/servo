@@ -115,6 +115,18 @@ impl Response {
         reflect_dom_object_with_proto(cx, Box::new(Response::new_inherited(None)), global, proto)
     }
 
+    /// Snapshot of the response status for service-worker interception
+    /// serialization.
+    pub(crate) fn status_snapshot(&self) -> HttpStatus {
+        self.status.borrow().clone()
+    }
+
+    /// Snapshot of the response headers as a hyper HeaderMap for
+    /// service-worker interception serialization.
+    pub(crate) fn headers_snapshot(&self, cx: &mut js::context::JSContext) -> HyperHeaders {
+        self.Headers(cx).get_headers_list()
+    }
+
     /// Create a `Response` whose body stream receives the chunks delivered by the network.
     /// This is only for the fetch machinery; a JS-created `Response` is never network-backed.
     pub(crate) fn new_fetch_response(

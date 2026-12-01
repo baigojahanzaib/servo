@@ -16,6 +16,7 @@ use dom_struct::dom_struct;
 use stylo_atoms::Atom;
 use fonts::FontContext;
 use js::context::{JSContext, RawJSContext};
+use js::conversions::jsstr_to_string;
 use js::realm::CurrentRealm;
 use js::jsapi::JS_AddInterruptCallback;
 use js::jsval::UndefinedValue;
@@ -32,6 +33,9 @@ use servo_config::pref;
 use servo_constellation_traits::{
     ScopeThings, ServiceWorkerMsg, WorkerGlobalScopeInit, WorkerScriptLoadOrigin,
 };
+use net_traits::CustomResponse;
+use net_traits::http_status::HttpStatus;
+use servo_base::generic_channel::GenericCallback;
 use servo_url::{MutableOrigin, ServoUrl};
 use style::thread_state::{self, ThreadState};
 
@@ -59,6 +63,10 @@ use crate::dom::extendableevent::ExtendableEvent;
 use crate::dom::bindings::root::Dom;
 use crate::dom::extendablemessageevent::ExtendableMessageEvent;
 use crate::dom::fetch::request::Request;
+use crate::dom::fetch::response::Response;
+use crate::dom::promisenativehandler::{Callback, PromiseNativeHandler};
+use crate::dom::bindings::conversions::root_from_object_static;
+use crate::fetch::body::{BodyType, consume_body};
 use crate::dom::fetchevent::FetchEvent;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::{Promise, RootedPromise};
@@ -610,7 +618,32 @@ impl ServiceWorkerGlobalScope {
                     false,
                 );
                 (*event).upcast::<Event>().dispatch(cx, self.upcast(), false);
-                let _ = mediator.response_chan.send(None);
+                // Consume respondWith: if the handler stored a value, wrap it
+                // as a promise and chain the response extraction through
+                // native handlers — the mediator channel is answered whenever
+                // the promise settles. Anything else falls back to network.
+                match event.respond_with_value() {
+                    Some(val) if val.is_object() => {
+                        rooted!(&in(cx) let obj = val.to_object());
+                        let promise = Promise::new_with_js_promise(cx, obj.handle());
+                        let global = self.upcast::<GlobalScope>();
+                        let handler = PromiseNativeHandler::new(
+                            cx,
+                            global,
+                            Some(Box::new(RespondWithFulfillmentHandler {
+                                chan: mediator.response_chan.clone(),
+                            })),
+                            Some(Box::new(RespondWithRejectionHandler {
+                                chan: mediator.response_chan,
+                            })),
+                        );
+                        let mut realm = CurrentRealm::assert(cx);
+                        promise.append_native_handler(&mut realm, &handler);
+                    },
+                    _ => {
+                        let _ = mediator.response_chan.send(None);
+                    },
+                }
             },
             WakeUp => {},
             SetNetworkOnlineState(online) => {
@@ -674,6 +707,105 @@ impl ServiceWorkerGlobalScopeMethods<crate::DomTypeHolder> for ServiceWorkerGlob
 
     // https://w3c.github.io/ServiceWorker/#dom-serviceworkerglobalscope-onmessageerror
     event_handler!(messageerror, GetOnmessageerror, SetOnmessageerror);
+}
+
+/// Fulfilled handler for the respondWith promise: extracts status, headers
+/// and (asynchronously) body from the resolved Response and answers the
+/// resource-load mediator. Rejection or a non-Response resolution falls back
+/// to the network (spec would synthesize a network error — documented
+/// first-cut deviation).
+#[derive(JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+struct RespondWithFulfillmentHandler {
+    #[no_trace]
+    #[ignore_malloc_size_of = "channel"]
+    chan: GenericCallback<Option<CustomResponse>>,
+}
+
+impl Callback for RespondWithFulfillmentHandler {
+    fn callback(&self, cx: &mut CurrentRealm, v: Handle<Value>) {
+        if !v.get().is_object() {
+            let _ = self.chan.send(None);
+            return;
+        }
+        let obj = v.get().to_object();
+        let Ok(response) = (unsafe { root_from_object_static::<Response>(obj) }) else {
+            let _ = self.chan.send(None);
+            return;
+        };
+        let cx2: &mut JSContext = cx.deref_mut();
+        let status = response.status_snapshot();
+        let headers = response.headers_snapshot(cx2);
+        // The body lives in a stream — consume it asynchronously and answer
+        // the mediator when the bytes arrive.
+        let body_promise = consume_body(cx2, &*response, BodyType::Text);
+        let global = GlobalScope::from_current_realm(cx);
+        let handler = PromiseNativeHandler::new(
+            cx2,
+            &global,
+            Some(Box::new(RespondWithBodyHandler {
+                chan: self.chan.clone(),
+                status,
+                headers,
+            })),
+            Some(Box::new(RespondWithRejectionHandler {
+                chan: self.chan.clone(),
+            })),
+        );
+        body_promise.append_native_handler(cx, &handler);
+    }
+}
+
+/// Fulfilled handler for the body-consumption promise: the resolution value
+/// is the body text (BodyType::Text first cut — binary bodies survive as
+/// their UTF-8 decoding; byte-fidelity is a contained follow-up).
+#[derive(JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+struct RespondWithBodyHandler {
+    #[no_trace]
+    #[ignore_malloc_size_of = "channel"]
+    chan: GenericCallback<Option<CustomResponse>>,
+    #[no_trace]
+    #[ignore_malloc_size_of = "status"]
+    status: HttpStatus,
+    #[no_trace]
+    #[ignore_malloc_size_of = "headers"]
+    headers: http::HeaderMap,
+}
+
+impl Callback for RespondWithBodyHandler {
+    fn callback(&self, cx: &mut CurrentRealm, v: Handle<Value>) {
+        let body = if v.get().is_string() {
+            rooted!(&in(cx) let s = v.get().to_string());
+            match std::ptr::NonNull::new(s.get()) {
+                Some(s) => unsafe { jsstr_to_string(cx, s) }.into_bytes(),
+                None => vec![],
+            }
+        } else {
+            vec![]
+        };
+        let _ = self.chan.send(Some(CustomResponse::new(
+            self.headers.clone(),
+            (self.status.code(), String::from_utf8_lossy(self.status.message()).into_owned()),
+            body,
+        )));
+    }
+}
+
+/// Shared rejection path: any failure in the respondWith chain falls back to
+/// the network.
+#[derive(JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+struct RespondWithRejectionHandler {
+    #[no_trace]
+    #[ignore_malloc_size_of = "channel"]
+    chan: GenericCallback<Option<CustomResponse>>,
+}
+
+impl Callback for RespondWithRejectionHandler {
+    fn callback(&self, _cx: &mut CurrentRealm, _v: Handle<Value>) {
+        let _ = self.chan.send(None);
+    }
 }
 
 impl HasOrigin for ServiceWorkerGlobalScope {
