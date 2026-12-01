@@ -7,6 +7,7 @@
 // NOTE(emilio): This code isn't really executed in Gecko, but we don't want to
 // compile it out so that people remember it exists.
 
+use std::sync::atomic::AtomicBool;
 use crate::Atom;
 use crate::FxHashMap;
 use crate::context::{CascadeInputs, SharedStyleContext};
@@ -1841,6 +1842,12 @@ pub struct DocumentAnimationSet {
     /// The `ElementAnimationSet`s that this set contains.
     #[ignore_malloc_size_of = "Arc is hard"]
     pub sets: Arc<RwLock<FxHashMap<AnimationSetKey, ElementAnimationSet>>>,
+    /// Whether any script-driven (WAAPI) animation input has ever been registered
+    /// in this document. Gates the per-element `sets.read()` lookup in
+    /// `process_animations_for_style` so pages without script animations don't
+    /// bounce the `RwLock` cache line on every styled element.
+    #[ignore_malloc_size_of = "Arc is hard"]
+    pub has_script_inputs: Arc<AtomicBool>,
 }
 
 impl DocumentAnimationSet {
