@@ -42,8 +42,7 @@ use crate::common::{
     show_webview_and_wait_for_rendering_to_be_ready, wait_for_webview_scene_to_be_up_to_date,
 };
 
-/// The size of the display lists WebRender is holding.
-fn retained_display_list_bytes(servo_test: &ServoTest) -> usize {
+fn memory_report_bytes(servo_test: &ServoTest, path: &[&str]) -> usize {
     let report: Arc<Mutex<Option<MemoryReportResult>>> = Arc::default();
     let report_from_callback = report.clone();
     let callback = GenericCallback::new(move |result| {
@@ -66,9 +65,14 @@ fn retained_display_list_bytes(servo_test: &ServoTest) -> usize {
         .results
         .iter()
         .flat_map(|process| process.reports.iter())
-        .filter(|report| report.path == ["webrender", "display-list"])
+        .filter(|report| report.path.iter().map(String::as_str).eq(path.iter().copied()))
         .map(|report| report.size)
         .sum()
+}
+
+/// The size of the display lists WebRender is holding.
+fn retained_display_list_bytes(servo_test: &ServoTest) -> usize {
+    memory_report_bytes(servo_test, &["webrender", "display-list"])
 }
 
 #[test]
@@ -291,6 +295,41 @@ fn test_closing_a_webview_removes_its_pipelines_from_the_scene() {
         after.abs_diff(baseline) < with_both.abs_diff(baseline) / 2,
         "Closing a WebView should return the scene to its single-WebView size \
          (baseline {baseline}, with both {with_both}, after closing {after} bytes)"
+    );
+}
+
+#[test]
+fn test_memory_pressure_purges_allocator_cache() {
+    let servo_test = ServoTest::new();
+    let baseline_active = memory_report_bytes(&servo_test, &["jemalloc-heap-active"]);
+    if baseline_active == 0 {
+        // System-allocator builds do not expose jemalloc statistics or arena purging.
+        return;
+    }
+
+    let allocations = (0..32)
+        .map(|_| {
+            let mut allocation = vec![0_u8; 1024 * 1024];
+            for byte in allocation.iter_mut().step_by(4096) {
+                *byte = 1;
+            }
+            allocation
+        })
+        .collect::<Vec<_>>();
+    drop(allocations);
+
+    let retained_active = memory_report_bytes(&servo_test, &["jemalloc-heap-active"]);
+    servo_test.servo().notify_memory_pressure();
+    for _ in 0..500 {
+        servo_test.servo().spin_event_loop();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let after_pressure_active = memory_report_bytes(&servo_test, &["jemalloc-heap-active"]);
+
+    assert!(
+        after_pressure_active <= retained_active.saturating_sub(16 * 1024 * 1024),
+        "memory pressure should return at least 16MiB of allocator-held pages \
+         (before {retained_active}, after {after_pressure_active})"
     );
 }
 
