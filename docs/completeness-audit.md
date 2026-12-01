@@ -255,3 +255,16 @@ Total: 24 crash-path markers across just 5 files. Hitting any of these panics th
 | Serial API | PARTIAL | `Serial` interface exists but no `SerialPort` — unusable |
 | wasm SIMD/threads/exceptions | unverified | no pref evidence found in quick scan — SpiderMonkey supports all three, but servo pref-gating needs verification |
 
+
+## Appendix J — empirical verification results (increment 11)
+
+Harnesses: /tmp/restylebench/idbtest.html, swtest.html over localhost http. Debug binary of feather-engine tip.
+
+| API | prior verdict | empirical result | upgraded verdict |
+|---|---|---|---|
+| IndexedDB basic ops | IMPLEMENTED-core | upgrade/write/count/read all pass | IMPLEMENTED (confirmed) |
+| **IndexedDB index queries** | (untested) | **getAll() on an index never resolves — no success, no error, hangs permanently** | **PARTIAL-with-defect — P0 for app-class sites: indexes are ubiquitous in real IDB usage (notion/discord-class). Not the multiEntry limitation — plain single-key index queries hang** |
+| Service worker registration | PARTIAL | `navigator.serviceWorker.register()` resolves, correct scope | IMPLEMENTED (registration) |
+| **Service worker activation** | PARTIAL | **stalls in `installing` state forever — never reaches `active` despite skipWaiting(); fetch interception never engages** | **PARTIAL-confirmed — SW-first sites can't use offline/cache strategies; the registration surface is a facade over a stalled lifecycle** |
+
+Two new concrete lane-scale dig targets surfaced: (1) IDB index query hang — likely backend query path or event completion, (2) SW install→activate stall — lifecycle state machine. Both are bounded engine investigations with reliable 10-second repro harnesses.
