@@ -72,3 +72,27 @@ beacons body content. Discriminator: page-fetch beacons INTERCEPTED instead of f
   `#[no_trace]` and `#[ignore_malloc_size_of = "channel"]`.
 - String extraction from the body-resolution jsval: standard DOMString conversion —
   check how stream callbacks convert string jsvals before writing (one remaining lookup).
+
+## IMPLEMENTATION STATUS (session state — resume here)
+
+Landed on devin/sw-respondwith: full chain implemented and instrumented-verified:
+respondWith consumption worker-side (direct-Response discrimination + promise chain +
+consume_body + CustomResponse serialization answering the mediator) + net-side consult
+with service_workers_mode guard. Verified live log sequence:
+`respondWith value present direct-response=true → extraction ok → body handler fired
+is_string=true → answering mediator with 17 bytes → [net] mediator answer arrived →
+[net] returning intercepted response`.
+
+THE REMAINING BREAK (the only one): the synthetic response returns from fetch() but the
+consumer never completes — page fetch promise hangs. Dig direction: compare what
+fetch() callers/resource_thread delivery machinery require of a Response beyond
+ResponseBody::Done — prime candidates: empty url_list (Response::new leaves it empty),
+missing internal_response wiring, resource timing channel protocol, or response-type
+filtering rejecting a bare Default response. Next step: read how the fetch task in
+resource_thread delivers the returned response to the consumer (the processResponse/
+body-chunk protocol) and what a network-produced response carries that the synthetic
+one lacks. Debug eprintln instrumentation ([swint]/[rwchain] tags) is in the tree on
+this branch — remove or keep per review taste in the final PR.
+
+Also note: the two "shape unmatched" log lines in verification runs are the CORRECT
+None-fallback paths (no respondWith for those URLs) — not errors.
