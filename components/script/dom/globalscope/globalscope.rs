@@ -613,9 +613,17 @@ impl GlobalScope {
             new_registration.set_installing(&worker);
         }
 
-        // TODO: 2.7 (waiting worker)
+        // Step 2.7
+        if let Some(worker_id) = _waiting_worker {
+            let worker = self.get_serviceworker(cx, script_url, scope, worker_id);
+            new_registration.set_waiting(&worker);
+        }
 
-        // TODO: 2.8 (active worker)
+        // Step 2.8
+        if let Some(worker_id) = _active_worker {
+            let worker = self.get_serviceworker(cx, script_url, scope, worker_id);
+            new_registration.set_active(&worker);
+        }
 
         // Step 2.9
         self.registration_map

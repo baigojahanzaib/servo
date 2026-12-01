@@ -453,6 +453,12 @@ impl ServiceWorkerGlobalScope {
                     referrer,
                 )
                 .destination(Destination::ServiceWorker)
+                // Spec: service worker script fetches use service-workers mode
+                // "none" — they are never intercepted. Load-bearing beyond
+                // spec-fidelity: without it a respawned worker's own script
+                // load self-intercepts and deadlocks (the worker is active but
+                // still booting, so the fetch forwards to itself).
+                .service_workers_mode(net_traits::request::ServiceWorkersMode::None)
                 .credentials_mode(CredentialsMode::Include)
                 .parser_metadata(ParserMetadata::NotParserInserted)
                 .use_url_credentials(true)
