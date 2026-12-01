@@ -8,9 +8,40 @@ use surfman::{Context, Device};
 
 #[cfg(not(any(
     target_os = "windows",
+    target_os = "macos",
     all(target_os = "linux", not(target_env = "ohos"))
 )))]
 pub(crate) fn setup_gl_accelerated_media(_: RefMut<'_, Device>, _: RefMut<'_, Context>) {}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn setup_gl_accelerated_media(device: RefMut<'_, Device>, context: RefMut<'_, Context>) {
+    use servo::{MediaGlApi, MediaGlContext, MediaNativeDisplay, Servo};
+
+    // The media pipeline uses this context on its own threads, so it must not
+    // be the window's rendering context. Create a dedicated context in the
+    // same sharegroup and intentionally keep it alive for the process lifetime;
+    // Servo's media GL initialization API stores only the raw handle.
+    let descriptor = device.context_descriptor(&context);
+    let Ok(media_context) = device.create_context(&descriptor, Some(&context)) else {
+        return;
+    };
+    let native = device.native_context(&media_context);
+    let cgl_context = native.0 as usize;
+    std::mem::forget(media_context);
+
+    let attributes = device.context_descriptor_attributes(&descriptor);
+    let version = attributes.version;
+    let api = if version.major > 3 || (version.major == 3 && version.minor >= 2) {
+        MediaGlApi::OpenGL3
+    } else {
+        MediaGlApi::OpenGL
+    };
+    Servo::initialize_gl_accelerated_media(
+        MediaNativeDisplay::Unknown,
+        api,
+        MediaGlContext::Cgl(cgl_context),
+    );
+}
 
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub(crate) fn setup_gl_accelerated_media(device: RefMut<'_, Device>, context: RefMut<'_, Context>) {
