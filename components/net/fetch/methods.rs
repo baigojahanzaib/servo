@@ -25,7 +25,8 @@ use net_traits::policy_container::PolicyContainer;
 use net_traits::request::{
     BodyChunkRequest, BodyChunkResponse, CredentialsMode, Destination, Initiator,
     InsecureRequestsPolicy, InternalRequest, Origin, ParserMetadata, RedirectMode, Referrer,
-    Request, RequestBody, RequestId, RequestMode, ResponseTainting, UpgradeInsecureNavigations,
+    Request, RequestBody, RequestId, RequestMode, ResponseTainting, ServiceWorkersMode,
+    UpgradeInsecureNavigations,
     is_cors_safelisted_method, is_cors_safelisted_request_header,
 };
 use net_traits::response::{Response, ResponseBody, ResponseType, TerminationReason};
@@ -232,7 +233,9 @@ pub async fn fetch(request: Request, target: Target<'_>, context: &FetchContext)
     // requests originating inside the worker are not yet exempt, so a worker
     // that blindly re-fetches every intercepted URL can recurse — the spec's
     // skip-service-worker flag is follow-up work.
-    if matches!(request.current_url().scheme(), "http" | "https") {
+    if matches!(request.current_url().scheme(), "http" | "https") &&
+        request.service_workers_mode == ServiceWorkersMode::All
+    {
         let manager = context
             .sw_managers
             .read()
