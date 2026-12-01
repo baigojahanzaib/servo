@@ -79,6 +79,10 @@ use crate::dom::window::Window;
 use crate::fetch::network_listener::{self, FetchResponseListener, ResourceTimingListener};
 use crate::realms::enter_auto_realm;
 
+// Windows note: the hardcoded link name below is the MSVC-mangled symbol
+// (the itanium mangling only exists on unix-like targets; using it here makes
+// the windows link fail with LNK2019). It must match the generated binding.
+//
 // The generated mozjs binding for CompileModuleScriptToStencil returns
 // already_AddRefed<Stencil> directly. That is not ABI-safe: the C++ class is
 // non-trivially-copyable, so native ABIs return it through a hidden memory
@@ -97,7 +101,7 @@ struct ModuleStencilAbiReturn {
 #[cfg(target_os = "windows")]
 #[expect(unsafe_code)]
 unsafe extern "C" {
-    #[link_name = "\u{1}__ZN2JS28CompileModuleScriptToStencilEP9JSContextRKNS_22ReadOnlyCompileOptionsERNS_10SourceTextIN7mozilla8Utf8UnitEEE"]
+    #[link_name = "\u{1}?CompileModuleScriptToStencil@JS@@YA?AU?$already_AddRefed@UInitialStencilAndDelazifications@frontend@js@@@@PEAUJSContext@@AEBVReadOnlyCompileOptions@1@AEAV?$SourceText@TUtf8Unit@mozilla@@@1@@Z"]
     fn CompileModuleScriptToStencilAbi(
         cx: *mut js::jsapi::JSContext,
         options: *const js::jsapi::JS::ReadOnlyCompileOptions,
