@@ -11,6 +11,8 @@ interface Cache {
   [NewObject] Promise<any> match(optional RequestInfo request, optional CacheQueryOptions options = {});
   [NewObject] Promise<undefined> put(optional RequestInfo request, optional Response response);
   [NewObject] Promise<boolean> delete(optional RequestInfo request, optional CacheQueryOptions options = {});
+  [NewObject] Promise<undefined> add(optional RequestInfo request);
+  [NewObject] Promise<undefined> addAll(optional sequence<RequestInfo> requests);
 };
 
 dictionary CacheQueryOptions {
