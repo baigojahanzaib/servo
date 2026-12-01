@@ -1078,6 +1078,10 @@ pub(crate) fn register_script_animation(
         set.script_inputs.push(input);
         set.dirty = true;
     }
+    manager
+        .sets
+        .has_script_inputs
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     node.set_flag(crate::dom::node::NodeFlags::HAS_EVER_ANIMATED, true);
     manager
         .rooted_animation_nodes
