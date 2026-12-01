@@ -152,3 +152,8 @@ Hard `unimplemented!()`/`todo!()` sites in script/dom (crash-on-hit, not silent 
 | webxr/xrlayer.rs, xrreferencespace.rs | XR niche paths |
 
 Correction to §6: `@counter-style`/`@font-palette-values` are ABSENT (crash-class), not merely unverified.
+
+## Appendix B — corrections (increment 3)
+
+- **IndexedDB upgraded**: there IS a dedicated durable backend — `components/storage/` with rusqlite/sea-query and an `indexeddb/` submodule. Verdict: **IMPLEMENTED-core** — durable sqlite-backed storage with full object-store/index/transaction structure; the concrete gaps are narrower: multiEntry index keys unsupported (crash-path in key.rs) and edge-case conformance. Remaining risk is conformance-class, not absence-class.
+- Fullscreen: `fullscreenEnabled` machinery present in document.rs — PARTIAL stands, shell-level fullscreen presentation untested.
