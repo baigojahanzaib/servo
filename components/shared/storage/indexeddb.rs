@@ -355,6 +355,15 @@ pub enum AsyncReadWriteOperation {
         index_entries: Vec<(String, Vec<IndexedDBKeyType>)>,
     },
 
+    /// Backfills index entries for existing records after a createIndex in a
+    /// versionchange upgrade. Rows are (record primary key, extracted index keys).
+    /// Unique-index violations error the operation, aborting the transaction.
+    BackfillIndex {
+        callback: GenericCallback<BackendResult<()>>,
+        index_name: String,
+        rows: Vec<(IndexedDBKeyType, Vec<IndexedDBKeyType>)>,
+    },
+
     /// Removes the key/value pair for the given key in the associated idb data
     RemoveItem {
         callback: GenericCallback<BackendResult<()>>,
@@ -368,6 +377,7 @@ impl AsyncReadWriteOperation {
     fn notify_error(&self, error: BackendError) {
         let _ = match self {
             Self::PutItem { callback, .. } => callback.send(Err(error)),
+            Self::BackfillIndex { callback, .. } => callback.send(Err(error)),
             Self::RemoveItem { callback, .. } => callback.send(Err(error)),
             Self::Clear(callback) => callback.send(Err(error)),
         };

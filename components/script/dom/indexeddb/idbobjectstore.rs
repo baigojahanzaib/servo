@@ -20,7 +20,7 @@ use script_bindings::reflector::{Reflector, reflect_dom_object};
 use servo_base::generic_channel::{GenericSend, GenericSender};
 use storage_traits::indexeddb::{
     self, AsyncOperation, AsyncReadOnlyOperation, AsyncReadWriteOperation, AsyncSchemaOperation,
-    IndexedDBKeyType, IndexedDBThreadMsg,
+    IndexedDBKeyRange, IndexedDBKeyType, IndexedDBThreadMsg,
 };
 
 use crate::dom::bindings::codegen::Bindings::IDBCursorBinding::IDBCursorDirection;
@@ -39,7 +39,7 @@ use crate::dom::bindings::str::DOMString;
 use crate::dom::bindings::structuredclone;
 use crate::dom::domstringlist::DOMStringList;
 use crate::dom::globalscope::GlobalScope;
-use crate::dom::indexeddb::idbcursor::{IDBCursor, IterationParam, ObjectStoreOrIndex};
+use crate::dom::indexeddb::idbcursor::{BackfillSpec, IDBCursor, IterationParam, ObjectStoreOrIndex};
 use crate::dom::indexeddb::idbcursorwithvalue::IDBCursorWithValue;
 use crate::dom::indexeddb::idbindex::IDBIndex;
 use crate::dom::indexeddb::idbrequest::IDBRequest;
@@ -579,10 +579,11 @@ impl IDBObjectStore {
         // the steps to iterate a cursor as operation, using the current Realm as targetRealm, and
         // cursor.
         let iteration_param = IterationParam {
-            cursor: Trusted::new(&cursor),
+            cursor: Some(Trusted::new(&cursor)),
             key: None,
             primary_key: None,
             count: None,
+            backfill: None,
         };
 
         IDBRequest::execute_async(
@@ -1077,7 +1078,36 @@ impl IDBObjectStoreMethods<crate::DomTypeHolder> for IDBObjectStore {
         }
 
         // Step 12. Add index to this object store handle's index set.
-        let index = self.add_index(cx, name, options, key_path);
+        let index = self.add_index(cx, name.clone(), options, key_path.clone());
+
+        // Spec-mandated backfill: records already in the store must be indexed.
+        // Queue an internal Iterate over the whole store; the response handler
+        // extracts keys per record and writes the entries (see the backfill
+        // interception in IDBRequest::handle_async_request_finished).
+        let backfill_iteration = IterationParam {
+            cursor: None,
+            key: None,
+            primary_key: None,
+            count: None,
+            backfill: Some(BackfillSpec {
+                index_name: name.to_string(),
+                key_path: key_path.into(),
+                multi_entry: options.multiEntry,
+            }),
+        };
+        let _ = IDBRequest::execute_async(
+            cx,
+            self,
+            |callback| {
+                AsyncOperation::ReadOnly(AsyncReadOnlyOperation::Iterate {
+                    callback,
+                    key_range: IndexedDBKeyRange::default(),
+                    index_name: None,
+                })
+            },
+            None,
+            Some(backfill_iteration),
+        );
 
         // Step 13. Return a new index handle associated with index and this object store handle.
         Ok(index)

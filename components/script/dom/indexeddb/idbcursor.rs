@@ -330,10 +330,11 @@ impl IDBCursorMethods<crate::DomTypeHolder> for IDBCursor {
         // source, the steps to iterate a cursor as operation and request, using the current Realm
         // as targetRealm, this cursor and count.
         let iteration_param = IterationParam {
-            cursor: Trusted::new(self),
+            cursor: Some(Trusted::new(self)),
             key: None,
             primary_key: None,
             count: Some(count),
+            backfill: None,
         };
 
         let range = self.range.clone();
@@ -425,10 +426,11 @@ impl IDBCursorMethods<crate::DomTypeHolder> for IDBCursor {
         // source, the steps to iterate a cursor as operation and request, using the current Realm
         // as targetRealm, this cursor and key (if given).
         let iteration_param = IterationParam {
-            cursor: Trusted::new(self),
+            cursor: Some(Trusted::new(self)),
             key,
             primary_key: None,
             count: None,
+            backfill: None,
         };
 
         let range = self.range.clone();
@@ -572,10 +574,11 @@ impl IDBCursorMethods<crate::DomTypeHolder> for IDBCursor {
         // source, the steps to iterate a cursor as operation and request, using the current Realm
         // as targetRealm, this cursor, key and primaryKey.
         let iteration_param = IterationParam {
-            cursor: Trusted::new(self),
+            cursor: Some(Trusted::new(self)),
             key: Some(key),
             primary_key: Some(primary_key),
             count: None,
+            backfill: None,
         };
 
         let range = self.range.clone();
@@ -758,12 +761,25 @@ impl IDBCursorMethods<crate::DomTypeHolder> for IDBCursor {
 
 /// A struct containing parameters for
 /// <https://www.w3.org/TR/IndexedDB-3/#iterate-a-cursor>
+/// What a backfill Iterate must do with the records once they arrive: extract
+/// this index's key path from each value and queue the entries for writing.
+#[derive(Clone)]
+pub(crate) struct BackfillSpec {
+    pub(crate) index_name: String,
+    pub(crate) key_path: storage_traits::indexeddb::KeyPath,
+    pub(crate) multi_entry: bool,
+}
+
 #[derive(Clone)]
 pub(crate) struct IterationParam {
-    pub(crate) cursor: Trusted<IDBCursor>,
+    pub(crate) cursor: Option<Trusted<IDBCursor>>,
     pub(crate) key: Option<IndexedDBKeyType>,
     pub(crate) primary_key: Option<IndexedDBKeyType>,
     pub(crate) count: Option<u32>,
+    /// When set, this Iterate exists to backfill a freshly created index over
+    /// pre-existing records; the response handler extracts keys instead of
+    /// driving a cursor.
+    pub(crate) backfill: Option<BackfillSpec>,
 }
 
 /// <https://www.w3.org/TR/IndexedDB-3/#iterate-a-cursor>
@@ -780,7 +796,11 @@ pub(crate) fn iterate_cursor(
     records: Vec<IndexedDBRecord>,
 ) -> Result<Option<DomRoot<IDBCursor>>, Error> {
     // Unpack IterationParam
-    let cursor = param.cursor.root();
+    let cursor = param
+        .cursor
+        .as_ref()
+        .expect("iterate_cursor requires a cursor")
+        .root();
     let key = param.key.clone();
     let primary_key = param.primary_key.clone();
     let count = param.count;

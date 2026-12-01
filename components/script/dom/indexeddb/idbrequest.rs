@@ -17,7 +17,8 @@ use script_bindings::reflector::{DomObject, reflect_dom_object};
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{GenericSend, SendError};
 use storage_traits::indexeddb::{
-    AsyncOperation, AsyncReadOnlyOperation, BackendError, BackendResult, IndexedDBKeyType,
+    AsyncOperation, AsyncReadOnlyOperation, AsyncReadWriteOperation, BackendError,
+    BackendResult, IndexedDBKeyType,
     IndexedDBRecord, IndexedDBThreadMsg, IndexedDBTxnMode, PutItemResult, SyncOperation,
 };
 use stylo_atoms::Atom;
@@ -40,7 +41,7 @@ use crate::dom::indexeddb::idbcursor::{IterationParam, iterate_cursor};
 use crate::dom::indexeddb::idbcursorwithvalue::IDBCursorWithValue;
 use crate::dom::indexeddb::idbobjectstore::IDBObjectStore;
 use crate::dom::indexeddb::idbtransaction::IDBTransaction;
-use crate::dom::indexeddb::key::key_type_to_jsval;
+use crate::dom::indexeddb::key::{extract_index_keys, key_type_to_jsval};
 use crate::realms::enter_auto_realm;
 
 #[derive(Clone)]
@@ -217,6 +218,73 @@ impl RequestListener {
                     let param = self.iteration_param.as_ref().expect(
                         "iteration_param must be provided by IDBRequest::execute_async for Iterate",
                     );
+                    if let Some(backfill) = param.backfill.clone() {
+                        // This Iterate exists to backfill a freshly created index
+                        // over records that predate it. Extract the index key(s)
+                        // of every record and queue the entries for writing.
+                        let Some(store) = request.source.get() else {
+                            warn!("Backfill iterate without object store source");
+                            return;
+                        };
+                        let mut rows = vec![];
+                        let mut extraction_error = None;
+                        for record in records {
+                            rooted!(&in(cx) let mut value = UndefinedValue());
+                            let read_result = postcard::from_bytes(&record.value)
+                                .map_err(|_| Error::Data(None))
+                                .and_then(|data| {
+                                    structuredclone::read(cx, &global, data, value.handle_mut())
+                                });
+                            if let Err(e) = read_result {
+                                extraction_error = Some(e);
+                                break;
+                            }
+                            let script_key_path =
+                                crate::dom::indexeddb::idbobjectstore::KeyPath::from(
+                                    backfill.key_path.clone(),
+                                );
+                            match extract_index_keys(
+                                cx,
+                                value.handle(),
+                                &script_key_path,
+                                backfill.multi_entry,
+                            ) {
+                                Ok(keys) => {
+                                    if !keys.is_empty() {
+                                        rows.push((record.primary_key.clone(), keys));
+                                    }
+                                },
+                                Err(e) => {
+                                    extraction_error = Some(e);
+                                    break;
+                                },
+                            }
+                        }
+                        if let Some(e) = extraction_error {
+                            Self::handle_async_request_error(&global, cx, request, e, self.request_id);
+                            return;
+                        }
+                        let index_name = backfill.index_name.clone();
+                        let write_result = IDBRequest::execute_async(
+                            cx,
+                            &store,
+                            move |callback| {
+                                AsyncOperation::ReadWrite(AsyncReadWriteOperation::BackfillIndex {
+                                    callback,
+                                    index_name,
+                                    rows,
+                                })
+                            },
+                            None,
+                            None,
+                        );
+                        if let Err(e) = write_result {
+                            Self::handle_async_request_error(&global, cx, request, e, self.request_id);
+                            return;
+                        }
+                        // answer stays undefined; the shared completion below finishes
+                        // this internal request with correct transaction bookkeeping.
+                    } else {
                     let cursor = match iterate_cursor(&global, cx, param, records) {
                         Ok(cursor) => cursor,
                         Err(e) => {
@@ -246,6 +314,7 @@ impl RequestListener {
                         }
                     } else {
                         answer.handle_mut().set(NullValue());
+                    }
                     }
                 },
                 IdbResult::None => {

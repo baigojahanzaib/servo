@@ -160,10 +160,11 @@ impl IDBIndex {
 
         // Step 6. Asynchronously execute a request with iteration_param.
         let iteration_param = IterationParam {
-            cursor: Trusted::new(&cursor),
+            cursor: Some(Trusted::new(&cursor)),
             key: None,
             primary_key: None,
             count: None,
+            backfill: None,
         };
 
         IDBRequest::execute_async(
