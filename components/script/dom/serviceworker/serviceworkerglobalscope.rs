@@ -17,7 +17,7 @@ use dom_struct::dom_struct;
 use stylo_atoms::Atom;
 use fonts::FontContext;
 use js::context::{JSContext, RawJSContext};
-use js::conversions::jsstr_to_string;
+use js::typedarray::{ArrayBufferViewU8, TypedArray};
 use js::realm::CurrentRealm;
 use js::rust::HandleValue;
 use js::jsapi::{IsPromiseObject, JS_AddInterruptCallback};
@@ -603,12 +603,10 @@ impl ServiceWorkerGlobalScope {
             },
             Response(mediator) => {
                 // Dispatch a real FetchEvent for the intercepted load.
-                // First-cut limitations: the mediator carries only the URL —
+                // Limitations: the mediator carries only the URL —
                 // method/headers/body don't transit yet, so the request is a
                 // plain GET with an empty clientId. Sufficient for the
-                // dominant static-asset caching use case. The respondWith
-                // value is not yet consumed (network fallback always) — that
-                // wiring is the next stage.
+                // dominant static-asset caching use case.
                 let request = Request::new(cx, self.upcast(), None, mediator.load_url.clone(), None);
                 let request_dom = Dom::from_ref(&*request);
                 let event = FetchEvent::new(
@@ -766,7 +764,7 @@ fn handle_respond_with_value(
     let headers = response.headers_snapshot(cx);
     // The body lives in a stream — consume it asynchronously and answer
     // the mediator when the bytes arrive.
-    let body_promise = consume_body(cx, &*response, BodyType::Text);
+    let body_promise = consume_body(cx, &*response, BodyType::Bytes);
     let global = response.global();
     let handler = PromiseNativeHandler::new(
         cx,
@@ -783,8 +781,7 @@ fn handle_respond_with_value(
 }
 
 /// Fulfilled handler for the body-consumption promise: the resolution value
-/// is the body text (BodyType::Text first cut — binary bodies survive as
-/// their UTF-8 decoding; byte-fidelity is a contained follow-up).
+/// is a Uint8Array (BodyType::Bytes — byte-fidelity for binary bodies).
 #[derive(JSTraceable, MallocSizeOf)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 struct RespondWithBodyHandler {
@@ -802,11 +799,14 @@ struct RespondWithBodyHandler {
 #[expect(unsafe_code)]
 impl Callback for RespondWithBodyHandler {
     fn callback(&self, cx: &mut CurrentRealm, v: HandleValue) {
-        let body = if v.get().is_string() {
-            rooted!(&in(cx) let s = v.get().to_string());
-            match std::ptr::NonNull::new(s.get()) {
-                Some(s) => unsafe { jsstr_to_string(cx, s) }.into_bytes(),
-                None => vec![],
+        let body = if v.get().is_object() {
+            rooted!(&in(cx) let obj = v.get().to_object());
+            match TypedArray::<ArrayBufferViewU8, *mut js::jsapi::JSObject>::from(obj.get()) {
+                Ok(view) => {
+                    auto_root!(&in(cx) let view = view);
+                    view.to_vec().unwrap_or_default()
+                },
+                Err(_) => vec![],
             }
         } else {
             vec![]
