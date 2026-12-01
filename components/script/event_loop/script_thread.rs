@@ -4100,10 +4100,19 @@ impl ScriptThread {
                     .recv()
                     .expect("Failed to get top-level id from constellation.");
                 if is_parent_fully_active {
-                    window_proxy
-                        .parent()
-                        .expect("Must either have a frame element or remote proxy")
-                        .set_pipeline_id(parent_pipeline);
+                    // The frame element can be detached between navigation start and
+                    // completion (ad-heavy pages churn iframes constantly), leaving this
+                    // proxy without a parent. The navigation result is then orphaned:
+                    // skipping the pipeline-id update is strictly better than panicking
+                    // the whole script thread and taking down every document in it.
+                    if let Some(parent) = window_proxy.parent() {
+                        parent.set_pipeline_id(parent_pipeline);
+                    } else {
+                        warn!(
+                            "Navigation completed for an orphaned browsing context \
+                             (no frame element or remote proxy); skipping parent pipeline update"
+                        );
+                    }
                 }
             }
         }
