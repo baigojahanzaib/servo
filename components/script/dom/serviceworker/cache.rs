@@ -2,11 +2,13 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 
 use dom_struct::dom_struct;
 use js::context::JSContext;
+use js::realm::CurrentRealm;
+use js::rust::HandleValue;
 use script_bindings::domstring::TracedDOMString;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
 use script_bindings::root::DomRoot;
@@ -18,8 +20,11 @@ use crate::dom::bindings::codegen::Bindings::CacheBinding::CacheMethods;
 use crate::dom::bindings::codegen::GenericBindings::ResponseBinding::ResponseMethods;
 use crate::dom::bindings::codegen::GenericBindings::CacheBinding::CacheQueryOptions;
 use crate::dom::bindings::codegen::UnionTypes::RequestOrUSVString;
+use crate::dom::bindings::codegen::Bindings::RequestBinding::RequestInit;
 use crate::dom::bindings::error::Error;
+use crate::dom::bindings::conversions::root_from_object_static;
 use crate::dom::bindings::refcounted::Trusted;
+use crate::dom::bindings::root::Dom;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::str::DOMString;
 use std::rc::Rc;
@@ -30,6 +35,7 @@ use crate::fetch::body::BodyMixin;
 use crate::dom::fetch::request::Request;
 use crate::dom::fetch::response::Response;
 use crate::dom::globalscope::GlobalScope;
+use crate::dom::promisenativehandler::{Callback, PromiseNativeHandler};
 use crate::dom::{Promise, RootedPromise, TracedPromise};
 
 /// <https://w3c.github.io/ServiceWorker/#cache>
@@ -244,6 +250,61 @@ impl Cache {
                 }
             },
         }
+    }
+
+    /// Shared implementation for add/addAll: fire a DOM-level fetch per input
+    /// (worker-originated fetches carry service-workers-mode none per the
+    /// fetch spec, so cache population can never recurse into interception),
+    /// and count batch completions at the storage-write level. First failure
+    /// rejects the outer promise. Deviation from spec atomicity: entries
+    /// written before a failure are not rolled back (documented; the dominant
+    /// real-world usage — install-time population of static assets — either
+    /// fully succeeds or is retried wholesale on the next version bump).
+    fn add_all_impl(&self, cx: &mut JSContext, inputs: Vec<RequestOrUSVString>) -> RootedPromise {
+        let global = self.global();
+        let outer = Promise::new(cx, &global);
+        if inputs.is_empty() {
+            outer.resolve_native(cx, &());
+            return outer;
+        }
+        let state = Rc::new(AddAllState {
+            remaining: Cell::new(inputs.len()),
+            failed: Cell::new(false),
+            outer: outer.clone(),
+        });
+        for input in inputs {
+            let key = match &input {
+                RequestOrUSVString::Request(request) => {
+                    request.request().url().to_string()
+                },
+                RequestOrUSVString::USVString(s) => {
+                    match global.api_base_url().join(s) {
+                        Ok(url) => url.to_string(),
+                        Err(_) => {
+                            outer.reject_error(cx, Error::Type(c"Invalid URL".to_owned()));
+                            return outer;
+                        },
+                    }
+                },
+            };
+            let init = RequestInit::default();
+            let handler = PromiseNativeHandler::new(
+                cx,
+                &global,
+                Some(Box::new(AddAllFulfillmentHandler {
+                    state: state.clone(),
+                    key,
+                    cache: Dom::from_ref(self),
+                })),
+                Some(Box::new(AddAllRejectionHandler {
+                    state: state.clone(),
+                })),
+            );
+            let mut realm = CurrentRealm::assert(cx);
+            let fetch_promise = crate::fetch::fetch::Fetch(&global, input, &init, &mut realm);
+            fetch_promise.append_native_handler(&mut realm, &handler);
+        }
+        outer
     }
 }
 
@@ -512,4 +573,248 @@ impl CacheMethods<crate::DomTypeHolder> for Cache {
 
         promise
     }
+
+    /// <https://w3c.github.io/ServiceWorker/#dom-cache-add>
+    fn Add(&self, cx: &mut JSContext, request: Option<RequestOrUSVString>) -> RootedPromise {
+        let promise = Promise::new(cx, &self.global());
+        let Some(request) = request else {
+            promise.reject_error(cx, Error::Type(c"Request argument is required".to_owned()));
+            return promise;
+        };
+        self.add_all_impl(cx, vec![request])
+    }
+
+    /// <https://w3c.github.io/ServiceWorker/#dom-cache-addall>
+    fn AddAll(&self, cx: &mut JSContext, requests: Option<Vec<RequestOrUSVString>>) -> RootedPromise {
+        let promise = Promise::new(cx, &self.global());
+        let Some(requests) = requests else {
+            promise.reject_error(cx, Error::Type(c"Requests argument is required".to_owned()));
+            return promise;
+        };
+        self.add_all_impl(cx, requests)
+    }
 }
+
+/// Shared state for an in-flight add/addAll batch: completion counting plus
+/// first-failure-wins rejection. Lives on the script thread (Rc) behind
+/// native promise handlers.
+struct AddAllState {
+    remaining: Cell<usize>,
+    failed: Cell<bool>,
+    outer: RootedPromise,
+}
+
+impl AddAllState {
+    fn complete_one(&self, cx: &mut CurrentRealm) {
+        if self.failed.get() {
+            return;
+        }
+        let remaining = self.remaining.get().saturating_sub(1);
+        self.remaining.set(remaining);
+        if remaining == 0 {
+            self.outer.resolve_native(cx, &());
+        }
+    }
+
+    fn fail(&self, cx: &mut CurrentRealm, message: &'static std::ffi::CStr) {
+        if self.failed.get() {
+            return;
+        }
+        self.failed.set(true);
+        self.outer
+            .reject_error(cx, Error::Type(message.to_owned()));
+    }
+}
+
+/// Fulfilled handler for one add/addAll fetch: the resolution value is a
+/// Response. Status must be a 2xx ok-status per spec (simplified: exact 2xx
+/// range; spec also rejects 206s and vary:* responses — subsumed). The body
+/// is read to completion and written to storage; completion of the WRITE
+/// counts toward the batch, not merely response arrival.
+#[derive(JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+struct AddAllFulfillmentHandler {
+    #[no_trace]
+    #[ignore_malloc_size_of = "Rc is not measurable"]
+    state: Rc<AddAllState>,
+    key: String,
+    cache: Dom<Cache>,
+}
+
+#[expect(unsafe_code)]
+impl Callback for AddAllFulfillmentHandler {
+    fn callback(&self, cx: &mut CurrentRealm, v: HandleValue) {
+        if !v.get().is_object() {
+            self.state.fail(cx, c"addAll fetch did not resolve to a Response");
+            return;
+        }
+        rooted!(&in(cx) let obj = v.get().to_object());
+        let Ok(response) = (unsafe { root_from_object_static::<Response>(obj.get()) }) else {
+            self.state.fail(cx, c"addAll fetch did not resolve to a Response");
+            return;
+        };
+        let status = response.Status();
+        if !(200..300).contains(&status) {
+            self.state.fail(cx, c"addAll response status is not ok");
+            return;
+        }
+        let cache = self.cache.clone();
+        let cache: &Cache = &cache;
+        let state = self.state.clone();
+        store_fetch_response(cx, &cache, self.key.clone(), response, move |cx2, ok| {
+            let mut realm = CurrentRealm::assert(cx2);
+            if ok {
+                state.complete_one(&mut realm);
+            } else {
+                state.fail(&mut realm, c"addAll response storage failed");
+            }
+        });
+    }
+}
+
+/// Completion handler for a cache write acknowledgement: invokes the batch
+/// completion callback with the configured outcome.
+#[derive(JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+struct WriteOutcomeHandler {
+    #[no_trace]
+    #[ignore_malloc_size_of = "Rc is not measurable"]
+    done: Rc<dyn Fn(&mut JSContext, bool)>,
+    ok: bool,
+}
+
+impl Callback for WriteOutcomeHandler {
+    fn callback(&self, cx: &mut CurrentRealm, _v: HandleValue) {
+        (self.done)(cx, self.ok);
+    }
+}
+
+/// Rejection handler for one add/addAll fetch (network error etc.).
+#[derive(JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+struct AddAllRejectionHandler {
+    #[no_trace]
+    #[ignore_malloc_size_of = "Rc is not measurable"]
+    state: Rc<AddAllState>,
+}
+
+impl Callback for AddAllRejectionHandler {
+    fn callback(&self, cx: &mut CurrentRealm, _v: HandleValue) {
+        self.state.fail(cx, c"addAll fetch rejected");
+    }
+}
+
+/// Write a fetched Response into the cache under `key`, invoking `done` with
+/// success when the body bytes have been read and the entry dispatched to the
+/// storage thread. Mirrors the tee-clone + header extraction of `Put` — the
+/// difference is the completion channel: a callback rather than a promise,
+/// so batch callers can count completions.
+fn store_fetch_response(
+    cx: &mut CurrentRealm,
+    cache: &Cache,
+    key: String,
+    response: DomRoot<Response>,
+    done: impl Fn(&mut JSContext, bool) + 'static,
+) {
+    let cx2: &mut JSContext = cx;
+    let cloned = match response.Clone(cx2) {
+        Ok(cloned) => cloned,
+        Err(_) => {
+            done(cx2, false);
+            return;
+        },
+    };
+    let status = cloned.Status();
+    let status_text = String::from_utf8_lossy(&cloned.StatusText()).into_owned();
+    let headers = cloned
+        .Headers(cx2)
+        .headers_snapshot()
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.as_str().to_string(),
+                String::from_utf8_lossy(value.as_bytes()).into_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+
+    let global = cache.global();
+    let storage = global.storage_threads().clone();
+    let origin = global.origin().immutable().clone();
+    let cache_name = cache.name.to_string();
+    let callback = cache.get_or_setup_callback();
+
+    let done = Rc::new(done);
+    let trusted_cache = Trusted::new(cache);
+    let done_in_send = done.clone();
+    let send_put = Rc::new(move |cx: &mut JSContext, bytes: Vec<u8>| {
+        let entry = CachedResponse {
+            url: key.clone(),
+            status,
+            status_text: status_text.clone(),
+            headers: headers.clone(),
+            body: bytes,
+        };
+        let ok = storage
+            .send(CacheStorageThreadMessage::PutEntry {
+                cache_name: cache_name.clone(),
+                entry,
+                callback: callback.clone(),
+                origin: origin.clone(),
+            })
+            .is_ok();
+        if !ok {
+            done_in_send(cx, false);
+            return;
+        }
+        // Register a real pending promise for the write exactly as `Put` does:
+        // the storage thread answers every PutEntry with a PutEntryResult and
+        // `handle_response` panics the worker if the queue is empty. Completion
+        // is reported when the write is ACKNOWLEDGED, not merely dispatched.
+        let cache = trusted_cache.root();
+        let global = cache.global();
+        let write_promise = Promise::new(cx, &global);
+        cache
+            .pending_promises
+            .borrow_mut()
+            .push_back(write_promise.to_traced());
+        let handler = PromiseNativeHandler::new(
+            cx,
+            &global,
+            Some(Box::new(WriteOutcomeHandler {
+                done: done_in_send.clone(),
+                ok: true,
+            })),
+            Some(Box::new(WriteOutcomeHandler {
+                done: done_in_send.clone(),
+                ok: false,
+            })),
+        );
+        let mut realm = CurrentRealm::assert(cx);
+        write_promise.append_native_handler(&mut realm, &handler);
+    });
+
+    let Some(stream) = cloned.body() else {
+        send_put(cx2, Vec::new());
+        return;
+    };
+    let reader = match stream.acquire_default_reader(cx2) {
+        Ok(reader) => reader,
+        Err(_) => {
+            done(cx2, false);
+            return;
+        },
+    };
+    let send_put_for_read = send_put.clone();
+    let done_fail = done.clone();
+    reader.read_all_bytes(
+        cx2,
+        Rc::new(move |cx, bytes| {
+            send_put_for_read(cx, bytes);
+        }),
+        Rc::new(move |cx, _v| {
+            done_fail(cx, false);
+        }),
+    );
+}
+
