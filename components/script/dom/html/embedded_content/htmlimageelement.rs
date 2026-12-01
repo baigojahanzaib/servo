@@ -1180,7 +1180,27 @@ impl HTMLImageElement {
         };
 
         match cache_result {
-            ImageCacheResult::Available(ImageOrMetadataAvailable::ImageAvailable { .. }) => {
+            ImageCacheResult::Available(ImageOrMetadataAvailable::ImageAvailable {
+                image,
+                url,
+            }) => {
+                // Spec step 15: if the list of available images contains an entry
+                // for the key, the image request's image data must be set to that
+                // of the entry BEFORE the pending request is upgraded to the
+                // current request. (The previous implementation ignored the cached
+                // image here, so the promotion in finish_reacting_to_environment_change
+                // installed a metadata-less empty request — responsive images selected
+                // through srcset/picture then had no intrinsic dimensions, collapsing
+                // auto-height boxes to zero and rendering blank whenever the selected
+                // URL was already in the image cache.)
+                if let Some(pending_request) =
+                    self.pending_request.safe_borrow_mut(cx.no_gc()).as_mut()
+                {
+                    pending_request.metadata = Some(image.metadata());
+                    pending_request.final_url = Some(url);
+                    pending_request.image = Some(image);
+                    pending_request.load_time = Some(CrossProcessInstant::now());
+                }
                 self.finish_reacting_to_environment_change(
                     selected_source,
                     generation,
