@@ -482,6 +482,25 @@ impl FontFace {
         self.template.borrow().clone()
     }
 
+    /// Mark a CSS-connected font face as loaded after the stylesheet-initiated
+    /// font load has already inserted its template into the `FontContext`.
+    pub(crate) fn finish_loading_from_stylesheet(
+        &self,
+        cx: &mut JSContext,
+        family_name: LowercaseFontFamilyName,
+        template: FontTemplate,
+    ) {
+        if self.status.get() != FontFaceLoadStatus::Loading {
+            return;
+        }
+        *self.template.borrow_mut() = Some((family_name, template));
+        self.status.set(FontFaceLoadStatus::Loaded);
+        self.font_status_promise.resolve_native(cx, &self);
+        if let Some(font_face_set) = self.font_face_set.get() {
+            font_face_set.handle_font_face_status_changed_without_adding_template(cx, self);
+        }
+    }
+
     /// Implements the body of the setter for the descriptor attributes of the [`FontFace`] interface.
     ///
     /// <https://drafts.csswg.org/css-font-loading/#fontface-interface>:

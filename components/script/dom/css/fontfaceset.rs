@@ -105,6 +105,23 @@ impl FontFaceSet {
     }
 
     pub(super) fn handle_font_face_status_changed(&self, cx: &mut JSContext, font_face: &FontFace) {
+        self.handle_font_face_status_changed_with_template_mode(cx, font_face, true);
+    }
+
+    pub(crate) fn handle_font_face_status_changed_without_adding_template(
+        &self,
+        cx: &mut JSContext,
+        font_face: &FontFace,
+    ) {
+        self.handle_font_face_status_changed_with_template_mode(cx, font_face, false);
+    }
+
+    fn handle_font_face_status_changed_with_template_mode(
+        &self,
+        cx: &mut JSContext,
+        font_face: &FontFace,
+        add_template_to_context: bool,
+    ) {
         match font_face.Status() {
             FontFaceLoadStatus::Loading => {
                 // If the FontFaceSet’s [[LoadingFonts]] list is empty, switch the FontFaceSet to loading.
@@ -134,9 +151,11 @@ impl FontFaceSet {
                     .template()
                     .expect("A loaded web font should have a template");
                 let global = self.global();
-                global
-                    .font_context()
-                    .add_template_to_font_context(family_name, template);
+                if add_template_to_context {
+                    global
+                        .font_context()
+                        .add_template_to_font_context(family_name, template);
+                }
                 match global.downcast::<Window>() {
                     Some(window) => window.Document().dirty_all_nodes(cx.no_gc()),
                     None => self.maybe_switch_worker_set_to_loaded(cx),
@@ -238,6 +257,32 @@ impl FontFaceSet {
             }));
 
         true
+    }
+
+    /// Synchronize CSS-connected `FontFace` objects with stylesheet font
+    /// loads that have already completed in the `FontContext`.
+    pub(crate) fn synchronize_loaded_stylesheet_fonts(&self, cx: &mut JSContext) {
+        let entries: Vec<DomRoot<FontFace>> = self
+            .set_entries
+            .borrow()
+            .iter()
+            .map(|font_face| font_face.as_rooted())
+            .collect();
+        let global = self.global();
+        for font_face in entries {
+            if font_face.Status() != FontFaceLoadStatus::Loading {
+                continue;
+            }
+            let Some(font_face_rule) = font_face.css_font_face_rule().as_ref().cloned() else {
+                continue;
+            };
+            if let Some((family_name, template)) = global
+                .font_context()
+                .template_for_font_face_rule(&font_face_rule)
+            {
+                font_face.finish_loading_from_stylesheet(cx, family_name, template);
+            }
+        }
     }
 
     pub(crate) fn waiting_to_fullfill_promise(&self) -> bool {
@@ -432,7 +477,8 @@ impl FontFaceSet {
 
 impl FontFaceSetMethods<crate::DomTypeHolder> for FontFaceSet {
     /// <https://drafts.csswg.org/css-font-loading/#dom-fontfaceset-check>
-    fn Check(&self, font: DOMString, text: DOMString) -> bool {
+    fn Check(&self, cx: &mut JSContext, font: DOMString, text: DOMString) -> bool {
+        self.flush_author_font_set(cx);
         // Steps 1-2. Find the matching font faces; a syntax error means no fonts
         // can be matched, so the answer is false (consistent with the spec's
         // "if a syntax error was returned" handling in the load() algorithm).
@@ -659,6 +705,7 @@ impl Setlike for FontFaceSet {
 
     #[inline(always)]
     fn add(&self, cx: &mut JSContext, face: Self::Key) {
+        face.set_associated_font_face_set(self);
         self.set_entries
             .safe_borrow_mut(cx.no_gc())
             .push(face.as_traced());
