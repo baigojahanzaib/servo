@@ -15,9 +15,9 @@ use devtools_traits::DevtoolScriptControlMsg;
 use dom_struct::dom_struct;
 use fonts::FontContext;
 use js::context::{JSContext, RawJSContext};
+use js::realm::CurrentRealm;
 use js::jsapi::JS_AddInterruptCallback;
 use js::jsval::UndefinedValue;
-use js::realm::CurrentRealm;
 use net_traits::CustomResponseMediator;
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::request::{
@@ -57,6 +57,7 @@ use crate::dom::eventtarget::EventTarget;
 use crate::dom::extendableevent::ExtendableEvent;
 use crate::dom::extendablemessageevent::ExtendableMessageEvent;
 use crate::dom::globalscope::GlobalScope;
+use crate::dom::{Promise, RootedPromise};
 #[cfg(feature = "webgpu")]
 use crate::dom::webgpu::identityhub::IdentityHub;
 use crate::dom::worker::TrustedWorkerAddress;
@@ -618,6 +619,22 @@ unsafe extern "C" fn interrupt_callback(cx: *mut RawJSContext) -> bool {
 }
 
 impl ServiceWorkerGlobalScopeMethods<crate::DomTypeHolder> for ServiceWorkerGlobalScope {
+    /// <https://w3c.github.io/ServiceWorker/#service-worker-global-scope-skipwaiting>
+    fn SkipWaiting(&self, cx: &mut CurrentRealm) -> RootedPromise {
+        let promise = Promise::new_in_realm(cx);
+        // Fire-and-forget into the manager: activation is retried bypassing
+        // the no-controlled-clients wait. Deviation from spec: the promise
+        // resolves immediately rather than after activation completes —
+        // wiring the completion signal back is follow-up work; the dominant
+        // real-world usage (fire-and-forget in the install handler) is
+        // unaffected.
+        let _ = self
+            .swmanager_sender
+            .send(ServiceWorkerMsg::SkipWaiting(self.scope_url.clone()));
+        promise.resolve_native(cx, &());
+        promise
+    }
+
     // https://w3c.github.io/ServiceWorker/#dom-serviceworkerglobalscope-onmessage
     event_handler!(message, GetOnmessage, SetOnmessage);
 

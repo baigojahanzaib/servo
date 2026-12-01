@@ -329,6 +329,10 @@ pub enum ServiceWorkerMsg {
     /// <https://w3c.github.io/ServiceWorker/#algorithms>
     HandleAlgorithm(ServiceWorkerAlgorithm),
     FinishInstall(ServiceWorkerId),
+    /// <https://w3c.github.io/ServiceWorker/#service-worker-global-scope-skipwaiting>
+    /// Sent by a worker scope when skipWaiting() is invoked; carries the
+    /// worker's own scope url.
+    SkipWaiting(ServoUrl),
     SetNetworkOnlineState(bool),
     /// Exit the service worker manager
     Exit,
