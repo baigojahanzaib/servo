@@ -854,6 +854,10 @@ impl Layout for LayoutThread {
             if !reupload_keys.is_empty() {
                 image_cache.reupload_evicted_images(reupload_keys);
             }
+            // Eviction protection is scroll-dependent; enforce the resident
+            // byte budget here as well as on decode completion, otherwise
+            // images that scroll far offscreen after loading are never evicted.
+            image_cache.enforce_memory_budgets();
         }
 
         // Accessibility node bounds are relative to the viewport origin, so a renderer scroll
@@ -2201,6 +2205,9 @@ impl LayoutThread {
                 if !reupload_keys.is_empty() {
                     self.image_cache.reupload_evicted_images(reupload_keys);
                 }
+                // See above: scroll-driven enforcement of the image-memory
+                // resident byte budget.
+                self.image_cache.enforce_memory_budgets();
             }
             true
         } else {

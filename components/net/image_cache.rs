@@ -1296,6 +1296,11 @@ impl ImageCache for ImageCacheImpl {
         }
     }
 
+    fn enforce_memory_budgets(&self) {
+        let mut store = self.store.lock();
+        store.enforce_resident_byte_budget();
+    }
+
     fn memory_reports(&self, prefix: &str, ops: &mut MallocSizeOfOps) -> Vec<Report> {
         let store_size = self.store.lock().size_of(ops);
         let fontdb_size = self.usvg_options.conditional_size_of(ops);
