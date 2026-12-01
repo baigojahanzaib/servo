@@ -41,9 +41,14 @@ construction paths now satisfy the invariant by construction instead of by luck.
 Same passthrough harness that produced the panic: worker does
 `respondWith(fetch(e.request))` plus step-by-step beacon instrumentation
 (pt-handler-entered / pt-fetch-accepted / pt-respondwith-called / inner resolution).
-Pre-fix: only pt-handler-entered arrived, then thread death. Post-fix expectation:
-full chain + `PASSTHROUGH-GOT` with the intercepting worker in the loop — plus the
-string-URL control continuing to work. Result below when run.
+Pre-fix: only pt-handler-entered arrived, then thread death. Post-fix VERIFIED:
+the full chain arrived — `pt-handler-entered → pt-fetch-accepted →
+pt-respondwith-called → pt-inner-resolved status=200` plus
+`PASSTHROUGH-GOT [PASSTHROUGH-REAL-CONTENT]` (network content served THROUGH the
+worker) and the string-URL control `sf-handler-entered → sf-respondwith-called →
+STRINGFETCH-GOT` — zero panics in the launch log. `respondWith(fetch(e.request))`,
+the dominant real-world service worker pattern, now works end-to-end. Beacon
+ordering in the log is network racing, not sequencing.
 
 ## Note on scope
 
