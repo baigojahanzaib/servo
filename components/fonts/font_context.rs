@@ -118,6 +118,23 @@ impl SkrifaFontCache {
     }
 }
 
+fn decode_and_sanitize_font_data(data: &[u8]) -> Result<Vec<u8>, String> {
+    let decompressed;
+    let input = if data.get(..4) == Some(b"wOF2") {
+        // fontsan pipes WOFF2 through a C API that uses totalSfntSize as an
+        // output cap. Some widely-deployed producers undercount that field by
+        // omitting reconstructed per-glyph padding, which makes valid-in-practice
+        // icon fonts fail to decode. Decode with wuff first, then sanitize the
+        // resulting SFNT data.
+        decompressed = wuff::decompress_woff2(data)
+            .map_err(|error| format!("WOFF2 decode failed: {error:?}"))?;
+        decompressed.as_slice()
+    } else {
+        data
+    };
+    fontsan::process(input).map_err(|error| format!("font sanitiser failed: {error:?}"))
+}
+
 /// The FontContext represents the per-thread/thread state necessary for
 /// working with fonts. It is the public API used by the layout and
 /// paint code. It talks directly to the system font service where
@@ -1070,10 +1087,10 @@ impl FontContext {
         data: &[u8],
         descriptors: CSSFontFaceDescriptors,
     ) -> Option<(LowercaseFontFamilyName, FontTemplate)> {
-        let mut bytes = fontsan::process(data)
+        let mut bytes = decode_and_sanitize_font_data(data)
             .inspect_err(|error| {
                 debug!(
-                    "Sanitiser rejected FontFace font: family={} with {error:?}",
+                    "Font processing rejected FontFace font: family={} with {error:?}",
                     descriptors.family_name,
                 );
             })
@@ -1475,11 +1492,11 @@ impl RemoteWebFontDownloader {
             font_data.len()
         );
 
-        let font_data = match fontsan::process(&font_data) {
+        let font_data = match decode_and_sanitize_font_data(&font_data) {
             Ok(bytes) => FontData::from_vec(bytes),
             Err(error) => {
                 debug!(
-                    "Sanitiser rejected web font url={:?} with {error:?}",
+                    "Font processing rejected web font url={:?} with {error:?}",
                     self.url.as_str(),
                 );
                 return self
