@@ -243,3 +243,15 @@ Total: 24 crash-path markers across just 5 files. Hitting any of these panics th
 | contenteditable/execCommand | PARTIAL | dedicated execcommand/contenteditable module exists — editing fidelity untested in session (critical for docs/notion-class apps, P1 verification candidate) |
 
 **Pattern across increments 4-6**: servo's DOM/HTML/forms breadth is high — the failure modes are concentrated in (a) entirely absent interface families (WebCodecs/EME/FSAccess/etc), (b) a small set of CSSOM crash paths, (c) deep-feature fidelity within otherwise-implemented areas (editing, custom-element internals, accessibility tree). This inverts the naive expectation: feather is closer to completeness on the classic-web surface than on the modern-app surface.
+
+## Appendix F — media-graph/graphics/perf-API depth (increment 7)
+
+| area | verdict | evidence |
+|---|---|---|
+| WebAudio node graph | IMPLEMENTED (27 node types) | full graph minus three: **AudioWorkletNode, DynamicsCompressorNode, WaveShaperNode absent** — most music/pro-audio apps work; custom-processing apps break |
+| WebGL extensions | IMPLEMENTED breadth | 18 extension interfaces (EXT*/OES*/WEBGL*/KHR*/ANGLE*) — mainstream extension coverage |
+| Performance API | PARTIAL | Performance/mark/measure/navigation/resource/paint present; **longtask added in fork (#258)**; layout-shift/event-timing/first-input/LCP absent (engine-deep) |
+| ARIA mixin | IMPLEMENTED (surface) | ARIAMixin present — attribute reflection works; full a11y-tree exposure completeness unverified (P1 verify candidate) |
+| Serial API | PARTIAL | `Serial` interface exists but no `SerialPort` — unusable |
+| wasm SIMD/threads/exceptions | unverified | no pref evidence found in quick scan — SpiderMonkey supports all three, but servo pref-gating needs verification |
+
