@@ -329,6 +329,9 @@ pub enum ServiceWorkerMsg {
     /// <https://w3c.github.io/ServiceWorker/#algorithms>
     HandleAlgorithm(ServiceWorkerAlgorithm),
     FinishInstall(ServiceWorkerId),
+    /// Sent by a worker scope when every waitUntil promise of its install
+    /// event has settled — the install event's extended lifetime is over.
+    InstallEventSettled(ServiceWorkerId),
     /// <https://w3c.github.io/ServiceWorker/#service-worker-global-scope-skipwaiting>
     /// Sent by a worker scope when skipWaiting() is invoked; carries the
     /// worker's own scope url.

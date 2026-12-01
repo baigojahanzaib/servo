@@ -24,6 +24,11 @@ use crate::dom::serviceworkerglobalscope::ServiceWorkerGlobalScope;
 pub(crate) struct ExtendableEvent {
     event: Event,
     extensions_allowed: bool,
+    /// Promises passed to waitUntil — the event's extended lifetime. Drained
+    /// by the dispatcher after the event completes dispatch. Heap-wrapped so
+    /// the values are properly traced across GCs while the event lives.
+    #[ignore_malloc_size_of = "mozjs"]
+    extended_promises: script_bindings::cell::DomRefCell<Vec<js::jsapi::Heap<js::jsval::JSVal>>>,
 }
 
 impl ExtendableEvent {
@@ -31,6 +36,7 @@ impl ExtendableEvent {
         ExtendableEvent {
             event: Event::new_inherited(),
             extensions_allowed: true,
+            extended_promises: script_bindings::cell::DomRefCell::new(Vec::new()),
         }
     }
 
@@ -66,6 +72,16 @@ impl ExtendableEvent {
     }
 }
 
+impl ExtendableEvent {
+    /// Drain the extended-lifetime promises collected during dispatch.
+    pub(crate) fn take_extended_promises(&self) -> Vec<js::jsval::JSVal> {
+        std::mem::take(&mut *self.extended_promises.borrow_mut())
+            .iter()
+            .map(|heap| heap.get())
+            .collect()
+    }
+}
+
 impl ExtendableEventMethods<crate::DomTypeHolder> for ExtendableEvent {
     /// <https://w3c.github.io/ServiceWorker/#dom-extendableevent-extendableevent>
     fn Constructor(
@@ -86,13 +102,16 @@ impl ExtendableEventMethods<crate::DomTypeHolder> for ExtendableEvent {
     }
 
     /// <https://w3c.github.io/ServiceWorker/#wait-until-method>
-    fn WaitUntil(&self, _val: HandleValue) -> ErrorResult {
+    fn WaitUntil(&self, val: HandleValue) -> ErrorResult {
         // Step 1
         if !self.extensions_allowed {
             return Err(Error::InvalidState(None));
         }
-        // Step 2
-        // TODO add a extended_promises array to enqueue the `val`
+        // Step 2: add the promise to the event's extended lifetime promises.
+        // Drained by the dispatcher immediately after dispatch completes.
+        let heap = js::jsapi::Heap::default();
+        heap.set(val.get());
+        self.extended_promises.borrow_mut().push(heap);
         Ok(())
     }
 
