@@ -1071,6 +1071,24 @@ impl FontContext {
         true
     }
 
+    pub fn template_for_font_face_rule(
+        &self,
+        font_face_rule: &ServoArc<FontFaceRuleInfo>,
+    ) -> Option<(LowercaseFontFamilyName, FontTemplate)> {
+        self.web_fonts.read().families.iter().find_map(
+            |(family_name, templates)| {
+                templates.templates.iter().find_map(|template| {
+                    let template = template.borrow();
+                    if template.is_defined_by_font_face_rule(font_face_rule) {
+                        Some((family_name.clone(), template.clone()))
+                    } else {
+                        None
+                    }
+                })
+            },
+        )
+    }
+
     pub fn add_template_to_font_context(
         &self,
         family_name: LowercaseFontFamilyName,
