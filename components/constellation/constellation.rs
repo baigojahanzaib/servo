@@ -5808,6 +5808,11 @@ where
         for event_loop in self.event_loops() {
             let _ = event_loop.send(ScriptThreadMessage::TriggerGarbageCollection);
         }
+
+        // Return clean allocator-held pages to the OS as part of process-wide
+        // memory pressure relief. This is safe for live allocations and is
+        // intentionally restricted to this coarse embedder-triggered event.
+        servo_allocator::purge_arenas();
     }
 
     #[servo_tracing::instrument(skip_all)]
