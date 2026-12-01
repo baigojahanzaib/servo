@@ -340,8 +340,21 @@ impl WebSocketMethods<crate::DomTypeHolder> for WebSocket {
         .redirect_mode(RedirectMode::Error);
 
         let task_source = global.task_manager().websocket_task_source().to_sendable();
-        let resource_event_sender =
-            ProfileGenericCallback::new(move |message| match message.unwrap() {
+        let resource_event_sender = ProfileGenericCallback::new(move |message| {
+            let message = match message {
+                Ok(message) => message,
+                Err(error) => {
+                    // A serde/transport failure here previously panicked the IPC
+                    // router thread via unwrap(), killing event delivery for this
+                    // websocket silently (the silent-stall class). Fail the
+                    // connection instead so the page observes a spec-correct close.
+                    log::error!("websocket network-event transport failure: {error}");
+                    fail_the_websocket_connection(address.clone(), &task_source);
+                    return;
+                },
+            };
+            log::trace!("websocket network event received: {message:?}");
+            match message {
                 WebSocketNetworkEvent::ReportCSPViolations(violations) => {
                     let task = ReportCSPViolationTask {
                         websocket: address.clone(),
@@ -369,8 +382,9 @@ impl WebSocketMethods<crate::DomTypeHolder> for WebSocket {
                 WebSocketNetworkEvent::Close(code, reason) => {
                     close_the_websocket_connection(address.clone(), &task_source, code, reason);
                 },
-            })
-            .expect("Couldn't create web socket callback.");
+            }
+        })
+        .expect("Couldn't create web socket callback.");
 
         let channels = FetchChannels::WebSocket {
             event_sender: resource_event_sender,
@@ -547,6 +561,10 @@ impl TaskOnce for ConnectionEstablishedTask {
     /// <https://html.spec.whatwg.org/multipage/#feedback-from-the-protocol:concept-websocket-established>
     fn run_once(self, cx: &mut JSContext) {
         let ws = self.address.root();
+        log::trace!(
+            "ConnectionEstablishedTask running: readyState={:?}",
+            ws.ready_state.get()
+        );
 
         if ws.ready_state.get() != WebSocketRequestState::Connecting {
             return;

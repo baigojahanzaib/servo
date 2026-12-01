@@ -263,11 +263,14 @@ async fn run_ws_loop(
                 match msg {
                     Message::Text(s) => {
                         let message = MessageData::Text(s.as_str().to_owned());
-                        if let Err(e) = resource_event_sender
+                        match resource_event_sender
                             .send(WebSocketNetworkEvent::MessageReceived(message))
                         {
-                            warn!("Error sending websocket notification: {:?}", e);
-                            break;
+                            Ok(()) => trace!("MessageReceived(text) sent to script"),
+                            Err(e) => {
+                                warn!("Error sending websocket notification: {:?}", e);
+                                break;
+                            },
                         }
                     }
 
@@ -371,11 +374,20 @@ pub(crate) async fn start_websocket(
     let protocol_in_use = process_ws_response(&http_state, &response, &url, protocols)?;
 
     if !initiated_close.load(Ordering::SeqCst) {
-        if resource_event_sender
-            .send(WebSocketNetworkEvent::ConnectionEstablished { protocol_in_use })
-            .is_err()
-        {
-            return Ok(response);
+        match resource_event_sender.send(WebSocketNetworkEvent::ConnectionEstablished {
+            protocol_in_use,
+        }) {
+            Ok(()) => trace!("ConnectionEstablished sent to script for {}", url),
+            Err(error) => {
+                // Previously a silent Ok return: no loop, no Fail event — the
+                // exact silent-stall shape. Log so cross-process repros can
+                // distinguish transport death from script-side loss.
+                warn!(
+                    "ConnectionEstablished send failed for {}: {:?} — ws loop not started",
+                    url, error
+                );
+                return Ok(response);
+            },
         }
 
         trace!("about to start ws loop for {}", url);
