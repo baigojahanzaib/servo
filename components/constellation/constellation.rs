@@ -3343,7 +3343,10 @@ where
                     .map(|backtrace| format!("{reason}\n{backtrace}"))
                     .unwrap_or_else(|| reason.clone()),
             ),
-            creation_sandboxing_flag_set: SandboxingFlagSet::all(),
+            // Keep the error page sandboxed, but allow its internal Reload button's
+            // `location.reload()` handler to run.
+            creation_sandboxing_flag_set: SandboxingFlagSet::all() &
+                !SandboxingFlagSet::SANDBOXED_SCRIPTS_BROWSING_CONTEXT_FLAG,
             ..old_load_data.clone()
         };
 
