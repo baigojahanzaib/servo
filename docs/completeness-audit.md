@@ -365,3 +365,14 @@ Promise-level probing (functest harness) — presence-vs-function verdicts:
 **webgpu**: requestAdapter resolves null — no GPU backend behind the interface (expected on VM but the null-resolution path confirms no software fallback wired).
 
 **sw-controller**: not-controlled after activation — consistent with the documented controllee-claiming gap; SW activation (#276/#277) does not yet make pages controlled.
+
+## Appendix P — second empirical round: modern UI primitives + boundary APIs (increment 18, measured)
+
+**Present**: popover, CloseWatcher, DragEvent/InputEvent constructors, beforeinput, selection API, all observer classes incl. ReportingObserver, webauthn platform-authenticator surface, SharedWorker construction (constructs successfully).
+**Absent**: View Transitions, ScrollTimeline, PaymentRequest, PushManager, IdleDetector, ContactPicker, documentPictureInPicture.
+**Boundary verdicts**:
+- fullscreen: rejects without user gesture (spec-plausible path — API machinery exists, gesture-gated behavior unverified)
+- notifications: requestPermission resolves granted (promise machinery works; real prompt UX untested in auto-grant env)
+- **WebRTC honest error confirmed**: `NotSupportedError WebRTC is not available: backend failed to initialize` — the no-transport verdict is exact: construction itself fails cleanly, so sites can feature-detect failure via try/catch but NOT via interface presence (misleading-shell class again, though it at least errors on construction rather than later).
+
+**Net correction to the master list**: the modern-app-surface gap is confirmed as WebCodecs/EME/WebRTC-transport/FSAccess/WebGPU-backend/Navigation-API; the modern-UI-primitive surface (popover/closewatcher/observers/clipboard/wakelock) is largely PRESENT — feather's app-compat gap is narrower than raw interface counting suggested: concentrated in media/DRM/transport/file-access, not UI primitives.
