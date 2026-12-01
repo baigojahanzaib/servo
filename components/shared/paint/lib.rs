@@ -383,6 +383,12 @@ pub enum PaintMessage {
     /// Wakeup signal indicating one or more epoch-less image updates are staged
     /// in [`CoalescingImageUpdateQueue`] for the given [`PainterId`].
     FlushCoalescedImageUpdates(PainterId),
+    /// Wakeup signal indicating that display lists deferred by the churn
+    /// rate-limiter are ready to be forwarded to WebRender for the given
+    /// [`WebViewId`]. Sent from a one-shot timer thread spawned when the first
+    /// deferral happens; this is what guarantees that the *last* display list
+    /// of a burst always lands even when the page goes completely quiet.
+    FlushDeferredDisplayLists(WebViewId),
     /// Pause all pipeline display list processing for the given pipeline until the
     /// following image updates have been received. This is used to ensure that canvas
     /// elements have had a chance to update their rendering and send the image update to

@@ -28,6 +28,7 @@ use net_traits::{CookieSource, MessageData, WebSocketDomAction, WebSocketNetwork
 use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
 use servo_base::generic_channel::CallbackSetter;
 use servo_url::ServoUrl;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::select;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -341,8 +342,80 @@ pub(crate) async fn start_websocket(
     // Race the entire connection attempt (including DNS, TCP and TLS) against
     // cancellation, so a stalled handshake cannot retain the DOM callback.
     let connection = async {
-        let try_socket = TcpStream::connect((&*domain.to_string(), port)).await;
-        let socket = try_socket.map_err(Error::Io)?;
+        // Proxy support for wss (https-proxy CONNECT tunnel): the http(s)
+        // loader already honours network_https_proxy_uri but websockets used
+        // to connect directly, so TLS-fingerprint-discriminating bot walls
+        // (which the sidecar rewriting proxy exists to bypass) still saw the
+        // bare rustls ClientHello on the ws upgrade connection. When the pref
+        // is set and the url is wss, open a CONNECT tunnel through the proxy
+        // first and run TLS over the tunnelled stream.
+        let proxy_uri = servo_config::pref!(network_https_proxy_uri);
+        // NB: servo normalizes ws/wss urls to http/https upstream of this
+        // function, so the scheme check is against http(s), not ws(s).
+        let use_proxy = matches!(url.scheme(), "https" | "http") && !proxy_uri.is_empty();
+        trace!(
+            "ws-connect decision for {}: scheme={} proxy_uri={:?} use_proxy={}",
+            url,
+            url.scheme(),
+            proxy_uri,
+            use_proxy
+        );
+        let socket = if use_proxy {
+            let proxy_authority = proxy_uri
+                .trim_start_matches("http://")
+                .trim_start_matches("https://")
+                .trim_end_matches('/')
+                .to_string();
+            let mut stream = TcpStream::connect(&proxy_authority)
+                .await
+                .map_err(Error::Io)?;
+            let connect_req =
+                format!("CONNECT {domain}:{port} HTTP/1.1\r\nHost: {domain}:{port}\r\n\r\n");
+            stream
+                .write_all(connect_req.as_bytes())
+                .await
+                .map_err(Error::Io)?;
+            // Read the proxy response headers (terminated by CRLFCRLF). A
+            // conforming proxy sends no body for a successful CONNECT, so a
+            // bounded read-until-terminator is sufficient.
+            let mut buf = vec![0u8; 4096];
+            let mut filled = 0usize;
+            loop {
+                if filled >= 4 && buf[..filled].windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+                if filled == buf.len() {
+                    return Err(Error::Io(std::io::Error::other(
+                        "proxy CONNECT response headers too large",
+                    )));
+                }
+                let n = stream.read(&mut buf[filled..]).await.map_err(Error::Io)?;
+                if n == 0 {
+                    return Err(Error::Io(std::io::Error::other(
+                        "proxy closed connection during CONNECT",
+                    )));
+                }
+                filled += n;
+            }
+            let head = String::from_utf8_lossy(&buf[..filled]);
+            let status_ok = head
+                .split("\r\n")
+                .next()
+                .map(|line| line.contains(" 200"))
+                .unwrap_or(false);
+            if !status_ok {
+                return Err(Error::Io(std::io::Error::other(format!(
+                    "proxy CONNECT refused: {}",
+                    head.lines().next().unwrap_or("")
+                ))));
+            }
+            debug!("ws CONNECT tunnel established via proxy for {}", url);
+            stream
+        } else {
+            TcpStream::connect((&*domain.to_string(), port))
+                .await
+                .map_err(Error::Io)?
+        };
         let connector = TlsConnector::from(Arc::new(tls_config));
 
         // TODO(pylbrecht): move request conversion to a separate function

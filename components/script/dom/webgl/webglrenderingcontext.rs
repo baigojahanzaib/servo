@@ -345,6 +345,18 @@ impl WebGLRenderingContext {
     }
 
     pub(crate) fn update_rendering(&self, canvas_epoch: Epoch) -> bool {
+        self.update_rendering_with_epoch(Some(canvas_epoch))
+    }
+
+    /// Worker-driven canvases are not synchronized with any document rendering
+    /// epoch. Their updates must be epoch-less so the painter treats them as
+    /// content updates and generates a new frame instead of waiting for a
+    /// document rendering pass that will never happen.
+    pub(crate) fn update_rendering_without_document_epoch(&self) -> bool {
+        self.update_rendering_with_epoch(None)
+    }
+
+    fn update_rendering_with_epoch(&self, canvas_epoch: Option<Epoch>) -> bool {
         if !self.onscreen() {
             return false;
         }
@@ -357,7 +369,7 @@ impl WebGLRenderingContext {
         webgl_chan
             .send(WebGLMsg::SwapBuffers(
                 vec![self.context_id()],
-                Some(canvas_epoch),
+                canvas_epoch,
                 0, /* time */
             ))
             .is_ok()
@@ -2293,7 +2305,7 @@ impl CanvasContext for WebGLRenderingContext {
                 .is_none_or(|last| now.duration_since(last) >= std::time::Duration::from_millis(16));
             if due {
                 self.last_present.set(Some(now));
-                self.update_rendering(servo_base::Epoch(0));
+                self.update_rendering_without_document_epoch();
             }
         }
     }

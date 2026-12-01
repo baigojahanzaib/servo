@@ -543,6 +543,11 @@ impl Paint {
                     );
                 }
             },
+            PaintMessage::FlushDeferredDisplayLists(webview_id) => {
+                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
+                    painter.flush_deferred_display_lists(webview_id);
+                }
+            },
             PaintMessage::GenerateFrame(painter_ids) => {
                 for painter_id in painter_ids {
                     if let Some(mut painter) = self.maybe_painter_mut(painter_id) {
