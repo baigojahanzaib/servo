@@ -268,6 +268,28 @@ pub(crate) fn decode_static_image(
         dynamic_image.apply_orientation(orientation);
     }
 
+    // Decode cap (inc-52): full-resolution decodes of 2000-4000px feed
+    // images cost 20-50MB resident each and defeat any eviction budget —
+    // the protected viewport window alone holds gigabytes on reddit-class
+    // pages. Cap the longest decoded edge; layout sizes by HTML attrs or
+    // CSS, not decoded dimensions, so rendering is unaffected at typical
+    // display sizes. Steady-state memory drops ~(full/display)^2.
+    static MAX_DECODE_EDGE: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| {
+        std::env::var("FEATHER_IMGMEM_MAX_DECODE_EDGE")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(2048)
+    });
+    if *crate::IMGMEM_ENABLED {
+        let longest = dynamic_image.width().max(dynamic_image.height());
+        if longest > *MAX_DECODE_EDGE {
+            let scale = *MAX_DECODE_EDGE as f32 / longest as f32;
+            let nw = (dynamic_image.width() as f32 * scale).max(1.0) as u32;
+            let nh = (dynamic_image.height() as f32 * scale).max(1.0) as u32;
+            dynamic_image = dynamic_image.resize(nw, nh, image::imageops::FilterType::Lanczos3);
+        }
+    }
+
     // Without an alpha channel every pixel is opaque, so premultiplying would change nothing.
     let has_alpha = dynamic_image.color().has_alpha();
     let mut rgba = dynamic_image.into_rgba8();
