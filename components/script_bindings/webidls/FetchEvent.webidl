@@ -7,7 +7,7 @@
 [Exposed=ServiceWorker,
  Pref="dom_serviceworker_enabled"]
 interface FetchEvent : ExtendableEvent {
-  [Throws] constructor(DOMString type, optional FetchEventInit eventInitDict = {});
+  [Throws] constructor(DOMString type, optional FetchEventInit eventInitDict);
   [SameObject] readonly attribute Request request;
   readonly attribute DOMString clientId;
   readonly attribute DOMString resultingClientId;

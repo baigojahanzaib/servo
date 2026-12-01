@@ -10,6 +10,7 @@ use js::rust::{HandleObject, HandleValue};
 use script_bindings::reflector::reflect_dom_object_with_proto;
 use stylo_atoms::Atom;
 
+use crate::dom::bindings::codegen::Bindings::ExtendableEventBinding::ExtendableEventMethods;
 use crate::dom::bindings::codegen::Bindings::FetchEventBinding::{
     FetchEventInit, FetchEventMethods,
 };
@@ -19,7 +20,7 @@ use crate::dom::bindings::root::{Dom, DomRoot};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::event::Event;
 use crate::dom::extendableevent::ExtendableEvent;
-use crate::dom::request::Request;
+use crate::dom::fetch::request::Request;
 use crate::dom::serviceworkerglobalscope::ServiceWorkerGlobalScope;
 
 /// <https://w3c.github.io/ServiceWorker/#fetch-event>
@@ -44,14 +45,14 @@ pub(crate) struct FetchEvent {
 
 impl FetchEvent {
     pub(crate) fn new_inherited(
-        request: &DomRoot<Request>,
+        request: &Dom<Request>,
         client_id: DOMString,
         resulting_client_id: DOMString,
         is_reload: bool,
     ) -> FetchEvent {
         FetchEvent {
             event: ExtendableEvent::new_inherited(),
-            request: Dom::from_ref(request),
+            request: Dom::from_ref(&**request),
             client_id,
             resulting_client_id,
             is_reload,
@@ -67,7 +68,7 @@ impl FetchEvent {
         type_: Atom,
         bubbles: bool,
         cancelable: bool,
-        request: &DomRoot<Request>,
+        request: &Dom<Request>,
         client_id: DOMString,
         resulting_client_id: DOMString,
         is_reload: bool,
@@ -94,7 +95,7 @@ impl FetchEvent {
         type_: Atom,
         bubbles: bool,
         cancelable: bool,
-        request: &DomRoot<Request>,
+        request: &Dom<Request>,
         client_id: DOMString,
         resulting_client_id: DOMString,
         is_reload: bool,
@@ -125,8 +126,11 @@ impl FetchEventMethods<crate::DomTypeHolder> for FetchEvent {
         worker: &ServiceWorkerGlobalScope,
         proto: Option<HandleObject>,
         type_: DOMString,
-        init: &FetchEventInit,
+        init: Option<&FetchEventInit>,
     ) -> Fallible<DomRoot<FetchEvent>> {
+        // The spec dictionary marks `request` as required; omitting the init
+        // dictionary entirely is therefore a TypeError.
+        let init = init.ok_or(Error::Type(c"FetchEventInit with required request member is needed".to_owned()))?;
         Ok(FetchEvent::new_with_proto(
             cx,
             worker,
@@ -162,7 +166,7 @@ impl FetchEventMethods<crate::DomTypeHolder> for FetchEvent {
     }
 
     /// <https://w3c.github.io/ServiceWorker/#dom-fetchevent-respondwith>
-    fn RespondWith(&self, cx: &mut JSContext, val: HandleValue) -> Fallible<()> {
+    fn RespondWith(&self, val: HandleValue) -> Fallible<()> {
         // Spec step: if the dispatch flag is unset or the event is no longer
         // being dispatched, throw InvalidStateError. Approximated here by the
         // single-call rule until the dispatch-flag plumbing lands with the
@@ -174,7 +178,6 @@ impl FetchEventMethods<crate::DomTypeHolder> for FetchEvent {
         // Rooted for the duration of the call; the stored value is retained
         // for the response-piping implementation to consume.
         self.respond_with.set(val.get());
-        let _ = cx;
         Ok(())
     }
 
