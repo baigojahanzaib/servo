@@ -290,6 +290,13 @@ pub trait ImageCache: Sync + Send {
     /// No-op for caches without eviction support.
     fn reupload_evicted_images(&self, _keys: Vec<ImageKey>) {}
 
+    /// Run resident-byte budget enforcement outside the decode path
+    /// (FEATHER_IMGMEM). Eviction protection depends on scroll-driven
+    /// geometry, so enforcement must also run when geometry changes —
+    /// restricting it to decode completion means it almost never fires.
+    /// No-op for caches without eviction support.
+    fn enforce_memory_budgets(&self) {}
+
     /// Removes the completed image from the image_cache, identified by url, origin, and cors
     fn evict_completed_image(
         &self,
