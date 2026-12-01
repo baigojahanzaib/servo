@@ -1255,6 +1255,15 @@ impl LayoutThread {
                 if let Some(mut data) = dangerous.mutate_data() {
                     data.hint.insert(RestyleHint::restyle_subtree());
                 }
+                // ElementData hints are not enough to make the traversal reach this
+                // container: the dirty-descendants bit must be set on its ancestors.
+                // Otherwise a convergence restyle can be skipped as a no-op when the
+                // root itself has no hint or damage.
+                let mut current = dangerous.traversal_parent();
+                while let Some(parent) = current.take() {
+                    unsafe { parent.set_dirty_descendants() };
+                    current = parent.traversal_parent();
+                }
             }
         }
         for child in node.flat_tree_children() {
