@@ -13760,3 +13760,13 @@ negative-results: NOT servo autoplay-policy (none enforced — js-play always al
 **Harness notes**
 - feather single-instance IPC: booting a second feather-ui.exe forwards the URL to the running instance and exits — taskkill the old instance before probe boots or logs stay empty.
 - devtools evaluateJS harness (work/dt.py) keeps working post-#269; probe scripts in work/probe*.py.
+
+## sec-win34 (2026-12-01) — defect-8 black-paint bracketed: flattening-context × texture-pressure
+
+**Symptom: video plays but paints nothing in complex page context (github hero); perfect in isolation**
+- Confirmed reproducing on tip: playback ct advancing, presenter presenting (6200+ frames), compositor painting page updates — zero video pixels reach screen.
+- In-page A/B: stripping opacity:0.999998/transform/border-radius from the video's ancestor chain → video immediately paints (0 → 23222 pixels changing). Real-world heroes wrap video in flattening stacking contexts (opacity<1, transforms, rounded overflow groups).
+- BUT blank-page repro with the same wrappers AND the actual hero asset does NOT reproduce — video paints fine. The cofactor is page-level: most likely texture-memory pressure (2561×1726 external texture in flattening-surface path under cache pressure fails/evicts silently).
+- Suspect locations: webrender texture_cache eviction/alloc for external images; servo compositing display-list embedding of video external images into intermediate surfaces (components/compositing, media-thread/lib.rs WebRenderExternalImageHandlers).
+- Negative results mandatory: (a) wrapper-only blank page paints fine; (b) wrapper+real-asset blank page paints fine; (c) canvas pixel-sampling dead end — cross-origin media taints (same as chrome).
+- Harness: work/bench/blackpaint*.html + ghhero.mp4, cap2.py pixel-diff, probes probe11-16.py.
