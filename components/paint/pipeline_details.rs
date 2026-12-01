@@ -49,6 +49,20 @@ pub(crate) struct PipelineDetails {
     /// drop because the next mutation always follows.
     pub last_display_list_sent: Option<std::time::Instant>,
 
+    /// The newest display list held back by the churn rate-limiter, waiting for
+    /// the rate-limit window to expire. Dropping superseded intermediate lists
+    /// is only safe when a strictly newer list always follows — but a page that
+    /// mutates exactly once (the `document.write`-during-parse ad-creative
+    /// pattern) produces no follow-up, so the final list of a burst is never
+    /// dropped: it is deferred here and flushed by a one-shot timer. A newer
+    /// list for the same pipeline replaces the stash; a list arriving outside
+    /// the rate-limit window discards it (strictly newer, sent immediately).
+    pub deferred_display_list: Option<(
+        WebRenderEpoch,
+        WebRenderPipelineId,
+        webrender_api::BuiltDisplayList,
+    )>,
+
     /// The `Paint`-side [ScrollTree]. This is used to allow finding and scrolling
     /// nodes in `Paint` before forwarding new offsets to WebRender.
     pub scroll_tree: ScrollTree,
@@ -111,6 +125,7 @@ impl PipelineDetails {
     pub(crate) fn new() -> PipelineDetails {
         PipelineDetails {
             last_display_list_sent: None,
+            deferred_display_list: None,
             pipeline: None,
             parent_pipeline_id: None,
             children: Default::default(),
