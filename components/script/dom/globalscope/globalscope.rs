@@ -655,11 +655,39 @@ impl GlobalScope {
             return;
         };
 
-        // Step 4.4: Set workerObj’s state to state.
-        worker.set_state(state);
+        // Step 4.4: Set workerObj's state to state.
+        worker.set_state(state.clone());
 
         // Step 4.5: Fire an event named statechange at workerObj.
         worker.upcast().fire_event(cx, atom!("statechange"));
+
+        // Propagate the lifecycle transition into the registration object's
+        // installing/waiting/active slots. Without this the slots freeze at
+        // whatever they were when the registration promise resolved and
+        // activation is unobservable to pages.
+        {
+            let registrations = self.registration_map.borrow();
+            for registration in registrations.values() {
+                match state {
+                    ServiceWorkerState::Installed => {
+                        if registration.installing_is(worker_id) {
+                            registration.clear_installing();
+                            registration.set_waiting(&worker);
+                        }
+                    },
+                    ServiceWorkerState::Activating | ServiceWorkerState::Activated => {
+                        if registration.waiting_is(worker_id) {
+                            registration.clear_waiting();
+                        }
+                        if registration.installing_is(worker_id) {
+                            registration.clear_installing();
+                        }
+                        registration.set_active(&worker);
+                    },
+                    _ => {},
+                }
+            }
+        }
 
         self.send_service_worker_state_update_done(worker_id);
     }
