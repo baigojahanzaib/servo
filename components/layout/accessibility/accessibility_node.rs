@@ -3036,6 +3036,7 @@ static HTML_ELEMENT_ROLE_MAPPINGS: LazyLock<FxHashMap<LocalName, Role>> = LazyLo
         (local_name!("aside"), Role::Complementary),
         (local_name!("body"), Role::RootWebArea),
         (local_name!("button"), Role::Button),
+        (local_name!("canvas"), Role::Canvas),
         (local_name!("caption"), Role::Caption),
         (local_name!("dd"), Role::Definition),
         (local_name!("details"), Role::Details),

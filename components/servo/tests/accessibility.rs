@@ -2155,6 +2155,16 @@ fn test_accessibility_form_structure_roles() {
 }
 
 #[test]
+fn test_accessibility_canvas_role() {
+    let url = "data:text/html,<!DOCTYPE html><canvas aria-label='Sales chart' width='100' height='100'></canvas>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let canvas = find_first_matching_node(root, |node| node.role() == Role::Canvas)
+        .expect("Canvas should be exposed");
+    assert_eq!(canvas.label(), Some("Sales chart".to_owned()));
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
