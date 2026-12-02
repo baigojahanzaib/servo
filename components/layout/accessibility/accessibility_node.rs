@@ -1393,7 +1393,8 @@ impl AccessibilityNode {
                 }
             });
         let mut local_damage = LocalAccessibilityDamage::empty();
-        let expanded = aria_bool(&local_name!("aria-expanded"));
+        let expanded = aria_bool(&local_name!("aria-expanded"))
+            .or_else(|| dom_element.accessibility_native_disclosure_state());
         local_damage.insert(self.set_or_clear_expanded(expanded));
         let expansion_disabled = dom_element
             .attribute(&ns!(), &local_name!("disabled"))
@@ -3019,6 +3020,7 @@ static HTML_ELEMENT_ROLE_MAPPINGS: LazyLock<FxHashMap<LocalName, Role>> = LazyLo
         (local_name!("button"), Role::Button),
         (local_name!("caption"), Role::Caption),
         (local_name!("dd"), Role::Definition),
+        (local_name!("details"), Role::Details),
         (local_name!("dialog"), Role::Dialog),
         (local_name!("dl"), Role::DescriptionList),
         (local_name!("dt"), Role::Term),
@@ -3042,6 +3044,7 @@ static HTML_ELEMENT_ROLE_MAPPINGS: LazyLock<FxHashMap<LocalName, Role>> = LazyLo
         (local_name!("nav"), Role::Navigation),
         (local_name!("ol"), Role::List),
         (local_name!("p"), Role::Paragraph),
+        (local_name!("summary"), Role::DisclosureTriangle),
         (local_name!("table"), Role::Table),
         (local_name!("tbody"), Role::RowGroup),
         (local_name!("td"), Role::Cell),
@@ -3062,6 +3065,7 @@ static NAME_FROM_CONTENTS_ROLES: LazyLock<FxHashSet<Role>> = LazyLock::new(|| {
         Role::Cell,
         Role::CheckBox,
         Role::ColumnHeader,
+        Role::DisclosureTriangle,
         Role::DefaultButton,
         Role::GridCell,
         Role::Heading,

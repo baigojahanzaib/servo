@@ -11,6 +11,7 @@ use dom_struct::dom_struct;
 use html5ever::{LocalName, Prefix, local_name, ns};
 use js::context::JSContext;
 use js::rust::HandleObject;
+use layout_api::AccessibilityDamage;
 use script_bindings::cell::DomRefCell;
 use script_bindings::domstring::{DOMString, TracedDOMString};
 use style::selector_parser::PseudoElement;
@@ -32,9 +33,9 @@ use crate::dom::eventtarget::EventTarget;
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::html::htmlslotelement::HTMLSlotElement;
 use crate::dom::iterators::ShadowIncluding;
-use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{
     BindContext, ChildrenMutation, IsShadowTree, Node, NodeDamage, NodeTraits, UnbindContext,
+    virtualmethods::VirtualMethods,
 };
 use crate::dom::shadowroot::ShadowRoot;
 use crate::dom::shadowroot::ua_shadowroot::{CreateUAShadowRootForSelf, UAShadowRoot};
@@ -382,6 +383,14 @@ impl VirtualMethods for HTMLDetailsElement {
         // Step 1. If namespace is not null, then return.
         if *attr.namespace() != ns!() {
             return;
+        }
+
+        if attr.local_name() == &local_name!("open") {
+            // Summary expansion state is derived from its parent details element, so opening
+            // or closing details must reprocess the light-DOM subtree rather than only the
+            // details node itself.
+            self.upcast::<Node>()
+                .add_pending_accessibility_damage_for_subtree(cx.no_gc(), AccessibilityDamage::Node);
         }
 
         // Step 2. If localName is name, then ensure details exclusivity by closing the given element if needed

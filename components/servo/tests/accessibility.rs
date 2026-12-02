@@ -2016,6 +2016,33 @@ fn test_accessibility_aria_combobox_roles() {
 }
 
 #[test]
+fn test_accessibility_native_disclosure_state() {
+    let url = "data:text/html,<!DOCTYPE html><details id='details'><summary>More information</summary><p>Details content</p></details>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_disclosure = |tree: &accesskit_consumer::Tree, expanded| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let details = find_first_matching_node(root.clone(), |node| node.role() == Role::Details)
+            .expect("Details should be exposed");
+        assert_eq!(details.data().is_expanded(), Some(expanded));
+        let summary = find_first_matching_node(root, |node| {
+            node.role() == Role::DisclosureTriangle
+        })
+        .expect("Summary should be exposed as a disclosure triangle");
+        assert_eq!(summary.label(), Some("More information".to_owned()));
+        assert_eq!(summary.data().is_expanded(), Some(expanded));
+    };
+    assert_disclosure(&tree, false);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('details').setAttribute('open','');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_disclosure(&tree, true);
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);

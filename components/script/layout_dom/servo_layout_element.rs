@@ -487,6 +487,26 @@ impl<'dom> ServoLayoutElement<'dom> {
         None
     }
 
+
+    /// Whether this element is a native `<details>` or direct-child `<summary>`
+    /// disclosure control, and if so whether its content is expanded.
+    pub fn accessibility_native_disclosure_state(&self) -> Option<bool> {
+        let is_open = |element: LayoutDom<'_, Element>| {
+            element
+                .get_attr_val_for_layout(&ns!(), &local_name!("open"))
+                .is_some()
+        };
+        if self.element.local_name() == &local_name!("details") {
+            return Some(is_open(self.element));
+        }
+        if self.element.local_name() != &local_name!("summary") {
+            return None;
+        }
+        let parent = self.element.upcast::<Node>().parent_node_ref()?;
+        let parent_element = parent.downcast::<Element>()?;
+        (parent_element.local_name() == &local_name!("details")).then(|| is_open(parent_element))
+    }
+
     /// Whether this is a `<dialog>` element whose live state is modal.
     pub fn accessibility_is_modal_dialog(&self) -> bool {
         self.element.local_name() == &local_name!("dialog") &&
