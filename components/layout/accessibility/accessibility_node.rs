@@ -24,8 +24,10 @@ use servo_base::text::{AssumeUnder4GB, RangeAny, Utf32CodeUnits};
 use servo_config::pref;
 use style::counter_style::CounterStyle;
 use style::dom::{NodeInfo, OpaqueNode};
-use style::values::computed::{Image, TextDecorationLine};
+use style::values::computed::{BaselineShift, Image, TextDecorationLine};
+
 use style::values::computed::font::SingleFontFamily;
+use style::values::generics::box_::BaselineShiftKeyword;
 use style::values::specified::text::{TextAlignKeyword, TextDecorationStyle};
 use style_traits::{CSSPixel, ToCss};
 use stylo_atoms::atom;
@@ -1722,6 +1724,24 @@ impl AccessibilityNode {
             self.dirty_state |= DirtyState::Updated;
             local_damage.insert(LocalAccessibilityDamage::StateChanged);
         }
+        let vertical_offset = match style.get_baseline_shift() {
+            BaselineShift::Keyword(BaselineShiftKeyword::Sub) => {
+                Some(accesskit::VerticalOffset::Subscript)
+            },
+            BaselineShift::Keyword(BaselineShiftKeyword::Super) => {
+                Some(accesskit::VerticalOffset::Superscript)
+            },
+            _ => None,
+        };
+        if self.accesskit_node.vertical_offset() != vertical_offset {
+            match vertical_offset {
+                Some(offset) => self.accesskit_node.set_vertical_offset(offset),
+                None => self.accesskit_node.clear_vertical_offset(),
+            }
+            self.dirty_state |= DirtyState::Updated;
+            local_damage.insert(LocalAccessibilityDamage::StateChanged);
+        }
+
         let foreground_color = accesskit_color(*style.get_color());
         if self.accesskit_node.foreground_color() != Some(foreground_color) {
             self.accesskit_node.set_foreground_color(foreground_color);

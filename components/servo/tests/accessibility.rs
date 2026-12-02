@@ -2624,6 +2624,29 @@ fn test_accessibility_font_family() {
 }
 
 #[test]
+fn test_accessibility_text_vertical_offset() {
+    let url = "data:text/html,<!DOCTYPE html><span id='text' style='vertical-align:super'>superscript</span>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_offset = |tree: &accesskit_consumer::Tree, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let text = find_first_matching_node(root, |node| {
+            matches!(node.role(), Role::TextRun | Role::Label)
+        })
+        .expect("Text should be exposed");
+        assert_eq!(text.data().vertical_offset(), expected);
+    };
+    assert_offset(&tree, Some(accesskit::VerticalOffset::Superscript));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('text').style.verticalAlign='sub';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_offset(&tree, Some(accesskit::VerticalOffset::Subscript));
+}
+
+#[test]
 fn test_accessibility_text_background_color() {
     let url = "data:text/html,<!DOCTYPE html><div id='text' style='background-color:rgb(10,20,30)'>highlighted</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
