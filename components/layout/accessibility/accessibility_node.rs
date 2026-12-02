@@ -10,6 +10,7 @@ use accesskit::{Action, Affine, NodeId, Orientation, Role, Toggled};
 use app_units::Au;
 use bitflags::bitflags;
 use euclid::Rect;
+use icu_segmenter::GraphemeClusterSegmenter;
 use layout_api::{
     ARIA_ROLE_TO_ACCESSKIT_ROLE, AccessibilityDamage, BoxAreaType, LayoutElement, LayoutNode,
     LayoutNodeType, SUPPORTED_ARIA_ROLES,
@@ -489,10 +490,11 @@ impl AccessibilityNode {
                 !rendered_text.trim().is_empty()
             {
                 trace!("node text content = {rendered_text:?}");
-                // FIXME: this should take into account editing selection units (grapheme clusters?)
                 local_damage.insert(self.set_value(rendered_text.as_str()));
+                local_damage.insert(self.set_character_lengths_for_text(rendered_text.as_str()));
                 local_damage.insert(self.clear_hidden());
             } else {
+                local_damage.insert(self.set_character_lengths_for_text(""));
                 local_damage.insert(self.set_hidden());
             };
 
@@ -931,6 +933,30 @@ impl AccessibilityNode {
 
     fn value(&self) -> Option<&str> {
         self.accesskit_node.value()
+    }
+
+    fn set_character_lengths_for_text(&mut self, text: &str) -> LocalAccessibilityDamage {
+        let mut lengths = Vec::new();
+        let mut previous_boundary = 0;
+        for boundary in GraphemeClusterSegmenter::new()
+            .segment_str(text)
+            .skip(1)
+        {
+            let mut length = boundary - previous_boundary;
+            while length > usize::from(u8::MAX) {
+                lengths.push(u8::MAX);
+                length -= usize::from(u8::MAX);
+            }
+            lengths.push(length as u8);
+            previous_boundary = boundary;
+        }
+
+        if self.accesskit_node.character_lengths() == lengths {
+            return LocalAccessibilityDamage::empty();
+        }
+        self.accesskit_node.set_character_lengths(lengths);
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
     }
 
     fn set_value(&mut self, value: &str) -> LocalAccessibilityDamage {
