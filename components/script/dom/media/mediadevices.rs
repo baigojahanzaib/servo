@@ -23,6 +23,7 @@ use crate::dom::bindings::root::DomRoot;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::media::mediadeviceinfo::MediaDeviceInfo;
+use crate::dom::domexception::{DOMErrorName, DOMException};
 use crate::dom::media::mediastream::MediaStream;
 use crate::dom::media::mediastreamtrack::MediaStreamTrack;
 use crate::dom::promise::{Promise, RootedPromise};
@@ -54,20 +55,33 @@ impl MediaDevicesMethods<crate::DomTypeHolder> for MediaDevices {
         let p = Promise::new_in_realm(cx);
         let media = ServoMedia::get();
         let stream = MediaStream::new(cx, &self.global());
+        let audio_requested = convert_constraints(&constraints.audio).is_some();
+        let video_requested = convert_constraints(&constraints.video).is_some();
+        let mut tracks_added = 0u32;
         if let Some(constraints) = convert_constraints(&constraints.audio) &&
             let Some(audio) = media.create_audioinput_stream(constraints)
         {
             let track = MediaStreamTrack::new(cx, &self.global(), audio, MediaStreamType::Audio);
             stream.add_track(&track);
+            tracks_added += 1;
         }
         if let Some(constraints) = convert_constraints(&constraints.video) &&
             let Some(video) = media.create_videoinput_stream(constraints)
         {
             let track = MediaStreamTrack::new(cx, &self.global(), video, MediaStreamType::Video);
             stream.add_track(&track);
+            tracks_added += 1;
         }
 
-        p.resolve_native(cx, &stream);
+        // Spec: when no device satisfies the requested constraints the promise
+        // must reject with NotFoundError — resolving with a zero-track stream
+        // leaves sites unable to distinguish "no camera" from success.
+        if tracks_added == 0 && (audio_requested || video_requested) {
+            let error = DOMException::new(cx, &self.global(), DOMErrorName::NotFoundError);
+            p.reject_native(cx, &error);
+        } else {
+            p.resolve_native(cx, &stream);
+        }
         p
     }
 
