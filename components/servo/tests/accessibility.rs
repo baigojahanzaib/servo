@@ -1749,6 +1749,49 @@ fn test_accessibility_set_text_selection_action() {
 }
 
 #[test]
+fn test_accessibility_empty_input_caret() {
+    let url = "data:text/html,<!DOCTYPE html><input id='text' aria-label='Text' placeholder='hint'>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('text').focus();",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let input = find_first_matching_node(root.clone(), |node| node.role() == Role::TextInput)
+        .expect("Input should be exposed as a text input");
+    let empty_text_run = find_first_matching_node(root, |node| {
+        node.role() == Role::TextRun && node.data().value() == Some("")
+    })
+    .expect("Empty input should expose an empty editable text run");
+    let selection = input
+        .data()
+        .text_selection()
+        .expect("Focused empty input should expose a caret");
+    assert_eq!(selection.anchor.node, empty_text_run.locate().0);
+    assert_eq!(selection.focus.node, empty_text_run.locate().0);
+    assert_eq!(selection.anchor.character_index, 0);
+    assert_eq!(selection.focus.character_index, 0);
+}
+
+#[test]
+fn test_accessibility_dynamic_input_text_updates() {
+    let url = "data:text/html,<!DOCTYPE html><input id='text' aria-label='Text' value='one'>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('text').value = 'two';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let text_run = find_first_matching_node(root, |node| node.role() == Role::TextRun)
+        .expect("Input should expose its text run");
+    assert_eq!(text_run.value().as_deref(), Some("two"));
+}
+
+#[test]
 fn test_accessibility_numeric_input_increment_decrement_actions() {
     let url = "data:text/html,<!DOCTYPE html>               <input id='range' type='range' aria-label='Volume' min='10' max='90' step='5' value='25'>               <input type='range' aria-label='Disabled volume' step='5' value='25' disabled>               <input type='range' aria-label='Readonly volume' step='5' value='25' readonly>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
