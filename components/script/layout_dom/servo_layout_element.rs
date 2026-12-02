@@ -235,6 +235,75 @@ impl<'dom> ServoLayoutElement<'dom> {
         accessibility_name_for_layout(self.element)
     }
 
+    /// Whether this table header cell should be exposed as a row header rather
+    /// than a column header. This implements the common automatic cases from
+    /// HTML-AAM: explicit `scope` first, headers in `thead` as column headers,
+    /// all-header rows as column headers, and a leading header in a mixed row
+    /// as a row header.
+    pub fn accessibility_table_header_is_row(&self) -> bool {
+        if self.element.local_name() != &local_name!("th") {
+            return false;
+        }
+        let scope = self
+            .element
+            .get_attr_val_for_layout(&ns!(), &local_name!("scope"))
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        match scope.as_str() {
+            "row" | "rowgroup" => return true,
+            "col" | "colgroup" => return false,
+            _ => {},
+        }
+
+        let node = self.element.upcast::<Node>();
+        let mut row = None;
+        let mut section_is_thead = false;
+        let mut ancestor = node.parent_node_ref();
+        while let Some(current) = ancestor {
+            let Some(element) = current.downcast::<Element>() else {
+                ancestor = current.parent_node_ref();
+                continue;
+            };
+            if element.local_name() == &local_name!("tr") {
+                row = Some(current);
+            } else if element.local_name() == &local_name!("thead") {
+                section_is_thead = true;
+                break;
+            } else if matches!(
+                element.local_name(),
+                &local_name!("tbody") | &local_name!("tfoot") | &local_name!("table")
+            ) {
+                break;
+            }
+            ancestor = current.parent_node_ref();
+        }
+        if section_is_thead {
+            return false;
+        }
+        let Some(row) = row else {
+            return false;
+        };
+
+        let mut first_cell = None;
+        let mut row_has_data_cell = false;
+        let mut child = row.first_child_ref();
+        while let Some(current) = child {
+            if let Some(element) = current.downcast::<Element>() {
+                if element.local_name() == &local_name!("td") {
+                    row_has_data_cell = true;
+                    if first_cell.is_none() {
+                        first_cell = Some(current);
+                    }
+                } else if element.local_name() == &local_name!("th") && first_cell.is_none() {
+                    first_cell = Some(current);
+                }
+            }
+            child = current.next_sibling_ref();
+        }
+
+        row_has_data_cell && first_cell.is_some_and(|cell| cell.opaque() == node.opaque())
+    }
+
     /// The ARIA-only accessible name for this element, without host-language label fallback.
     pub fn accessibility_aria_name(&self) -> Option<String> {
         aria_name_for_layout(self.element)
