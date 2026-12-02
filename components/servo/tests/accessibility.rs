@@ -1458,6 +1458,45 @@ fn test_accessibility_label_text_mutation_updates_control_name() {
 }
 
 #[test]
+fn test_accessibility_aria_labelledby_target_mutation_updates_dependents() {
+    let url = "data:text/html,<!DOCTYPE html>               <span id='name-ref'>Original dependent name</span>               <input aria-labelledby='name-ref'>               <img src='missing.png' width='32' height='32' aria-labelledby='name-ref' alt='Ignored image'>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    {
+        let root = assert_tree_structure_and_get_root_web_area(&tree);
+        for role in [Role::TextInput, Role::Image] {
+            assert!(
+                find_first_matching_node(root.clone(), |node| {
+                    node.role() == role &&
+                        node.label() == Some("Original dependent name".to_owned())
+                })
+                .is_some(),
+                "Tree should include a {role:?} using the original dependent name"
+            );
+        }
+    }
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('name-ref').textContent = 'Updated dependent name';",
+    );
+
+    let update = expect_single_update(&servo_test, delegate);
+    tree.update_and_process_changes(update, &mut NoOpChangeHandler);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    for role in [Role::TextInput, Role::Image] {
+        assert!(
+            find_first_matching_node(root.clone(), |node| {
+                node.role() == role &&
+                    node.label() == Some("Updated dependent name".to_owned())
+            })
+            .is_some(),
+            "Tree should include a {role:?} using the updated dependent name"
+        );
+    }
+}
+
+#[test]
 fn test_accessibility_image_alt_name_and_mutation() {
     let url = "data:text/html,<!DOCTYPE html>\
                <img id='image' src='missing.png' width='32' height='32' alt='Original image'>\
