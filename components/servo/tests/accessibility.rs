@@ -2076,6 +2076,35 @@ fn test_accessibility_aria_description() {
 }
 
 #[test]
+fn test_accessibility_aria_describedby() {
+    let url = "data:text/html,<!DOCTYPE html><button id='button' aria-describedby='first second' aria-description='fallback'>Go</button><span id='first'>First <b>details</b></span><span id='second'> Second line </span>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_description = |tree: &accesskit_consumer::Tree, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let button = find_first_matching_node(root, |node| node.role() == Role::Button)
+            .expect("Button should be exposed");
+        assert_eq!(button.data().description(), Some(expected));
+    };
+    assert_description(&tree, "First details Second line");
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('first').textContent='Updated details';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_description(&tree, "Updated details Second line");
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('button').removeAttribute('aria-describedby');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_description(&tree, "fallback");
+}
+
+#[test]
 fn test_accessibility_text_direction() {
     let url = "data:text/html,<!DOCTYPE html>               <div>Left to right</div><div style='direction:rtl'>Right to left</div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);

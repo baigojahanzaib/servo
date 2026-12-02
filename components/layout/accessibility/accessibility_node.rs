@@ -512,15 +512,14 @@ impl AccessibilityNode {
         LocalAccessibilityDamage::StateChanged
     }
 
-    /// Update accessible descriptions from direct `aria-description` text.
+    /// Update accessible descriptions from `aria-describedby` references or direct
+    /// `aria-description` text.
     fn update_description_from_dom_element(
         &mut self,
         dom_element: &ServoLayoutElement<'_>,
     ) -> LocalAccessibilityDamage {
-        let description = dom_element
-            .attribute_as_str(&ns!(), &local_name!("aria-description"))
-            .map(str::trim)
-            .filter(|description| !description.is_empty());
+        let description = dom_element.accessibility_description();
+        let description = description.as_deref();
         if self.accesskit_node.description() == description {
             return LocalAccessibilityDamage::empty();
         }
