@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::fmt::Debug;
 use std::sync::LazyLock;
 
-use accesskit::{Affine, NodeId, Role};
+use accesskit::{Action, Affine, NodeId, Role};
 use app_units::Au;
 use bitflags::bitflags;
 use euclid::Rect;
@@ -319,6 +319,18 @@ impl AccessibilityNode {
     ) -> LocalAccessibilityDamage {
         let mut local_damage = LocalAccessibilityDamage::empty();
         local_damage.insert(self.set_role(role_from_dom_node(dom_node)));
+
+        let clickable = dom_node
+            .as_element()
+            .is_some_and(|element| element_supports_click_activation(&element));
+        if self.accesskit_node.supports_action(Action::Click) != clickable {
+            if clickable {
+                self.accesskit_node.add_action(Action::Click);
+            } else {
+                self.accesskit_node.remove_action(Action::Click);
+            }
+            self.dirty_state |= DirtyState::Updated;
+        }
 
         local_damage
     }
@@ -762,10 +774,30 @@ fn role_from_role_attribute(dom_element: &ServoLayoutElement<'_>) -> Option<Role
         .cloned()
 }
 
+fn element_supports_click_activation(dom_element: &ServoLayoutElement<'_>) -> bool {
+    let local_name = dom_element.local_name().to_ascii_lowercase();
+    if local_name == local_name!("button") {
+        return dom_element
+            .attribute(&ns!(), &local_name!("disabled"))
+            .is_none();
+    }
+    local_name == local_name!("a") &&
+        dom_element
+            .attribute(&ns!(), &local_name!("href"))
+            .is_some()
+}
+
 fn role_from_dom_node(dom_node: &ServoLayoutNode<'_>) -> Role {
     if let Some(dom_element) = dom_node.as_element() {
         role_from_role_attribute(&dom_element).unwrap_or_else(|| {
             let local_name = dom_element.local_name().to_ascii_lowercase();
+            if local_name == local_name!("a") &&
+                dom_element
+                    .attribute(&ns!(), &local_name!("href"))
+                    .is_none()
+            {
+                return Role::GenericContainer;
+            }
             *HTML_ELEMENT_ROLE_MAPPINGS
                 .get(&local_name)
                 .unwrap_or(&Role::GenericContainer)
@@ -864,11 +896,11 @@ impl DirtyState {
 
 static HTML_ELEMENT_ROLE_MAPPINGS: LazyLock<FxHashMap<LocalName, Role>> = LazyLock::new(|| {
     [
-        // FIXME: only a with href!
         (local_name!("a"), Role::Link),
         (local_name!("article"), Role::Article),
         (local_name!("aside"), Role::Complementary),
         (local_name!("body"), Role::RootWebArea),
+        (local_name!("button"), Role::Button),
         (local_name!("footer"), Role::ContentInfo),
         (local_name!("h1"), Role::Heading),
         (local_name!("h2"), Role::Heading),
@@ -887,5 +919,8 @@ static HTML_ELEMENT_ROLE_MAPPINGS: LazyLock<FxHashMap<LocalName, Role>> = LazyLo
 });
 
 /// <https://w3c.github.io/aria/#namefromcontent>
-static NAME_FROM_CONTENTS_ROLES: LazyLock<FxHashSet<Role>> =
-    LazyLock::new(|| [(Role::Heading), (Role::Link)].into_iter().collect());
+static NAME_FROM_CONTENTS_ROLES: LazyLock<FxHashSet<Role>> = LazyLock::new(|| {
+    [(Role::Button), (Role::Heading), (Role::Link)]
+        .into_iter()
+        .collect()
+});
