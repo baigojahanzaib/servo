@@ -75,17 +75,19 @@ impl ServiceWorkerContainer {
 
     pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope) -> DomRoot<ServiceWorkerContainer> {
         let promise = Promise::new(cx, global);
-        reflect_dom_object(
+        let container = reflect_dom_object(
             cx,
             Box::new(ServiceWorkerContainer::new_inherited(promise)),
             global,
-        )
+        );
+        global.set_service_worker_container(&container);
+        container
     }
 
     /// If the container's ready promise exists and is still pending, resolve it with
     /// a registration that has an active worker.
     /// <https://w3c.github.io/ServiceWorker/#service-worker-container-ready-attribute>
-    fn maybe_resolve_ready(
+    pub(crate) fn maybe_resolve_ready(
         &self,
         cx: &mut JSContext,
         registration: &ServiceWorkerRegistration,
