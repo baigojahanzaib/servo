@@ -740,9 +740,31 @@ pub fn detect_image_format(buffer: &[u8]) -> Result<ImageFormat, &str> {
         Ok(ImageFormat::Bmp)
     } else if is_ico(buffer) {
         Ok(ImageFormat::Ico)
+    } else if is_avif(buffer) {
+        Ok(ImageFormat::Avif)
     } else {
         Err("Image Format Not Supported")
     }
+}
+
+/// AVIF images are ISOBMFF files: bytes 4..8 are "ftyp" and the major brand at
+/// bytes 8..12 is "avif" or "avis" (or "avif" appears among compatible brands).
+fn is_avif(buffer: &[u8]) -> bool {
+    if buffer.len() < 12 {
+        return false;
+    }
+    if &buffer[4..8] != b"ftyp" {
+        return false;
+    }
+    let major = &buffer[8..12];
+    if major == b"avif" || major == b"avis" {
+        return true;
+    }
+    // Scan compatible brands (4-byte entries after the minor version at 12..16).
+    buffer
+        .get(16..)
+        .map(|rest| rest.chunks(4).any(|c| c == b"avif"))
+        .unwrap_or(false)
 }
 
 pub fn unmultiply_inplace<const SWAP_RB: bool>(pixels: &mut [u8]) {
