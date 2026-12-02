@@ -1500,6 +1500,26 @@ fn test_accessibility_aria_valuetext() {
 }
 
 #[test]
+fn test_accessibility_table_metadata() {
+    let url = "data:text/html,<!DOCTYPE html><div id='cell' aria-rowindex='3' aria-colindex='2' aria-rowspan='2' aria-colspan='3' aria-rowcount='8' aria-colcount='4'>Cell</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_metadata = |tree: &accesskit_consumer::Tree, expected_row| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let cell = find_first_matching_node(root, |node| node.data().html_tag() == Some("div")).expect("Cell should exist");
+        assert_eq!(cell.data().row_index(), expected_row);
+        assert_eq!(cell.data().column_index(), Some(1));
+        assert_eq!(cell.data().row_span(), Some(2));
+        assert_eq!(cell.data().column_span(), Some(3));
+        assert_eq!(cell.data().row_count(), Some(8));
+        assert_eq!(cell.data().column_count(), Some(4));
+    };
+    assert_metadata(&tree, Some(2));
+    let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('cell').setAttribute('aria-rowindex','4');");
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_metadata(&tree, Some(3));
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);

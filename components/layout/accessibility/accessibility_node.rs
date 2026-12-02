@@ -400,6 +400,7 @@ impl AccessibilityNode {
             local_damage.insert(self.update_keyboard_shortcut_from_dom_element(&dom_element));
             local_damage.insert(self.update_autocomplete_from_dom_element(&dom_element));
             local_damage.insert(self.update_multiselectable_from_dom_element(&dom_element));
+            local_damage.insert(self.update_table_metadata_from_dom_element(&dom_element));
             local_damage.insert(self.update_aria_state_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_description_from_dom_element(&dom_element));
             local_damage.insert(self.update_form_control_properties_from_dom_element(&dom_element));
@@ -740,6 +741,76 @@ impl AccessibilityNode {
             return LocalAccessibilityDamage::empty();
         }
         if enabled { self.accesskit_node.set_multiselectable(); } else { self.accesskit_node.clear_multiselectable(); }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    /// Update explicit table indexing metadata. ARIA indexes are one-based
+    /// while AccessKit indexes are zero-based; counts and spans keep the same units.
+    fn update_table_metadata_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        let positive_integer = |name: &LocalName| {
+            dom_element
+                .attribute_as_str(&ns!(), name)
+                .and_then(|value| value.trim().parse::<usize>().ok())
+                .filter(|value| *value > 0)
+        };
+        let mut local_damage = LocalAccessibilityDamage::empty();
+        local_damage.insert(self.set_or_clear_usize_property(
+            positive_integer(&local_name!("aria-rowindex")).map(|value| value - 1),
+            self.accesskit_node.row_index(),
+            accesskit::Node::set_row_index,
+            accesskit::Node::clear_row_index,
+        ));
+        local_damage.insert(self.set_or_clear_usize_property(
+            positive_integer(&local_name!("aria-colindex")).map(|value| value - 1),
+            self.accesskit_node.column_index(),
+            accesskit::Node::set_column_index,
+            accesskit::Node::clear_column_index,
+        ));
+        local_damage.insert(self.set_or_clear_usize_property(
+            positive_integer(&local_name!("aria-rowspan")),
+            self.accesskit_node.row_span(),
+            accesskit::Node::set_row_span,
+            accesskit::Node::clear_row_span,
+        ));
+        local_damage.insert(self.set_or_clear_usize_property(
+            positive_integer(&local_name!("aria-colspan")),
+            self.accesskit_node.column_span(),
+            accesskit::Node::set_column_span,
+            accesskit::Node::clear_column_span,
+        ));
+        local_damage.insert(self.set_or_clear_usize_property(
+            positive_integer(&local_name!("aria-rowcount")),
+            self.accesskit_node.row_count(),
+            accesskit::Node::set_row_count,
+            accesskit::Node::clear_row_count,
+        ));
+        local_damage.insert(self.set_or_clear_usize_property(
+            positive_integer(&local_name!("aria-colcount")),
+            self.accesskit_node.column_count(),
+            accesskit::Node::set_column_count,
+            accesskit::Node::clear_column_count,
+        ));
+        local_damage
+    }
+
+    fn set_or_clear_usize_property(
+        &mut self,
+        value: Option<usize>,
+        current: Option<usize>,
+        set: fn(&mut accesskit::Node, usize),
+        clear: fn(&mut accesskit::Node),
+    ) -> LocalAccessibilityDamage {
+        if current == value {
+            return LocalAccessibilityDamage::empty();
+        }
+        match value {
+            Some(value) => set(&mut self.accesskit_node, value),
+            None => clear(&mut self.accesskit_node),
+        }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::StateChanged
     }
