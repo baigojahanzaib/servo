@@ -543,6 +543,26 @@ impl AccessibilityNode {
     }
 
 
+    pub(super) fn accessibility_controls(&self) -> &[NodeId] {
+        self.accesskit_node.controls()
+    }
+
+    pub(super) fn accessibility_has_popup(&self) -> Option<HasPopup> {
+        self.accesskit_node.has_popup()
+    }
+
+    pub(super) fn update_popup_for(&mut self, source: Option<NodeId>) -> bool {
+        if self.accesskit_node.popup_for() == source {
+            return false;
+        }
+        match source {
+            Some(source) => self.accesskit_node.set_popup_for(source),
+            None => self.accesskit_node.clear_popup_for(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        true
+    }
+
     pub(super) fn accessibility_owns(&self) -> &[NodeId] {
         self.accesskit_node.owns()
     }
