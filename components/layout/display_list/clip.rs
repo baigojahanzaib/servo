@@ -107,7 +107,7 @@ impl StackingContextTreeClipStore {
                         parent_scroll_node_id,
                         parent_clip_chain_id,
                     ),
-                BasicShape::Polygon(polygon) => {
+                BasicShape::Polygon(ref polygon) => {
                     // Arbitrary polygon clipping is not yet implemented (it needs
                     // mask-based clips — see docs/audit/inc-97). One special case
                     // IS correct to handle with the rect machinery: a polygon whose
