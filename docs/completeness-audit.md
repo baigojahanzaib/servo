@@ -20,7 +20,7 @@ degrades major-site UX visibly, **P2** niche/modern-feature absence,
 | API | verdict | impact | evidence |
 |---|---|---|---|
 | localStorage/sessionStorage (`Storage`) | IMPLEMENTED | P0 | WebIDL + used across all swept sites |
-| IndexedDB (full IDB* family) | PARTIAL | **P0** | all 11 IDB interfaces present; transaction/versionchange surface exists — but durability/corruption edge cases and some cursor/index paths incomplete; sites using heavy IDB (notion-class) untested |
+| IndexedDB (full IDB* family) | IMPLEMENTED | ~~P0~~ | operation-level conformance verified at Chrome parity 27/27 incl. multiEntry/cursors/abort-rollback/versionchange (inc-78); cross-restart durability verified incl. unclean kill; key layer panic-free (#445). Residual: large-dataset performance unmeasured |
 | CacheStorage/Cache | PARTIAL | P1 | interface present; primarily matters with service workers |
 | CookieStore | IMPLEMENTED | P3 | present |
 | StorageManager (estimate/persist) | PARTIAL | P2 | interface present, quota accounting approximate |
@@ -129,7 +129,7 @@ Broad CSS2.1+CSS3 base is IMPLEMENTED (15+ major sites render correctly).
 ## Ranked daily-driver gaps (the master priority list)
 
 1. **P0: MSE large-seek** — youtube scrubbing breaks playback. Architectural (multi-week, qtdemux push-mode).
-2. **P0: IndexedDB completeness verification** — present but unverified under real app load; the next class of site breakage after media.
+2. ~~**P0: IndexedDB completeness verification**~~ — CLOSED inc-78: 27/27 Chrome-parity operation conformance + cross-restart durability verified. Residual is large-dataset performance, not correctness.
 3. **P1: EME/DRM absence** — netflix/prime-class impossible. Upstream-scale (CDM integration).
 4. **P1: WebRTC stub** — no video calling. Upstream-scale.
 5. **P1: compositor-driven animations** — animation-heavy pages cost main-thread; structural absence in servo.

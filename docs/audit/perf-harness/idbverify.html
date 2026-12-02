@@ -1,0 +1,22 @@
+<!doctype html><meta charset=utf-8><pre id=out>running</pre><script>
+const R=[];function rec(n,ok,d){R.push((ok?"PASS":"FAIL")+" "+n+(d?" "+d:""))}
+function finish(){const s="IDBVERIFY "+R.join(" | ");document.getElementById("out").textContent=s;fetch("/swlog?"+encodeURIComponent(s)).catch(()=>{})}
+function p(r){return new Promise((res,rej)=>{r.onsuccess=e=>res(e.target.result);r.onerror=e=>rej(e.target.error||new Error("reqerr"))})}
+(async()=>{try{
+// open WITHOUT upgrade callback — if db doesn't exist, version 2 creation fires upgradeneeded (means no persistence)
+let upgraded=false;
+const rq=indexedDB.open("t1",2);
+rq.onupgradeneeded=()=>{upgraded=true};
+const db=await p(rq);
+rec("db-survived-restart",!upgraded,upgraded?"db-was-recreated":"");
+if(!upgraded){
+ const g=await p(db.transaction("kv").objectStore("kv").get(1));
+ rec("data-survived",g&&g.name==="ALPHA2",g?g.name:"missing");
+ rec("autoinc-survived",(await p(db.transaction("auto").objectStore("auto").count()))===2);
+ rec("v2store-exists",db.objectStoreNames.contains("v2store"));
+}
+db.close();rec("DONE",true);
+}catch(e){rec("FATAL",false,String(e&&e.message||e).slice(0,80))}
+finish();
+})();
+</script>
