@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::fmt::Debug;
 use std::sync::LazyLock;
 
-use accesskit::{Action, Affine, Invalid, Live, NodeId, Orientation, Role, TextPosition, TextSelection, Toggled};
+use accesskit::{Action, Affine, AriaCurrent, Invalid, Live, NodeId, Orientation, Role, TextPosition, TextSelection, Toggled};
 use app_units::Au;
 use bitflags::bitflags;
 use euclid::Rect;
@@ -395,6 +395,7 @@ impl AccessibilityNode {
             local_damage.insert(self.update_language_from_dom_element(&dom_element));
             local_damage.insert(self.update_role_description_from_dom_element(&dom_element));
             local_damage.insert(self.update_invalid_from_dom_element(&dom_element));
+            local_damage.insert(self.update_aria_current_from_dom_element(&dom_element));
             local_damage.insert(self.update_aria_state_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_description_from_dom_element(&dom_element));
             local_damage.insert(self.update_form_control_properties_from_dom_element(&dom_element));
@@ -594,6 +595,45 @@ impl AccessibilityNode {
         match invalid {
             Some(invalid) => self.accesskit_node.set_invalid(invalid),
             None => self.accesskit_node.clear_invalid(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    /// Update current-item state from `aria-current`. Unknown non-empty tokens
+    /// fall back to true, while an empty or absent value exposes no state.
+    fn update_aria_current_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        let current = dom_element
+            .attribute_as_str(&ns!(), &local_name!("aria-current"))
+            .map(str::trim)
+            .and_then(|value| {
+                if value.is_empty() {
+                    None
+                } else if value.eq_ignore_ascii_case("false") {
+                    Some(AriaCurrent::False)
+                } else if value.eq_ignore_ascii_case("page") {
+                    Some(AriaCurrent::Page)
+                } else if value.eq_ignore_ascii_case("step") {
+                    Some(AriaCurrent::Step)
+                } else if value.eq_ignore_ascii_case("location") {
+                    Some(AriaCurrent::Location)
+                } else if value.eq_ignore_ascii_case("date") {
+                    Some(AriaCurrent::Date)
+                } else if value.eq_ignore_ascii_case("time") {
+                    Some(AriaCurrent::Time)
+                } else {
+                    Some(AriaCurrent::True)
+                }
+            });
+        if self.accesskit_node.aria_current() == current {
+            return LocalAccessibilityDamage::empty();
+        }
+        match current {
+            Some(current) => self.accesskit_node.set_aria_current(current),
+            None => self.accesskit_node.clear_aria_current(),
         }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::StateChanged

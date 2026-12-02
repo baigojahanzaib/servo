@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use accesskit::Role::{self, GenericContainer};
 use accesskit::{
-    Action, ActionData, ActionRequest, Affine, Invalid, Live, NodeId, Orientation, Rect, TextPosition,
+    Action, ActionData, ActionRequest, Affine, AriaCurrent, Invalid, Live, NodeId, Orientation, Rect, TextPosition,
     TextAlign, TextDecorationStyle, TextDirection, TextSelection, Toggled, TreeId, TreeUpdate,
 };
 use accesskit_consumer::{FilterResult, TreeChangeHandler, common_filter};
@@ -1382,6 +1382,30 @@ fn test_accessibility_heading_levels() {
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
     assert_heading_level(&tree, "Native", Some(5));
+}
+
+#[test]
+fn test_accessibility_aria_current() {
+    let url = "data:text/html,<!DOCTYPE html><a id='current' href='%23a' aria-current='page'>Current</a><a href='%23b' aria-current='unknown'>Fallback</a>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_link_current = |tree: &accesskit_consumer::Tree, label, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let link = find_first_matching_node(root, |node| {
+            node.role() == Role::Link && node.label().as_deref() == Some(label)
+        })
+        .unwrap_or_else(|| panic!("Link {label} should be exposed"));
+        assert_eq!(link.aria_current(), expected);
+    };
+    assert_link_current(&tree, "Current", Some(AriaCurrent::Page));
+    assert_link_current(&tree, "Fallback", Some(AriaCurrent::True));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('current').setAttribute('aria-current','step');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_link_current(&tree, "Current", Some(AriaCurrent::Step));
 }
 
 #[test]
