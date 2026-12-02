@@ -1584,6 +1584,36 @@ fn test_accessibility_text_character_lengths() {
 }
 
 #[test]
+fn test_accessibility_text_input_selection() {
+    let url = "data:text/html,<!DOCTYPE html><input id='text' aria-label='Text' value='e&%23769;&%23129408;'>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "const input = document.getElementById('text');         input.focus();         input.setSelectionRange(0, 2);",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let input = find_first_matching_node(root.clone(), |node| node.role() == Role::TextInput)
+        .expect("Input should be exposed as a text input");
+    let text_run = find_first_matching_node(root.clone(), |node| node.role() == Role::TextRun)
+        .expect("Input should expose its text run");
+    let selection = input
+        .data()
+        .text_selection()
+        .expect("Focused input should expose its selection");
+    assert_eq!(selection.anchor.node, text_run.locate().0);
+    assert_eq!(selection.focus.node, text_run.locate().0);
+    assert_eq!(selection.anchor.character_index, 0);
+    assert_eq!(
+        selection.focus.character_index, 1,
+        "The first two UTF-16 code units form one grapheme cluster"
+    );
+}
+
+#[test]
 fn test_accessibility_slider_orientation() {
     let url = "data:text/html,<!DOCTYPE html>               <input id='horizontal' type='range' aria-label='Horizontal'>               <input type='range' aria-label='Vertical' aria-orientation='vertical'>               <input type='number' aria-label='Number'>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);

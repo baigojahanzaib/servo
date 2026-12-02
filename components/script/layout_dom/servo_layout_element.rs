@@ -13,6 +13,7 @@ use layout_api::{
     LayoutDataTrait, LayoutElement, LayoutNode, LayoutNodeType, PseudoElementChain, StyleData,
 };
 use servo_arc::Arc;
+use servo_base::text::{RangeAny, Utf32CodeUnits};
 use style::attr::AttrValue;
 use style::context::SharedStyleContext;
 use style::data::{ElementDataMut, ElementDataRef};
@@ -222,6 +223,17 @@ impl<'dom> ServoLayoutElement<'dom> {
         }
         if let Some(textarea) = self.element.downcast::<HTMLTextAreaElement>() {
             return Some(textarea.value_for_layout());
+        }
+        None
+    }
+
+    /// The current text-control selection, if this element is a focused textual control.
+    pub fn accessibility_text_selection(&self) -> Option<RangeAny<Utf32CodeUnits>> {
+        if let Some(input) = self.element.downcast::<HTMLInputElement>() {
+            return input.selection_for_layout();
+        }
+        if let Some(textarea) = self.element.downcast::<HTMLTextAreaElement>() {
+            return textarea.selection_for_layout();
         }
         None
     }

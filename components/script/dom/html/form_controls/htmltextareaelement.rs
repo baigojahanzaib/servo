@@ -325,6 +325,9 @@ impl TextControlElement for HTMLTextAreaElement {
             selection
         };
 
+        self.upcast::<Node>()
+            .add_pending_accessibility_damage_for_control_state(AccessibilityDamage::Node);
+
         if self
             .text_input_widget
             .borrow()
@@ -822,6 +825,7 @@ impl VirtualMethods for HTMLTextAreaElement {
     fn handle_event(&self, cx: &mut JSContext, event: &Event) {
         if let Some(event) = event.downcast::<FocusEvent>() {
             self.handle_focus_event(cx, event);
+            self.maybe_update_shared_selection();
         }
 
         self.update_related_validity_states(cx);

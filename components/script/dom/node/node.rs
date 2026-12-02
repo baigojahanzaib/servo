@@ -821,6 +821,24 @@ impl Node {
         }
     }
 
+    /// Add accessibility damage for live control state which cannot affect the
+    /// accessible names of other controls or `aria-labelledby` dependents.
+    pub(crate) fn add_pending_accessibility_damage_for_control_state(
+        &self,
+        damage: AccessibilityDamage,
+    ) {
+        let document = self.owner_document();
+        if document.accessibility_active() {
+            document
+                .accessibility_data_mut()
+                .add_pending_accessibility_damage_for_node(self, damage);
+            document
+                .window()
+                .script_thread()
+                .set_needs_rendering_update();
+        }
+    }
+
     /// Form-control accessible names can depend on the text of associated label
     /// elements. Damage inside a label therefore also damages its labeled control.
     /// Add that damage directly rather than recursively through
