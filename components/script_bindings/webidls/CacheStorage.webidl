@@ -9,4 +9,5 @@ interface CacheStorage {
   [NewObject] Promise<Cache> open(DOMString cacheName);
   [NewObject] Promise<any> match(optional RequestInfo request, optional CacheQueryOptions options = {});
   [NewObject] Promise<boolean> delete(DOMString cacheName);
+  [NewObject] Promise<sequence<DOMString>> keys();
 };

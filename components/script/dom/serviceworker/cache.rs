@@ -221,6 +221,10 @@ impl Cache {
                 false,
                 "Unexpected OpenCacheResult response in Cache handle_response."
             ),
+            CacheStorageThreadResponse::KeysCachesResult(_) => debug_assert!(
+                false,
+                "Unexpected KeysCachesResult response in Cache handle_response."
+            ),
         }
     }
 
