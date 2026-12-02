@@ -15,7 +15,8 @@ use embedder_traits::UntrustedNodeAddress;
 use euclid::{Point2D, Rect, Size2D};
 use layout_api::{
     AxesOverflow, BoxAreaType, CSSPixelRectVec, DangerousStyleElementOf, LayoutElement,
-    LayoutElementType, LayoutNode, LayoutNodeType, OffsetParentResponse, ScrollContainerQueryFlags,
+    LayoutElementType, LayoutNode, LayoutNodeType, NodeRenderingType, OffsetParentResponse,
+    ScrollContainerQueryFlags,
     ScrollContainerResponse,
 };
 use paint_api::display_list::ScrollTree;
@@ -120,6 +121,27 @@ pub(crate) fn process_box_area_request(
             }
             None::<()>
         });
+        return unioned_rect;
+    }
+
+    // `display: contents` elements delegate rendering to their children. Their
+    // geometry is the union of the geometry of those rendered children.
+    if matches!(node.rendering_type(), NodeRenderingType::DelegatesRendering) {
+        let mut unioned_rect: Option<Rect<Au, CSSPixel>> = None;
+        for child in node.flat_tree_children() {
+            if let Some(rect) = process_box_area_request(
+                layout_thread,
+                stacking_context_tree,
+                child,
+                area,
+                inclusion,
+            ) {
+                unioned_rect = Some(match unioned_rect {
+                    Some(unioned_rect) => unioned_rect.union(&rect),
+                    None => rect,
+                });
+            }
+        }
         return unioned_rect;
     }
 
