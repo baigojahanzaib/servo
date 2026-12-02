@@ -1433,6 +1433,27 @@ fn test_accessibility_aria_haspopup() {
 }
 
 #[test]
+fn test_accessibility_aria_keyshortcuts() {
+    let url = "data:text/html,<!DOCTYPE html><button id='save' aria-keyshortcuts='Control+S'>Save</button>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_shortcut = |tree: &accesskit_consumer::Tree, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let button = find_first_matching_node(root, |node| node.role() == Role::Button)
+            .expect("Button should be exposed");
+        assert_eq!(button.data().keyboard_shortcut(), expected);
+    };
+    assert_shortcut(&tree, Some("Control+S"));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('save').setAttribute('aria-keyshortcuts','Meta+S');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_shortcut(&tree, Some("Meta+S"));
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
