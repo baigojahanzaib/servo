@@ -2021,7 +2021,15 @@ impl AccessibilityNode {
             local_damage.contains(LocalAccessibilityDamage::RoleChanged) ||
             local_damage.contains(LocalAccessibilityDamage::TextChanged);
         if !self.uses_explicit_or_attribute_name && name_source_or_subtree_changed {
-            if let Some(text) = self.label_from_descendants() {
+            if self.role() == Role::Group {
+                let legend_name = self.children().find_map(|child| {
+                    let child = child.borrow();
+                    (child.role() == Role::Legend)
+                        .then(|| child.label().map(str::to_owned))
+                        .flatten()
+                });
+                new_damage.insert(self.set_or_clear_label(legend_name.as_deref()));
+            } else if let Some(text) = self.label_from_descendants() {
                 new_damage.insert(self.set_label(text.as_str()));
             } else {
                 new_damage.insert(self.clear_label());

@@ -2165,6 +2165,27 @@ fn test_accessibility_canvas_role() {
 }
 
 #[test]
+fn test_accessibility_fieldset_legend_name() {
+    let url = "data:text/html,<!DOCTYPE html><fieldset><legend id='legend'>Shipping</legend><input aria-label='Address'></fieldset>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_name = |tree: &accesskit_consumer::Tree, expected: &str| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let fieldset = find_first_matching_node(root, |node| node.role() == Role::Group)
+            .expect("Fieldset should be exposed as a group");
+        assert_eq!(fieldset.label(), Some(expected.to_owned()));
+    };
+    assert_name(&tree, "Shipping");
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('legend').textContent='Billing';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_name(&tree, "Billing");
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
