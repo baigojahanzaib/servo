@@ -102,3 +102,21 @@ Preliminary release measurements (single feather-ui process, this VM):
 - Onboarding interfered with visual validation on this fresh profile. It is now
   bypassed via `/home/ubuntu/.config/feather/prefs.txt` containing
   `onboarded=2` and `splash=0`. Xvfb validation uses display `:99`.
+- Controlled-color probe result: 40-frame GIF, 500ms/frame. Captures at 3/5/7/9s
+  showed frames approximately 3/8/12/16 (correct real-time progression), but
+  11/13/15s showed frames 4/8/12. That is exactly active-frame-minus-window-start
+  indexed into the initial 0-15 window, so either painter/WebRender is still using
+  the first window after the first window crossing, despite the first crossing
+  apparently rendering frame 16 once, or there is a race/reversion in the update
+  ordering. A standalone image-crate reproduction of the streaming window decode
+  (`/home/ubuntu/wltest/decodecheck`) confirmed `decode window 16..32` starts with
+  exact frame16 pixels `[0,255,102,255]`; the streaming decode indexing logic is
+  correct for this GIF.
+- Diagnostic state at banking: uncommitted edits add `FEATHER_ANIMWIN_DEBUG`
+  logging in `animation_manager.rs` (window upload key/active frame/window/offset/
+  byte length) and `painter.rs` (animated UpdateImage key/offset), plus a draft
+  unit test at the bottom of `components/pixels/decoding.rs`. An incremental
+  release rebuild was started with the usual env. Next step: run colortest with
+  `FEATHER_ANIMWIN_DEBUG=1`, inspect `/home/ubuntu/wltest/colorprobe.log`, and
+  determine whether window updates are sent/applied or whether the animation
+  state/window key itself regresses.
