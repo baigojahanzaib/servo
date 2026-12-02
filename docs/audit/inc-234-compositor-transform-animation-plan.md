@@ -113,3 +113,21 @@ as such.
 
 The last two are why the first implementation should be narrow and measurable
 rather than a broad behavior switch.
+
+## Implementation notes from source inspection
+
+- `style::animation::Animation` already carries `name`, `started_at`,
+  `duration`, iteration state, `state`, direction, `is_script`, and
+  `number_of_animating_properties`.
+- The exact animated-property bitset exists as private
+  `Animation::properties_changed: PropertyDeclarationIdSet`; milestone one will
+  need a narrow accessor or helper in stylo such as
+  `is_single_transform_only_animation()` rather than duplicating keyframe
+  walking in layout.
+- `DocumentAnimationSet` is shared through `Arc<RwLock<...>>`, so layout can
+  query the active set without new cross-thread ownership. It already does this
+  for style resolution; the new work is using that information during fragment
+  or display-list construction.
+- `AnimationState::needs_to_be_ticked` is private today. Eligibility should use
+  public/added helpers rather than reimplementing lifecycle semantics in
+  layout.
