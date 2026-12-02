@@ -1240,8 +1240,15 @@ fn test_accessibility_display_none_change_scroll() {
     );
 
     let update = expect_single_update(&servo_test, delegate.clone());
-    assert_eq!(update.nodes.len(), 1, "only <aside> should be updated");
+    assert_eq!(
+        update.nodes.len(),
+        2,
+        "<aside> and the scroller range should be updated"
+    );
     let _ = find_node_matching(&update, |id, _node| id == &aside_id);
+    let main_data = find_node_matching(&update, |id, _node| id == &main_id);
+    assert_eq!(main_data.scroll_y_min(), Some(0.0));
+    assert_eq!(main_data.scroll_y_max(), Some(1950.0));
 
     tree.update_and_process_changes(update, &mut NoOpChangeHandler);
     let root = assert_tree_structure_and_get_root_web_area(&tree);
@@ -1261,6 +1268,8 @@ fn test_accessibility_display_none_change_scroll() {
     let main_data = find_node_matching(&update, |id, _node| id == &main_id);
     assert_eq!(main_data.scroll_x(), Some(0.0));
     assert_eq!(main_data.scroll_y(), Some(500.0));
+    assert_eq!(main_data.scroll_y_min(), Some(0.0));
+    assert_eq!(main_data.scroll_y_max(), Some(1950.0));
     let transform = Affine::translate((0.0, -500.0));
     let article_data = find_node_matching(&update, |id, _node| id == &article_id);
     assert_eq!(article_data.transform(), Some(&transform));
@@ -1282,7 +1291,13 @@ fn test_accessibility_display_none_change_scroll() {
     );
 
     let update = expect_single_update(&servo_test, delegate);
-    assert_eq!(update.nodes.len(), 1, "only <aside> should be updated");
+    assert_eq!(
+        update.nodes.len(),
+        2,
+        "<aside> and the scroller range should be updated"
+    );
+    let main_data = find_node_matching(&update, |id, _node| id == &main_id);
+    assert_eq!(main_data.scroll_y_max(), Some(2000.0));
     let aside_data = find_node_matching(&update, |id, _node| id == &aside_id);
     assert_eq!(aside_data.transform(), Some(&transform));
 
@@ -1295,6 +1310,29 @@ fn test_accessibility_display_none_change_scroll() {
         aside.bounding_box().expect("aside should have bounds"),
         Rect::new(0.0, 1550.0, 1000.0, 1600.0),
     );
+}
+
+#[test]
+fn test_accessibility_scroll_ranges() {
+    let url = "data:text/html,<!DOCTYPE html><body style='margin:0'><main id='scroller' style='width:200px;height:100px;overflow-y:scroll'><div id='content' style='height:1000px'></div></main></body>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_range = |tree: &accesskit_consumer::Tree, maximum| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let scroller = find_first_matching_node(root, |node| node.role() == Role::Main)
+            .expect("Scroller should be exposed");
+        assert_eq!(scroller.data().scroll_y(), Some(0.0));
+        assert_eq!(scroller.data().scroll_y_min(), Some(0.0));
+        assert_eq!(scroller.data().scroll_y_max(), Some(maximum));
+    };
+    assert_range(&tree, 900.0);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('content').style.height='500px';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_range(&tree, 400.0);
 }
 
 #[test]
