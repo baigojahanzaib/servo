@@ -515,14 +515,21 @@ impl AccessibilityNode {
             self.html_tag(),
             Some("input" | "textarea" | "select" | "img")
         );
-        if !uses_explicit_or_attribute_name &&
-            (local_damage.contains(LocalAccessibilityDamage::SubtreeChanged) ||
-                local_damage.contains(LocalAccessibilityDamage::RoleChanged))
-        {
+        let subtree_or_role_changed = local_damage.contains(LocalAccessibilityDamage::SubtreeChanged) ||
+            local_damage.contains(LocalAccessibilityDamage::RoleChanged);
+        if !uses_explicit_or_attribute_name && subtree_or_role_changed {
             if let Some(text) = self.label_from_descendants() {
                 new_damage.insert(self.set_label(text.as_str()));
             } else {
                 new_damage.insert(self.clear_label());
+            }
+        }
+
+        if self.role() == Role::ComboBox && subtree_or_role_changed {
+            if let Some(text) = self.value_from_descendants() {
+                new_damage.insert(self.set_value(text.as_str()));
+            } else {
+                new_damage.insert(self.clear_value());
             }
         }
 
@@ -554,6 +561,31 @@ impl AccessibilityNode {
             }
         }
         Some(text.trim().to_owned())
+    }
+
+    fn value_from_descendants(&self) -> Option<String> {
+        let mut children = VecDeque::from_iter(self.children().cloned());
+        let mut text = String::new();
+        while let Some(child) = children.pop_front() {
+            let child = child.borrow();
+            if child.is_hidden() {
+                continue;
+            }
+            match child.role() {
+                Role::TextRun | Role::Label => {
+                    if let Some(child_text) = child.value() {
+                        text.push_str(child_text);
+                    }
+                },
+                _ => {
+                    for node in child.children().rev() {
+                        children.push_front(node.clone());
+                    }
+                },
+            }
+        }
+        let text = text.trim().to_owned();
+        (!text.is_empty()).then_some(text)
     }
 
     pub(super) fn print(&self, print_tree: &mut PrintTree, tree: &AccessibilityTree) {
