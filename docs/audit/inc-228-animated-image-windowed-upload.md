@@ -77,4 +77,16 @@ Probe state on this VM:
 - Do not run recursive `rustfmt` in the servo repo; it creates large unrelated
   formatting diffs. Keep edits focused.
 
-No runtime measurement has been recorded yet.
+Preliminary release measurements (single feather-ui process, this VM):
+- `about:blank`: 245.4MB RSS at 5s/10s.
+- static PNG probe: 260.3MB at 5s, 257.3MB at 10s.
+- animated GIF probe: 382.6MB at 5s, 385.3MB at 10s, 383.2MB at 20s,
+  390.8MB at 35s. This is stable across multiple 16-frame window crossings and
+  loop wraparound, versus the inc-221 pre-fix measurement of ~999MB.
+- `/proc` comparison at ~8-20s: blank total anonymous RSS ~110.9MB vs GIF
+  ~257.4MB (+146.5MB). The excess is larger than one raw 16-frame window
+  (~50.3MB), plausibly because WebRender/painter/software texture paths keep
+  additional copies or generations; the remaining copy topology is not yet
+  fully attributed. Result is still a ~2.6x reduction from the pre-fix probe.
+- CPU cost of streaming re-decode has not been measured yet; this is the
+  principal open validation item.
