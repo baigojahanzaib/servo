@@ -2482,16 +2482,34 @@ fn test_accessibility_form_control_placeholder_title_names() {
         assert_eq!(inputs[index].label(), Some(expected.to_owned()));
     };
     assert_name(&tree, 0, "Your name");
-    assert_name(&tree, 1, "Title name");
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let inputs: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.role() == Role::TextInput
+    });
+    assert_eq!(inputs[1].label(), None);
+    assert_eq!(inputs[1].data().tooltip(), Some("Title name"));
     assert_name(&tree, 2, "ARIA name");
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('placeholder').setAttribute('placeholder', 'New name');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
     assert_name(&tree, 0, "New name");
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('title').removeAttribute('title');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let inputs: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.role() == Role::TextInput
+    });
+    assert_eq!(inputs[1].label(), None);
+    assert_eq!(inputs[1].data().tooltip(), None);
 }
 
 #[test]
