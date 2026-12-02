@@ -3032,6 +3032,7 @@ static HTML_ELEMENT_ROLE_MAPPINGS: LazyLock<FxHashMap<LocalName, Role>> = LazyLo
     [
         (local_name!("a"), Role::Link),
         (local_name!("article"), Role::Article),
+        (local_name!("audio"), Role::Audio),
         (local_name!("aside"), Role::Complementary),
         (local_name!("body"), Role::RootWebArea),
         (local_name!("button"), Role::Button),
@@ -3062,6 +3063,7 @@ static HTML_ELEMENT_ROLE_MAPPINGS: LazyLock<FxHashMap<LocalName, Role>> = LazyLo
         (local_name!("ol"), Role::List),
         (local_name!("p"), Role::Paragraph),
         (local_name!("summary"), Role::DisclosureTriangle),
+        (local_name!("svg"), Role::SvgRoot),
         (local_name!("table"), Role::Table),
         (local_name!("tbody"), Role::RowGroup),
         (local_name!("td"), Role::Cell),
@@ -3070,6 +3072,7 @@ static HTML_ELEMENT_ROLE_MAPPINGS: LazyLock<FxHashMap<LocalName, Role>> = LazyLo
         (local_name!("thead"), Role::RowGroup),
         (local_name!("tr"), Role::Row),
         (local_name!("ul"), Role::List),
+        (local_name!("video"), Role::Video),
     ]
     .into_iter()
     .collect()

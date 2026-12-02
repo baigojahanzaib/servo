@@ -2068,6 +2068,24 @@ fn test_accessibility_named_section_region() {
 }
 
 #[test]
+fn test_accessibility_media_embed_roles() {
+    let url = "data:text/html,<!DOCTYPE html><audio controls aria-label='Audio player'></audio><video aria-label='Video player'></video><svg aria-label='Chart' width='100' height='100'></svg>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    for (label, role) in [
+        ("Audio player", Role::Audio),
+        ("Video player", Role::Video),
+        ("Chart", Role::SvgRoot),
+    ] {
+        let node = find_first_matching_node(root.clone(), |node| {
+            node.label() == Some(label.to_owned())
+        })
+        .unwrap_or_else(|| panic!("{label} should be exposed"));
+        assert_eq!(node.role(), role);
+    }
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
