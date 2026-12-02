@@ -1393,8 +1393,21 @@ impl AccessibilityNode {
                 }
             });
         let mut local_damage = LocalAccessibilityDamage::empty();
-        local_damage.insert(
-            self.set_or_clear_expanded(aria_bool(&local_name!("aria-expanded"))),
+        let expanded = aria_bool(&local_name!("aria-expanded"));
+        local_damage.insert(self.set_or_clear_expanded(expanded));
+        let expansion_disabled = dom_element
+            .attribute(&ns!(), &local_name!("disabled"))
+            .is_some() ||
+            dom_element
+                .attribute_as_str(&ns!(), &local_name!("aria-disabled"))
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"));
+        self.update_action_support(
+            Action::Expand,
+            expanded == Some(false) && !expansion_disabled,
+        );
+        self.update_action_support(
+            Action::Collapse,
+            expanded == Some(true) && !expansion_disabled,
         );
         local_damage.insert(self.set_or_clear_toggled(toggled));
         local_damage.insert(
