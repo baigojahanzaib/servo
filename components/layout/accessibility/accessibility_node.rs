@@ -2728,13 +2728,22 @@ impl Debug for AccessibilityNode {
 /// <https://w3c.github.io/aria/#host_general_role>
 fn role_from_role_attribute(dom_element: &ServoLayoutElement<'_>) -> Option<Role> {
     let role_attribute = dom_element.attribute(&ns!(), &local_name!("role"))?;
-    role_attribute
+    let role = role_attribute
         .as_tokens()
         .iter()
         .filter_map(|role_name_in_attribute| SUPPORTED_ARIA_ROLES.get(role_name_in_attribute))
         .next()
         .and_then(|aria_role| ARIA_ROLE_TO_ACCESSKIT_ROLE.get(aria_role))
-        .cloned()
+        .cloned()?;
+    if role == Role::TextInput &&
+        dom_element
+            .attribute_as_str(&ns!(), &local_name!("aria-multiline"))
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"))
+    {
+        Some(Role::MultilineTextInput)
+    } else {
+        Some(role)
+    }
 }
 
 fn element_supports_click_activation(dom_element: &ServoLayoutElement<'_>) -> bool {

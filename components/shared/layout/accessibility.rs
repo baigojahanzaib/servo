@@ -83,6 +83,7 @@ pub static SUPPORTED_ARIA_ROLES: LazyLock<FxHashSet<Atom>> = LazyLock::new(|| {
         Atom::from("radiogroup"),
         Atom::from("rowgroup"),
         Atom::from("search"),
+        Atom::from("searchbox"),
         Atom::from("scrollbar"),
         Atom::from("slider"),
         Atom::from("spinbutton"),
@@ -95,6 +96,7 @@ pub static SUPPORTED_ARIA_ROLES: LazyLock<FxHashSet<Atom>> = LazyLock::new(|| {
         Atom::from("tablist"),
         Atom::from("tabpanel"),
         Atom::from("term"),
+        Atom::from("textbox"),
         Atom::from("time"),
         Atom::from("timer"),
         Atom::from("treegrid"),
@@ -159,6 +161,7 @@ pub static ARIA_ROLE_TO_ACCESSKIT_ROLE: LazyLock<FxHashMap<Atom, Role>> = LazyLo
         (Atom::from("rowheader"), Role::RowHeader),
         (Atom::from("rowgroup"), Role::RowGroup),
         (Atom::from("search"), Role::Search),
+        (Atom::from("searchbox"), Role::SearchInput),
         (Atom::from("scrollbar"), Role::ScrollBar),
         (Atom::from("slider"), Role::Slider),
         (Atom::from("spinbutton"), Role::SpinButton),
@@ -173,6 +176,7 @@ pub static ARIA_ROLE_TO_ACCESSKIT_ROLE: LazyLock<FxHashMap<Atom, Role>> = LazyLo
         // (Atom::from("subscript"), Role::Subscript), // no corresponding accesskit role.
         // (Atom::from("superscript"), Role::Superscript), // no corresponding accesskit role.
         (Atom::from("term"), Role::Term),
+        (Atom::from("textbox"), Role::TextInput),
         (Atom::from("time"), Role::Time),
         (Atom::from("timer"), Role::Timer),
         (Atom::from("treegrid"), Role::TreeGrid),
