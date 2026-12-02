@@ -82,6 +82,20 @@ pub struct CoalescingImageUpdateStats {
     pub pending_keys: usize,
 }
 
+
+/// FNV-1a 64-bit hash — no new dependencies, fast enough for multi-MB display
+/// list buffers (sequential u64 multiply-xor, memory-bandwidth bound).
+fn fnv1a64(data: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for chunk in data.chunks(8) {
+        let mut buf = [0u8; 8];
+        buf[..chunk.len()].copy_from_slice(chunk);
+        hash ^= u64::from_le_bytes(buf);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
 impl CoalescingImageUpdateQueue {
     /// Intercept an `UpdateImages` batch on the producer/router side.
     ///
@@ -599,6 +613,39 @@ impl CrossProcessPaintApi {
         list: BuiltDisplayList,
     ) {
         let (display_list_data, display_list_descriptor) = list.into_data();
+
+        // Identity dedup: heavy-site JS continuously invalidates rendering without
+        // producing visual change (layout probes, observer churn), which rebuilds
+        // byte-identical display lists at frame rate. Retransmitting and
+        // re-rasterizing those costs the entire render pipeline for zero visual
+        // delta — on software rasterization it is the dominant idle cost of the
+        // browser. Hash the serialized content bytes and skip the retransmission
+        // when identical to what this pipeline already sent. Scroll position is
+        // not part of the content bytes (it lives in external scroll state), so
+        // scrolling is unaffected. `PaintDisplayListInfo` (epoch, timings) only
+        // matters when content actually changes.
+        let content_hash = fnv1a64(&display_list_data.items_data) ^
+            fnv1a64(&display_list_data.spatial_tree).rotate_left(32);
+        {
+            static LAST_HASHES: std::sync::Mutex<Option<std::collections::HashMap<(WebViewId, WebRenderPipelineId), u64>>> =
+                std::sync::Mutex::new(None);
+            let mut guard = LAST_HASHES.lock().unwrap();
+            let map = guard.get_or_insert_with(Default::default);
+            let key = (webview_id, display_list_info.pipeline_id);
+            if map.get(&key) == Some(&content_hash) {
+                if std::env::var("FEATHER_RENDER_DEBUG").is_ok() {
+                    use std::sync::atomic::{AtomicU64, Ordering};
+                    static SKIPS: AtomicU64 = AtomicU64::new(0);
+                    let n = SKIPS.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n % 100 == 1 {
+                        eprintln!("[dldedup] skipped identical display list x{n}");
+                    }
+                }
+                return;
+            }
+            map.insert(key, content_hash);
+        }
+
         let (display_list_data_sender, display_list_data_receiver) =
             generic_channel::channel().unwrap();
         let (display_list_info_sender, display_list_info_receiver) =
