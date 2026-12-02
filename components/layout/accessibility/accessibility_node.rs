@@ -350,6 +350,7 @@ impl AccessibilityNode {
             local_damage.insert(self.update_orientation_from_dom_element(&dom_element));
             local_damage.insert(self.update_link_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_language_from_dom_element(&dom_element));
+            local_damage.insert(self.update_role_description_from_dom_element(&dom_element));
             local_damage.insert(self.update_form_control_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_image_properties_from_dom_element(&dom_element));
         }
@@ -416,6 +417,26 @@ impl AccessibilityNode {
         match language {
             Some(language) => self.accesskit_node.set_language(language.to_owned()),
             None => self.accesskit_node.clear_language(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    /// Update custom role descriptions from `aria-roledescription`.
+    fn update_role_description_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        let description = dom_element
+            .attribute_as_str(&ns!(), &local_name!("aria-roledescription"))
+            .map(str::trim)
+            .filter(|description| !description.is_empty());
+        if self.accesskit_node.role_description() == description {
+            return LocalAccessibilityDamage::empty();
+        }
+        match description {
+            Some(description) => self.accesskit_node.set_role_description(description.to_owned()),
+            None => self.accesskit_node.clear_role_description(),
         }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::StateChanged

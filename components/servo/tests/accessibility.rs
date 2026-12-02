@@ -1843,6 +1843,27 @@ fn test_accessibility_language() {
 }
 
 #[test]
+fn test_accessibility_role_description() {
+    let url = "data:text/html,<!DOCTYPE html>               <button id='control' aria-roledescription='color picker'>Color</button>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_description = |tree: &accesskit_consumer::Tree, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let control = find_first_matching_node(root, |node| node.role() == Role::Button)
+            .expect("Button should be exposed");
+        assert_eq!(control.data().role_description(), Some(expected));
+    };
+    assert_description(&tree, "color picker");
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('control').setAttribute('aria-roledescription', 'swatch');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_description(&tree, "swatch");
+}
+
+#[test]
 fn test_accessibility_empty_input_caret() {
     let url = "data:text/html,<!DOCTYPE html><input id='text' aria-label='Text' placeholder='hint'>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
