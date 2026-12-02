@@ -124,6 +124,10 @@ pub(super) struct AccessibilityNode {
     /// The current text-control selection for this element, if any. This is resolved
     /// against this node's text-run descendants after they have been updated.
     text_control_selection: Option<RangeAny<Utf32CodeUnits>>,
+    /// The DOM id of this element, used to resolve accessibility relationships.
+    dom_id: Option<String>,
+    /// Unresolved `aria-controls` target ids declared by this element.
+    aria_controls_ids: Vec<String>,
     /// Whether this element uses an explicit or host-language attribute-backed
     /// accessible name instead of name-from-content.
     uses_explicit_or_attribute_name: bool,
@@ -145,6 +149,8 @@ impl AccessibilityNode {
             opaque_node: None,
             scroll_offset: None,
             text_control_selection: None,
+            dom_id: None,
+            aria_controls_ids: Vec::new(),
             uses_explicit_or_attribute_name: false,
             dirty_state: DirtyState::empty(),
         }
@@ -387,6 +393,7 @@ impl AccessibilityNode {
         self.update_action_support(Action::Click, clickable);
 
         if let Some(dom_element) = dom_node.as_element() {
+            self.update_relationship_sources_from_dom_element(&dom_element);
             local_damage.insert(self.update_accessibility_name_from_dom_element(&dom_element));
             local_damage.insert(self.update_aria_hidden_from_dom_element(&dom_element));
             local_damage.insert(self.update_heading_level_from_dom_element(&dom_element));
@@ -408,6 +415,40 @@ impl AccessibilityNode {
         }
 
         local_damage
+    }
+
+    /// Store DOM identity and unresolved relationship targets. Resolution into
+    /// AccessKit node ids happens after the tree update, when target nodes are known.
+    fn update_relationship_sources_from_dom_element(&mut self, dom_element: &ServoLayoutElement<'_>) {
+        self.dom_id = dom_element
+            .attribute_as_str(&ns!(), &local_name!("id"))
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        self.aria_controls_ids = dom_element
+            .attribute_as_str(&ns!(), &local_name!("aria-controls"))
+            .map(|ids| ids.split_whitespace().map(str::to_owned).collect())
+            .unwrap_or_default();
+    }
+
+    pub(super) fn dom_id(&self) -> Option<&str> {
+        self.dom_id.as_deref()
+    }
+
+    pub(super) fn aria_controls_ids(&self) -> &[String] {
+        &self.aria_controls_ids
+    }
+
+    pub(super) fn update_resolved_controls(&mut self, resolved: &[NodeId]) -> bool {
+        if self.accesskit_node.controls() == resolved {
+            return false;
+        }
+        if resolved.is_empty() {
+            self.accesskit_node.clear_controls();
+        } else {
+            self.accesskit_node.set_controls(resolved.to_vec());
+        }
+        self.dirty_state |= DirtyState::Updated;
+        true
     }
 
     /// Update explicit ARIA accessible names. Elements with host-language

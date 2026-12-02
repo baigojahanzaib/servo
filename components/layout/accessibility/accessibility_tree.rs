@@ -172,6 +172,8 @@ impl AccessibilityTree {
 
         self.handle_pending_scroll_updates(&mut update);
 
+        self.update_relationships(&mut update);
+
         update.finalize(
             self,
             context.rooted_nodes_for_integrity_check,
@@ -245,6 +247,33 @@ impl AccessibilityTree {
         );
 
         damage_root.borrow().update_ancestors(local_damage, update);
+    }
+
+    /// Resolve DOM-id-based relationships after all damaged nodes have been updated.
+    /// Target nodes can be created or removed independently of the relationship source,
+    /// so this resolution happens tree-wide rather than during per-node serialization.
+    fn update_relationships(&mut self, update: &mut AccessibilityUpdate) {
+        let mut ids_to_node_ids = FxHashMap::default();
+        for (node_id, node) in &self.nodes {
+            if matches!(update.tree_changes.get(node_id), Some(TreeChange::Removed)) {
+                continue;
+            }
+            if let Some(dom_id) = node.borrow().dom_id() {
+                ids_to_node_ids.insert(dom_id.to_owned(), *node_id);
+            }
+        }
+
+        for node in self.nodes.values() {
+            let mut node = node.borrow_mut();
+            let resolved: Vec<NodeId> = node
+                .aria_controls_ids()
+                .iter()
+                .filter_map(|id| ids_to_node_ids.get(id).copied())
+                .collect();
+            if node.update_resolved_controls(&resolved) {
+                update.add(&mut node);
+            }
+        }
     }
 
     /// Read all scroll offsets directly from the scroll tree, and use them to populate
