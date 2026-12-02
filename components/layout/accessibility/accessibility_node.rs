@@ -401,6 +401,7 @@ impl AccessibilityNode {
             local_damage.insert(self.update_autocomplete_from_dom_element(&dom_element));
             local_damage.insert(self.update_multiselectable_from_dom_element(&dom_element));
             local_damage.insert(self.update_table_metadata_from_dom_element(&dom_element));
+            local_damage.insert(self.update_index_text_from_dom_element(&dom_element));
             local_damage.insert(self.update_aria_state_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_description_from_dom_element(&dom_element));
             local_damage.insert(self.update_form_control_properties_from_dom_element(&dom_element));
@@ -813,6 +814,39 @@ impl AccessibilityNode {
         }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::StateChanged
+    }
+
+    /// Update human-readable row and column index text.
+    fn update_index_text_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        let mut local_damage = LocalAccessibilityDamage::empty();
+        let row_text = dom_element
+            .attribute_as_str(&ns!(), &local_name!("aria-rowindextext"))
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if self.accesskit_node.row_index_text() != row_text {
+            match row_text {
+                Some(value) => self.accesskit_node.set_row_index_text(value),
+                None => self.accesskit_node.clear_row_index_text(),
+            }
+            self.dirty_state |= DirtyState::Updated;
+            local_damage.insert(LocalAccessibilityDamage::StateChanged);
+        }
+        let column_text = dom_element
+            .attribute_as_str(&ns!(), &local_name!("aria-colindextext"))
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if self.accesskit_node.column_index_text() != column_text {
+            match column_text {
+                Some(value) => self.accesskit_node.set_column_index_text(value),
+                None => self.accesskit_node.clear_column_index_text(),
+            }
+            self.dirty_state |= DirtyState::Updated;
+            local_damage.insert(LocalAccessibilityDamage::StateChanged);
+        }
+        local_damage
     }
 
     /// Update expanded and toggle states from explicit ARIA attributes. Native
