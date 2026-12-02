@@ -2754,10 +2754,21 @@ fn role_from_role_attribute(dom_element: &ServoLayoutElement<'_>) -> Option<Role
             .attribute_as_str(&ns!(), &local_name!("aria-multiline"))
             .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"))
     {
-        Some(Role::MultilineTextInput)
-    } else {
-        Some(role)
+        return Some(Role::MultilineTextInput);
     }
+    if role != Role::ComboBox {
+        return Some(role);
+    }
+    let editable_host = dom_element.local_name() == &local_name!("input") ||
+        dom_element.local_name() == &local_name!("textarea") ||
+        dom_element
+            .attribute_as_str(&ns!(), &local_name!("contenteditable"))
+            .is_some_and(|value| value.is_empty() || value.trim().eq_ignore_ascii_case("true"));
+    Some(if editable_host {
+        Role::EditableComboBox
+    } else {
+        Role::ComboBox
+    })
 }
 
 fn element_supports_click_activation(dom_element: &ServoLayoutElement<'_>) -> bool {

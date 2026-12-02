@@ -1999,6 +1999,23 @@ fn test_accessibility_aria_text_entry_roles() {
 }
 
 #[test]
+fn test_accessibility_aria_combobox_roles() {
+    let url = "data:text/html,<!DOCTYPE html><input role='combobox' aria-label='Editable'><button role='combobox' aria-label='Select only'>Choices</button><div role='combobox' contenteditable='true' aria-label='Editable region'>Text</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let assert_role = |label: &str, role| {
+        let control = find_first_matching_node(root.clone(), |node| {
+            node.label() == Some(label.to_owned())
+        })
+        .expect("Combobox should be exposed");
+        assert_eq!(control.role(), role);
+    };
+    assert_role("Editable", Role::EditableComboBox);
+    assert_role("Select only", Role::ComboBox);
+    assert_role("Editable region", Role::EditableComboBox);
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
