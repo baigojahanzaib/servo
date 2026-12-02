@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::fmt::Debug;
 use std::sync::LazyLock;
 
-use accesskit::{Action, Affine, AriaCurrent, Invalid, Live, NodeId, Orientation, Role, TextPosition, TextSelection, Toggled};
+use accesskit::{Action, Affine, AriaCurrent, HasPopup, Invalid, Live, NodeId, Orientation, Role, TextPosition, TextSelection, Toggled};
 use app_units::Au;
 use bitflags::bitflags;
 use euclid::Rect;
@@ -396,6 +396,7 @@ impl AccessibilityNode {
             local_damage.insert(self.update_role_description_from_dom_element(&dom_element));
             local_damage.insert(self.update_invalid_from_dom_element(&dom_element));
             local_damage.insert(self.update_aria_current_from_dom_element(&dom_element));
+            local_damage.insert(self.update_has_popup_from_dom_element(&dom_element));
             local_damage.insert(self.update_aria_state_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_description_from_dom_element(&dom_element));
             local_damage.insert(self.update_form_control_properties_from_dom_element(&dom_element));
@@ -634,6 +635,41 @@ impl AccessibilityNode {
         match current {
             Some(current) => self.accesskit_node.set_aria_current(current),
             None => self.accesskit_node.clear_aria_current(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    /// Update popup type from `aria-haspopup`. ARIA true is equivalent to
+    /// menu; false, empty, absent, and unknown values expose no popup type.
+    fn update_has_popup_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        let has_popup = dom_element
+            .attribute_as_str(&ns!(), &local_name!("aria-haspopup"))
+            .map(str::trim)
+            .and_then(|value| {
+                if value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("menu") {
+                    Some(HasPopup::Menu)
+                } else if value.eq_ignore_ascii_case("listbox") {
+                    Some(HasPopup::Listbox)
+                } else if value.eq_ignore_ascii_case("tree") {
+                    Some(HasPopup::Tree)
+                } else if value.eq_ignore_ascii_case("grid") {
+                    Some(HasPopup::Grid)
+                } else if value.eq_ignore_ascii_case("dialog") {
+                    Some(HasPopup::Dialog)
+                } else {
+                    None
+                }
+            });
+        if self.accesskit_node.has_popup() == has_popup {
+            return LocalAccessibilityDamage::empty();
+        }
+        match has_popup {
+            Some(has_popup) => self.accesskit_node.set_has_popup(has_popup),
+            None => self.accesskit_node.clear_has_popup(),
         }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::StateChanged
