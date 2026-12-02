@@ -476,20 +476,30 @@ impl IntersectionObserver {
                         continue;
                     }
                     let target = entry.Target();
-                    // Servo only lazy loads iframes so far.
-                    let Some(iframe) = target.downcast::<HTMLIFrameElement>() else {
-                        continue;
-                    };
-                    // Step 2. If resumptionSteps is null, then continue.
-                    if !iframe.has_lazy_load_resumption_steps() {
+                    if let Some(iframe) = target.downcast::<HTMLIFrameElement>() {
+                        // Step 2. If resumptionSteps is null, then continue.
+                        if !iframe.has_lazy_load_resumption_steps() {
+                            continue;
+                        }
+                        // Step 3. Stop intersection-observing entry.target.
+                        target
+                            .owner_document()
+                            .stop_intersection_observing_a_lazy_loading_element(cx.no_gc(), &target);
+                        // Steps 4-5. Set the resumption steps to null and invoke them.
+                        iframe.resume_lazy_load(cx);
                         continue;
                     }
-                    // Step 3. Stop intersection-observing entry.target.
-                    target
-                        .owner_document()
-                        .stop_intersection_observing_a_lazy_loading_element(cx.no_gc(), &target);
-                    // Steps 4-5. Set the resumption steps to null and invoke them.
-                    iframe.resume_lazy_load(cx);
+                    if let Some(image) =
+                        target.downcast::<crate::dom::html::embedded_content::htmlimageelement::HTMLImageElement>()
+                    {
+                        if !image.has_lazy_load_resumption_steps() {
+                            continue;
+                        }
+                        target
+                            .owner_document()
+                            .stop_intersection_observing_a_lazy_loading_element(cx.no_gc(), &target);
+                        image.resume_lazy_load(cx);
+                    }
                 }
             },
         }
