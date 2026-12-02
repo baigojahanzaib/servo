@@ -11,7 +11,9 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 
 use accesskit::Role::{self, GenericContainer};
-use accesskit::{Action, ActionRequest, Affine, NodeId, Rect, Toggled, TreeId, TreeUpdate};
+use accesskit::{
+    Action, ActionRequest, Affine, NodeId, Orientation, Rect, Toggled, TreeId, TreeUpdate,
+};
 use accesskit_consumer::{FilterResult, TreeChangeHandler, common_filter};
 use euclid::Scale;
 use servo::{
@@ -1560,6 +1562,42 @@ fn test_accessibility_empty_alt_image_is_presentational() {
     let image = find_first_matching_node(root, |node| node.role() == Role::Image)
         .expect("A nonempty alt attribute should expose the image");
     assert_eq!(image.label(), Some("Now meaningful".to_owned()));
+}
+
+#[test]
+fn test_accessibility_slider_orientation() {
+    let url = "data:text/html,<!DOCTYPE html>               <input id='horizontal' type='range' aria-label='Horizontal'>               <input type='range' aria-label='Vertical' aria-orientation='vertical'>               <input type='number' aria-label='Number'>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    {
+        let root = assert_tree_structure_and_get_root_web_area(&tree);
+        let horizontal = find_first_matching_node(root.clone(), |node| {
+            node.role() == Role::Slider && node.label() == Some("Horizontal".to_owned())
+        })
+        .expect("Tree should include the horizontal slider");
+        assert_eq!(horizontal.orientation(), Some(Orientation::Horizontal));
+        let vertical = find_first_matching_node(root.clone(), |node| {
+            node.role() == Role::Slider && node.label() == Some("Vertical".to_owned())
+        })
+        .expect("Tree should include the vertical slider");
+        assert_eq!(vertical.orientation(), Some(Orientation::Vertical));
+        let number = find_first_matching_node(root, |node| node.role() == Role::SpinButton)
+            .expect("Tree should include the number input");
+        assert_eq!(number.orientation(), None);
+    }
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('horizontal').setAttribute('aria-orientation', 'vertical');",
+    );
+    let update = expect_single_update(&servo_test, delegate);
+    tree.update_and_process_changes(update, &mut NoOpChangeHandler);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let horizontal = find_first_matching_node(root, |node| {
+        node.role() == Role::Slider && node.label() == Some("Horizontal".to_owned())
+    })
+    .expect("Tree should still include the slider");
+    assert_eq!(horizontal.orientation(), Some(Orientation::Vertical));
 }
 
 #[test]
