@@ -1553,6 +1553,27 @@ fn test_accessibility_index_text() {
     assert_text(&tree, Some("Row four"));
 }
 #[test]
+fn test_accessibility_grid_roles_sort_and_posinset() {
+    let url = "data:text/html,<!DOCTYPE html><div role='grid'><div role='row'><div id='header' role='columnheader' aria-sort='ascending'>Name</div><div role='gridcell' aria-posinset='2'>Alpha</div></div></div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    assert!(find_first_matching_node(root, |node| node.role() == Role::Grid).is_some());
+    let header = find_first_matching_node(root, |node| node.role() == Role::ColumnHeader)
+        .expect("Column header should be exposed");
+    assert_eq!(header.data().sort_direction(), Some(accesskit::SortDirection::Ascending));
+    let cell = find_first_matching_node(root, |node| node.role() == Role::GridCell)
+        .expect("Grid cell should be exposed");
+    assert_eq!(cell.data().position_in_set(), Some(1));
+
+    let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('header').setAttribute('aria-sort','other');");
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let header = find_first_matching_node(root, |node| node.role() == Role::ColumnHeader)
+        .expect("Column header should remain exposed");
+    assert_eq!(header.data().sort_direction(), Some(accesskit::SortDirection::Other));
+}
+
+#[test]
 fn test_accessibility_idref_relationships() {
     let url = "data:text/html,<!DOCTYPE html><input id='source' aria-controls='panel' aria-details='details' aria-flowto='flow1 flow2' aria-describedby='description' aria-labelledby='label1 label2' aria-activedescendant='item' aria-errormessage='error'>";
     let (servo_test, delegate, webview, _tree, _updates) = build_webview_tree_and_updates(url);
