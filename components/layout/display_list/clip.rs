@@ -528,11 +528,77 @@ fn flatten_svg_path(
                     pos = (ex, ey);
                 }
             },
-            GenericShapeCommand::Arc { point, .. } => {
-                // Deviation: arcs flatten to a straight line to their endpoint.
-                if let Some((x, y)) = end_xy(point) {
-                    pos = (x, y);
-                    push_point(&mut current, x, y);
+            GenericShapeCommand::Arc {
+                point,
+                radii,
+                arc_sweep,
+                arc_size,
+                rotate,
+            } => {
+                if let Some((ex, ey)) = end_xy(point) {
+                    // SVG endpoint-to-center conversion (spec F.6.5), then flatten
+                    // the elliptical sweep by uniform angular subdivision.
+                    use style::values::generics::basic_shape::{ArcSize, ArcSweep};
+                    let (x0, y0) = pos;
+                    let mut rx = radii.rx.abs();
+                    let mut ry = match radii.ry {
+                        style::values::generics::Optional::Some(v) => v.abs(),
+                        style::values::generics::Optional::None => rx,
+                    };
+                    let phi = rotate.to_radians();
+                    let (cos_phi, sin_phi) = (phi.cos(), phi.sin());
+                    let dx = (x0 - ex) / 2.0;
+                    let dy = (y0 - ey) / 2.0;
+                    let x1p = cos_phi * dx + sin_phi * dy;
+                    let y1p = -sin_phi * dx + cos_phi * dy;
+                    // Radius correction when too small.
+                    let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+                    if lambda > 1.0 {
+                        let scale = lambda.sqrt();
+                        rx *= scale;
+                        ry *= scale;
+                    }
+                    let num = rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p;
+                    let den = rx * rx * y1p * y1p + ry * ry * x1p * x1p;
+                    let num = num.max(0.0);
+                    let mut coef = if den > 0.0 { (num / den).sqrt() } else { 0.0 };
+                    let large = matches!(arc_size, ArcSize::Large);
+                    let sweep_cw = matches!(arc_sweep, ArcSweep::Cw);
+                    if large == sweep_cw {
+                        coef = -coef;
+                    }
+                    let cxp = coef * rx * y1p / ry;
+                    let cyp = -coef * ry * x1p / rx;
+                    let cx = cos_phi * cxp - sin_phi * cyp + (x0 + ex) / 2.0;
+                    let cy = sin_phi * cxp + cos_phi * cyp + (y0 + ey) / 2.0;
+                    // Start angle and sweep.
+                    let ux = (x1p - cxp) / rx;
+                    let uy = (y1p - cyp) / ry;
+                    let vx = (-x1p - cxp) / rx;
+                    let vy = (-y1p - cyp) / ry;
+                    let start_angle = uy.atan2(ux);
+                    let dot = ux * vx + uy * vy;
+                    let len = ((ux * ux + uy * uy) * (vx * vx + vy * vy)).sqrt();
+                    let mut sweep = if len > 0.0 {
+                        let c = (dot / len).clamp(-1.0, 1.0);
+                        let sign = if ux * vy - uy * vx < 0.0 { -1.0 } else { 1.0 };
+                        sign * c.acos()
+                    } else {
+                        0.0
+                    };
+                    if !sweep_cw && sweep > 0.0 {
+                        sweep -= std::f32::consts::TAU;
+                    } else if sweep_cw && sweep < 0.0 {
+                        sweep += std::f32::consts::TAU;
+                    }
+                    let segments = ((sweep.abs() / (std::f32::consts::PI / 12.0)).ceil() as usize).max(2);
+                    for i in 1..=segments {
+                        let t = start_angle + sweep * (i as f32 / segments as f32);
+                        let x = cx + rx * t.cos() * cos_phi - ry * t.sin() * sin_phi;
+                        let y = cy + rx * t.cos() * sin_phi + ry * t.sin() * cos_phi;
+                        push_point(&mut current, x, y);
+                    }
+                    pos = (ex, ey);
                 }
             },
             GenericShapeCommand::Close => {
