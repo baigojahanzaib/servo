@@ -1458,6 +1458,32 @@ fn test_accessibility_label_text_mutation_updates_control_name() {
 }
 
 #[test]
+fn test_accessibility_image_alt_name_and_mutation() {
+    let url = "data:text/html,<!DOCTYPE html>\
+               <img id='image' src='missing.png' width='32' height='32' alt='Original image'>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    {
+        let root = assert_tree_structure_and_get_root_web_area(&tree);
+        let image = find_first_matching_node(root, |node| node.role() == Role::Image)
+            .expect("Tree should include the image");
+        assert_eq!(image.label(), Some("Original image".to_owned()));
+    }
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('image').setAttribute('alt', 'Updated image');",
+    );
+
+    let update = expect_single_update(&servo_test, delegate);
+    tree.update_and_process_changes(update, &mut NoOpChangeHandler);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let image = find_first_matching_node(root, |node| node.role() == Role::Image)
+        .expect("Tree should still include the image");
+    assert_eq!(image.label(), Some("Updated image".to_owned()));
+}
+
+#[test]
 fn test_accessibility_click_link() {
     let url = "data:text/html,<!DOCTYPE html>\
                <a id='link' href='data:text/html,just%20a%20text%20node'>this is a link</a>";

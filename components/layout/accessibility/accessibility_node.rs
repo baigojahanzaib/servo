@@ -334,6 +334,7 @@ impl AccessibilityNode {
 
         if let Some(dom_element) = dom_node.as_element() {
             local_damage.insert(self.update_form_control_properties_from_dom_element(&dom_element));
+            local_damage.insert(self.update_image_properties_from_dom_element(&dom_element));
         }
 
         local_damage
@@ -390,6 +391,22 @@ impl AccessibilityNode {
                 .is_some(),
         ));
         local_damage
+    }
+
+    /// Update image accessibility properties. The `alt` attribute is the image's
+    /// accessible name; unlike name-from-content roles, images do not use descendant text.
+    fn update_image_properties_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        if dom_element.local_name() != &local_name!("img") {
+            return LocalAccessibilityDamage::empty();
+        }
+        let label = dom_element
+            .attribute_as_str(&ns!(), &local_name!("aria-label"))
+            .filter(|label| !label.is_empty())
+            .or_else(|| dom_element.attribute_as_str(&ns!(), &local_name!("alt")));
+        self.set_or_clear_label(label)
     }
 
     /// Update this node's bounds from the current layout geometry.
@@ -491,11 +508,11 @@ impl AccessibilityNode {
 
         update.counters.nodes_updated_from_tree += 1;
 
-        let is_form_control = matches!(
+        let uses_explicit_or_attribute_name = matches!(
             self.html_tag(),
-            Some("input" | "textarea" | "select")
+            Some("input" | "textarea" | "select" | "img")
         );
-        if !is_form_control &&
+        if !uses_explicit_or_attribute_name &&
             (local_damage.contains(LocalAccessibilityDamage::SubtreeChanged) ||
                 local_damage.contains(LocalAccessibilityDamage::RoleChanged))
         {
