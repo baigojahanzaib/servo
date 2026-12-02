@@ -113,6 +113,16 @@ impl HorizontalScrollability {
     }
 }
 
+/// Input state relevant to horizontal wheel gesture arbitration at a
+/// hit-tested point.
+#[derive(Clone, Copy, Debug, Default, Eq, MallocSizeOf, PartialEq)]
+pub struct HorizontalWheelInputState {
+    pub scrollability: HorizontalScrollability,
+    /// Whether any hit-tested item has a non-passive `wheel` listener which
+    /// may prevent the browser-default scroll or overscroll behavior.
+    pub has_non_passive_wheel_listener: bool,
+}
+
 /// A rectangle in a `WebView`, either expressed in device pixels or page pixels.
 /// Page pixels are CSS pixels, which take into account device pixel scale,
 /// page zoom, and pinch zoom.

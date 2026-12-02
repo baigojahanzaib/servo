@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 use embedder_traits::{
-    AnimationState, HorizontalScrollability, InputEvent, InputEventAndId, InputEventId,
+    AnimationState, HorizontalScrollability, HorizontalWheelInputState, InputEvent, InputEventAndId, InputEventId,
     InputEventResult, PaintHitTestResult, Scroll, TouchEvent, TouchEventType, ViewportDetails,
     WebViewPoint, WheelEvent,
 };
@@ -876,11 +876,11 @@ impl WebViewRenderer {
         }
     }
 
-    pub(crate) fn horizontal_scrollability(
+    pub(crate) fn horizontal_wheel_input_state(
         &self,
         render_api: &RenderApi,
         point: WebViewPoint,
-    ) -> Option<HorizontalScrollability> {
+    ) -> Option<HorizontalWheelInputState> {
         let point = point.as_device_point(self.device_pixels_per_page_pixel());
         let hit_test_results = self.hit_test(render_api, point);
         if hit_test_results.is_empty() {
@@ -888,8 +888,10 @@ impl WebViewRenderer {
         }
 
         let mut result = HorizontalScrollability::default();
+        let mut has_non_passive_wheel_listener = false;
         let mut previous_pipeline_id = None;
         for hit_test_result in hit_test_results {
+            has_non_passive_wheel_listener |= hit_test_result.has_non_passive_wheel_listener;
             if previous_pipeline_id.replace(hit_test_result.pipeline_id) ==
                 Some(hit_test_result.pipeline_id)
             {
@@ -908,7 +910,10 @@ impl WebViewRenderer {
                 result.union(pipeline_result);
             }
         }
-        Some(result)
+        Some(HorizontalWheelInputState {
+            scrollability: result,
+            has_non_passive_wheel_listener,
+        })
     }
 
     pub(crate) fn notify_scroll_event(&mut self, scroll: Scroll, point: WebViewPoint) {

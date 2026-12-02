@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::Sender;
 use dpi::PhysicalSize;
 use embedder_traits::{
-    HorizontalScrollability, InputEvent, InputEventAndId, InputEventId, InputEventResult,
+    HorizontalWheelInputState, InputEvent, InputEventAndId, InputEventId, InputEventResult,
     PaintHitTestResult,
     ScreenshotCaptureError, ScreenshotReadiness, Scroll, ViewportDetails, WebViewPoint, WebViewRect,
 };
@@ -2256,14 +2256,14 @@ impl Painter {
             })
     }
 
-    pub(crate) fn horizontal_scrollability(
+    pub(crate) fn horizontal_wheel_input_state(
         &self,
         webview_id: WebViewId,
         point: WebViewPoint,
-    ) -> Option<HorizontalScrollability> {
+    ) -> Option<HorizontalWheelInputState> {
         self.webview_renderers
             .get(&webview_id)?
-            .horizontal_scrollability(&self.webrender_api, point)
+            .horizontal_wheel_input_state(&self.webrender_api, point)
     }
 
     pub(crate) fn notify_scroll_event(
