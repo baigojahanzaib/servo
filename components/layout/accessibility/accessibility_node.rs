@@ -3092,6 +3092,7 @@ static HTML_ELEMENT_ROLE_MAPPINGS: LazyLock<FxHashMap<LocalName, Role>> = LazyLo
         (local_name!("nav"), Role::Navigation),
         (local_name!("ol"), Role::List),
         (local_name!("output"), Role::Status),
+        (local_name!("rt"), Role::RubyAnnotation),
         (local_name!("ruby"), Role::Ruby),
         (local_name!("search"), Role::Search),
         (local_name!("strong"), Role::Strong),
