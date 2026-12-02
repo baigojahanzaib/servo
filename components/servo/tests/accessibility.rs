@@ -1526,18 +1526,31 @@ fn test_accessibility_aria_controls_relationship() {
     let root = assert_tree_structure_and_get_root_web_area(&tree);
     let button = find_first_matching_node(root, |node| node.role() == Role::Button).expect("Button should exist");
     assert!(button.data().controls().is_empty());
-
     let _ = evaluate_javascript(&servo_test, webview.clone(), "const panel=document.createElement('div');panel.id='panel';panel.textContent='Panel';document.body.appendChild(panel);");
     let update = expect_single_update(&servo_test, delegate.clone());
     let source = find_node_with_role(&update, Role::Button);
     let (target_id, _) = update.nodes.iter().find(|(_, node)| node.html_tag() == Some("div")).expect("New panel should be serialized");
     assert_eq!(source.controls(), &[*target_id]);
-
     tree.update_and_process_changes(update, &mut NoOpChangeHandler);
     let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('panel').remove();");
     let update = expect_single_update(&servo_test, delegate.clone());
     let source = find_node_with_role(&update, Role::Button);
     assert!(source.controls().is_empty());
+}
+#[test]
+fn test_accessibility_index_text() {
+    let url = "data:text/html,<!DOCTYPE html><div id='cell' aria-rowindextext='Row three' aria-colindextext='Column B'>Cell</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_text = |tree: &accesskit_consumer::Tree, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let cell = find_first_matching_node(root, |node| node.data().html_tag() == Some("div")).expect("Cell should exist");
+        assert_eq!(cell.data().row_index_text(), expected);
+        assert_eq!(cell.data().column_index_text(), Some("Column B"));
+    };
+    assert_text(&tree, Some("Row three"));
+    let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('cell').setAttribute('aria-rowindextext','Row four');");
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_text(&tree, Some("Row four"));
 }
 
 #[test]
