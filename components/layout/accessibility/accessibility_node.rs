@@ -2634,7 +2634,26 @@ static HTML_ELEMENT_ROLE_MAPPINGS: LazyLock<FxHashMap<LocalName, Role>> = LazyLo
 
 /// <https://w3c.github.io/aria/#namefromcontent>
 static NAME_FROM_CONTENTS_ROLES: LazyLock<FxHashSet<Role>> = LazyLock::new(|| {
-    [(Role::Button), (Role::Heading), (Role::Link)]
-        .into_iter()
-        .collect()
+    [
+        Role::Button,
+        Role::Cell,
+        Role::CheckBox,
+        Role::ColumnHeader,
+        Role::DefaultButton,
+        Role::GridCell,
+        Role::Heading,
+        Role::Link,
+        Role::ListBoxOption,
+        Role::MenuItem,
+        Role::MenuItemCheckBox,
+        Role::MenuItemRadio,
+        Role::RadioButton,
+        Role::Row,
+        Role::RowHeader,
+        Role::Switch,
+        Role::Tab,
+        Role::TreeItem,
+    ]
+    .into_iter()
+    .collect()
 });

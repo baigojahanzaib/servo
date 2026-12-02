@@ -1574,6 +1574,29 @@ fn test_accessibility_grid_roles_sort_and_posinset() {
 }
 
 #[test]
+fn test_accessibility_widget_names_from_contents() {
+    let url = "data:text/html,<!DOCTYPE html><div role='menu'><div id='item' role='menuitem'><span>Save</span></div></div><div role='tree'><div role='treeitem'>Folder</div></div><table><tr><td>Alpha</td></tr></table>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let menu_item = find_first_matching_node(root, |node| node.role() == Role::MenuItem)
+        .expect("Menu item should be exposed");
+    assert_eq!(menu_item.data().label(), Some("Save"));
+    let tree_item = find_first_matching_node(root, |node| node.role() == Role::TreeItem)
+        .expect("Tree item should be exposed");
+    assert_eq!(tree_item.data().label(), Some("Folder"));
+    let cell = find_first_matching_node(root, |node| node.role() == Role::Cell)
+        .expect("Table cell should be exposed");
+    assert_eq!(cell.data().label(), Some("Alpha"));
+
+    let _ = evaluate_javascript(&servo_test, webview, "document.querySelector('#item span').textContent='Save as';");
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let menu_item = find_first_matching_node(root, |node| node.role() == Role::MenuItem)
+        .expect("Menu item should remain exposed");
+    assert_eq!(menu_item.data().label(), Some("Save as"));
+}
+
+#[test]
 fn test_accessibility_list_tree_and_menu_roles() {
     let url = "data:text/html,<!DOCTYPE html><div role='tree'><div role='treeitem'>Tree item</div></div><div role='menu'><div role='menuitemcheckbox' aria-checked='mixed'>Menu item</div></div><div role='radiogroup'><div role='radio'>Choice</div></div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
