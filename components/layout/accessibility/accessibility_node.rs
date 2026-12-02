@@ -752,6 +752,23 @@ impl AccessibilityNode {
             local_damage.insert(LocalAccessibilityDamage::StateChanged);
         }
 
+        let text_direction = if style.writing_mode.is_vertical() {
+            if style.writing_mode.is_inline_tb() {
+                accesskit::TextDirection::TopToBottom
+            } else {
+                accesskit::TextDirection::BottomToTop
+            }
+        } else if style.writing_mode.is_bidi_ltr() {
+            accesskit::TextDirection::LeftToRight
+        } else {
+            accesskit::TextDirection::RightToLeft
+        };
+        if self.accesskit_node.text_direction() != Some(text_direction) {
+            self.accesskit_node.set_text_direction(text_direction);
+            self.dirty_state |= DirtyState::Updated;
+            local_damage.insert(LocalAccessibilityDamage::StateChanged);
+        }
+
         let text_align = match style.get_inherited_text().get_text_align() {
             TextAlignKeyword::Center | TextAlignKeyword::MozCenter => accesskit::TextAlign::Center,
             TextAlignKeyword::Justify => accesskit::TextAlign::Justify,

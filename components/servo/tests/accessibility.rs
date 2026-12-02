@@ -13,7 +13,7 @@ use std::rc::Rc;
 use accesskit::Role::{self, GenericContainer};
 use accesskit::{
     Action, ActionData, ActionRequest, Affine, NodeId, Orientation, Rect, TextPosition,
-    TextAlign, TextDecorationStyle, TextSelection, Toggled, TreeId, TreeUpdate,
+    TextAlign, TextDecorationStyle, TextDirection, TextSelection, Toggled, TreeId, TreeUpdate,
 };
 use accesskit_consumer::{FilterResult, TreeChangeHandler, common_filter};
 use euclid::Scale;
@@ -1938,6 +1938,19 @@ fn test_accessibility_text_decorations() {
     let strike = text.data().strikethrough().expect("Strikethrough should be exposed");
     assert_eq!(strike.style, TextDecorationStyle::Solid);
     assert_eq!((strike.color.red, strike.color.green, strike.color.blue), (0, 255, 0));
+}
+
+#[test]
+fn test_accessibility_text_direction() {
+    let url = "data:text/html,<!DOCTYPE html>               <div>Left to right</div><div style='direction:rtl'>Right to left</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let rtl = find_first_matching_node(root.clone(), |node| node.value() == Some("Right to left".to_owned()))
+        .expect("RTL text should be exposed");
+    assert_eq!(rtl.data().text_direction(), Some(TextDirection::RightToLeft));
+    let ltr = find_first_matching_node(root, |node| node.value() == Some("Left to right".to_owned()))
+        .expect("LTR text should be exposed");
+    assert_eq!(ltr.data().text_direction(), Some(TextDirection::LeftToRight));
 }
 
 #[test]
