@@ -377,6 +377,20 @@ impl AccessibilityTree {
             Singleton(NodeId),
         }
 
+        let mut owned_radio_containers = FxHashMap::default();
+        for node_id in &ordered_live_node_ids {
+            let Some(node) = self.nodes.get(node_id) else {
+                continue;
+            };
+            let node = node.borrow();
+            if node.role() != Role::RadioGroup {
+                continue;
+            }
+            for owned in node.accessibility_owns() {
+                owned_radio_containers.entry(*owned).or_insert(*node_id);
+            }
+        }
+
         let mut radio_groupings = FxHashMap::default();
         let mut radio_groups: FxHashMap<RadioGrouping, Vec<NodeId>> = FxHashMap::default();
         for node_id in &ordered_live_node_ids {
@@ -406,7 +420,11 @@ impl AccessibilityTree {
                     }
                     ancestor = parent;
                 }
-                container.map_or(RadioGrouping::Singleton(*node_id), RadioGrouping::Container)
+                if let Some(owner) = owned_radio_containers.get(node_id) {
+                    RadioGrouping::Container(*owner)
+                } else {
+                    container.map_or(RadioGrouping::Singleton(*node_id), RadioGrouping::Container)
+                }
             };
             radio_groupings.insert(*node_id, grouping.clone());
             radio_groups.entry(grouping).or_default().push(*node_id);

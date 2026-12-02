@@ -3088,7 +3088,10 @@ fn test_accessibility_aria_radio_groups() {
         "<div role='radio' aria-label='A two'></div>",
         "</div>",
         "<div role='radiogroup'><div role='radio' aria-label='B one'></div></div>",
-        "<div role='radio' aria-label='Ungrouped'></div>"
+        "<div role='radio' aria-label='Ungrouped'></div>",
+        "<div role='radiogroup' aria-owns='owned1 owned2'></div>",
+        "<div id='owned1' role='radio' aria-label='Owned one'></div>",
+        "<div id='owned2' role='radio' aria-label='Owned two'></div>"
     );
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
     let root = assert_tree_structure_and_get_root_web_area(&tree);
@@ -3098,11 +3101,13 @@ fn test_accessibility_aria_radio_groups() {
         })
         .expect("ARIA radio should be exposed")
     };
-    let (a1, a2, b1, ungrouped) = (
+    let (a1, a2, b1, ungrouped, owned1, owned2) = (
         radio("A one"),
         radio("A two"),
         radio("B one"),
         radio("Ungrouped"),
+        radio("Owned one"),
+        radio("Owned two"),
     );
     assert_eq!(
         a1.data().radio_group(),
@@ -3114,6 +3119,14 @@ fn test_accessibility_aria_radio_groups() {
     );
     assert_eq!(b1.data().radio_group(), &[b1.locate().0]);
     assert_eq!(ungrouped.data().radio_group(), &[ungrouped.locate().0]);
+    assert_eq!(
+        owned1.data().radio_group(),
+        &[owned1.locate().0, owned2.locate().0]
+    );
+    assert_eq!(
+        owned2.data().radio_group(),
+        &[owned1.locate().0, owned2.locate().0]
+    );
 }
 
 #[test]
