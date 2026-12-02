@@ -1961,6 +1961,19 @@ fn test_accessibility_aria_modal_state() {
 }
 
 #[test]
+fn test_accessibility_aria_dialog_roles() {
+    let url = "data:text/html,<!DOCTYPE html><div role='dialog' aria-label='Settings'>Dialog</div><div role='alertdialog' aria-label='Warning'>Alert</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let dialog = find_first_matching_node(root.clone(), |node| node.role() == Role::Dialog)
+        .expect("ARIA dialog should be exposed");
+    assert_eq!(dialog.label(), Some("Settings".to_owned()));
+    let alert_dialog = find_first_matching_node(root, |node| node.role() == Role::AlertDialog)
+        .expect("ARIA alert dialog should be exposed");
+    assert_eq!(alert_dialog.label(), Some("Warning".to_owned()));
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
