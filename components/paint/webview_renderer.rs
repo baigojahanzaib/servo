@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 use embedder_traits::{
-    AnimationState, InputEvent, InputEventAndId, InputEventId, InputEventResult,
-    PaintHitTestResult, Scroll, TouchEvent, TouchEventType, ViewportDetails, WebViewPoint,
-    WheelEvent,
+    AnimationState, HorizontalScrollability, InputEvent, InputEventAndId, InputEventId,
+    InputEventResult, PaintHitTestResult, Scroll, TouchEvent, TouchEventType, ViewportDetails,
+    WebViewPoint, WheelEvent,
 };
 use euclid::{Box2D, Rect, Scale, Size2D, Vector2D};
 use log::{debug, warn};
@@ -874,6 +874,41 @@ impl WebViewRenderer {
                 },
             }
         }
+    }
+
+    pub(crate) fn horizontal_scrollability(
+        &self,
+        render_api: &RenderApi,
+        point: WebViewPoint,
+    ) -> Option<HorizontalScrollability> {
+        let point = point.as_device_point(self.device_pixels_per_page_pixel());
+        let hit_test_results = self.hit_test(render_api, point);
+        if hit_test_results.is_empty() {
+            return None;
+        }
+
+        let mut result = HorizontalScrollability::default();
+        let mut previous_pipeline_id = None;
+        for hit_test_result in hit_test_results {
+            if previous_pipeline_id.replace(hit_test_result.pipeline_id) ==
+                Some(hit_test_result.pipeline_id)
+            {
+                continue;
+            }
+            let Some(pipeline_details) = self.pipelines.get(&hit_test_result.pipeline_id) else {
+                continue;
+            };
+            if let Some(pipeline_result) = pipeline_details
+                .scroll_tree
+                .horizontal_scrollability_for(
+                    hit_test_result.external_scroll_id,
+                    ScrollType::InputEvents,
+                )
+            {
+                result.union(pipeline_result);
+            }
+        }
+        Some(result)
     }
 
     pub(crate) fn notify_scroll_event(&mut self, scroll: Scroll, point: WebViewPoint) {

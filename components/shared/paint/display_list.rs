@@ -8,6 +8,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 
 use bitflags::bitflags;
+use embedder_traits::HorizontalScrollability;
 use embedder_traits::ViewportDetails;
 use euclid::SideOffsets2D;
 use malloc_size_of_derive::MallocSizeOf;
@@ -586,6 +587,34 @@ impl ScrollTree {
             min_scroll_range.x != max_scroll_range.x,
             min_scroll_range.y != max_scroll_range.y,
         ))
+    }
+
+    /// Report whether the node with the given [`ExternalScrollId`] or one of its
+    /// inclusive ancestors can currently scroll horizontally in each direction.
+    /// This mirrors the ancestor walk used by input scrolling without mutating
+    /// any scroll offset.
+    pub fn horizontal_scrollability_for(
+        &self,
+        external_id: ExternalScrollId,
+        context: ScrollType,
+    ) -> Option<HorizontalScrollability> {
+        let mut result = HorizontalScrollability::default();
+        let mut maybe_node_id = Some(self.node_with_external_scroll_node_id(external_id)?);
+        while let Some(node_id) = maybe_node_id {
+            let node = self.get_node(node_id);
+            if let SpatialTreeNodeInfo::Scroll(info) = &node.info &&
+                info.scroll_sensitivity.x.contains(context)
+            {
+                let (min_scroll_range, max_scroll_range) = info.scroll_range();
+                result.toward_minimum |= info.offset.x > min_scroll_range.x;
+                result.toward_maximum |= info.offset.x < max_scroll_range.x;
+            }
+            if result.toward_minimum && result.toward_maximum {
+                break;
+            }
+            maybe_node_id = node.parent;
+        }
+        Some(result)
     }
 
     /// Scroll the scroll node with the given [`ExternalScrollId`] on this scroll tree. If

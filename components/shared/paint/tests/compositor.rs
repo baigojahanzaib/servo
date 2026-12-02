@@ -217,3 +217,62 @@ fn test_scroll_tree_chain_through_overflow_hidden() {
         Some(LayoutVector2D::new(0.0, 0.0))
     );
 }
+
+#[test]
+fn test_horizontal_scrollability_at_edges() {
+    let mut scroll_tree = ScrollTree::default();
+    let (_, external_id) = add_mock_scroll_node(&mut scroll_tree);
+
+    let initial = scroll_tree
+        .horizontal_scrollability_for(external_id, ScrollType::InputEvents)
+        .unwrap();
+    assert!(!initial.toward_minimum);
+    assert!(initial.toward_maximum);
+
+    scroll_tree.scroll_node_or_ancestor(
+        external_id,
+        ScrollLocation::Delta(LayoutVector2D::new(100.0, 0.0)),
+        ScrollType::InputEvents,
+    );
+    let scrolled = scroll_tree
+        .horizontal_scrollability_for(external_id, ScrollType::InputEvents)
+        .unwrap();
+    assert!(scrolled.toward_minimum);
+    assert!(!scrolled.toward_maximum);
+}
+
+#[test]
+fn test_horizontal_scrollability_chains_to_input_sensitive_ancestor() {
+    let mut scroll_tree = ScrollTree::default();
+    let (_, parent_external_id) = add_mock_scroll_node(&mut scroll_tree);
+    let (overflow_hidden_id, overflow_hidden_external_id) = add_mock_scroll_node(&mut scroll_tree);
+    let node = scroll_tree.get_node_mut(overflow_hidden_id);
+
+    if let SpatialTreeNodeInfo::Scroll(ref mut scroll_node_info) = node.info {
+        scroll_node_info.scroll_sensitivity = AxesScrollSensitivity {
+            x: ScrollType::Script,
+            y: ScrollType::Script,
+        };
+    }
+
+    scroll_tree.scroll_node_or_ancestor(
+        overflow_hidden_external_id,
+        ScrollLocation::Delta(LayoutVector2D::new(100.0, 0.0)),
+        ScrollType::Script,
+    );
+    assert_eq!(
+        scroll_tree.get_node(overflow_hidden_id).offset(),
+        Some(LayoutVector2D::new(100.0, 0.0))
+    );
+
+    let result = scroll_tree
+        .horizontal_scrollability_for(overflow_hidden_external_id, ScrollType::InputEvents)
+        .unwrap();
+    assert!(!result.toward_minimum);
+    assert!(result.toward_maximum);
+
+    let parent_result = scroll_tree
+        .horizontal_scrollability_for(parent_external_id, ScrollType::InputEvents)
+        .unwrap();
+    assert_eq!(result, parent_result);
+}

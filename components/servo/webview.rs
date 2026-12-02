@@ -12,8 +12,9 @@ use accesskit::{
 };
 use dpi::PhysicalSize;
 use embedder_traits::{
-    ContextMenuAction, ContextMenuItem, Cursor, EmbedderControlId, EmbedderControlRequest, Image,
-    InputEvent, InputEventAndId, InputEventId, JSValue, JavaScriptEvaluationError, LoadStatus,
+    ContextMenuAction, ContextMenuItem, Cursor, EmbedderControlId, EmbedderControlRequest,
+    HorizontalScrollability, Image, InputEvent, InputEventAndId, InputEventId, JSValue,
+    JavaScriptEvaluationError, LoadStatus,
     MediaSessionActionType, NewWebViewDetails, ScreenGeometry, ScreenshotCaptureError,
     ScreenshotReadiness, Scroll, Theme, TraversalId, UrlRequest, ViewportDetails, WebViewPoint,
     WebViewRect,
@@ -630,6 +631,19 @@ impl WebView {
             .constellation_proxy()
             .send(EmbedderToConstellationMessage::TraverseHistory(request));
         traversal_id
+    }
+
+    /// Report whether horizontal scrolling is currently possible in each
+    /// direction at `point`, considering scrollable ancestors inside and
+    /// outside any iframe at that point. The directions describe scroll-offset
+    /// movement, not wheel or finger direction.
+    pub fn horizontal_scrollability(
+        &self,
+        point: WebViewPoint,
+    ) -> Option<HorizontalScrollability> {
+        self.servo()
+            .paint()
+            .horizontal_scrollability(self.id(), point)
     }
 
     /// Ask the [`WebView`] to scroll the scrollable area under `point` to the
