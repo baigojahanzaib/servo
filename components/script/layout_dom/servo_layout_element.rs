@@ -16,6 +16,7 @@ use servo_arc::Arc;
 use servo_base::text::{RangeAny, Utf32CodeUnits};
 use style::attr::AttrValue;
 use style::context::SharedStyleContext;
+use style::dom::OpaqueNode;
 use style::data::{ElementDataMut, ElementDataRef};
 use style::properties::ComputedValues;
 use style::selector_parser::{PseudoElement, PseudoElementCascadeType};
@@ -330,6 +331,24 @@ impl<'dom> ServoLayoutElement<'dom> {
     /// The displayed value of a `<select>` control, computed directly from its light-DOM options.
     pub fn accessibility_select_value(&self) -> Option<String> {
         select_value_for_layout(self.element)
+    }
+
+    /// The grouping key for a native radio button: non-empty name, form-owner identity,
+    /// and tree-root identity. Radio buttons with a missing or empty name are singletons.
+    pub fn accessibility_radio_group_key(
+        &self,
+    ) -> Option<(Option<String>, Option<OpaqueNode>, OpaqueNode)> {
+        let input = self.element.downcast::<HTMLInputElement>()?;
+        if !input.is_radio_for_layout() {
+            return None;
+        }
+        let name = self
+            .element
+            .get_attr_val_for_layout(&ns!(), &local_name!("name"))
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
+        let root = document_root_for_layout(self.element.upcast::<Node>());
+        Some((name, input.form_owner_opaque_for_layout(), root.opaque()))
     }
 
     /// Whether this table header cell should be exposed as a row header rather
