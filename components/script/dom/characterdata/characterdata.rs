@@ -94,6 +94,15 @@ impl CharacterData {
         {
             let mutation = ChildrenMutation::ChangeText;
             vtable_for(&parent_node).children_changed(cx, &mutation);
+
+            // `children_changed` only reaches the text node's direct parent.
+            // Give ancestors an opt-in hook for descendant text edits that affect
+            // their own state (for example a selected option's displayed label).
+            let mut ancestor = parent_node.GetParentNode();
+            while let Some(candidate) = ancestor {
+                vtable_for(&candidate).descendant_text_changed(cx);
+                ancestor = candidate.GetParentNode();
+            }
         }
     }
 

@@ -3037,6 +3037,45 @@ fn test_accessibility_native_radio_groups_shadow_roots() {
 }
 
 #[test]
+fn test_accessibility_select_nested_text_mutation() {
+    let url = concat!(
+        "data:text/html,<!DOCTYPE html>",
+        "<select id='select' aria-label='Choices'>",
+        "<option selected>One<span> nested</span></option>",
+        "</select>"
+    );
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    {
+        let root = assert_tree_structure_and_get_root_web_area(&tree);
+        let select = find_first_matching_node(root, |node| node.role() == Role::ComboBox)
+            .expect("Tree should include the select");
+        assert_eq!(select.value().as_deref(), Some("One nested"));
+    }
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.querySelector('#select span').firstChild.data = ' updated';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let select = find_first_matching_node(root, |node| node.role() == Role::ComboBox)
+        .expect("Tree should still include the select");
+    assert_eq!(select.value().as_deref(), Some("One updated"));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.querySelector('#select option').firstChild.data = 'Zero';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let select = find_first_matching_node(root, |node| node.role() == Role::ComboBox)
+        .expect("Tree should still include the select");
+    assert_eq!(select.value().as_deref(), Some("Zero updated"));
+}
+
+#[test]
 fn test_accessibility_aria_radio_groups() {
     let url = concat!(
         "data:text/html,<!DOCTYPE html>",
