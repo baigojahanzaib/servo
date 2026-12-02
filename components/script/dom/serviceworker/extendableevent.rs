@@ -73,12 +73,16 @@ impl ExtendableEvent {
 }
 
 impl ExtendableEvent {
-    /// Drain the extended-lifetime promises collected during dispatch.
-    pub(crate) fn take_extended_promises(&self) -> Vec<js::jsval::JSVal> {
-        std::mem::take(&mut *self.extended_promises.borrow_mut())
-            .iter()
-            .map(|heap| heap.get())
-            .collect()
+    /// Borrow the extended-lifetime promises collected during dispatch.
+    ///
+    /// The values must be read out of the live `Heap` cells at the point of
+    /// use and immediately rooted: draining them into bare `JSVal`s untraces
+    /// them, and any GC in the window before use can move or collect the
+    /// promise objects, leaving dangling pointers behind.
+    pub(crate) fn borrow_extended_promises(
+        &self,
+    ) -> std::cell::Ref<'_, Vec<js::jsapi::Heap<js::jsval::JSVal>>> {
+        self.extended_promises.borrow()
     }
 }
 
