@@ -32,6 +32,8 @@ Determinism test: after 2/2 consistent crashes earlier in the evening, the homep
 
 Extended sampling: 0 crashes in 8 consecutive idle-machine runs after the initial 2/2 crashes. Key correlation: **the original crashes occurred while release builds were running (heavy CPU contention); all idle-machine runs render fine.** The race window is load-sensitive — CPU contention widens the gap between restyle and layout traversal, making the unstyled node observable. **Repro recipe for the dig: probe microsoft.com under parallel CPU load** (e.g. during a compile) rather than idle.
 
+CONFIRMED round 3b: direct experiment — 8 parallel CPU busy-loops + probe: crash reproduced 2/3 runs (exact same panic "Unstyled layout node?", run3 definitive crash-page; run2 rendered a full-page black paint — possibly the defect-8 black-paint family surfacing under load, catalogued as a secondary observation; run1 blank capture). Idle control: 0/8 crashes. The load-sensitivity is experimentally confirmed, giving the dig a reliable on-demand repro: `for i in 1..8: bash -c 'while true; do true; done' &` then probe microsoft.com.
+
 ## Dig plan (next session-scale item)
 
 1. Reduce: binary-search the page's DOM/script features (template usage, custom elements, mutation timing).
