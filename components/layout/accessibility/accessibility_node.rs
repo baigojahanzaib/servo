@@ -787,10 +787,45 @@ fn element_supports_click_activation(dom_element: &ServoLayoutElement<'_>) -> bo
             .is_some()
 }
 
+fn input_role(dom_element: &ServoLayoutElement<'_>) -> Role {
+    let input_type = dom_element
+        .attribute_as_str(&ns!(), &local_name!("type"))
+        .unwrap_or("text")
+        .to_ascii_lowercase();
+    match input_type.as_str() {
+        "button" | "submit" | "reset" | "image" | "file" => Role::Button,
+        "checkbox" => Role::CheckBox,
+        "radio" => Role::RadioButton,
+        "range" => Role::Slider,
+        "search" => Role::SearchInput,
+        "email" => Role::EmailInput,
+        "url" => Role::UrlInput,
+        "tel" => Role::PhoneNumberInput,
+        "password" => Role::PasswordInput,
+        "number" => Role::SpinButton,
+        "date" => Role::DateInput,
+        "datetime-local" => Role::DateTimeInput,
+        "month" => Role::MonthInput,
+        "week" => Role::WeekInput,
+        "time" => Role::TimeInput,
+        "color" => Role::ColorWell,
+        _ => Role::TextInput,
+    }
+}
+
 fn role_from_dom_node(dom_node: &ServoLayoutNode<'_>) -> Role {
     if let Some(dom_element) = dom_node.as_element() {
         role_from_role_attribute(&dom_element).unwrap_or_else(|| {
             let local_name = dom_element.local_name().to_ascii_lowercase();
+            if local_name == local_name!("input") {
+                return input_role(&dom_element);
+            }
+            if local_name == local_name!("textarea") {
+                return Role::MultilineTextInput;
+            }
+            if local_name == local_name!("select") {
+                return Role::ComboBox;
+            }
             if local_name == local_name!("a") &&
                 dom_element
                     .attribute(&ns!(), &local_name!("href"))
