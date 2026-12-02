@@ -2,7 +2,7 @@
 
 ## Status
 
-Implementation in progress; release-build validation pending.
+Validated on the release build; implementation PR opened as servo#676.
 
 ## Validation of the merged inc-231 reclaim path
 
@@ -59,12 +59,20 @@ is the correct lifetime boundary for the large animated upload.
 full completed-load scan on every animation tick when unrelated offscreen images
 remain evicted.
 
-## Validation matrix
+## Validation results
 
-Pending release-build validation:
+Release-build validation passes:
 
-- remove at 6s and never reinsert: memory must remain reclaimed and no crash;
-- remove at 6s and reinsert at 10s: browser must remain alive and animation
-  must become visible again;
-- ordinary continuous animation: frame progression must remain correct across
-  upload-window boundaries.
+- Remove at 6s and never reinsert: 363.9MB RSS at 5s, then 316.0MB at 10s.
+  The upload memory is reclaimed and the browser remains alive.
+- Remove at 6s and reinsert at 10s: at 16s the browser was still alive at
+  378MB RSS, the captured image region had 167 distinct colors, and the log
+  contains both `released unreferenced animated image key` and
+  `re-uploaded image key` with no WebRender missing-key errors or panic.
+- Ordinary continuous animation: the controlled 40-frame color probe displayed
+  frames 5, 9, 13, 18, 22, 26, 30, and 34 at t=3..17s. Both window-boundary
+  uploads reached the painter, so the inc-228 animation-window behavior remains
+  intact.
+
+The reinserted-image RSS is intentionally higher than the permanently removed
+case because the image is visible and animating again at capture time.
