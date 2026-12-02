@@ -23,6 +23,7 @@ use servo_base::print_tree::PrintTree;
 use servo_base::text::{AssumeUnder4GB, RangeAny, Utf32CodeUnits};
 use servo_config::pref;
 use style::dom::{NodeInfo, OpaqueNode};
+use style::values::specified::text::TextAlignKeyword;
 use style_traits::CSSPixel;
 use web_atoms::{LocalName, local_name, ns};
 use webrender_api::units::LayoutVector2D;
@@ -697,6 +698,26 @@ impl AccessibilityNode {
         };
         if self.accesskit_node.foreground_color() != Some(foreground_color) {
             self.accesskit_node.set_foreground_color(foreground_color);
+            self.dirty_state |= DirtyState::Updated;
+            local_damage.insert(LocalAccessibilityDamage::StateChanged);
+        }
+
+        let text_align = match style.get_inherited_text().get_text_align() {
+            TextAlignKeyword::Center | TextAlignKeyword::MozCenter => accesskit::TextAlign::Center,
+            TextAlignKeyword::Justify => accesskit::TextAlign::Justify,
+            TextAlignKeyword::Left | TextAlignKeyword::MozLeft => accesskit::TextAlign::Left,
+            TextAlignKeyword::Right | TextAlignKeyword::MozRight => accesskit::TextAlign::Right,
+            TextAlignKeyword::Start if style.writing_mode.line_left_is_inline_start() => {
+                accesskit::TextAlign::Left
+            },
+            TextAlignKeyword::Start => accesskit::TextAlign::Right,
+            TextAlignKeyword::End if style.writing_mode.line_left_is_inline_start() => {
+                accesskit::TextAlign::Right
+            },
+            TextAlignKeyword::End => accesskit::TextAlign::Left,
+        };
+        if self.accesskit_node.text_align() != Some(text_align) {
+            self.accesskit_node.set_text_align(text_align);
             self.dirty_state |= DirtyState::Updated;
             local_damage.insert(LocalAccessibilityDamage::StateChanged);
         }

@@ -13,7 +13,7 @@ use std::rc::Rc;
 use accesskit::Role::{self, GenericContainer};
 use accesskit::{
     Action, ActionData, ActionRequest, Affine, NodeId, Orientation, Rect, TextPosition,
-    TextSelection, Toggled, TreeId, TreeUpdate,
+    TextAlign, TextSelection, Toggled, TreeId, TreeUpdate,
 };
 use accesskit_consumer::{FilterResult, TreeChangeHandler, common_filter};
 use euclid::Scale;
@@ -1888,6 +1888,29 @@ fn test_accessibility_font_attributes() {
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
     assert_attributes(&tree, 24.0, false, (0, 0, 255, 255));
+}
+
+#[test]
+fn test_accessibility_text_align() {
+    let url = "data:text/html,<!DOCTYPE html>               <div id='text' style='text-align:center'>Aligned</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_align = |tree: &accesskit_consumer::Tree, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let text = find_first_matching_node(root, |node| {
+            matches!(node.role(), Role::TextRun | Role::Label)
+        })
+        .expect("Static text should be exposed");
+        assert_eq!(text.data().text_align(), Some(expected));
+    };
+    assert_align(&tree, TextAlign::Center);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('text').style.textAlign='right';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_align(&tree, TextAlign::Right);
 }
 
 #[test]
