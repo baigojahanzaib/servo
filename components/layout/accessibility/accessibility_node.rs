@@ -102,6 +102,18 @@ fn scroll_offset_to_affine(layout_vector: LayoutVector2D) -> Affine {
     ))
 }
 
+fn split_aria_idrefs(value: Option<&str>) -> Vec<String> {
+    value
+        .map(|ids| ids.split_whitespace().map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
+fn single_aria_idref(value: Option<&str>) -> Option<String> {
+    let value = value?.trim();
+    (!value.is_empty() && !value.chars().any(|character| character.is_whitespace()))
+        .then(|| value.to_owned())
+}
+
 pub(super) struct AccessibilityNode {
     /// The unique ID for the node. This is used both as a key in [`AccessibilityTree`]'s cache of
     /// nodes, and as an identifier in [`accesskit`] datastructures: [`accesskit::Node`]s,
@@ -126,8 +138,14 @@ pub(super) struct AccessibilityNode {
     text_control_selection: Option<RangeAny<Utf32CodeUnits>>,
     /// The DOM id of this element, used to resolve accessibility relationships.
     dom_id: Option<String>,
-    /// Unresolved `aria-controls` target ids declared by this element.
+    /// Unresolved DOM-id relationship targets declared by this element.
     aria_controls_ids: Vec<String>,
+    aria_details_id: Option<String>,
+    aria_flowto_ids: Vec<String>,
+    aria_describedby_ids: Vec<String>,
+    aria_labelledby_ids: Vec<String>,
+    aria_active_descendant_id: Option<String>,
+    aria_errormessage_id: Option<String>,
     /// Whether this element uses an explicit or host-language attribute-backed
     /// accessible name instead of name-from-content.
     uses_explicit_or_attribute_name: bool,
@@ -151,6 +169,12 @@ impl AccessibilityNode {
             text_control_selection: None,
             dom_id: None,
             aria_controls_ids: Vec::new(),
+            aria_details_id: None,
+            aria_flowto_ids: Vec::new(),
+            aria_describedby_ids: Vec::new(),
+            aria_labelledby_ids: Vec::new(),
+            aria_active_descendant_id: None,
+            aria_errormessage_id: None,
             uses_explicit_or_attribute_name: false,
             dirty_state: DirtyState::empty(),
         }
@@ -393,7 +417,7 @@ impl AccessibilityNode {
         self.update_action_support(Action::Click, clickable);
 
         if let Some(dom_element) = dom_node.as_element() {
-            self.update_relationship_sources_from_dom_element(&dom_element);
+            local_damage.insert(self.update_relationship_sources_from_dom_element(&dom_element));
             local_damage.insert(self.update_accessibility_name_from_dom_element(&dom_element));
             local_damage.insert(self.update_aria_hidden_from_dom_element(&dom_element));
             local_damage.insert(self.update_heading_level_from_dom_element(&dom_element));
@@ -420,36 +444,146 @@ impl AccessibilityNode {
 
     /// Store DOM identity and unresolved relationship targets. Resolution into
     /// AccessKit node ids happens after the tree update, when target nodes are known.
-    fn update_relationship_sources_from_dom_element(&mut self, dom_element: &ServoLayoutElement<'_>) {
+    fn update_relationship_sources_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        let mut local_damage = LocalAccessibilityDamage::empty();
         self.dom_id = dom_element
             .attribute_as_str(&ns!(), &local_name!("id"))
             .filter(|id| !id.is_empty())
             .map(str::to_owned);
-        self.aria_controls_ids = dom_element
-            .attribute_as_str(&ns!(), &local_name!("aria-controls"))
-            .map(|ids| ids.split_whitespace().map(str::to_owned).collect())
-            .unwrap_or_default();
+        let html_id = self.dom_id.as_deref();
+        if self.accesskit_node.html_id() != html_id {
+            match html_id {
+                Some(id) => self.accesskit_node.set_html_id(id),
+                None => self.accesskit_node.clear_html_id(),
+            }
+            self.dirty_state |= DirtyState::Updated;
+            local_damage.insert(LocalAccessibilityDamage::StateChanged);
+        }
+
+        self.aria_controls_ids = split_aria_idrefs(
+            dom_element.attribute_as_str(&ns!(), &local_name!("aria-controls")),
+        );
+        self.aria_details_id = single_aria_idref(
+            dom_element.attribute_as_str(&ns!(), &local_name!("aria-details")),
+        );
+        self.aria_flowto_ids = split_aria_idrefs(
+            dom_element.attribute_as_str(&ns!(), &local_name!("aria-flowto")),
+        );
+        self.aria_describedby_ids = split_aria_idrefs(
+            dom_element.attribute_as_str(&ns!(), &local_name!("aria-describedby")),
+        );
+        self.aria_labelledby_ids = split_aria_idrefs(
+            dom_element.attribute_as_str(&ns!(), &local_name!("aria-labelledby")),
+        );
+        self.aria_active_descendant_id = single_aria_idref(
+            dom_element.attribute_as_str(&ns!(), &local_name!("aria-activedescendant")),
+        );
+        self.aria_errormessage_id = single_aria_idref(
+            dom_element.attribute_as_str(&ns!(), &local_name!("aria-errormessage")),
+        );
+        local_damage
     }
 
     pub(super) fn dom_id(&self) -> Option<&str> {
         self.dom_id.as_deref()
     }
 
-    pub(super) fn aria_controls_ids(&self) -> &[String] {
-        &self.aria_controls_ids
-    }
+    /// Resolve all DOM-id relationship references against the current accessibility tree.
+    pub(super) fn resolve_dom_relationships(
+        &mut self,
+        resolve_id: impl Fn(&str) -> Option<NodeId>,
+    ) -> bool {
+        let mut changed = false;
+        let resolve_list = |ids: &[String]| {
+            ids.iter().filter_map(|id| resolve_id(id)).collect::<Vec<_>>()
+        };
 
-    pub(super) fn update_resolved_controls(&mut self, resolved: &[NodeId]) -> bool {
-        if self.accesskit_node.controls() == resolved {
-            return false;
+        let controls = resolve_list(&self.aria_controls_ids);
+        if self.accesskit_node.controls() != controls.as_slice() {
+            if controls.is_empty() {
+                self.accesskit_node.clear_controls();
+            } else {
+                self.accesskit_node.set_controls(controls);
+            }
+            changed = true;
         }
-        if resolved.is_empty() {
-            self.accesskit_node.clear_controls();
-        } else {
-            self.accesskit_node.set_controls(resolved.to_vec());
+
+        let details = self
+            .aria_details_id
+            .as_deref()
+            .and_then(|id| resolve_id(id))
+            .into_iter()
+            .collect::<Vec<_>>();
+        if self.accesskit_node.details() != details.as_slice() {
+            if details.is_empty() {
+                self.accesskit_node.clear_details();
+            } else {
+                self.accesskit_node.set_details(details);
+            }
+            changed = true;
         }
-        self.dirty_state |= DirtyState::Updated;
-        true
+
+        let flow_to = resolve_list(&self.aria_flowto_ids);
+        if self.accesskit_node.flow_to() != flow_to.as_slice() {
+            if flow_to.is_empty() {
+                self.accesskit_node.clear_flow_to();
+            } else {
+                self.accesskit_node.set_flow_to(flow_to);
+            }
+            changed = true;
+        }
+
+        let described_by = resolve_list(&self.aria_describedby_ids);
+        if self.accesskit_node.described_by() != described_by.as_slice() {
+            if described_by.is_empty() {
+                self.accesskit_node.clear_described_by();
+            } else {
+                self.accesskit_node.set_described_by(described_by);
+            }
+            changed = true;
+        }
+
+        let labelled_by = resolve_list(&self.aria_labelledby_ids);
+        if self.accesskit_node.labelled_by() != labelled_by.as_slice() {
+            if labelled_by.is_empty() {
+                self.accesskit_node.clear_labelled_by();
+            } else {
+                self.accesskit_node.set_labelled_by(labelled_by);
+            }
+            changed = true;
+        }
+
+        let active_descendant = self
+            .aria_active_descendant_id
+            .as_deref()
+            .and_then(|id| resolve_id(id));
+        if self.accesskit_node.active_descendant() != active_descendant {
+            match active_descendant {
+                Some(id) => self.accesskit_node.set_active_descendant(id),
+                None => self.accesskit_node.clear_active_descendant(),
+            }
+            changed = true;
+        }
+
+        let error_message = self
+            .aria_errormessage_id
+            .as_deref()
+            .and_then(|id| resolve_id(id));
+        if self.accesskit_node.error_message() != error_message {
+            match error_message {
+                Some(id) => self.accesskit_node.set_error_message(id),
+                None => self.accesskit_node.clear_error_message(),
+            }
+            changed = true;
+        }
+
+        if changed {
+            self.dirty_state |= DirtyState::Updated;
+        }
+        changed
     }
 
     /// Update explicit ARIA accessible names. Elements with host-language

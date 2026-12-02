@@ -249,28 +249,59 @@ impl AccessibilityTree {
         damage_root.borrow().update_ancestors(local_damage, update);
     }
 
+    /// Insert relationship targets in tree order. This makes resolution deterministic
+    /// even when a document contains duplicate ids.
+    fn insert_relationship_targets_in_tree_order(
+        &self,
+        node: &ArcRefCell<AccessibilityNode>,
+        update: &AccessibilityUpdate,
+        ids_to_node_ids: &mut FxHashMap<String, NodeId>,
+        live_node_ids: &mut FxHashSet<NodeId>,
+    ) {
+        let (node_id, dom_id, child_ids) = {
+            let node = node.borrow();
+            (node.id(), node.dom_id().map(str::to_owned), node.child_ids().to_vec())
+        };
+        if matches!(update.tree_changes.get(&node_id), Some(TreeChange::Removed)) {
+            return;
+        }
+        live_node_ids.insert(node_id);
+        if let Some(dom_id) = dom_id {
+            ids_to_node_ids.entry(dom_id).or_insert(node_id);
+        }
+        for child_id in child_ids {
+            if let Some(child) = self.nodes.get(&child_id) {
+                self.insert_relationship_targets_in_tree_order(
+                    child,
+                    update,
+                    ids_to_node_ids,
+                    live_node_ids,
+                );
+            }
+        }
+    }
+
     /// Resolve DOM-id-based relationships after all damaged nodes have been updated.
     /// Target nodes can be created or removed independently of the relationship source,
     /// so this resolution happens tree-wide rather than during per-node serialization.
     fn update_relationships(&mut self, update: &mut AccessibilityUpdate) {
         let mut ids_to_node_ids = FxHashMap::default();
-        for (node_id, node) in &self.nodes {
-            if matches!(update.tree_changes.get(node_id), Some(TreeChange::Removed)) {
-                continue;
-            }
-            if let Some(dom_id) = node.borrow().dom_id() {
-                ids_to_node_ids.insert(dom_id.to_owned(), *node_id);
-            }
+        let mut live_node_ids = FxHashSet::default();
+        if let Some(root) = self.root_node.clone() {
+            self.insert_relationship_targets_in_tree_order(
+                &root,
+                update,
+                &mut ids_to_node_ids,
+                &mut live_node_ids,
+            );
         }
 
-        for node in self.nodes.values() {
+        for (node_id, node) in &self.nodes {
+            if !live_node_ids.contains(node_id) {
+                continue;
+            }
             let mut node = node.borrow_mut();
-            let resolved: Vec<NodeId> = node
-                .aria_controls_ids()
-                .iter()
-                .filter_map(|id| ids_to_node_ids.get(id).copied())
-                .collect();
-            if node.update_resolved_controls(&resolved) {
+            if node.resolve_dom_relationships(|id| ids_to_node_ids.get(id).copied()) {
                 update.add(&mut node);
             }
         }

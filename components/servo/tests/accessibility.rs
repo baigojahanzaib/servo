@@ -1553,6 +1553,56 @@ fn test_accessibility_index_text() {
     assert_text(&tree, Some("Row four"));
 }
 #[test]
+fn test_accessibility_idref_relationships() {
+    let url = "data:text/html,<!DOCTYPE html><input id='source' aria-controls='panel' aria-details='details' aria-flowto='flow1 flow2' aria-describedby='description' aria-labelledby='label1 label2' aria-activedescendant='item' aria-errormessage='error'>";
+    let (servo_test, delegate, webview, _tree, _updates) = build_webview_tree_and_updates(url);
+
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "for (const id of ['panel','details','flow1','flow2','description','label1','label2','item','error']) { const element=document.createElement('div'); element.id=id; element.textContent=id; document.body.appendChild(element); }");
+    let update = expect_single_update(&servo_test, delegate.clone());
+    let source = update
+        .nodes
+        .iter()
+        .find(|(_, node)| node.html_id() == Some("source"))
+        .map(|(_, node)| node)
+        .expect("Relationship source should be serialized");
+    let target_id = |html_id| {
+        update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.html_id() == Some(html_id))
+            .map(|(id, _)| *id)
+            .unwrap_or_else(|| panic!("Missing target {html_id}"))
+    };
+    let panel = target_id("panel");
+    let details = target_id("details");
+    let flow1 = target_id("flow1");
+    let flow2 = target_id("flow2");
+    let description = target_id("description");
+    let label1 = target_id("label1");
+    let label2 = target_id("label2");
+    let item = target_id("item");
+    let error = target_id("error");
+
+    assert_eq!(source.controls(), &[panel]);
+    assert_eq!(source.details(), &[details]);
+    assert_eq!(source.flow_to(), &[flow1, flow2]);
+    assert_eq!(source.described_by(), &[description]);
+    assert_eq!(source.labelled_by(), &[label1, label2]);
+    assert_eq!(source.active_descendant(), Some(item));
+    assert_eq!(source.error_message(), Some(error));
+
+    let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('item').remove();");
+    let update = expect_single_update(&servo_test, delegate);
+    let source = update
+        .nodes
+        .iter()
+        .find(|(_, node)| node.html_id() == Some("source"))
+        .map(|(_, node)| node)
+        .expect("Relationship source should be serialized after target removal");
+    assert_eq!(source.active_descendant(), None);
+}
+
+#[test]
 fn test_accessibility_basic_table_structure() {
     let url = "data:text/html,<!DOCTYPE html><table><tr><td>Alpha</td></tr></table>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
@@ -3154,13 +3204,14 @@ fn build_test() -> ServoTest {
     servo_test
 }
 
-fn build_webview_and_tree(
+fn build_webview_tree_and_updates(
     url: &str,
 ) -> (
     ServoTest,
     Rc<WebViewDelegateImpl>,
     servo::WebView,
     accesskit_consumer::Tree,
+    Vec<TreeUpdate>,
 ) {
     let servo_test = build_test();
     let delegate = Rc::new(WebViewDelegateImpl::default());
@@ -3173,12 +3224,24 @@ fn build_webview_and_tree(
     servo_test.spin(|| load_webview.load_status() != LoadStatus::Complete);
 
     let updates = wait_for_min_updates(&servo_test, delegate.clone(), 3);
-    let tree = build_tree(updates);
+    let tree = build_tree(updates.clone());
 
     // Neither load status nor accessibility updates imply a built WebRender
     // scene, and callers inject input as soon as this returns.
     wait_for_webview_scene_to_be_up_to_date(&servo_test, &webview);
 
+    (servo_test, delegate, webview, tree, updates)
+}
+
+fn build_webview_and_tree(
+    url: &str,
+) -> (
+    ServoTest,
+    Rc<WebViewDelegateImpl>,
+    servo::WebView,
+    accesskit_consumer::Tree,
+) {
+    let (servo_test, delegate, webview, tree, _) = build_webview_tree_and_updates(url);
     (servo_test, delegate, webview, tree)
 }
 
