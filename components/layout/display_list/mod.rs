@@ -1347,10 +1347,19 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
             &fragment,
             self.fragment_tree.initial_containing_block.origin,
         );
+        // css-backgrounds-3: the canvas's background positioning area is the
+        // initial containing block (viewport), not the root fragment's own
+        // box. Without this override, gradient geometry derives from the root
+        // fragment's padding rect — degenerate for empty/small-content pages,
+        // compressing gradients into tiny repeated tiles or nothing at all.
+        let positioning_area = self
+            .fragment_tree
+            .initial_containing_block
+            .to_webrender();
         let painter = BackgroundPainter {
             style: &source_style,
             painting_area_override: Some(painting_area),
-            positioning_area_override: None,
+            positioning_area_override: Some(positioning_area),
         };
         fragment_builder.build_background_image(self, state, &painter);
     }
