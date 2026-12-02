@@ -57,12 +57,103 @@ use crate::display_list::{ClosestFragmentSearch, StackingContextTree, au_rect_to
 use crate::dom::NodeExt;
 use crate::flow::inline::text_transform::TextTransformationIterator;
 use crate::fragment_tree::{
-    BoxFragment, Fragment, FragmentFlags, FragmentTree, SpecificLayoutInfo, Tag,
+    BoxFragment, Fragment, FragmentFlags, FragmentTree, SpecificLayoutInfo, Tag, TextFragment,
 };
 use crate::geom::{AuOrAuto, LengthPercentageOrAuto, PhysicalRect, PhysicalSides};
 use crate::layout_impl::LayoutThread;
 use crate::style_ext::ComputedValuesExt;
 use crate::taffy::SpecificTaffyGridInfo;
+
+
+/// Scalar character positions and advance widths for a text node, in the node's
+/// inline direction and coordinate space.
+pub(crate) struct TextCharacterGeometry {
+    pub(crate) positions: Vec<f32>,
+    pub(crate) widths: Vec<f32>,
+}
+
+fn character_geometry_for_text_fragment(
+    fragment: &TextFragment,
+    rendered_text: &str,
+) -> Option<TextCharacterGeometry> {
+    let character_count = rendered_text.chars().count();
+    if fragment.is_empty_for_text_cursor ||
+        usize::from(fragment.character_range_in_dom_node.start) != 0 ||
+        usize::from(fragment.character_range_in_dom_node.end) != character_count ||
+        fragment.style().writing_mode.is_vertical() ||
+        !fragment.style().writing_mode.is_bidi_ltr()
+    {
+        return None;
+    }
+
+    let mut positions = Vec::with_capacity(character_count);
+    let mut widths = Vec::with_capacity(character_count);
+    let mut current_advance = Au::zero();
+    for glyph_store in &fragment.glyphs {
+        if glyph_store.is_rtl() {
+            return None;
+        }
+        for glyph in glyph_store.glyphs() {
+            if usize::from(glyph.character_count()) != 1 {
+                // Ligatures and complex shaping do not have an unambiguous
+                // per-character advance. Omit optional geometry rather than
+                // serializing misleading positions.
+                return None;
+            }
+            positions.push(current_advance.to_f32_px());
+            let mut advance = glyph.advance();
+            if glyph.char_is_word_separator() {
+                advance += fragment.justification_adjustment;
+            }
+            widths.push(advance.to_f32_px());
+            current_advance += advance;
+        }
+    }
+    if positions.len() != character_count {
+        return None;
+    }
+    Some(TextCharacterGeometry { positions, widths })
+}
+
+/// Query scalar per-character geometry for a text node. This intentionally
+/// handles only text which is represented by one horizontal left-to-right
+/// fragment with one glyph per Unicode scalar value. More complex text leaves
+/// these optional AccessKit properties unset instead of exposing incorrect
+/// geometry.
+pub(crate) fn process_text_character_geometry_request(
+    layout_thread: &LayoutThread,
+    node: ServoLayoutNode<'_>,
+    rendered_text: &str,
+) -> Option<TextCharacterGeometry> {
+    if !node.is_text_node() || rendered_text.is_empty() {
+        return None;
+    }
+    if icu_segmenter::GraphemeClusterSegmenter::new()
+        .segment_str(rendered_text)
+        .count() -
+        1 != rendered_text.chars().count()
+    {
+        return None;
+    }
+
+    let tag = Tag::from(node);
+    let fragment_tree = layout_thread.fragment_tree.borrow();
+    let fragment_tree = fragment_tree.as_ref()?;
+    let mut fragment_count = 0;
+    let mut geometry = None;
+    fragment_tree.find(|fragment, _, _| {
+        if let Fragment::Text(text_fragment) = fragment &&
+            text_fragment.base.tag == Some(tag)
+        {
+            fragment_count += 1;
+            if fragment_count == 1 {
+                geometry = character_geometry_for_text_fragment(text_fragment, rendered_text);
+            }
+        }
+        None::<()>
+    });
+    (fragment_count == 1).then_some(geometry).flatten()
+}
 
 /// Calculate the cumulative transform from the root scroll node for `fragments`.
 fn root_transform_for_fragments(

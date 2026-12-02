@@ -33,7 +33,7 @@ use super::accessibility_tree::{AccessibilityTree, AccessibilityUpdate, TreeChan
 use crate::ArcRefCell;
 use crate::accessibility::AccessibilityContext;
 use crate::cell::WeakRefCell;
-use crate::query::{BoxAreaInclusion, process_box_area_request};
+use crate::query::{BoxAreaInclusion, process_box_area_request, process_text_character_geometry_request};
 
 /// Convert a rectangle as layout reports it into the one [`accesskit`] wants.
 fn au_rect_to_accesskit_rect(rect: Rect<Au, CSSPixel>) -> accesskit::Rect {
@@ -620,12 +620,12 @@ impl AccessibilityNode {
                 layout_data.rendered_text(RangeAny::new(None, None))
             });
             if dom_node.is_in_ua_widget() {
-                let rendered_text = rendered_text.unwrap_or_default();
+                let rendered_text = rendered_text.clone().unwrap_or_default();
                 trace!("UA widget text content = {rendered_text:?}");
                 local_damage.insert(self.set_value(rendered_text.as_str()));
                 local_damage.insert(self.set_text_segmentation_for_text(rendered_text.as_str()));
                 local_damage.insert(self.clear_hidden());
-            } else if let Some(rendered_text) = rendered_text &&
+            } else if let Some(ref rendered_text) = rendered_text &&
                 !rendered_text.trim().is_empty()
             {
                 trace!("node text content = {rendered_text:?}");
@@ -638,6 +638,13 @@ impl AccessibilityNode {
             };
 
             local_damage.insert(self.update_text_attributes_from_dom_node(dom_node));
+            if let Some(rendered_text) = &rendered_text {
+                local_damage.insert(
+                    self.update_character_geometry_from_layout(dom_node, rendered_text, context),
+                );
+            } else {
+                local_damage.insert(self.update_character_geometry_from_layout(dom_node, "", context));
+            }
 
             let bounds = process_box_area_request(
                 context.layout_thread,
@@ -686,6 +693,49 @@ impl AccessibilityNode {
         match bounds {
             Some(bounds) => self.set_bounds(bounds),
             None => self.clear_bounds(),
+        }
+        local_damage
+    }
+
+    /// Update optional per-character positions and widths for simple horizontal text.
+    fn update_character_geometry_from_layout(
+        &mut self,
+        dom_node: &ServoLayoutNode<'_>,
+        rendered_text: &str,
+        context: &AccessibilityContext,
+    ) -> LocalAccessibilityDamage {
+        let geometry = process_text_character_geometry_request(
+            context.layout_thread,
+            *dom_node,
+            rendered_text,
+        );
+        let mut local_damage = LocalAccessibilityDamage::empty();
+        match geometry {
+            Some(geometry) => {
+                if self.accesskit_node.character_positions() != Some(&geometry.positions[..]) {
+                    self.accesskit_node
+                        .set_character_positions(geometry.positions.clone());
+                    self.dirty_state |= DirtyState::Updated;
+                    local_damage.insert(LocalAccessibilityDamage::StateChanged);
+                }
+                if self.accesskit_node.character_widths() != Some(&geometry.widths[..]) {
+                    self.accesskit_node.set_character_widths(geometry.widths);
+                    self.dirty_state |= DirtyState::Updated;
+                    local_damage.insert(LocalAccessibilityDamage::StateChanged);
+                }
+            },
+            None => {
+                if self.accesskit_node.character_positions().is_some() {
+                    self.accesskit_node.clear_character_positions();
+                    self.dirty_state |= DirtyState::Updated;
+                    local_damage.insert(LocalAccessibilityDamage::StateChanged);
+                }
+                if self.accesskit_node.character_widths().is_some() {
+                    self.accesskit_node.clear_character_widths();
+                    self.dirty_state |= DirtyState::Updated;
+                    local_damage.insert(LocalAccessibilityDamage::StateChanged);
+                }
+            },
         }
         local_damage
     }
