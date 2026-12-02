@@ -55,3 +55,17 @@ the gap is purely that servo never emits the display item. No webrender changes 
 100-200 lines in servo, no webrender patch needed. Main uncertainty: the white-image
 upload API details (servo's resource update path). Single-session implementation
 with verification.
+
+## Upload-path details (found post-design)
+
+Image uploads flow through `ImageUpdate::AddImage(key, descriptor, data, is_animated)`
+messages per-painter, applied in components/paint/painter.rs:1871 via
+`txn.add_image(key, desc, data, None)`. ImageKeys are generated per-painter through
+the paint/shared image-update machinery (canvas_data.rs and net/image_cache.rs are
+the reference producers). Implementation consequence: the white mask image cannot be
+a single global upload — it must be uploaded per-painter (or per-webrender-instance)
+through the same ImageUpdate channel, coordinated so the key exists before the first
+polygon clip references it. Simplest correct shape: a dedicated well-known key
+uploaded at painter initialization (first transaction), constant key value if the
+key namespace allows, else stored on the painter/layout state and threaded into
+display-list building.
