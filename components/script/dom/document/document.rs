@@ -2292,13 +2292,14 @@ impl Document {
                 timeout,
             },
         ));
-        // Keep the frame pump alive while any idle callback is pending so the
-        // callbacks get a tick to run on even when no page rAF loop exists.
-        self.request_animation_frame(AnimationFrameCallback::IdleCallbackTick);
-        // Frame-independent fallback: on quiet pages the compositor produces no
-        // frames and the rAF pump starves (YouTube's scheduler rides rIC and
-        // stalls permanently). Poke the script thread's rendering-update timer
-        // so a tick happens within ~16ms regardless of compositor activity.
+        // Frame-independent flush driver: idle callbacks are flushed on the
+        // script thread's rendering-update timer, NOT by keeping the animation
+        // frame pump alive. Registering a no-op rAF here (the previous v1
+        // behavior) forced `animation_callbacks_running` to stay true while any
+        // idle callback was pending, which made the compositor produce frames
+        // at full rate and ran the entire reflow+display-list pipeline every
+        // tick — a self-perpetuating rIC chain (analytics/deferred-hydration
+        // pattern, present on most large sites) burned a full core at idle.
         self.window()
             .script_thread()
             .schedule_update_the_rendering_timer_if_necessary(std::time::Duration::from_millis(16));
@@ -2335,8 +2336,7 @@ impl Document {
             }
         }
         if !self.idle_callback_list.borrow().is_empty() {
-            // More callbacks pending: keep the pump alive for the next tick.
-            self.request_animation_frame(AnimationFrameCallback::IdleCallbackTick);
+            // More callbacks pending: re-arm the flush timer for the next tick.
             self.window()
                 .script_thread()
                 .schedule_update_the_rendering_timer_if_necessary(std::time::Duration::from_millis(16));
@@ -3717,15 +3717,44 @@ impl Document {
         if self.visibility_state.get() == DocumentVisibilityState::Hidden {
             return false;
         }
-        if !self.window().layout_blocked() &&
-            (!self.restyle_reason(no_gc).is_empty() ||
-                self.window().layout().needs_new_display_list() ||
-                self.window().layout().needs_accessibility_update() ||
-                self.accessibility_data.borrow().has_pending_accessibility_damage())
-        {
-            return true;
+        if !self.window().layout_blocked() {
+            let restyle = !self.restyle_reason(no_gc).is_empty();
+            let new_dl = self.window().layout().needs_new_display_list();
+            let a11y_update = self.window().layout().needs_accessibility_update();
+            let a11y_damage = self.accessibility_data.borrow().has_pending_accessibility_damage();
+            if restyle || new_dl || a11y_update || a11y_damage {
+                if std::env::var("FEATHER_RENDER_DEBUG").is_ok() {
+                    use std::sync::atomic::{AtomicU64, Ordering as AOrd};
+                    static LAST_LOG: AtomicU64 = AtomicU64::new(0);
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    if LAST_LOG.swap(now, AOrd::Relaxed) != now {
+                        eprintln!(
+                            "[renderwhy] restyle={} new_dl={} a11y_update={} a11y_damage={}",
+                            restyle, new_dl, a11y_update, a11y_damage
+                        );
+                    }
+                }
+                return true;
+            }
         }
         if !self.rendering_update_reasons.get().is_empty() {
+            if std::env::var("FEATHER_RENDER_DEBUG").is_ok() {
+                use std::sync::atomic::{AtomicU64, Ordering as AOrd};
+                static LAST_LOG2: AtomicU64 = AtomicU64::new(0);
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                if LAST_LOG2.swap(now, AOrd::Relaxed) != now {
+                    eprintln!(
+                        "[renderwhy] rendering_update_reasons={:?}",
+                        self.rendering_update_reasons.get()
+                    );
+                }
+            }
             return true;
         }
         // Pending idle callbacks need rendering-update ticks to run on: the v1
@@ -3735,25 +3764,79 @@ impl Document {
         // need keeps the script thread's timer-based update loop self-sustaining
         // until they drain. (YouTube hydration starvation root cause.)
         if !self.idle_callback_list.borrow().is_empty() {
+            
+            if std::env::var("FEATHER_RENDER_DEBUG").is_ok() {
+                use std::sync::atomic::{AtomicU64, Ordering as AOrd};
+                static LAST: AtomicU64 = AtomicU64::new(0);
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                if LAST.swap(now, AOrd::Relaxed) != now {
+                    eprintln!("[renderwhy] idle_callbacks");
+                }
+            }
             return true;
         }
         if self.event_handler.has_pending_input_events() {
+            
+            if std::env::var("FEATHER_RENDER_DEBUG").is_ok() {
+                use std::sync::atomic::{AtomicU64, Ordering as AOrd};
+                static LAST: AtomicU64 = AtomicU64::new(0);
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                if LAST.swap(now, AOrd::Relaxed) != now {
+                    eprintln!("[renderwhy] input_events");
+                }
+            }
             return true;
         }
         if self.has_pending_scroll_events() {
+            
+            if std::env::var("FEATHER_RENDER_DEBUG").is_ok() {
+                use std::sync::atomic::{AtomicU64, Ordering as AOrd};
+                static LAST: AtomicU64 = AtomicU64::new(0);
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                if LAST.swap(now, AOrd::Relaxed) != now {
+                    eprintln!("[renderwhy] scroll_events");
+                }
+            }
             return true;
         }
         if self.overlay_handler().has_pending_fullscreen_events() {
             return true;
         }
         if self.window().has_unhandled_resize_event() {
+            
+            if std::env::var("FEATHER_RENDER_DEBUG").is_ok() {
+                use std::sync::atomic::{AtomicU64, Ordering as AOrd};
+                static LAST: AtomicU64 = AtomicU64::new(0);
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                if LAST.swap(now, AOrd::Relaxed) != now {
+                    eprintln!("[renderwhy] resize_event");
+                }
+            }
             return true;
         }
         if self.has_pending_animated_image_update.get() || !self.dirty_canvases.borrow().is_empty()
         {
+            
+            if std::env::var("FEATHER_RENDER_DEBUG").is_ok() {
+                use std::sync::atomic::{AtomicU64, Ordering as AOrd};
+                static LAST: AtomicU64 = AtomicU64::new(0);
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                if LAST.swap(now, AOrd::Relaxed) != now {
+                    eprintln!("[renderwhy] animated_image_or_canvas");
+                }
+            }
             return true;
         }
         if self.window().has_pending_media_query_evaluation() {
+            
+            if std::env::var("FEATHER_RENDER_DEBUG").is_ok() {
+                use std::sync::atomic::{AtomicU64, Ordering as AOrd};
+                static LAST: AtomicU64 = AtomicU64::new(0);
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                if LAST.swap(now, AOrd::Relaxed) != now {
+                    eprintln!("[renderwhy] media_query_eval");
+                }
+            }
             return true;
         }
         if self
@@ -3829,14 +3912,29 @@ impl Document {
             );
         }
 
-        let (reflow_phases, statistics) = self.window().reflow(cx, ReflowGoal::UpdateTheRendering);
+        // Skip the reflow and epoch bump entirely when nothing layout-affecting
+        // is pending. Update-the-rendering ticks are also used to flush idle
+        // callbacks and run animation-frame callbacks; when those callbacks
+        // leave the document untouched, regenerating and retransmitting the
+        // display list re-rasterizes the whole pipeline for zero visual change.
+        // Any invalidation performed by the callbacks shows up in the restyle
+        // reasons / display-list dirty flags and takes the full path as before.
+        let layout_needed = !self.restyle_reason(cx.no_gc()).is_empty() ||
+            self.window().layout().needs_new_display_list() ||
+            self.window().layout().needs_accessibility_update() ||
+            self.accessibility_data.borrow().has_pending_accessibility_damage();
+        let (reflow_phases, statistics) = if layout_needed {
+            let result = self.window().reflow(cx, ReflowGoal::UpdateTheRendering);
+            self.window().paint_api().update_epoch(
+                self.webview_id(),
+                pipeline_id,
+                current_rendering_epoch,
+            );
+            result
+        } else {
+            Default::default()
+        };
         let phases = phases.union(reflow_phases);
-
-        self.window().paint_api().update_epoch(
-            self.webview_id(),
-            pipeline_id,
-            current_rendering_epoch,
-        );
 
         (phases, statistics)
     }
