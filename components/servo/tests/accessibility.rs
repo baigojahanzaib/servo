@@ -2283,6 +2283,17 @@ fn test_accessibility_toolbar_terminal_and_ruby_annotation() {
 }
 
 #[test]
+fn test_accessibility_embedded_object_and_figure_caption_roles() {
+    let url = "data:text/html,<!DOCTYPE html>        <object data='about:blank'></object><embed src='about:blank'>        <figure><figcaption>caption</figcaption></figure>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    for role in [Role::EmbeddedObject, Role::PluginObject, Role::FigureCaption] {
+        find_first_matching_node(root, |node| node.role() == role)
+            .expect("embedded content role should be exposed");
+    }
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
