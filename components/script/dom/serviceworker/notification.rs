@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use dom_struct::dom_struct;
 use embedder_traits::{
-    EmbedderMsg, Notification as EmbedderNotification,
+    AllowOrDeny, EmbedderMsg, Notification as EmbedderNotification,
     NotificationAction as EmbedderNotificationAction,
 };
 use js::context::JSContext;
@@ -26,6 +26,7 @@ use rustc_hash::FxHashSet;
 use script_bindings::cell::DomRefCell;
 use script_bindings::domstring::TracedDOMString;
 use script_bindings::reflector::reflect_dom_object_with_proto;
+use servo_base::generic_channel::GenericCallback;
 use servo_url::{ImmutableOrigin, ServoUrl};
 use uuid::Uuid;
 
@@ -35,7 +36,7 @@ use crate::dom::bindings::codegen::Bindings::NotificationBinding::{
     NotificationPermission, NotificationPermissionCallback,
 };
 use crate::dom::bindings::codegen::Bindings::PermissionStatusBinding::{
-    PermissionDescriptor, PermissionName, PermissionState, PermissionStatusMethods,
+    PermissionName, PermissionState,
 };
 use crate::dom::bindings::codegen::UnionTypes::UnsignedLongOrUnsignedLongSequence;
 use crate::dom::bindings::error::{Error, Fallible};
@@ -49,8 +50,10 @@ use crate::dom::csp::{GlobalCspReporting, Violation};
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::performanceresourcetiming::InitiatorType;
-use crate::dom::permissions::{PermissionAlgorithm, Permissions, descriptor_permission_state};
-use crate::dom::permissionstatus::PermissionStatus;
+use crate::dom::permissions::{
+    AsyncPermissionRequest, descriptor_permission_state, record_permission_request_result,
+    request_permission_to_use_async,
+};
 use crate::dom::promise::{Promise, RootedPromise};
 use crate::dom::serviceworkerglobalscope::ServiceWorkerGlobalScope;
 use crate::dom::serviceworkerregistration::ServiceWorkerRegistration;
@@ -404,23 +407,72 @@ impl NotificationMethods<crate::DomTypeHolder> for Notification {
         // Step 2: Let promise be a new promise in this’s relevant Realm.
         let promise = Promise::new(cx, global);
 
-        // TODO: Step 3: Run these steps in parallel:
-        // Step 3.1: Let permissionState be the result of requesting permission to use "notifications".
-        let notification_permission = request_notification_permission(cx, global);
-
-        // Step 3.2: Queue a global task on the DOM manipulation task source given global to run these steps:
-        let trusted_promise = TrustedPromise::from(&promise);
         let uuid = Uuid::new_v4().simple().to_string();
-        let uuid_ = uuid.clone();
-
         if let Some(callback) = permission_callback {
-            global.add_notification_permission_request_callback(uuid, callback);
+            global.add_notification_permission_request_callback(uuid.clone(), callback);
         }
 
-        global.task_manager().dom_manipulation_task_source().queue(
-            task!(request_permission: move |cx| {
+        // Step 3.1: Let permissionState be the result of requesting permission to use "notifications".
+        // NOTE: this step must run in parallel per spec — the synchronous
+        // variant deadlocks the entire script thread when the embedder does
+        // not answer the permission prompt promptly (or at all), freezing
+        // every page that calls requestPermission(). Two independent
+        // TrustedPromise references are created because TrustedPromise is
+        // not cloneable and exactly one of the two resolution paths below
+        // will execute.
+        let state = descriptor_permission_state(PermissionName::Notifications, Some(global));
+        if state != PermissionState::Prompt {
+            // No prompt needed — the state is already decided. Resolve in a
+            // queued task per step 3.2 without any embedder roundtrip.
+            let trusted_promise = TrustedPromise::from(&promise);
+            let uuid_ = uuid.clone();
+            let notification_permission = permission_state_to_notification_permission(state);
+            global.task_manager().dom_manipulation_task_source().queue(
+                task!(request_permission: move |cx| {
+                    let promise = trusted_promise.root(cx);
+                    let global = promise.global();
+
+                    // Step 3.2.1: If deprecatedCallback is given,
+                    //             then invoke deprecatedCallback with « permissionState » and "report".
+                    if let Some(callback) = global
+                        .remove_notification_permission_request_callback(uuid_)
+                        .as_deref()
+                    {
+                        let _ = callback.Call__(cx, notification_permission, ExceptionHandling::Report);
+                    }
+
+                    // Step 3.2.2: Resolve promise with permissionState.
+                    promise.resolve_native(cx, &notification_permission);
+                }),
+            );
+            return promise;
+        }
+
+        // Prompting: ask the embedder without blocking the script thread.
+        let mut trusted_slot = Some(TrustedPromise::from(&promise));
+        let mut uuid_slot = Some(uuid);
+        let task_source = global
+            .task_manager()
+            .dom_manipulation_task_source()
+            .to_sendable();
+        let callback = GenericCallback::new(move |response: Result<AllowOrDeny, _>| {
+            let trusted_promise = trusted_slot.take();
+            let uuid_ = uuid_slot.take();
+            task_source.queue(task!(notification_permission_response: move |cx| {
+                let (Some(trusted_promise), Some(uuid_)) = (trusted_promise, uuid_) else {
+                    return;
+                };
                 let promise = trusted_promise.root(cx);
                 let global = promise.global();
+                let state = match response {
+                    Ok(response) => record_permission_request_result(
+                        PermissionName::Notifications,
+                        &global,
+                        response,
+                    ),
+                    Err(_) => PermissionState::Denied,
+                };
+                let notification_permission = permission_state_to_notification_permission(state);
 
                 // Step 3.2.1: If deprecatedCallback is given,
                 //             then invoke deprecatedCallback with « permissionState » and "report".
@@ -433,8 +485,28 @@ impl NotificationMethods<crate::DomTypeHolder> for Notification {
 
                 // Step 3.2.2: Resolve promise with permissionState.
                 promise.resolve_native(cx, &notification_permission);
-            }),
-        );
+            }));
+        });
+
+        match request_permission_to_use_async(
+            PermissionName::Notifications,
+            global,
+            callback.expect("Could not create callback in script"),
+        ) {
+            // State was decided between the pre-check and the call, or there is no
+            // embedder to prompt (worker global) — resolve with the outcome.
+            AsyncPermissionRequest::Settled(state) => {
+                let trusted_promise = TrustedPromise::from(&promise);
+                let notification_permission = permission_state_to_notification_permission(state);
+                global.task_manager().dom_manipulation_task_source().queue(
+                    task!(request_permission: move |cx| {
+                        let promise = trusted_promise.root(cx);
+                        promise.resolve_native(cx, &notification_permission);
+                    }),
+                );
+            },
+            AsyncPermissionRequest::Prompting => {},
+        }
 
         promise
     }
@@ -701,26 +773,16 @@ fn get_notifications_permission_state(global: &GlobalScope) -> NotificationPermi
     }
 }
 
-fn request_notification_permission(
-    cx: &mut JSContext,
-    global: &GlobalScope,
+fn permission_state_to_notification_permission(
+    state: PermissionState,
 ) -> NotificationPermission {
-    let promise = &Promise::new(cx, global);
-    let descriptor = PermissionDescriptor {
-        name: PermissionName::Notifications,
-    };
-    let status = PermissionStatus::new(cx, global, &descriptor);
-
-    // The implementation of `request_notification_permission` seemed to be synchronous
-    Permissions::permission_request(cx, promise, &descriptor, &status);
-
-    match status.State() {
+    match state {
         PermissionState::Granted => NotificationPermission::Granted,
         PermissionState::Denied => NotificationPermission::Denied,
-        // Should only receive "Granted" or "Denied" from the permission request
         PermissionState::Prompt => NotificationPermission::Default,
     }
 }
+
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 enum ResourceType {
