@@ -300,6 +300,13 @@ impl<'dom> ServoLayoutElement<'dom> {
             .map(|input| input.checkedness_for_layout())
     }
 
+    /// The current indeterminateness of an input control, if this element is one.
+    pub fn accessibility_indeterminateness(&self) -> Option<bool> {
+        self.element
+            .downcast::<HTMLInputElement>()
+            .map(|input| input.indeterminateness_for_layout())
+    }
+
     /// The current numeric value of an input control, if this element is one.
     pub fn accessibility_numeric_value(&self) -> Option<f64> {
         self.element

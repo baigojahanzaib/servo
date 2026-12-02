@@ -1311,6 +1311,35 @@ fn test_accessibility_clickable_roles_and_actions() {
 }
 
 #[test]
+fn test_accessibility_checkbox_indeterminate() {
+    let url = "data:text/html,<!DOCTYPE html><input id='check' type='checkbox' aria-label='Check'>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_toggled = |tree: &accesskit_consumer::Tree, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let checkbox = find_first_matching_node(root, |node| node.role() == Role::CheckBox)
+            .expect("Checkbox should be exposed");
+        assert_eq!(checkbox.data().toggled(), expected);
+    };
+    assert_toggled(&tree, Some(Toggled::False));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('check').indeterminate=true;",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_toggled(&tree, Some(Toggled::Mixed));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('check').indeterminate=false;",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_toggled(&tree, Some(Toggled::False));
+}
+
+#[test]
 fn test_accessibility_interactive_aria_roles() {
     let url = "data:text/html,<!DOCTYPE html><div role='button' aria-label='Press'>button text</div><div role='checkbox' aria-label='Check' aria-checked='mixed'>checkbox text</div><div role='radio' aria-label='Choose'>radio text</div><div role='switch' aria-label='Power' aria-checked='true'>switch text</div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);

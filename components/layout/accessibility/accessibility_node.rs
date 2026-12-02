@@ -661,9 +661,14 @@ impl AccessibilityNode {
         }
 
         if matches!(self.role(), Role::CheckBox | Role::RadioButton) {
-            local_damage.insert(
-                self.set_toggled_state(dom_element.accessibility_checkedness().unwrap_or(false)),
-            );
+            let indeterminate = self.role() == Role::CheckBox &&
+                dom_element.accessibility_indeterminateness().unwrap_or(false);
+            let toggled = if indeterminate {
+                Toggled::Mixed
+            } else {
+                Toggled::from(dom_element.accessibility_checkedness().unwrap_or(false))
+            };
+            local_damage.insert(self.set_or_clear_toggled(Some(toggled)));
         }
 
         let aria_true = |name: &LocalName| {

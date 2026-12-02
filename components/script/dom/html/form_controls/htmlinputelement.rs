@@ -1133,6 +1133,10 @@ impl<'dom> LayoutDom<'dom, HTMLInputElement> {
         self.unsafe_get().checkedness.get()
     }
 
+    pub(crate) fn indeterminateness_for_layout(self) -> bool {
+        self.unsafe_get().indeterminateness.get()
+    }
+
     #[expect(unsafe_code)]
     pub(crate) fn value_for_layout(self) -> Option<String> {
         let element = self.unsafe_get();
@@ -1780,6 +1784,8 @@ impl HTMLInputElementMethods<crate::DomTypeHolder> for HTMLInputElement {
     fn SetIndeterminate(&self, cx: &mut JSContext, val: bool) {
         self.indeterminateness.set(val);
         self.update_indeterminate_state(cx.no_gc());
+        self.upcast::<Node>()
+            .add_pending_accessibility_damage_for_control_state(AccessibilityDamage::Node);
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-lfe-labels>
