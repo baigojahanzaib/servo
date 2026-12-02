@@ -1017,12 +1017,34 @@ impl AccessibilityNode {
                     Some(Invalid::True)
                 }
             });
-        if self.accesskit_node.invalid() == invalid {
-            return LocalAccessibilityDamage::empty();
+        let spelling_error = matches!(invalid, Some(Invalid::Spelling));
+        let grammar_error = matches!(invalid, Some(Invalid::Grammar));
+        let mut changed = false;
+        if self.accesskit_node.invalid() != invalid {
+            match invalid {
+                Some(invalid) => self.accesskit_node.set_invalid(invalid),
+                None => self.accesskit_node.clear_invalid(),
+            }
+            changed = true;
         }
-        match invalid {
-            Some(invalid) => self.accesskit_node.set_invalid(invalid),
-            None => self.accesskit_node.clear_invalid(),
+        if self.accesskit_node.is_spelling_error() != spelling_error {
+            if spelling_error {
+                self.accesskit_node.set_is_spelling_error();
+            } else {
+                self.accesskit_node.clear_is_spelling_error();
+            }
+            changed = true;
+        }
+        if self.accesskit_node.is_grammar_error() != grammar_error {
+            if grammar_error {
+                self.accesskit_node.set_is_grammar_error();
+            } else {
+                self.accesskit_node.clear_is_grammar_error();
+            }
+            changed = true;
+        }
+        if !changed {
+            return LocalAccessibilityDamage::empty();
         }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::StateChanged
