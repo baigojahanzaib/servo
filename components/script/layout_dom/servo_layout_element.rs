@@ -284,7 +284,6 @@ fn accessibility_name_for_layout(element: LayoutDom<'_, Element>) -> Option<Stri
                 .then(|| normalized_nonempty_attribute_for_layout(element, &local_name!("placeholder")))
                 .flatten()
         })
-        .or_else(|| normalized_nonempty_attribute_for_layout(element, &local_name!("title")))
 }
 
 impl fmt::Debug for LayoutDom<'_, Element> {

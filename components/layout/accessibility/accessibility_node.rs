@@ -456,6 +456,7 @@ impl AccessibilityNode {
             local_damage.insert(self.update_has_popup_from_dom_element(&dom_element));
             local_damage.insert(self.update_keyboard_shortcut_from_dom_element(&dom_element));
             local_damage.insert(self.update_access_key_from_dom_element(&dom_element));
+            local_damage.insert(self.update_tooltip_from_dom_element(&dom_element));
             local_damage.insert(self.update_autocomplete_from_dom_element(&dom_element));
             local_damage.insert(self.update_multiselectable_from_dom_element(&dom_element));
             local_damage.insert(self.update_table_metadata_from_dom_element(&dom_element));
@@ -1097,6 +1098,27 @@ impl AccessibilityNode {
         match access_key {
             Some(access_key) => self.accesskit_node.set_access_key(access_key.to_owned()),
             None => self.accesskit_node.clear_access_key(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    /// Update native tooltip metadata from the HTML `title` attribute. AccessKit keeps
+    /// tooltip-only naming separate from the primary label.
+    fn update_tooltip_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        let tooltip = dom_element
+            .attribute_as_str(&ns!(), &local_name!("title"))
+            .map(str::trim)
+            .filter(|tooltip| !tooltip.is_empty());
+        if self.accesskit_node.tooltip() == tooltip {
+            return LocalAccessibilityDamage::empty();
+        }
+        match tooltip {
+            Some(tooltip) => self.accesskit_node.set_tooltip(tooltip.to_owned()),
+            None => self.accesskit_node.clear_tooltip(),
         }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::StateChanged
