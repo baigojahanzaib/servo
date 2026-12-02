@@ -23,7 +23,7 @@ degrades major-site UX visibly, **P2** niche/modern-feature absence,
 | IndexedDB (full IDB* family) | IMPLEMENTED | ~~P0~~ | operation-level conformance verified at Chrome parity 27/27 incl. multiEntry/cursors/abort-rollback/versionchange (inc-78); cross-restart durability verified incl. unclean kill; key layer panic-free (#445). Residual: large-dataset performance unmeasured |
 | CacheStorage/Cache | IMPLEMENTED | P1 | full cache API verified incl. offline cold-boot serving (inc-69/inc-72) |
 | CookieStore | IMPLEMENTED | P3 | present |
-| StorageManager (estimate/persist) | PARTIAL | P2 | interface present, quota accounting approximate |
+| StorageManager (estimate/persist) | IMPLEMENTED-verified | P2 | all surfaces spec-shaped; quota accounting accurate — 1MB IDB write measured correct delta (inc-199) |
 | FileSystemHandle family (showOpenFilePicker etc) | **ABSENT** | P2 | no WebIDL — File System Access API missing entirely |
 
 ## 2. Workers & service workers
@@ -31,9 +31,9 @@ degrades major-site UX visibly, **P2** niche/modern-feature absence,
 | API | verdict | impact | evidence |
 |---|---|---|---|
 | Dedicated workers | IMPLEMENTED | P0 | full Worker/DedicatedWorkerGlobalScope; used by youtube/twitch |
-| Shared workers | PARTIAL-broken | P2 | implementation substantial (~1574 lines) but echo roundtrip never completes (inc-157, verified-negative vs Chrome); wiring defect in connect pipeline, dig entry point documented; rare on real sites |
+| Shared workers | IMPLEMENTED-verified | P2 | inc-157 CORRECTED: echo roundtrip works — the original negative was probe-self-contamination (the probe page froze itself with requestPermission). Verified working post servo#554 |
 | Service workers | IMPLEMENTED-core | **P1** | registration/interception/respondWith/byte-fidelity/full CacheStorage/persistence/lifecycle all verified; offline-first PWA verified server-dead (inc-69). Residual: clients API + controllee-claiming gap (pages not controlled after activation) — the SW arc's substantive items are closed |
-| Worklets (paint/audio) | PARTIAL | P3 | PaintWorkletGlobalScope/TestWorklet present; AudioWorklet absent |
+| Worklets (paint/audio) | PARTIAL | P3 paint module loading verified working but paint() output never composites — half-wired (inc-200); AudioWorklet absent |
 | WebAssembly | IMPLEMENTED-verified | P0 | all 13 canonical wasm-feature-detect vectors pass identically to Chrome — SIMD/memory64/tailCall/relaxedSimd/exceptions included (inc-156); only inverse deviation is ungated SharedArrayBuffer (inc-155) |
 | WebTransport | **ABSENT** | P3 | no WebIDL |
 
@@ -48,7 +48,7 @@ degrades major-site UX visibly, **P2** niche/modern-feature absence,
 | WebCodecs (AudioDecoder/VideoDecoder/VideoFrame/encoders) | **ABSENT** | P2 | no WebIDL at all — breaks modern editors/players (mux.js-free pipelines) |
 | MediaRecorder | **ABSENT** | P2 | no WebIDL |
 | WebRTC (RTCPeerConnection family) | **STUBBED** | **P1** | full interface family present but no real transport stack — no video calls (meet/zoom/discord impossible) |
-| MediaDevices/getUserMedia | PARTIAL | P2 | MediaDevices/MediaDeviceInfo present; camera/mic capture unverified on Linux lane |
+| MediaDevices/getUserMedia | PARTIAL | P2 | surface verified (inc-190): enumerateDevices correct, getUserMedia now rejects with proper NotFoundError (servo#614); real capture hardware-blocked + gated off behind the gstreamer webrtc-backend panic (feather engine.rs:966) |
 | MediaSession | IMPLEMENTED-linux | P3 | metadata surface present + shell MPRIS bridge verified end-to-end (feather#700) — Linux media keys work |
 | Audio (WebAudio full graph) | IMPLEMENTED | P1 | full AudioNode family present |
 | Autoplay policy | IMPLEMENTED | P1 | defect 7 CLOSED/exonerated — github/twitch non-autoplay was viewport geometry (intersectionRatio gate unreachable in small test windows), not an engine gap; video autoplays with correct geometry, no engine change |
@@ -61,13 +61,13 @@ degrades major-site UX visibly, **P2** niche/modern-feature absence,
 | WebGL1/2 | IMPLEMENTED | P1 | full interface family incl. extensions; presentation verified in workers (#244/#246) |
 | WebGPU | **STUBBED** | P2 | single `WebGPU` interface file; no GPU/GPUAdapter/GPUDevice — shader demos fail (vercel hero) |
 | OffscreenCanvas | IMPLEMENTED | P2 | closed in #244/#246 arc |
-| ImageBitmap/ImageCapture | PARTIAL/ABSENT | P3 | ImageBitmap present, ImageCapture absent |
+| ImageBitmap/ImageCapture | IMPLEMENTED/ABSENT | P3 | createImageBitmap decode path verified functional incl. error shapes (inc-202); ImageCapture confirmed absent (camera-blocked class) |
 
 ## 5. Permissions-gated APIs
 
 | API | verdict | impact | evidence |
 |---|---|---|---|
-| Notifications | PARTIAL | P2 | constructor works; `requestPermission()` promise never settles (inc-157 verified-negative) — permission roundtrip unwired, shell-cooperative fix |
+| Notifications | IMPLEMENTED-verified | P2 | full chain works end-to-end: spec-correct async engine (servo#554 fixed the script-thread deadlock), feather prompt UI, persisted decisions — verified with real user click (inc-157 closure) |
 | Clipboard | IMPLEMENTED | P1 | interface present; read/write works in shell |
 | Geolocation | IMPLEMENTED | P2 | shell-new has geolocate.rs |
 | Fullscreen | IMPLEMENTED | P1 | verified end-to-end (servo#368): spec-correct TypeError rejection without gesture (inc-75 — TypeError is spec-mandated, not a defect), resolve+exit with real click |
@@ -85,7 +85,7 @@ degrades major-site UX visibly, **P2** niche/modern-feature absence,
 ## 6. CSS
 
 Verified session evidence: container queries implemented (#240-series);
-bg-clip:text renders as solid block (PARTIAL — no glyph-clip path);
+bg-clip:text renders solid block with glyphs INVISIBLE (verified inc-198);
 backdrop-filter/filter/mask/aspect-ratio/gap/subgrid/has()/color-mix/
 scroll-timeline/content-visibility all parse in vendored stylo (presence in
 stylo ≠ always correct render — per-feature verification outstanding).
@@ -95,7 +95,7 @@ Broad CSS2.1+CSS3 base is IMPLEMENTED (15+ major sites render correctly).
 |---|---|---|
 | core cascade/flex/grid | IMPLEMENTED | P0 |
 | animations/transitions | IMPLEMENTED | P1 — compositor-driven transform/opacity animation ABSENT (all animation is main-thread; cost measured in perf arc) |
-| bg-clip:text | PARTIAL | P2 — solid-block artifact (instagram tagline) |
+| bg-clip:text | PARTIAL | P2 — solid-block, glyphs invisible — verified inc-198 |
 | compositor animations | **ABSENT** | P1 — structural; the animation-heavy page cost verdict |
 | print/media print | **STUBBED** | P3 — no print pipeline |
 
@@ -104,10 +104,10 @@ Broad CSS2.1+CSS3 base is IMPLEMENTED (15+ major sites render correctly).
 | API | verdict | impact | evidence |
 |---|---|---|---|
 | Navigation API | **ABSENT** | P2 | no NavigateEvent/Navigation — SPA frameworks fall back to history API (works) |
-| Drag & drop | PARTIAL | P2 | DataTransfer family present; input-event wedge historically fixed |
+| Drag & drop | IMPLEMENTED-surface | P2 | full API surface verified incl. setData/getData roundtrip (inc-201); interactive path harness-blocked |
 | Accessibility tree | PARTIAL | P1 | accesskit integration exists (ReflowPhasesRun accessibility paths); completeness unverified |
 | IntersectionObserver/ResizeObserver/MutationObserver | IMPLEMENTED | P0 | all present, used by major sites |
-| PerformanceObserver | PARTIAL | P2 | longtask added (#258); layout-shift/event/first-input absent (engine-deep) |
+| PerformanceObserver | IMPLEMENTED-verified | P2 | paint/LCP/longtask/resource/navigation/mark/measure all verified working (inc-170..174; LCP was implemented-but-pref-gated, enabled servo#570). Only layout-shift (CLS) absent — scoped architectural, defer recommended (inc-178) |
 | EyeDropper/IdleDetector/ScreenDetailed | **ABSENT** | P3 | no WebIDL |
 | PaymentRequest | **ABSENT** | P2 | no WebIDL |
 | WebAuthn/passkeys | **STUBBED** | P2 | PublicKeyCredential/CredentialsContainer present but no platform authenticator bridge |
@@ -285,9 +285,9 @@ Servo pref-gates 18+ CSS features with upstream defaults of **false** (const_def
 | feature | feather | impact verdict |
 |---|---|---|
 | container queries | **ENABLED** | IMPLEMENTED (verified in perf arc) |
-| backdrop-filter | ENABLED | PARTIAL — parses/composites; visual fidelity on real sites unverified |
+| backdrop-filter | ENABLED | IMPLEMENTED-verified — visual parity with Chrome for blur/saturate/brightness/invert, static AND under-motion (inc-188) |
 | has() selector | ENABLED | IMPLEMENTED breadth |
-| subgrid | ENABLED | PARTIAL — grid breadth verified, subgrid edge cases unverified |
+| subgrid | ENABLED | PARTIAL — definite parent tracks work; fr/indefinite tracks degrade to stacking (inc-189 — documented phase-1 scope, phase-2 architectural) |
 | writing-mode + text-orientation | ENABLED | IMPLEMENTED (CJK-capable) |
 | font-variations | ENABLED | IMPLEMENTED |
 | hyphens | ENABLED | IMPLEMENTED |
