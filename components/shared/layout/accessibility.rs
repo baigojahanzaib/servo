@@ -53,6 +53,8 @@ pub static SUPPORTED_ARIA_ROLES: LazyLock<FxHashSet<Atom>> = LazyLock::new(|| {
         Atom::from("figure"),
         Atom::from("generic"),
         Atom::from("heading"),
+        Atom::from("grid"),
+        Atom::from("gridcell"),
         Atom::from("insertion"),
         Atom::from("link"),
         Atom::from("list"),
@@ -81,6 +83,7 @@ pub static SUPPORTED_ARIA_ROLES: LazyLock<FxHashSet<Atom>> = LazyLock::new(|| {
         Atom::from("term"),
         Atom::from("time"),
         Atom::from("timer"),
+        Atom::from("treegrid"),
     ]
     .into_iter()
     .collect()
@@ -110,6 +113,8 @@ pub static ARIA_ROLE_TO_ACCESSKIT_ROLE: LazyLock<FxHashMap<Atom, Role>> = LazyLo
         (Atom::from("figure"), Role::Figure),
         (Atom::from("generic"), Role::Section),
         (Atom::from("heading"), Role::Heading),
+        (Atom::from("grid"), Role::Grid),
+        (Atom::from("gridcell"), Role::GridCell),
         (Atom::from("insertion"), Role::ContentInsertion),
         (Atom::from("link"), Role::Link),
         (Atom::from("list"), Role::List),
@@ -141,6 +146,7 @@ pub static ARIA_ROLE_TO_ACCESSKIT_ROLE: LazyLock<FxHashMap<Atom, Role>> = LazyLo
         (Atom::from("term"), Role::Term),
         (Atom::from("time"), Role::Time),
         (Atom::from("timer"), Role::Timer),
+        (Atom::from("treegrid"), Role::TreeGrid),
     ]
     .into_iter()
     .collect()

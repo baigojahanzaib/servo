@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::fmt::Debug;
 use std::sync::LazyLock;
 
-use accesskit::{Action, Affine, AriaCurrent, AutoComplete, HasPopup, Invalid, Live, NodeId, Orientation, Role, TextPosition, TextSelection, Toggled};
+use accesskit::{Action, Affine, AriaCurrent, AutoComplete, HasPopup, Invalid, Live, NodeId, Orientation, Role, SortDirection, TextPosition, TextSelection, Toggled};
 use app_units::Au;
 use bitflags::bitflags;
 use euclid::Rect;
@@ -432,6 +432,7 @@ impl AccessibilityNode {
             local_damage.insert(self.update_autocomplete_from_dom_element(&dom_element));
             local_damage.insert(self.update_multiselectable_from_dom_element(&dom_element));
             local_damage.insert(self.update_table_metadata_from_dom_element(&dom_element));
+            local_damage.insert(self.update_sort_direction_from_dom_element(&dom_element));
             local_damage.insert(self.update_index_text_from_dom_element(&dom_element));
             local_damage.insert(self.update_aria_state_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_description_from_dom_element(&dom_element));
@@ -923,6 +924,42 @@ impl AccessibilityNode {
 
     /// Update explicit table indexing metadata. ARIA indexes are one-based
     /// while AccessKit indexes are zero-based; counts and spans keep the same units.
+    /// Update sort direction from `aria-sort` on row and column headers.
+    /// `none`, invalid, empty, and absent values expose no sort direction.
+    fn update_sort_direction_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        let supported_role = matches!(self.role(), Role::ColumnHeader | Role::RowHeader);
+        let sort_direction = supported_role
+            .then(|| {
+                dom_element
+                    .attribute_as_str(&ns!(), &local_name!("aria-sort"))
+                    .map(str::trim)
+                    .and_then(|value| {
+                        if value.eq_ignore_ascii_case("ascending") {
+                            Some(SortDirection::Ascending)
+                        } else if value.eq_ignore_ascii_case("descending") {
+                            Some(SortDirection::Descending)
+                        } else if value.eq_ignore_ascii_case("other") {
+                            Some(SortDirection::Other)
+                        } else {
+                            None
+                        }
+                    })
+            })
+            .flatten();
+        if self.accesskit_node.sort_direction() == sort_direction {
+            return LocalAccessibilityDamage::empty();
+        }
+        match sort_direction {
+            Some(direction) => self.accesskit_node.set_sort_direction(direction),
+            None => self.accesskit_node.clear_sort_direction(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
     fn update_table_metadata_from_dom_element(
         &mut self,
         dom_element: &ServoLayoutElement<'_>,
@@ -957,6 +994,12 @@ impl AccessibilityNode {
             self.accesskit_node.column_span(),
             accesskit::Node::set_column_span,
             accesskit::Node::clear_column_span,
+        ));
+        local_damage.insert(self.set_or_clear_usize_property(
+            positive_integer(&local_name!("aria-posinset")).map(|value| value - 1),
+            self.accesskit_node.position_in_set(),
+            accesskit::Node::set_position_in_set,
+            accesskit::Node::clear_position_in_set,
         ));
         local_damage.insert(self.set_or_clear_usize_property(
             positive_integer(&local_name!("aria-rowcount")),
