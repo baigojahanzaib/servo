@@ -2249,6 +2249,22 @@ fn test_accessibility_dpub_roles() {
 }
 
 #[test]
+fn test_accessibility_graphics_roles() {
+    let url = "data:text/html,<!DOCTYPE html><svg>        <g role='graphics-document' aria-label='document'></g>        <g role='graphics-object' aria-label='object'></g>        <g role='graphics-symbol' aria-label='symbol'></g>        </svg>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    for (role, label) in [
+        (Role::GraphicsDocument, "document"),
+        (Role::GraphicsObject, "object"),
+        (Role::GraphicsSymbol, "symbol"),
+    ] {
+        let node = find_first_matching_node(root, |node| node.role() == role)
+            .expect("graphics role should be exposed");
+        assert_eq!(node.label(), Some(label.to_owned()));
+    }
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
