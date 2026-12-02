@@ -22,6 +22,7 @@ use script_traits::MouseButtons;
 use servo_base::generic_channel::GenericCallback;
 use servo_base::id::WebViewId;
 use servo_base::text::{AssumeUnder4GB, RangeAny, Utf8CodeUnits, Utf16CodeUnits, Utf32CodeUnits};
+use unicode_segmentation::UnicodeSegmentation;
 use servo_base::{Rope, RopeIndex, RopeMovement, RopeSlice};
 
 use crate::dom::bindings::inheritance::Castable;
@@ -738,6 +739,31 @@ impl<T: ClipboardProvider> TextInput<T> {
             self.rope.utf16_offset_to_utf8_offset(end),
             direction,
         );
+    }
+
+    pub(crate) fn set_selection_grapheme_positions(&mut self, anchor: usize, focus: usize) {
+        let content = self.rope.contents();
+        let boundary = |index: usize| {
+            if index == 0 {
+                return 0;
+            }
+            content
+                .grapheme_indices(true)
+                .nth(index - 1)
+                .map(|(offset, grapheme)| offset + grapheme.len())
+                .unwrap_or(content.len())
+        };
+        let backwards = focus < anchor;
+        let anchor_index = self.rope.utf8_offset_to_rope_index(Utf8CodeUnits(boundary(anchor) as u32));
+        let focus_index = self.rope.utf8_offset_to_rope_index(Utf8CodeUnits(boundary(focus) as u32));
+        self.selection_direction = if backwards {
+            SelectionDirection::Backward
+        } else {
+            SelectionDirection::Forward
+        };
+        self.selection_origin = Some(anchor_index);
+        self.edit_point = focus_index;
+        self.assert_ok_selection();
     }
 
     pub fn set_selection_range_utf8(

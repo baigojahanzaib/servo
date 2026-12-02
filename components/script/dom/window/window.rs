@@ -16,7 +16,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use accesskit::Action;
+use accesskit::{Action, ActionData};
 use app_units::Au;
 use base64::Engine;
 use content_security_policy::Violation;
@@ -168,6 +168,7 @@ use crate::dom::geolocation::Geolocation;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::history::History;
 use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
+use crate::dom::html::form_controls::htmltextareaelement::HTMLTextAreaElement;
 use crate::dom::html::form_controls::input_type::ValueChangeEvents;
 use crate::dom::html::form_controls::text_control::TextControlElement;
 use crate::dom::html::htmlcollection::{CollectionFilter, HTMLCollection};
@@ -4324,6 +4325,21 @@ impl Window {
             match action_request.action {
                 Action::Click => {
                     target.fire_synthetic_pointer_event_not_trusted(cx, atom!("click"));
+                },
+                Action::SetTextSelection => {
+                    if let Some(ActionData::SetTextSelection(selection)) = action_request.data {
+                        if let Some(input) = target.downcast::<HTMLInputElement>() {
+                            input.set_accessibility_text_selection(
+                                selection.anchor.character_index,
+                                selection.focus.character_index,
+                            );
+                        } else if let Some(textarea) = target.downcast::<HTMLTextAreaElement>() {
+                            textarea.set_accessibility_text_selection(
+                                selection.anchor.character_index,
+                                selection.focus.character_index,
+                            );
+                        }
+                    }
                 },
                 Action::Increment | Action::Decrement => {
                     if let Some(input) = target.downcast::<HTMLInputElement>() &&

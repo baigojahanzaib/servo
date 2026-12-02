@@ -455,6 +455,11 @@ impl AccessibilityNode {
             is_numeric_control && numeric_step.is_some() && !disabled && !numeric_read_only;
         self.update_action_support(Action::Increment, numeric_actions);
         self.update_action_support(Action::Decrement, numeric_actions);
+        let text_selection_actions = matches!(
+            self.role(),
+            Role::TextInput | Role::MultilineTextInput | Role::PasswordInput
+        ) && !disabled;
+        self.update_action_support(Action::SetTextSelection, text_selection_actions);
         let text_control_selection = dom_element.accessibility_text_selection();
         if self.text_control_selection != text_control_selection {
             self.text_control_selection = text_control_selection;
@@ -604,7 +609,10 @@ impl AccessibilityNode {
             }
         }
 
-        if matches!(self.role(), Role::TextInput | Role::MultilineTextInput) {
+        if matches!(
+            self.role(),
+            Role::TextInput | Role::MultilineTextInput | Role::PasswordInput
+        ) {
             new_damage.insert(self.update_text_selection_from_children());
         }
 
