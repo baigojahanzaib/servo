@@ -146,6 +146,9 @@ pub(super) struct AccessibilityNode {
     aria_labelledby_ids: Vec<String>,
     aria_active_descendant_id: Option<String>,
     aria_errormessage_id: Option<String>,
+    /// The positive `aria-setsize` value declared by this element, if any.
+    /// AccessKit stores the corresponding size on the containing set instead.
+    aria_set_size: Option<usize>,
     /// Whether this element uses an explicit or host-language attribute-backed
     /// accessible name instead of name-from-content.
     uses_explicit_or_attribute_name: bool,
@@ -175,6 +178,7 @@ impl AccessibilityNode {
             aria_labelledby_ids: Vec::new(),
             aria_active_descendant_id: None,
             aria_errormessage_id: None,
+            aria_set_size: None,
             uses_explicit_or_attribute_name: false,
             dirty_state: DirtyState::empty(),
         }
@@ -490,6 +494,22 @@ impl AccessibilityNode {
 
     pub(super) fn dom_id(&self) -> Option<&str> {
         self.dom_id.as_deref()
+    }
+
+    pub(super) fn aria_set_size(&self) -> Option<usize> {
+        self.aria_set_size
+    }
+
+    pub(super) fn update_size_of_set(&mut self, size: Option<usize>) -> bool {
+        if self.accesskit_node.size_of_set() == size {
+            return false;
+        }
+        match size {
+            Some(size) => self.accesskit_node.set_size_of_set(size),
+            None => self.accesskit_node.clear_size_of_set(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        true
     }
 
     /// Resolve all DOM-id relationship references against the current accessibility tree.
@@ -995,6 +1015,7 @@ impl AccessibilityNode {
             accesskit::Node::set_column_span,
             accesskit::Node::clear_column_span,
         ));
+        self.aria_set_size = positive_integer(&local_name!("aria-setsize"));
         local_damage.insert(self.set_or_clear_usize_property(
             positive_integer(&local_name!("aria-posinset")).map(|value| value - 1),
             self.accesskit_node.position_in_set(),

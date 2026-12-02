@@ -35,6 +35,36 @@ pub struct UpdateCounters {
     pub nodes_in_tree_update: u32,
 }
 
+fn set_container_roles_for_item(role: Role) -> &'static [Role] {
+    const ARTICLE_CONTAINERS: &[Role] = &[Role::Feed];
+    const LIST_ITEM_CONTAINERS: &[Role] = &[Role::List, Role::Group];
+    const TREE_ITEM_CONTAINERS: &[Role] = &[Role::Tree, Role::Group];
+    const OPTION_CONTAINERS: &[Role] = &[Role::ListBox, Role::Group];
+    const MENU_ITEM_CONTAINERS: &[Role] = &[
+        Role::Menu,
+        Role::MenuBar,
+        Role::MenuListPopup,
+        Role::Group,
+    ];
+    const RADIO_CONTAINERS: &[Role] = &[Role::RadioGroup, Role::Group];
+    const ROW_CONTAINERS: &[Role] = &[Role::Table, Role::Grid, Role::TreeGrid];
+    const TAB_CONTAINERS: &[Role] = &[Role::TabList];
+
+    match role {
+        Role::Article => ARTICLE_CONTAINERS,
+        Role::ListItem => LIST_ITEM_CONTAINERS,
+        Role::TreeItem => TREE_ITEM_CONTAINERS,
+        Role::ListBoxOption => OPTION_CONTAINERS,
+        Role::MenuItem | Role::MenuItemCheckBox | Role::MenuItemRadio | Role::MenuListOption => {
+            MENU_ITEM_CONTAINERS
+        },
+        Role::RadioButton => RADIO_CONTAINERS,
+        Role::Row => ROW_CONTAINERS,
+        Role::Tab => TAB_CONTAINERS,
+        _ => &[],
+    }
+}
+
 /// A retained, internal representation of the accessibility tree for a document.
 ///
 /// [`accesskit`] only provides interchange types for tree updates and action requests, so we need
@@ -172,7 +202,7 @@ impl AccessibilityTree {
 
         self.handle_pending_scroll_updates(&mut update);
 
-        self.update_relationships(&mut update);
+        self.update_tree_wide_properties(&mut update);
 
         update.finalize(
             self,
@@ -249,14 +279,15 @@ impl AccessibilityTree {
         damage_root.borrow().update_ancestors(local_damage, update);
     }
 
-    /// Insert relationship targets in tree order. This makes resolution deterministic
-    /// even when a document contains duplicate ids.
-    fn insert_relationship_targets_in_tree_order(
+    /// Collect live nodes and relationship targets in tree order. This makes
+    /// resolution deterministic even when a document contains duplicate ids.
+    fn collect_live_tree_nodes(
         &self,
         node: &ArcRefCell<AccessibilityNode>,
         update: &AccessibilityUpdate,
         ids_to_node_ids: &mut FxHashMap<String, NodeId>,
         live_node_ids: &mut FxHashSet<NodeId>,
+        ordered_live_node_ids: &mut Vec<NodeId>,
     ) {
         let (node_id, dom_id, child_ids) = {
             let node = node.borrow();
@@ -266,33 +297,37 @@ impl AccessibilityTree {
             return;
         }
         live_node_ids.insert(node_id);
+        ordered_live_node_ids.push(node_id);
         if let Some(dom_id) = dom_id {
             ids_to_node_ids.entry(dom_id).or_insert(node_id);
         }
         for child_id in child_ids {
             if let Some(child) = self.nodes.get(&child_id) {
-                self.insert_relationship_targets_in_tree_order(
+                self.collect_live_tree_nodes(
                     child,
                     update,
                     ids_to_node_ids,
                     live_node_ids,
+                    ordered_live_node_ids,
                 );
             }
         }
     }
 
-    /// Resolve DOM-id-based relationships after all damaged nodes have been updated.
-    /// Target nodes can be created or removed independently of the relationship source,
-    /// so this resolution happens tree-wide rather than during per-node serialization.
-    fn update_relationships(&mut self, update: &mut AccessibilityUpdate) {
+    /// Resolve tree-wide properties after all damaged nodes have been updated.
+    /// Relationship targets and set containers can be created or removed independently
+    /// of the source, so these are not resolved during per-node serialization.
+    fn update_tree_wide_properties(&mut self, update: &mut AccessibilityUpdate) {
         let mut ids_to_node_ids = FxHashMap::default();
         let mut live_node_ids = FxHashSet::default();
+        let mut ordered_live_node_ids = Vec::new();
         if let Some(root) = self.root_node.clone() {
-            self.insert_relationship_targets_in_tree_order(
+            self.collect_live_tree_nodes(
                 &root,
                 update,
                 &mut ids_to_node_ids,
                 &mut live_node_ids,
+                &mut ordered_live_node_ids,
             );
         }
 
@@ -302,6 +337,45 @@ impl AccessibilityTree {
             }
             let mut node = node.borrow_mut();
             if node.resolve_dom_relationships(|id| ids_to_node_ids.get(id).copied()) {
+                update.add(&mut node);
+            }
+        }
+
+        let mut set_sizes = FxHashMap::default();
+        for node_id in &ordered_live_node_ids {
+            let Some(node) = self.nodes.get(node_id) else {
+                continue;
+            };
+            let (size, item_role, mut ancestor) = {
+                let node = node.borrow();
+                (node.aria_set_size(), node.role(), node.parent())
+            };
+            let Some(size) = size else {
+                continue;
+            };
+            let container_roles = set_container_roles_for_item(item_role);
+            if container_roles.is_empty() {
+                continue;
+            }
+            while let Some(current) = ancestor {
+                let (current_id, role, parent) = {
+                    let current = current.borrow();
+                    (current.id(), current.role(), current.parent())
+                };
+                if container_roles.contains(&role) {
+                    set_sizes.entry(current_id).or_insert(size);
+                    break;
+                }
+                ancestor = parent;
+            }
+        }
+
+        for node_id in ordered_live_node_ids {
+            let Some(node) = self.nodes.get(&node_id) else {
+                continue;
+            };
+            let mut node = node.borrow_mut();
+            if node.update_size_of_set(set_sizes.get(&node_id).copied()) {
                 update.add(&mut node);
             }
         }
