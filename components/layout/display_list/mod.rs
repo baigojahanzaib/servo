@@ -3198,11 +3198,11 @@ impl BaseFragment {
 /// Returns (width, height, RGBA bytes) or None for empty/degenerate output.
 /// Pixels inside the polygon are opaque white; outside are transparent.
 fn rasterize_polygon_clip_mask(
-    points: &[webrender_api::units::LayoutPoint],
+    contours: &[Vec<webrender_api::units::LayoutPoint>],
     bounding_rect: webrender_api::units::LayoutRect,
     evenodd: bool,
 ) -> Option<(i32, i32, Vec<u8>)> {
-    if points.len() < 3 {
+    if contours.iter().all(|c| c.len() < 3) {
         return None;
     }
     let width = bounding_rect.width().ceil() as i32;
@@ -3210,25 +3210,35 @@ fn rasterize_polygon_clip_mask(
     if width <= 0 || height <= 0 || width > 4096 || height > 4096 {
         return None;
     }
-    // Normalize points relative to the bounding rect origin.
+    // Normalize points relative to the bounding rect origin, per contour.
     let origin = bounding_rect.min;
-    let pts: Vec<(f32, f32)> = points
+    let contour_pts: Vec<Vec<(f32, f32)>> = contours
         .iter()
-        .map(|p| (p.x - origin.x, p.y - origin.y))
+        .map(|contour| {
+            contour
+                .iter()
+                .map(|p| (p.x - origin.x, p.y - origin.y))
+                .collect()
+        })
         .collect();
     let mut rgba = vec![0u8; (width * height * 4) as usize];
     for py in 0..height {
         let y = py as f32 + 0.5;
         // Collect edge intersections with this scanline, with winding directions.
         let mut crossings: Vec<(f32, i32)> = Vec::new();
-        for i in 0..pts.len() {
-            let (x0, y0) = pts[i];
-            let (x1, y1) = pts[(i + 1) % pts.len()];
-            if (y0 <= y && y1 > y) || (y1 <= y && y0 > y) {
-                let t = (y - y0) / (y1 - y0);
-                let x = x0 + t * (x1 - x0);
-                let dir = if y1 > y0 { 1 } else { -1 };
-                crossings.push((x, dir));
+        for pts in &contour_pts {
+            if pts.len() < 2 {
+                continue;
+            }
+            for i in 0..pts.len() {
+                let (x0, y0) = pts[i];
+                let (x1, y1) = pts[(i + 1) % pts.len()];
+                if (y0 <= y && y1 > y) || (y1 <= y && y0 > y) {
+                    let t = (y - y0) / (y1 - y0);
+                    let x = x0 + t * (x1 - x0);
+                    let dir = if y1 > y0 { 1 } else { -1 };
+                    crossings.push((x, dir));
+                }
             }
         }
         if crossings.is_empty() {

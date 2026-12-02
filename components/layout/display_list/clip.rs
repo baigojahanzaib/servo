@@ -45,10 +45,11 @@ pub(crate) struct Clip {
     pub rect: LayoutRect,
     pub parent_scroll_node_id: ScrollTreeNodeId,
     pub parent_clip_id: ClipId,
-    /// Polygon clip data (points in layout space, evenodd fill flag) when this clip
-    /// is a `clip-path: polygon()`. `rect` then holds the polygon bounding box.
+    /// Polygon clip data (contours of points in layout space, evenodd fill flag) when
+    /// this clip is a `clip-path: polygon()` or `path()`. `rect` then holds the
+    /// bounding box across all contours.
     #[ignore_malloc_size_of = "webrender layout types do not implement MallocSizeOf"]
-    pub polygon: Option<(Vec<LayoutPoint>, bool)>,
+    pub polygon: Option<(Vec<Vec<LayoutPoint>>, bool)>,
 }
 
 /// A simple vector of [`Clip`] that is built during `StackingContextTree` construction.
@@ -83,7 +84,7 @@ impl StackingContextTreeClipStore {
 
     pub(crate) fn add_polygon(
         &mut self,
-        points: Vec<LayoutPoint>,
+        points: Vec<Vec<LayoutPoint>>,
         evenodd: bool,
         bounding_rect: LayoutRect,
         parent_scroll_node_id: ScrollTreeNodeId,
@@ -187,7 +188,7 @@ impl StackingContextTreeClipStore {
                             style::values::generics::basic_shape::FillRule::Evenodd
                         );
                         Some(self.add_polygon(
-                            points,
+                            vec![points],
                             evenodd,
                             bounding_rect,
                             parent_scroll_node_id,
@@ -195,7 +196,26 @@ impl StackingContextTreeClipStore {
                         ))
                     }
                 },
-                BasicShape::PathOrShape(_) => None,
+                BasicShape::PathOrShape(path_or_shape) => {
+                    // shape() is deferred (same machinery applies once its command
+                    // resolution is plumbed); path() flattens to polygon contours.
+                    use style::values::generics::basic_shape::GenericPathOrShapeFunction;
+                    match path_or_shape {
+                        GenericPathOrShapeFunction::Path(path) => {
+                            match flatten_svg_path(path, layout_rect.min) {
+                                Some((contours, evenodd, bounding_rect)) => Some(self.add_polygon(
+                                    contours,
+                                    evenodd,
+                                    bounding_rect,
+                                    parent_scroll_node_id,
+                                    parent_clip_chain_id,
+                                )),
+                                None => None,
+                            }
+                        },
+                        _ => None,
+                    }
+                },
             }
         } else {
             Some(self.add(
@@ -407,4 +427,148 @@ fn compute_shape_radius_for_ellipse(
         },
     };
     LayoutSize::new(radius_x, radius_y)
+}
+
+/// Flatten a `clip-path: path()` into polygon contours in layout space (origin-offset).
+/// Returns (contours, evenodd, bounding_rect) or None when the path is empty or
+/// degenerate. Curve segments are flattened by uniform subdivision — adequate for
+/// clip masks. Arc segments currently fall back to a straight line to their endpoint
+/// (documented deviation; arcs in clip paths are rare — tool-exported paths use cubics).
+fn flatten_svg_path(
+    path: &style::values::generics::basic_shape::Path,
+    origin: LayoutPoint,
+) -> Option<(Vec<Vec<LayoutPoint>>, bool, LayoutRect)> {
+    use style::values::generics::basic_shape::{
+        CommandEndPoint, ControlPoint, FillRule, GenericShapeCommand,
+    };
+
+    let evenodd = matches!(path.fill, FillRule::Evenodd);
+    let normalized = path.path.normalize(true);
+
+    fn end_xy(point: &CommandEndPoint<
+        style::values::specified::svg_path::SVGPathPosition,
+        style::values::CSSFloat,
+    >) -> Option<(f32, f32)> {
+        match point {
+            CommandEndPoint::ToPosition(pos) => {
+                Some((pos.horizontal, pos.vertical))
+            },
+            _ => None,
+        }
+    }
+
+    let mut contours: Vec<Vec<LayoutPoint>> = Vec::new();
+    let mut current: Vec<LayoutPoint> = Vec::new();
+    let mut pos = (0.0f32, 0.0f32);
+
+    let push_point = |current: &mut Vec<LayoutPoint>, x: f32, y: f32| {
+        current.push(LayoutPoint::new(origin.x + x, origin.y + y));
+    };
+
+    for command in normalized.commands() {
+        match command {
+            GenericShapeCommand::Move { point } => {
+                if let Some((x, y)) = end_xy(point) {
+                    if current.len() > 1 {
+                        contours.push(std::mem::take(&mut current));
+                    }
+                    pos = (x, y);
+                    push_point(&mut current, x, y);
+                }
+            },
+            GenericShapeCommand::Line { point } => {
+                if let Some((x, y)) = end_xy(point) {
+                    pos = (x, y);
+                    push_point(&mut current, x, y);
+                }
+            },
+            GenericShapeCommand::CubicCurve {
+                point,
+                control1,
+                control2,
+            } => {
+                if let (
+                    Some((ex, ey)),
+                    ControlPoint::Absolute(c1),
+                    ControlPoint::Absolute(c2),
+                ) = (end_xy(point), control1, control2)
+                {
+                    let (x0, y0) = pos;
+                    let (c1x, c1y) = (c1.horizontal, c1.vertical);
+                    let (c2x, c2y) = (c2.horizontal, c2.vertical);
+                    const SEGMENTS: usize = 24;
+                    for i in 1..=SEGMENTS {
+                        let t = i as f32 / SEGMENTS as f32;
+                        let mt = 1.0 - t;
+                        let x = mt * mt * mt * x0 +
+                            3.0 * mt * mt * t * c1x +
+                            3.0 * mt * t * t * c2x +
+                            t * t * t * ex;
+                        let y = mt * mt * mt * y0 +
+                            3.0 * mt * mt * t * c1y +
+                            3.0 * mt * t * t * c2y +
+                            t * t * t * ey;
+                        push_point(&mut current, x, y);
+                    }
+                    pos = (ex, ey);
+                }
+            },
+            GenericShapeCommand::QuadCurve { point, control1 } => {
+                if let (Some((ex, ey)), ControlPoint::Absolute(c1)) = (end_xy(point), control1) {
+                    let (x0, y0) = pos;
+                    let (c1x, c1y) = (c1.horizontal, c1.vertical);
+                    const SEGMENTS: usize = 16;
+                    for i in 1..=SEGMENTS {
+                        let t = i as f32 / SEGMENTS as f32;
+                        let mt = 1.0 - t;
+                        let x = mt * mt * x0 + 2.0 * mt * t * c1x + t * t * ex;
+                        let y = mt * mt * y0 + 2.0 * mt * t * c1y + t * t * ey;
+                        push_point(&mut current, x, y);
+                    }
+                    pos = (ex, ey);
+                }
+            },
+            GenericShapeCommand::Arc { point, .. } => {
+                // Deviation: arcs flatten to a straight line to their endpoint.
+                if let Some((x, y)) = end_xy(point) {
+                    pos = (x, y);
+                    push_point(&mut current, x, y);
+                }
+            },
+            GenericShapeCommand::Close => {
+                // The rasterizer closes contours via wraparound; nothing to emit.
+                if current.len() > 1 {
+                    contours.push(std::mem::take(&mut current));
+                }
+            },
+            _ => {},
+        }
+    }
+    if current.len() > 1 {
+        contours.push(current);
+    }
+    if contours.is_empty() {
+        return None;
+    }
+
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for contour in &contours {
+        for point in contour {
+            min_x = min_x.min(point.x);
+            min_y = min_y.min(point.y);
+            max_x = max_x.max(point.x);
+            max_y = max_y.max(point.y);
+        }
+    }
+    if max_x - min_x <= 0.0 || max_y - min_y <= 0.0 {
+        return None;
+    }
+    let bounding_rect = LayoutRect::from_origin_and_size(
+        LayoutPoint::new(min_x, min_y),
+        LayoutSize::new(max_x - min_x, max_y - min_y),
+    );
+    Some((contours, evenodd, bounding_rect))
 }
