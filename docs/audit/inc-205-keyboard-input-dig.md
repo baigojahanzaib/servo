@@ -1,8 +1,43 @@
-# Increment 205 — keyboard input dig: keys reach feather forwarding, never fire in-page
+# Increment 205 — keyboard input dig: NO DEFECT — verified working end-to-end
 
-## Status: PARTIAL — defect pinned to a region, dig incomplete (banked mid-flight)
+## CORRECTION (pre-merge, same pattern as inc-186)
 
-## Evidence chain (empirical, display :0, FEATHER_DIAG=1)
+The dig below pinned a "defect region" that does not exist. Root cause of all
+anomalous evidence: **port 9423 was owned by a stale http.server from the
+lazy-loading increment** — the probe server never bound, and every test ran
+against a leftover page with no listeners. Even the mysterious "T:loaded" title
+was that stale page's own title string, not a shell prefix.
+
+## VERIFIED WORKING (correct probe, display :0, xdotool XTEST keys)
+- keydown dispatches end-to-end: KEYS:2 last:z target:INPUT — correct key value,
+  correctly focused target
+- Text insertion into input elements works ("zz" visible in the input)
+- InputEvent full fidelity: `inputType:insertText`, `data:"q"`, `isComposing:false`,
+  `bubbles:true` — spec-correct shape
+- Instrumentation proved the entire chain alive BEFORE the probe was fixed:
+  feather forwarding → constellation pipeline resolution → script_thread receipt →
+  handle_keyboard_event invocation, all firing per keypress
+- XTEST synthetic keys work fine in winit — the fidelity caveat is resolved
+
+## Audit-table impact
+The keyboard-input and InputEvent rows move from harness-blocked to
+VERIFIED-WORKING. No defect exists at any layer.
+
+## Harness lessons (the real yield of this dig)
+- **Verify the probe page itself rendered before interpreting probe output** —
+  screenshot the page content, not just the chrome. One stale server poisoned
+  hours of dig.
+- Kill stale http.servers by port before binding: ss -tlnp | grep <port>.
+- pkill -f <pattern in your own command line> kills your own shell — use -x.
+- krunner steals focus on :0 — verify getactivewindow.
+- Instrumentation-first (eprintln chain) again proved correct-vs-guessing: the
+  chain was provably alive before the probe was fixed, which is what forced the
+  probe-delivery re-examination.
+
+## Historical record (original incorrect analysis — superseded)
+
+## Evidence chain (as originally recorded)
+ (empirical, display :0, FEATHER_DIAG=1)
 - xdotool synthetic keys DO reach feather: `[diag] input key #N` fires per key —
   the winit KeyboardInput handler runs, so egui's wants_keyboard_input filter is
   not blocking and forwarding code executes (app.rs:2405+, incl. the explicit
