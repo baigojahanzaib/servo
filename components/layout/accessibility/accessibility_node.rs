@@ -348,6 +348,7 @@ impl AccessibilityNode {
 
         if let Some(dom_element) = dom_node.as_element() {
             local_damage.insert(self.update_orientation_from_dom_element(&dom_element));
+            local_damage.insert(self.update_link_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_form_control_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_image_properties_from_dom_element(&dom_element));
         }
@@ -377,6 +378,24 @@ impl AccessibilityNode {
             _ => None,
         });
         self.set_or_clear_orientation(orientation)
+    }
+
+    /// Update hyperlink target URLs. Invalid or missing `href` values mean the
+    /// element is not exposed as having a target URL.
+    fn update_link_properties_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        let url = dom_element.accessibility_url();
+        if self.accesskit_node.url() == url.as_deref() {
+            return LocalAccessibilityDamage::empty();
+        }
+        match url {
+            Some(url) => self.accesskit_node.set_url(url),
+            None => self.accesskit_node.clear_url(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
     }
 
     /// Update form-control state from layout-safe DOM state. Attribute-backed
