@@ -1313,6 +1313,27 @@ fn test_accessibility_display_none_change_scroll() {
 }
 
 #[test]
+fn test_accessibility_clips_children() {
+    let url = "data:text/html,<!DOCTYPE html><main id='clipped' style='overflow-x:hidden'><div>content</div></main>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_clips = |tree: &accesskit_consumer::Tree, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let main = find_first_matching_node(root, |node| node.role() == Role::Main)
+            .expect("Main should be exposed");
+        assert_eq!(main.data().clips_children(), expected);
+    };
+    assert_clips(&tree, true);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('clipped').style.overflowX='visible';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_clips(&tree, false);
+}
+
+#[test]
 fn test_accessibility_scroll_ranges() {
     let url = "data:text/html,<!DOCTYPE html><body style='margin:0'><main id='scroller' style='width:200px;height:100px;overflow-y:scroll'><div id='content' style='height:1000px'></div></main></body>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
