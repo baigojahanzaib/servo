@@ -2311,6 +2311,23 @@ fn test_accessibility_native_cell_spans() {
 }
 
 #[test]
+fn test_accessibility_scoped_header_footer_roles() {
+    let url = "data:text/html,<!DOCTYPE html>        <header aria-label='page header'></header><footer aria-label='page footer'></footer>        <article><header aria-label='article header'></header><footer aria-label='article footer'></footer></article>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    for (role, label) in [
+        (Role::Banner, "page header"),
+        (Role::ContentInfo, "page footer"),
+        (Role::SectionHeader, "article header"),
+        (Role::SectionFooter, "article footer"),
+    ] {
+        let node = find_first_matching_node(root, |node| node.role() == role)
+            .expect("scoped header/footer role should be exposed");
+        assert_eq!(node.label(), Some(label.to_owned()));
+    }
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);

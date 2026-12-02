@@ -351,6 +351,29 @@ impl<'dom> ServoLayoutElement<'dom> {
         Some((name, input.form_owner_opaque_for_layout(), root.opaque()))
     }
 
+    /// Whether this element is contained in sectioning content. HTML-AAM exposes
+    /// top-level `<header>` and `<footer>` elements as landmarks, while scoped
+    /// instances have section-specific semantics instead.
+    pub fn accessibility_is_in_sectioning_content(&self) -> bool {
+        let mut ancestor = self.element.upcast::<Node>().parent_node_ref();
+        while let Some(node) = ancestor {
+            if let Some(element) = node.downcast::<Element>() {
+                if matches!(
+                    element.local_name(),
+                    &local_name!("article") |
+                        &local_name!("aside") |
+                        &local_name!("main") |
+                        &local_name!("nav") |
+                        &local_name!("section")
+                ) {
+                    return true;
+                }
+            }
+            ancestor = node.parent_node_ref();
+        }
+        false
+    }
+
     /// Whether this table header cell should be exposed as a row header rather
     /// than a column header. This implements the common automatic cases from
     /// HTML-AAM: explicit `scope` first, headers in `thead` as column headers,
