@@ -20,6 +20,10 @@ The panic fires in `element_data()`/`element_data_mut()` — layout is traversin
 
 This is a style/layout ordering invariant violation — engine-internal, reproducible, and on a top-10 property. Not yet reduced to a minimal test case; microsoft.com's DOM is large and script-heavy.
 
+## Discrimination round 1 (cheap probes)
+
+Initial HTML scan (curl, full homepage): **zero** `<template>` elements, zero custom elements, zero `display:contents`, zero shadow DOM markers. The static-feature classes (2/3 in the mechanism list) are eliminated — the unstyled node almost certainly arrives via **script-created dynamic insertion landing between restyle and layout traversal** (class 1). Blast-radius scoping: apple.com, bing.com, linkedin.com all render — not a universal defect; specific to microsoft.com's mutation timing patterns.
+
 ## Dig plan (next session-scale item)
 
 1. Reduce: binary-search the page's DOM/script features (template usage, custom elements, mutation timing).
