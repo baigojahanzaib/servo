@@ -825,6 +825,7 @@ impl VirtualMethods for HTMLTextAreaElement {
     fn handle_event(&self, cx: &mut JSContext, event: &Event) {
         if let Some(event) = event.downcast::<FocusEvent>() {
             self.handle_focus_event(cx, event);
+            self.maybe_update_shared_selection();
         }
 
         self.update_related_validity_states(cx);
