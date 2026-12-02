@@ -1,6 +1,6 @@
 # Audit increment 127 — microsoft.com crash defect (Unstyled layout node)
 
-**Date**: 2026-12-03 (windows session). **Status**: confirmed reproducible crash on a top-10 property.
+**Date**: 2026-12-03 (windows session). **Status**: RESOLVED — fixed and verified (branch devin/1796227000-unstyled-crash-fix).
 
 ## Repro
 
@@ -51,3 +51,12 @@ Read-only analysis of the panic mechanism:
 ## Significance
 
 First reproducible crash-class defect found on a major property in this window's verification sweep — distinct from the black-paint family entirely. The crash being contained (shell survives) is correct behavior per the crash-isolation arc; the panic itself is the defect.
+
+
+## Resolution (round 5 — fixed and verified)
+
+The panic path was pinned by line-number analysis: the panic fired at the `element_data_mut` expect — the **damage-propagation traversal** (`compute_damage_and_rebuild_box_tree_below_dirty_root` in traversal.rs) walks the dirty subtree calling `element_data_mut()` unguarded on every element, including script-inserted ones that never passed through recalc. A first fix attempt guarding only the box-construction traversal (dom_traversal.rs traverse_element) was insufficient — the crash persisted, confirming the damage path was primary.
+
+Fix: both traversals now skip elements with no style data (+17/-0). Spec-aligned: an element without computed style cannot generate boxes or carry damage — skipping is equivalent to one transient frame of display:none and strictly better than crashing. Verification on release binary: pre-fix 2/3 stress-test crashes, post-fix **4/4 stress runs render the homepage fully**; ebay/wikipedia regressions clean.
+
+The full arc closed in one window: discovery during verification sweep → race characterization → load-sensitive repro recipe → mechanism pin → fix → verify.
