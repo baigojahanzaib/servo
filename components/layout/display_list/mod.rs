@@ -505,26 +505,34 @@ impl DisplayListBuilder<'_> {
 
         let spatial_id = self.spatial_id(clip.parent_scroll_node_id);
         let new_clip_id = if let Some((ref points, evenodd)) = clip.polygon {
-            // Polygon clip-path: webrender implements exact point-in-polygon clip
-            // masks natively. The image component is a 1x1 opaque white mask, so the
-            // intersection is exactly the polygonal region. When the mask key cannot
-            // be produced (image cache unavailable), fall back to the bounding rect —
-            // a loose clip, but strictly better than no clipping at all.
-            let fill_rule = if evenodd {
-                webrender_api::FillRule::Evenodd
-            } else {
-                webrender_api::FillRule::Nonzero
-            };
-            match self.image_resolver.image_cache.polygon_clip_mask_key() {
+            // Polygon clip-path. Webrender consumes image masks but does not
+            // rasterize polygons itself (inc-103 correction), so layout rasterizes
+            // the polygon coverage into an alpha mask and uploads it as the mask
+            // image. Coverage outside the polygon is transparent; inside opaque.
+            match rasterize_polygon_clip_mask(points, clip.rect, evenodd).and_then(
+                |(width, height, rgba)| {
+                    self.image_resolver
+                        .image_cache
+                        .upload_clip_mask_image(width, height, rgba)
+                },
+            ) {
                 Some(image) => {
                     let image_mask = webrender_api::ImageMask {
                         image,
                         rect: clip.rect,
                     };
-                    self.wr()
-                        .define_clip_image_mask(spatial_id, image_mask, points, fill_rule)
+                    self.wr().define_clip_image_mask(
+                        spatial_id,
+                        image_mask,
+                        &[],
+                        webrender_api::FillRule::Nonzero,
+                    )
                 },
-                None => self.wr().define_clip_rect(spatial_id, clip.rect),
+                None => {
+                    // Mask upload unavailable: degrade to the bounding rect (loose
+                    // but strictly better than no clipping at all).
+                    self.wr().define_clip_rect(spatial_id, clip.rect)
+                },
             }
         } else if clip.radii.is_zero() {
             self.wr().define_clip_rect(spatial_id, clip.rect)
@@ -3173,4 +3181,81 @@ impl BaseFragment {
             FragmentStatus::Clean => {},
         }
     }
+}
+
+
+/// Rasterize polygon coverage within `bounding_rect` into an RGBA mask bitmap at
+/// CSS-pixel resolution (1px granularity), using scanline even-odd/nonzero fill.
+/// Returns (width, height, RGBA bytes) or None for empty/degenerate output.
+/// Pixels inside the polygon are opaque white; outside are transparent.
+fn rasterize_polygon_clip_mask(
+    points: &[webrender_api::units::LayoutPoint],
+    bounding_rect: webrender_api::units::LayoutRect,
+    evenodd: bool,
+) -> Option<(i32, i32, Vec<u8>)> {
+    if points.len() < 3 {
+        return None;
+    }
+    let width = bounding_rect.width().ceil() as i32;
+    let height = bounding_rect.height().ceil() as i32;
+    if width <= 0 || height <= 0 || width > 4096 || height > 4096 {
+        return None;
+    }
+    // Normalize points relative to the bounding rect origin.
+    let origin = bounding_rect.min;
+    let pts: Vec<(f32, f32)> = points
+        .iter()
+        .map(|p| (p.x - origin.x, p.y - origin.y))
+        .collect();
+    let mut rgba = vec![0u8; (width * height * 4) as usize];
+    for py in 0..height {
+        let y = py as f32 + 0.5;
+        // Collect edge intersections with this scanline, with winding directions.
+        let mut crossings: Vec<(f32, i32)> = Vec::new();
+        for i in 0..pts.len() {
+            let (x0, y0) = pts[i];
+            let (x1, y1) = pts[(i + 1) % pts.len()];
+            if (y0 <= y && y1 > y) || (y1 <= y && y0 > y) {
+                let t = (y - y0) / (y1 - y0);
+                let x = x0 + t * (x1 - x0);
+                let dir = if y1 > y0 { 1 } else { -1 };
+                crossings.push((x, dir));
+            }
+        }
+        if crossings.is_empty() {
+            continue;
+        }
+        crossings.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut winding = 0i32;
+        let mut inside = false;
+        let mut x_start = 0.0f32;
+        for (x, dir) in &crossings {
+            let was_inside = if evenodd { inside } else { winding != 0 };
+            if evenodd {
+                inside = !inside;
+            } else {
+                winding += dir;
+            }
+            let now_inside = if evenodd { inside } else { winding != 0 };
+            if !was_inside && now_inside {
+                x_start = *x;
+            } else if was_inside && !now_inside {
+                // Fill [x_start, x) on this scanline.
+                let px_start = x_start.max(0.0).floor() as i32;
+                let px_end = x.min(width as f32).ceil() as i32;
+                for px in px_start.max(0)..px_end.min(width) {
+                    // Center-sample: pixel is inside if its center is within [x_start, x).
+                    let center = px as f32 + 0.5;
+                    if center >= x_start && center < *x {
+                        let idx = ((py * width + px) * 4) as usize;
+                        rgba[idx] = 255;
+                        rgba[idx + 1] = 255;
+                        rgba[idx + 2] = 255;
+                        rgba[idx + 3] = 255;
+                    }
+                }
+            }
+        }
+    }
+    Some((width, height, rgba))
 }

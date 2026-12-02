@@ -1413,18 +1413,18 @@ impl ImageCache for ImageCacheImpl {
         self.store.lock().number_of_rasterize_tasks()
     }
 
-    fn polygon_clip_mask_key(&self) -> Option<WebRenderImageKey> {
-        let mut store = self.store.lock();
-        if let Some(key) = store.polygon_mask_key {
-            return Some(key);
-        }
+    fn upload_clip_mask_image(
+        &self,
+        width: i32,
+        height: i32,
+        rgba: Vec<u8>,
+    ) -> Option<WebRenderImageKey> {
+        let store = self.store.lock();
         let key = store.paint_api.generate_image_key_blocking(store.webview_id)?;
-        // 1x1 opaque white RGBA. The clip shader intersects image coverage with the
-        // polygon, so a fully-opaque image yields exactly the polygonal region.
-        let bytes = vec![255u8, 255, 255, 255];
-        let shared = servo_base::generic_channel::GenericSharedMemory::from_bytes(&bytes);
+        let shared = servo_base::generic_channel::GenericSharedMemory::from_bytes(&rgba);
         let descriptor = webrender_api::ImageDescriptor::new(
-            1, 1,
+            width,
+            height,
             webrender_api::ImageFormat::RGBA8,
             webrender_api::ImageDescriptorFlags::empty(),
         );
@@ -1434,7 +1434,6 @@ impl ImageCache for ImageCacheImpl {
             SerializableImageData::Raw(shared),
             false,
         );
-        store.polygon_mask_key = Some(key);
         Some(key)
     }
 
