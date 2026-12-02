@@ -214,11 +214,11 @@ impl<'dom> ServoLayoutElement<'dom> {
         aria_name_for_layout(self.element)
     }
 
-    /// The current text-control value, using the layout-safe text input state rather
-    /// than only the static `value` attribute. `None` means this is not a text control.
-    pub fn accessibility_text_value(&self) -> Option<String> {
+    /// The current control value, using layout-safe live control state rather
+    /// than only the static `value` attribute. `None` means this is not a value-bearing control.
+    pub fn accessibility_value(&self) -> Option<String> {
         if let Some(input) = self.element.downcast::<HTMLInputElement>() {
-            return input.textual_value_for_layout();
+            return input.value_for_layout();
         }
         if let Some(textarea) = self.element.downcast::<HTMLTextAreaElement>() {
             return Some(textarea.value_for_layout());
@@ -231,6 +231,27 @@ impl<'dom> ServoLayoutElement<'dom> {
         self.element
             .downcast::<HTMLInputElement>()
             .map(|input| input.checkedness_for_layout())
+    }
+
+    /// The current numeric value of an input control, if this element is one.
+    pub fn accessibility_numeric_value(&self) -> Option<f64> {
+        self.element
+            .downcast::<HTMLInputElement>()
+            .and_then(|input| input.numeric_value_for_layout())
+    }
+
+    /// The numeric minimum of an input control, if this element is one.
+    pub fn accessibility_numeric_minimum(&self) -> Option<f64> {
+        self.element
+            .downcast::<HTMLInputElement>()
+            .and_then(|input| input.numeric_minimum_for_layout())
+    }
+
+    /// The numeric maximum of an input control, if this element is one.
+    pub fn accessibility_numeric_maximum(&self) -> Option<f64> {
+        self.element
+            .downcast::<HTMLInputElement>()
+            .and_then(|input| input.numeric_maximum_for_layout())
     }
 }
 

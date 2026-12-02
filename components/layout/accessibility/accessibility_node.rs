@@ -363,9 +363,26 @@ impl AccessibilityNode {
                 .attribute_as_str(&ns!(), &local_name!("placeholder"))
                 .filter(|placeholder| !placeholder.is_empty()),
         ));
-        local_damage.insert(self.set_or_clear_value(
-            dom_element.accessibility_text_value().as_deref(),
-        ));
+        let is_numeric_control = matches!(self.role(), Role::Slider | Role::SpinButton);
+        let value = (!is_numeric_control)
+            .then(|| dom_element.accessibility_value())
+            .flatten();
+        local_damage.insert(self.set_or_clear_value(value.as_deref()));
+        if is_numeric_control {
+            local_damage.insert(
+                self.set_or_clear_numeric_value(dom_element.accessibility_numeric_value()),
+            );
+            local_damage.insert(
+                self.set_or_clear_min_numeric_value(dom_element.accessibility_numeric_minimum()),
+            );
+            local_damage.insert(
+                self.set_or_clear_max_numeric_value(dom_element.accessibility_numeric_maximum()),
+            );
+        } else {
+            local_damage.insert(self.set_or_clear_numeric_value(None));
+            local_damage.insert(self.set_or_clear_min_numeric_value(None));
+            local_damage.insert(self.set_or_clear_max_numeric_value(None));
+        }
 
         if matches!(self.role(), Role::CheckBox | Role::RadioButton) {
             local_damage.insert(
@@ -741,6 +758,45 @@ impl AccessibilityNode {
             return LocalAccessibilityDamage::empty();
         }
         self.accesskit_node.set_toggled(toggled);
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    fn set_or_clear_numeric_value(&mut self, value: Option<f64>) -> LocalAccessibilityDamage {
+        if self.accesskit_node.numeric_value() == value {
+            return LocalAccessibilityDamage::empty();
+        }
+        if let Some(value) = value {
+            self.accesskit_node.set_numeric_value(value);
+        } else {
+            self.accesskit_node.clear_numeric_value();
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    fn set_or_clear_min_numeric_value(&mut self, value: Option<f64>) -> LocalAccessibilityDamage {
+        if self.accesskit_node.min_numeric_value() == value {
+            return LocalAccessibilityDamage::empty();
+        }
+        if let Some(value) = value {
+            self.accesskit_node.set_min_numeric_value(value);
+        } else {
+            self.accesskit_node.clear_min_numeric_value();
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    fn set_or_clear_max_numeric_value(&mut self, value: Option<f64>) -> LocalAccessibilityDamage {
+        if self.accesskit_node.max_numeric_value() == value {
+            return LocalAccessibilityDamage::empty();
+        }
+        if let Some(value) = value {
+            self.accesskit_node.set_max_numeric_value(value);
+        } else {
+            self.accesskit_node.clear_max_numeric_value();
+        }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::StateChanged
     }

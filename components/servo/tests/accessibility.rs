@@ -1524,6 +1524,42 @@ fn test_accessibility_empty_alt_image_is_presentational() {
 }
 
 #[test]
+fn test_accessibility_numeric_and_nontext_input_values() {
+    let url = "data:text/html,<!DOCTYPE html>               <input id='range' type='range' aria-label='Volume' min='10' max='90' value='25'>               <input type='number' aria-label='Count' min='1' max='9' value='7'>               <input type='date' aria-label='Day' value='2024-01-02'>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    {
+        let root = assert_tree_structure_and_get_root_web_area(&tree);
+        let range = find_first_matching_node(root.clone(), |node| node.role() == Role::Slider)
+            .expect("Tree should include the range input");
+        assert_eq!(range.numeric_value(), Some(25.0));
+        assert_eq!(range.min_numeric_value(), Some(10.0));
+        assert_eq!(range.max_numeric_value(), Some(90.0));
+        assert_eq!(range.value(), None);
+
+        let number = find_first_matching_node(root.clone(), |node| node.role() == Role::SpinButton)
+            .expect("Tree should include the number input");
+        assert_eq!(number.numeric_value(), Some(7.0));
+        assert_eq!(number.min_numeric_value(), Some(1.0));
+        assert_eq!(number.max_numeric_value(), Some(9.0));
+
+        let date = find_first_matching_node(root, |node| node.role() == Role::DateInput)
+            .expect("Tree should include the date input");
+        assert_eq!(date.value().as_deref(), Some("2024-01-02"));
+    }
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('range').value = '75';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let range = find_first_matching_node(root, |node| node.role() == Role::Slider)
+        .expect("Tree should still include the range input");
+    assert_eq!(range.numeric_value(), Some(75.0));
+}
+
+#[test]
 fn test_accessibility_select_value_and_mutation() {
     let url = "data:text/html,<!DOCTYPE html>               <select id='select' aria-label='Choices'><option>One</option><option selected>Two</option></select>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
