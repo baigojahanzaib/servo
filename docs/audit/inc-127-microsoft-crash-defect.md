@@ -34,6 +34,14 @@ Extended sampling: 0 crashes in 8 consecutive idle-machine runs after the initia
 
 CONFIRMED round 3b: direct experiment — 8 parallel CPU busy-loops + probe: crash reproduced 2/3 runs (exact same panic "Unstyled layout node?", run3 definitive crash-page; run2 rendered a full-page black paint — possibly the defect-8 black-paint family surfacing under load, catalogued as a secondary observation; run1 blank capture). Idle control: 0/8 crashes. The load-sensitivity is experimentally confirmed, giving the dig a reliable on-demand repro: `for i in 1..8: bash -c 'while true; do true; done' &` then probe microsoft.com.
 
+## Code analysis round 4 — candidate panic paths narrowed
+
+Read-only analysis of the panic mechanism:
+1. **Recalc handles unstyled elements correctly** (traversal.rs:54-63): fresh elements get style_data initialized with reconstruct damage — the style pass is not the gap.
+2. The panic therefore fires in a path that consumes element styles WITHOUT passing through recalc — i.e. box-tree construction/repair walking a script-inserted element that arrived after the restyle pass completed (the timing gap the race depends on).
+3. Candidate unguarded callers identified: `dom.rs` `is_absolutely_positioned` (~line 1074) calls `element_data()` with no style_data guard, reached during box construction/repair. The accessibility-tree path (accessibility_node.rs:556) IS guarded (checks style_data first) — eliminated.
+4. Dig direction: audit every unguarded `element_data()` caller reachable from incremental box-tree rebuild; the fix is either guarding/skipping unstyled nodes there or closing the insertion-vs-recalc sequencing gap. NOTE for the dig: grep `element_data()` in components/layout/dom.rs and box construction paths — count unguarded sites.
+
 ## Dig plan (next session-scale item)
 
 1. Reduce: binary-search the page's DOM/script features (template usage, custom elements, mutation timing).
