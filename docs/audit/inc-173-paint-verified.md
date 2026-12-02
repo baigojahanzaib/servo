@@ -37,7 +37,7 @@ Whether the intermittent freeze affects real usage is an open question — passi
 | resource, navigation | verified working (live + buffered) |
 | longtask | verified working (inc-172) |
 | paint (FP/FCP) | verified working (this inc) |
-| largest-contentful-paint | emission path exists; empirical verification blocked on probe design (LCP needs real contentful paints — next probe iteration) |
+| largest-contentful-paint | **verified-negative**: content-rich probe (large heading + image) with completed 18-tick poll loop — `paint:2` present but `lcp:0`. Candidates rendered, no entries. Real gap in the LCP chain (layout candidate reporting → painter emission → document entry creation); emission path exists in source but something in the chain never fires |
 | visibility-state, container | emission sites exist, unverified |
 | layout-shift, event, first-input | genuinely absent (enum-level) — CLS is the one missing web vital |
 
