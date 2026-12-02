@@ -638,19 +638,11 @@ impl VirtualMethods for HTMLOptionElement {
         if let Some(super_type) = self.super_type() {
             super_type.children_changed(cx, mutation);
         }
+        self.update_owner_select_label(cx);
+    }
 
-        // Changing the descendants of a selected option can change it's displayed label
-        // if it does not have a label attribute
-        if !self
-            .upcast::<Element>()
-            .has_attribute(&local_name!("label")) &&
-            let Some(owner_select) = self.cached_nearest_ancestor_select() &&
-            owner_select
-                .selected_option(cx.no_gc())
-                .is_some_and(|selected_option| *self == **selected_option)
-        {
-            owner_select.update_shadow_tree(cx);
-        }
+    fn descendant_text_changed(&self, cx: &mut JSContext) {
+        self.update_owner_select_label(cx);
     }
 
     /// <https://html.spec.whatwg.org/multipage/#the-option-element:html-element-moving-steps>
@@ -680,6 +672,24 @@ impl VirtualMethods for HTMLOptionElement {
                     select: select.as_traced(),
                 }),
             );
+        }
+    }
+}
+
+impl HTMLOptionElement {
+    /// Refresh the owning select when editing text inside this selected option can
+    /// change the displayed label. Direct child mutations reach this through
+    /// `children_changed`; nested character-data edits are forwarded explicitly.
+    fn update_owner_select_label(&self, cx: &mut JSContext) {
+        if !self
+            .upcast::<Element>()
+            .has_attribute(&local_name!("label")) &&
+            let Some(owner_select) = self.cached_nearest_ancestor_select() &&
+            owner_select
+                .selected_option(cx.no_gc())
+                .is_some_and(|selected_option| *self == **selected_option)
+        {
+            owner_select.update_shadow_tree(cx);
         }
     }
 }

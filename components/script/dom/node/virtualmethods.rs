@@ -171,6 +171,11 @@ pub(crate) trait VirtualMethods {
         }
     }
 
+    /// Called on ancestors when existing character data changes in their subtree.
+    /// Unlike `children_changed`, this is not part of normal child-list mutation
+    /// dispatch; nodes opt in when editable descendant text affects their own state.
+    fn descendant_text_changed(&self, _cx: &mut JSContext) {}
+
     /// Called during event dispatch after the bubbling phase completes.
     fn handle_event(&self, cx: &mut js::context::JSContext, event: &Event) {
         if let Some(s) = self.super_type() {
