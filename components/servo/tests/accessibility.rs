@@ -3003,6 +3003,40 @@ fn test_accessibility_native_radio_groups() {
 }
 
 #[test]
+fn test_accessibility_native_radio_groups_shadow_roots() {
+    let url = concat!(
+        "data:text/html,<!DOCTYPE html>",
+        "<div id='host'></div>",
+        "<input type='radio' name='choice' aria-label='Light'>"
+    );
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('host').attachShadow({mode:'open'}).innerHTML = \"<input type='radio' name='choice' aria-label='Shadow one'><input type='radio' name='choice' aria-label='Shadow two'>\";",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let radio = |label: &str| {
+        find_first_matching_node(root.clone(), |node| {
+            node.role() == Role::RadioButton && node.label() == Some(label.to_owned())
+        })
+        .expect("Shadow fixture radio should be exposed")
+    };
+    let (light, one, two) = (radio("Light"), radio("Shadow one"), radio("Shadow two"));
+    assert_eq!(light.data().radio_group(), &[light.locate().0]);
+    assert_eq!(
+        one.data().radio_group(),
+        &[one.locate().0, two.locate().0]
+    );
+    assert_eq!(
+        two.data().radio_group(),
+        &[one.locate().0, two.locate().0]
+    );
+}
+
+#[test]
 fn test_accessibility_click_link() {
     let url = "data:text/html,<!DOCTYPE html>\
                <a id='link' href='data:text/html,just%20a%20text%20node'>this is a link</a>";
