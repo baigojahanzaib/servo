@@ -24,6 +24,10 @@ This is a style/layout ordering invariant violation — engine-internal, reprodu
 
 Initial HTML scan (curl, full homepage): **zero** `<template>` elements, zero custom elements, zero `display:contents`, zero shadow DOM markers. The static-feature classes (2/3 in the mechanism list) are eliminated — the unstyled node almost certainly arrives via **script-created dynamic insertion landing between restyle and layout traversal** (class 1). Blast-radius scoping: apple.com, bing.com, linkedin.com all render — not a universal defect; specific to microsoft.com's mutation timing patterns.
 
+## Discrimination round 2 — crash is racy
+
+Determinism test: after 2/2 consistent crashes earlier in the evening, the homepage **rendered successfully 3/3 consecutive runs** on the same binary — nav, hero, Personal/Business toggle, popups all painting. The crash is a **race**, not deterministic — strongly reinforcing class 1 (script-inserted content landing in the gap between restyle and layout traversal; whether layout observes the unstyled node depends on timing). Scoping: /en-us/windows and support.microsoft.com render reliably — homepage-specific mutation pattern. Additional observation: when the homepage does render, horizontal layout looks shifted/clipped at 1280px viewport with dead space right — possible secondary layout issue worth a look once the crash is fixed. NOTE: a diagnostic build printing the unstyled element's identity produced no output — either the race didn't trigger or panic-thread stderr is lost on windows; stderr-based diagnosis is unreliable here.
+
 ## Dig plan (next session-scale item)
 
 1. Reduce: binary-search the page's DOM/script features (template usage, custom elements, mutation timing).
