@@ -51,6 +51,13 @@ trait CacheStorageEngine {
         proxy_map: &StorageProxyMap,
     ) -> Result<bool, CacheStorageError<Self::Error>>;
 
+    /// <https://w3c.github.io/ServiceWorker/#cache-storage-keys>
+    /// Enumerate the cache names existing for the origin.
+    fn cache_names(
+        &mut self,
+        origin: ImmutableOrigin,
+    ) -> Result<Vec<String>, CacheStorageError<Self::Error>>;
+
     /// <https://w3c.github.io/ServiceWorker/#cache-put>
     fn put_entry(
         &mut self,
@@ -238,6 +245,23 @@ impl CacheStorageEngine for MemCacheStorageEngine {
         // Note: implementing this steps depends on Query Cache; todo.
 
         Ok(requests)
+    }
+
+    /// <https://w3c.github.io/ServiceWorker/#cache-storage-keys>
+    /// The parallel steps: every key of the relevant name to cache map for
+    /// this origin, in creation order (insertion order is not tracked —
+    /// map iteration order is the honest approximation; callers in the
+    /// versioned-cache cleanup pattern only need membership).
+    fn cache_names(
+        &mut self,
+        origin: ImmutableOrigin,
+    ) -> Result<Vec<String>, CacheStorageError<Self::Error>> {
+        Ok(self
+            .name_to_cache_map
+            .keys()
+            .filter(|(o, _)| *o == origin)
+            .map(|(_, name)| name.clone())
+            .collect())
     }
 
     /// <https://w3c.github.io/ServiceWorker/#dom-cachestorage-delete>
@@ -465,6 +489,17 @@ where
                         .is_err()
                     {
                         error!("Failed to send response to script for Keys message.");
+                    }
+                },
+                CacheStorageThreadMessage::KeysCaches { callback, origin } => {
+                    let result = self.engine.cache_names(origin.clone());
+                    if callback
+                        .send(CacheStorageThreadResponse::KeysCachesResult(
+                            result.map_err(|e| format!("{:?}", e)),
+                        ))
+                        .is_err()
+                    {
+                        error!("Failed to send response to script for KeysCaches message.");
                     }
                 },
                 CacheStorageThreadMessage::DeleteCache {
