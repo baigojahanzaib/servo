@@ -821,6 +821,20 @@ impl Node {
         }
     }
 
+    /// Add accessibility damage for this node and all descendants. This is used
+    /// when a mutation can change parent-derived accessibility properties, such
+    /// as text attributes computed from an ancestor's style.
+    pub(crate) fn add_pending_accessibility_damage_for_subtree(
+        &self,
+        no_gc: &NoGC,
+        damage: AccessibilityDamage,
+    ) {
+        self.add_pending_accessibility_damage(no_gc, damage);
+        for child in self.children() {
+            child.add_pending_accessibility_damage_for_subtree(no_gc, damage);
+        }
+    }
+
     /// Add accessibility damage for live control state which cannot affect the
     /// accessible names of other controls or `aria-labelledby` dependents.
     pub(crate) fn add_pending_accessibility_damage_for_control_state(
