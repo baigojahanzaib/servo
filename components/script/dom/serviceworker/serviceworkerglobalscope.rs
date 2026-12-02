@@ -652,6 +652,13 @@ impl ServiceWorkerGlobalScope {
                         // the direct extraction first.
                         if unsafe { root_from_object_static::<crate::dom::fetch::response::Response>(obj.get()) }.is_ok() {
                             handle_respond_with_value(cx, obj.handle(), &mediator.response_chan);
+                        } else if !unsafe { IsPromiseObject(obj.handle().into()) } {
+                            // respondWith accepts any value — non-promise,
+                            // non-Response objects resolve immediately and
+                            // fall back like any other non-Response resolution.
+                            // new_with_js_promise asserts promise-ness and
+                            // crashed the process on real-world workers.
+                            handle_respond_with_value(cx, obj.handle(), &mediator.response_chan);
                         } else {
                             let promise = Promise::new_with_js_promise(cx, obj.handle());
                             let global = self.upcast::<GlobalScope>();
@@ -698,6 +705,7 @@ impl ServiceWorkerGlobalScope {
         event.dispatch(cx, self.upcast(), false);
     }
 
+    #[expect(unsafe_code)]
     fn dispatch_install(&self, cx: &mut CurrentRealm) {
         let event = ExtendableEvent::new(cx, self, Atom::from("install"), false, false);
         let event_val = event.clone();
@@ -725,6 +733,15 @@ impl ServiceWorkerGlobalScope {
                 continue;
             }
             rooted!(&in(cx) let obj = val.to_object());
+            // waitUntil accepts any value per spec — non-promise objects
+            // (thenables, plain objects) resolve immediately. Discriminate
+            // rather than assert: new_with_js_promise asserts IsPromiseObject
+            // and crashed the whole process on real-world service workers
+            // (open.spotify.com) that pass non-promise objects.
+            if !unsafe { IsPromiseObject(obj.handle().into()) } {
+                state.settled.set(state.settled.get() + 1);
+                continue;
+            }
             let promise = Promise::new_with_js_promise(cx, obj.handle());
             let global = self.upcast::<GlobalScope>();
             let handler = PromiseNativeHandler::new(
