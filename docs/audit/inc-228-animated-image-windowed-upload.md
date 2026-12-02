@@ -88,5 +88,17 @@ Preliminary release measurements (single feather-ui process, this VM):
   (~50.3MB), plausibly because WebRender/painter/software texture paths keep
   additional copies or generations; the remaining copy topology is not yet
   fully attributed. Result is still a ~2.6x reduction from the pre-fix probe.
-- CPU cost of streaming re-decode has not been measured yet; this is the
-  principal open validation item.
+- CPU cost measured on the large probe: ~123% of one core at wall-clock 20-25s
+  and ~115% at 32-37s. This includes normal large-image animation cost plus
+  streaming re-decode; no pre-fix control has been measured on this VM.
+- Visual smoke under Xvfb confirmed the animated GIF renders and changes
+  (full-screen RMSE ~9.7% over 4s). However the testsrc timestamp regressed
+  from frame 15 to frame 10 between two captures four seconds apart. Leading
+  hypothesis under validation: WebRender may still be displaying the initial
+  0-15 window at positive offsets after window advancement (which would exactly
+  show frame 10 for active frame 26/42/...), or streaming window decode may be
+  misindexed. A controlled 40-frame solid-color GIF probe was in progress at
+  `/home/ubuntu/wltest/colortest.html` when this state was banked.
+- Onboarding interfered with visual validation on this fresh profile. It is now
+  bypassed via `/home/ubuntu/.config/feather/prefs.txt` containing
+  `onboarded=2` and `splash=0`. Xvfb validation uses display `:99`.
