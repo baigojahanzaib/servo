@@ -2140,6 +2140,21 @@ fn test_accessibility_native_disclosure_expand_action() {
 }
 
 #[test]
+fn test_accessibility_form_structure_roles() {
+    let url = "data:text/html,<!DOCTYPE html><form><fieldset><legend>Shipping</legend><input aria-label='Address'></fieldset><output aria-label='Result'>Total</output></form>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    assert!(find_first_matching_node(root.clone(), |node| node.role() == Role::Form).is_some());
+    assert!(find_first_matching_node(root.clone(), |node| node.role() == Role::Group).is_some());
+    let legend = find_first_matching_node(root.clone(), |node| node.role() == Role::Legend)
+        .expect("Legend should be exposed");
+    assert_eq!(legend.label(), Some("Shipping".to_owned()));
+    let output = find_first_matching_node(root, |node| node.role() == Role::Status)
+        .expect("Output should be exposed as status");
+    assert_eq!(output.label(), Some("Result".to_owned()));
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
