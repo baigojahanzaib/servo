@@ -497,7 +497,12 @@ impl AccessibilityNode {
         local_damage.insert(self.set_or_clear_placeholder(
             dom_element
                 .attribute_as_str(&ns!(), &local_name!("placeholder"))
-                .filter(|placeholder| !placeholder.is_empty()),
+                .filter(|placeholder| !placeholder.is_empty())
+                .or_else(|| {
+                    dom_element
+                        .attribute_as_str(&ns!(), &local_name!("aria-placeholder"))
+                        .filter(|placeholder| !placeholder.is_empty())
+                }),
         ));
         let is_numeric_control = matches!(self.role(), Role::Slider | Role::SpinButton);
         let value = (!is_numeric_control)
@@ -533,17 +538,25 @@ impl AccessibilityNode {
             local_damage.insert(self.clear_toggled_state());
         }
 
+        let aria_true = |name: &LocalName| {
+            dom_element
+                .attribute_as_str(&ns!(), name)
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"))
+        };
         let disabled = dom_element
             .attribute(&ns!(), &local_name!("disabled"))
-            .is_some();
+            .is_some() ||
+            aria_true(&local_name!("aria-disabled"));
         let read_only = dom_element
             .attribute(&ns!(), &local_name!("readonly"))
-            .is_some();
+            .is_some() ||
+            aria_true(&local_name!("aria-readonly"));
         local_damage.insert(self.set_or_clear_disabled(disabled));
         local_damage.insert(self.set_or_clear_required(
             dom_element
                 .attribute(&ns!(), &local_name!("required"))
-                .is_some(),
+                .is_some() ||
+                aria_true(&local_name!("aria-required")),
         ));
         local_damage.insert(self.set_or_clear_read_only(read_only));
 
