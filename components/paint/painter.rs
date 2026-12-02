@@ -1908,12 +1908,34 @@ impl Painter {
                         content_updated = true;
                     }
                     let is_animated_image = self.animation_image_cache.contains_key(&key);
+                    if is_animated_image && std::env::var("FEATHER_ANIMWIN_DEBUG").is_ok() {
+                        eprintln!("ANIMWIN painter update key={key:?} offset={}", desc.offset);
+                    }
                     let data = self.serializable_image_data_to_image_data_maybe_caching(
                         key,
                         data,
                         is_animated_image,
                     );
                     txn.update_image(key, desc, data, &DirtyRect::All)
+                },
+                ImageUpdate::UpdateAnimatedImage(key, desc, data) => {
+                    if self
+                        .coalesced_image_updates
+                        .mark_ordered_update_applied(self.painter_id, key)
+                    {
+                        unblocked_coalesced = true;
+                    }
+                    if std::env::var("FEATHER_ANIMWIN_DEBUG").is_ok() {
+                        eprintln!(
+                            "ANIMWIN painter animated update key={key:?} offset={}",
+                            desc.offset
+                        );
+                    }
+                    let data = self.serializable_image_data_to_image_data_maybe_caching(
+                        key, data, true,
+                    );
+                    txn.update_image(key, desc, data, &DirtyRect::All);
+                    content_updated = true;
                 },
                 ImageUpdate::UpdateImageForAnimation(image_key, desc) => {
                     if self

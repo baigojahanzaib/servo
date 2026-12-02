@@ -458,3 +458,28 @@ where
         loop_count: Some(loop_count),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use image::{Frame as AnimationFrame, Rgba, RgbaImage};
+
+    use super::*;
+
+    #[test]
+    fn animated_window_decode_starts_at_requested_frame() {
+        let mut encoded = Vec::new();
+        {
+            let mut encoder = gif::GifEncoder::new(&mut encoded);
+            for index in 0..20u8 {
+                let buffer = RgbaImage::from_pixel(2, 1, Rgba([index * 10, 0, 0, 255]));
+                encoder
+                    .encode_frame(AnimationFrame::new(buffer))
+                    .unwrap();
+            }
+        }
+
+        let window = decode_animated_image_window(&encoded, 16, 20).unwrap();
+        assert_eq!(window.len(), 4 * 2 * 4);
+        assert_eq!(&window[0..8], &[160, 0, 0, 255, 160, 0, 0, 255]);
+    }
+}

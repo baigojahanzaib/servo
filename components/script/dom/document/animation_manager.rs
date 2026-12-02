@@ -355,19 +355,38 @@ impl AnimationManager {
                 if state.uploaded_window_start != Some(window_start) {
                     let (descriptor, data, _) =
                         image.webrender_image_descriptor_and_data_for_frame(state.active_frame);
+                    if std::env::var("FEATHER_ANIMWIN_DEBUG").is_ok() {
+                        eprintln!(
+                            "ANIMWIN upload key={:?} active={} window={} offset={} bytes={}",
+                            image.id,
+                            state.active_frame,
+                            window_start,
+                            descriptor.offset,
+                            data.len()
+                        );
+                    }
                     state.uploaded_window_start = Some(window_start);
                     freed_animation_bytes += image.evict_decoded();
-                    return Some(ImageUpdate::UpdateImage(
+                    return Some(ImageUpdate::UpdateAnimatedImage(
                         image.id.unwrap(),
                         descriptor,
                         SerializableImageData::Raw(data),
-                        None,
                     ));
                 }
 
                 if let Some(descriptor) =
                     image.webrender_image_descriptor_and_offset_for_frame(state.active_frame)
                 {
+                    if std::env::var("FEATHER_ANIMWIN_DEBUG").is_ok() {
+                        eprintln!(
+                            "ANIMWIN frame key={:?} active={} window={} uploaded={:?} offset={}",
+                            image.id,
+                            state.active_frame,
+                            window_start,
+                            state.uploaded_window_start,
+                            descriptor.offset
+                        );
+                    }
                     Some(ImageUpdate::UpdateImageForAnimation(
                         image.id.unwrap(),
                         descriptor,

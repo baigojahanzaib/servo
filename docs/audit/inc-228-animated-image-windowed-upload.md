@@ -112,11 +112,16 @@ Preliminary release measurements (single feather-ui process, this VM):
   (`/home/ubuntu/wltest/decodecheck`) confirmed `decode window 16..32` starts with
   exact frame16 pixels `[0,255,102,255]`; the streaming decode indexing logic is
   correct for this GIF.
-- Diagnostic state at banking: uncommitted edits add `FEATHER_ANIMWIN_DEBUG`
-  logging in `animation_manager.rs` (window upload key/active frame/window/offset/
-  byte length) and `painter.rs` (animated UpdateImage key/offset), plus a draft
-  unit test at the bottom of `components/pixels/decoding.rs`. An incremental
-  release rebuild was started with the usual env. Next step: run colortest with
-  `FEATHER_ANIMWIN_DEBUG=1`, inspect `/home/ubuntu/wltest/colorprobe.log`, and
-  determine whether window updates are sent/applied or whether the animation
-  state/window key itself regresses.
+- Diagnostic result: `FEATHER_ANIMWIN_DEBUG=1` showed the window upload being
+  produced (`active=16 window=16 bytes=4194304`) but no painter-side
+  `UpdateImage` log. Root cause identified: the first implementation reused
+  epoch-less `ImageUpdate::UpdateImage`, but the paint update router treats
+  every epoch-less `UpdateImage` as a coalescable video-frame payload. Worse,
+  each subsequent `UpdateImageForAnimation` removed and dropped that staged
+  payload before it could flush. Thus WebRender retained the initial 0-15
+  window exactly as the color probe inferred.
+- Fix now under compile validation: new `ImageUpdate::UpdateAnimatedImage`
+  variant. The coalescing router treats it as ordered/structural, painter
+  replaces the animation-cache Arc and WebRender image data, and the animation
+  manager uses it for window replacement. `FEATHER_ANIMWIN_DEBUG` logging and a
+  unit test for `decode_animated_image_window` are present in the working tree.
