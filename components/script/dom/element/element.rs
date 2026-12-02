@@ -5548,10 +5548,6 @@ impl VirtualMethods for Element {
                 }
                 slottable.assign_a_slot(cx);
             },
-            local_name!("role") => {
-                self.upcast::<Node>()
-                    .add_pending_accessibility_damage(cx.no_gc(), AccessibilityDamage::Node);
-            },
             _ => {
                 // FIXME(emilio): This is pretty dubious, and should be done in
                 // the relevant super-classes.
@@ -5560,6 +5556,11 @@ impl VirtualMethods for Element {
                 }
             },
         };
+
+        // Accessibility properties can depend on any attribute, not just `role`:
+        // examples include `href`, `disabled`, `aria-label`, `value`, and `type`.
+        self.upcast::<Node>()
+            .add_pending_accessibility_damage(cx.no_gc(), AccessibilityDamage::Node);
 
         // TODO: This should really only take into account the actual attributes that are used
         // for the content attribute property.
