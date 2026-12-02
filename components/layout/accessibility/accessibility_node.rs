@@ -355,11 +355,8 @@ impl AccessibilityNode {
         }
 
         let mut local_damage = LocalAccessibilityDamage::empty();
-        local_damage.insert(self.set_or_clear_label(
-            dom_element
-                .attribute_as_str(&ns!(), &local_name!("aria-label"))
-                .filter(|label| !label.is_empty()),
-        ));
+        let accessible_name = dom_element.accessibility_name();
+        local_damage.insert(self.set_or_clear_label(accessible_name.as_deref()));
         local_damage.insert(self.set_or_clear_placeholder(
             dom_element
                 .attribute_as_str(&ns!(), &local_name!("placeholder"))
