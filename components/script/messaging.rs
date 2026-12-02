@@ -115,6 +115,7 @@ impl MixedMessage {
                 ScriptThreadMessage::UpdatePinchZoomInfos(id, _) => Some(*id),
                 ScriptThreadMessage::SetAccessibilityActive(..) => None,
                 ScriptThreadMessage::ForwardAccessibilityAction(id, _) => Some(*id),
+                ScriptThreadMessage::NotificationClick(id, _) => Some(*id),
                 ScriptThreadMessage::TriggerGarbageCollection => None,
                 ScriptThreadMessage::SetNetworkOnlineState(_) => None,
             },

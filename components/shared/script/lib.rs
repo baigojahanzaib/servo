@@ -191,6 +191,8 @@ pub enum ScriptThreadMessage {
     ExitScriptThread,
     /// Sends a DOM event.
     SendInputEvent(WebViewId, PipelineId, ConstellationInputEvent),
+    /// Notify the document pipeline that one of its displayed notifications was clicked.
+    NotificationClick(PipelineId, String),
     /// Request that the given pipeline refresh the cursor by doing a hit test at the most
     /// recently hovered cursor position and resetting the cursor. This happens after a
     /// display list update is rendered.

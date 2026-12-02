@@ -1464,6 +1464,9 @@ where
             EmbedderToConstellationMessage::SetWebViewHidden(webview_id, hidden) => {
                 self.set_webview_hidden(webview_id, hidden);
             },
+            EmbedderToConstellationMessage::NotificationClick(webview_id, notification_id) => {
+                self.forward_notification_click(webview_id, notification_id);
+            },
             EmbedderToConstellationMessage::NotifyMemoryPressure => {
                 self.handle_notify_memory_pressure();
             },
@@ -3504,6 +3507,22 @@ where
             ScriptThreadMessage::SetAccessibilityActive(pipeline_id, active, epoch),
             "Set accessibility active after closure",
         );
+    }
+
+    fn forward_notification_click(&mut self, webview_id: WebViewId, notification_id: String) {
+        let pipeline_ids: Vec<_> = self
+            .pipelines
+            .values()
+            .filter(|pipeline| pipeline.webview_id == webview_id)
+            .map(|pipeline| pipeline.id)
+            .collect();
+        for pipeline_id in pipeline_ids {
+            self.send_message_to_pipeline(
+                pipeline_id,
+                ScriptThreadMessage::NotificationClick(pipeline_id, notification_id.clone()),
+                "Notification click failed: sending message to pipeline failed.",
+            );
+        }
     }
 
     fn forward_accessibility_action(&mut self, action_request: ActionRequest) {

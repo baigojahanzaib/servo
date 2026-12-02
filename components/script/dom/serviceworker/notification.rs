@@ -272,6 +272,10 @@ impl Notification {
         // step 6: If shown is false, then:
         if !shown {
             // TODO: step 6.1: Append notification to the list of notifications.
+            // Retain the object in its global until close so activation can be routed even
+            // if page script drops its JavaScript reference.
+            self.global()
+                .register_notification(self.id.clone(), self);
             // step 6.2: Display notification on the device
             self.global()
                 .send_to_embedder(EmbedderMsg::ShowNotification(
@@ -293,6 +297,13 @@ impl Notification {
                 .dom_manipulation_task_source()
                 .queue_simple_event(self.upcast(), atom!("show"));
         }
+    }
+
+    pub(crate) fn queue_click_event(&self) {
+        self.global()
+            .task_manager()
+            .dom_manipulation_task_source()
+            .queue_simple_event(self.upcast(), atom!("click"));
     }
 
     /// Create an [`embedder_traits::Notification`].
@@ -637,6 +648,7 @@ impl NotificationMethods<crate::DomTypeHolder> for Notification {
 
         // If notification is a non-persistent notification
         // then queue a task to fire an event named close on the Notification object representing notification.
+        self.global().unregister_notification(&self.id);
         self.global()
             .send_to_embedder(EmbedderMsg::CloseNotification(
                 self.global().webview_id(),
