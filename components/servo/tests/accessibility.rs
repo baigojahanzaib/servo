@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use accesskit::Role::{self, GenericContainer};
 use accesskit::{
-    Action, ActionData, ActionRequest, Affine, AriaCurrent, Invalid, Live, NodeId, Orientation, Rect, TextPosition,
+    Action, ActionData, ActionRequest, Affine, AriaCurrent, HasPopup, Invalid, Live, NodeId, Orientation, Rect, TextPosition,
     TextAlign, TextDecorationStyle, TextDirection, TextSelection, Toggled, TreeId, TreeUpdate,
 };
 use accesskit_consumer::{FilterResult, TreeChangeHandler, common_filter};
@@ -1406,6 +1406,30 @@ fn test_accessibility_aria_current() {
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
     assert_link_current(&tree, "Current", Some(AriaCurrent::Step));
+}
+
+#[test]
+fn test_accessibility_aria_haspopup() {
+    let url = "data:text/html,<!DOCTYPE html><button id='popup' aria-haspopup='true'>Menu</button><button aria-haspopup='dialog'>Dialog</button>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_button_popup = |tree: &accesskit_consumer::Tree, label, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let button = find_first_matching_node(root, |node| {
+            node.role() == Role::Button && node.label().as_deref() == Some(label)
+        })
+        .unwrap_or_else(|| panic!("Button {label} should be exposed"));
+        assert_eq!(button.has_popup(), expected);
+    };
+    assert_button_popup(&tree, "Menu", Some(HasPopup::Menu));
+    assert_button_popup(&tree, "Dialog", Some(HasPopup::Dialog));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('popup').setAttribute('aria-haspopup','listbox');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_button_popup(&tree, "Menu", Some(HasPopup::Listbox));
 }
 
 #[test]
