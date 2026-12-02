@@ -89,7 +89,7 @@ use crate::dom::mediafragmentparser::MediaFragmentParser;
 use crate::dom::medialist::MediaList;
 use crate::dom::mediastream::MediaStream;
 use crate::dom::node::virtualmethods::VirtualMethods;
-use crate::dom::node::{Node, NodeDamage, NodeTraits, UnbindContext};
+use crate::dom::node::{BindContext, Node, NodeDamage, NodeTraits, UnbindContext};
 use crate::dom::performance::performanceresourcetiming::InitiatorType;
 use crate::dom::promise::Promise;
 use crate::dom::rules_for_rendering::{
@@ -306,6 +306,13 @@ pub(crate) struct HTMLMediaElement {
     /// URL of the media resource, if any.
     #[no_trace]
     resource_url: DomRefCell<Option<ServoUrl>>,
+    /// Set when the resource fetch was deferred because the element is not
+    /// connected to a document and playback was never requested. Insertion
+    /// or a play() call re-runs resource selection.
+    resource_deferred: Cell<bool>,
+    /// Set once play() is first requested: playback-intent elements get their
+    /// player even while detached (`new Audio(url).play()` pattern).
+    playback_requested: Cell<bool>,
     /// URL of the media resource, if the resource is set through the src_object attribute and it
     /// is a blob.
     #[no_trace]
@@ -511,6 +518,8 @@ impl HTMLMediaElement {
             seeking: Cell::new(false),
             current_seek_position: Cell::new(f64::NAN),
             resource_url: DomRefCell::new(None),
+            resource_deferred: Cell::new(false),
+            playback_requested: Cell::new(false),
             media_source: DomRefCell::new(None),
             mse_core: DomRefCell::new(None),
             blob_url: DomRefCell::new(None),
@@ -977,6 +986,7 @@ impl HTMLMediaElement {
     }
 
     fn internal_play_steps(&self, cx: &mut JSContext) {
+        self.playback_requested.set(true);
         // Step 1. If the media element's networkState attribute has the value NETWORK_EMPTY, invoke
         // the media element's resource selection algorithm.
         if self.network_state.get() == NetworkState::Empty {
@@ -1785,6 +1795,26 @@ impl HTMLMediaElement {
             self.attach_media_source(&media_source);
             return;
         }
+
+        // Defer player creation and fetching for elements that are neither
+        // connected to a document nor playback-requested. Framework
+        // render/hydration churn creates media elements that are never
+        // inserted or played, and eagerly spawning a decoder-backed player
+        // per element multiplies memory and thread cost for elements nobody
+        // will ever see. Step 5.remote.1 of the resource fetch algorithm
+        // explicitly permits the user agent to not attempt the fetch until
+        // it is needed. The network state stays untouched so that insertion
+        // into the document or a play() call re-runs resource selection and
+        // reaches this algorithm again with the same resource.
+        if matches!(resource, Resource::Url(_)) &&
+            !self.upcast::<Node>().is_connected() &&
+            !self.playback_requested.get()
+        {
+            self.resource_deferred.set(true);
+            return;
+        }
+        self.resource_deferred.set(false);
+
         if let Err(e) = self.create_media_player(&resource) {
             error!("Create media player error {:?}", e);
             self.resource_selection_algorithm_failure_steps(cx);
@@ -4620,6 +4650,17 @@ impl VirtualMethods for HTMLMediaElement {
             },
             _ => (),
         };
+    }
+
+    fn bind_to_tree(&self, cx: &mut JSContext, context: &BindContext) {
+        self.super_type().unwrap().bind_to_tree(cx, context);
+
+        // A resource fetch deferred while the element was detached starts
+        // for real once the element enters a document.
+        if context.tree_connected && self.resource_deferred.get() {
+            self.resource_deferred.set(false);
+            self.invoke_resource_selection_algorithm(cx);
+        }
     }
 
     /// <https://html.spec.whatwg.org/multipage/#playing-the-media-resource:remove-an-element-from-a-document>
