@@ -1569,6 +1569,21 @@ fn test_accessibility_basic_table_structure() {
 }
 
 #[test]
+fn test_accessibility_table_header_roles() {
+    let url = "data:text/html,<!DOCTYPE html><table><thead><tr><th>Name</th></tr></thead><tbody><tr><th>Alpha</th><td>1</td></tr><tr><th scope='col'>Beta</th><td>2</td></tr></tbody></table>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let column_headers = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.role() == Role::ColumnHeader
+    });
+    let row_headers = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.role() == Role::RowHeader
+    });
+    assert_eq!(column_headers.len(), 2);
+    assert_eq!(row_headers.len(), 1);
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);

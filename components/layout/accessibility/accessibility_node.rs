@@ -2268,6 +2268,13 @@ fn role_from_dom_node(dom_node: &ServoLayoutNode<'_>) -> Role {
             if local_name == local_name!("select") {
                 return Role::ComboBox;
             }
+            if local_name == local_name!("th") {
+                return if dom_element.accessibility_table_header_is_row() {
+                    Role::RowHeader
+                } else {
+                    Role::ColumnHeader
+                };
+            }
             if local_name == local_name!("img") &&
                 dom_element
                     .attribute_as_str(&ns!(), &local_name!("alt"))
