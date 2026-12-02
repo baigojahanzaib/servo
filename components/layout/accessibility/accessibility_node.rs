@@ -597,6 +597,9 @@ impl AccessibilityNode {
             self.set_or_clear_expanded(aria_bool(&local_name!("aria-expanded"))),
         );
         local_damage.insert(self.set_or_clear_toggled(toggled));
+        local_damage.insert(
+            self.set_or_clear_selected(aria_bool(&local_name!("aria-selected"))),
+        );
         local_damage.insert(self.set_or_clear_live(live));
         local_damage
     }
@@ -1389,6 +1392,18 @@ impl AccessibilityNode {
         LocalAccessibilityDamage::TextChanged
     }
 
+    fn set_or_clear_selected(&mut self, selected: Option<bool>) -> LocalAccessibilityDamage {
+        if self.accesskit_node.is_selected() == selected {
+            return LocalAccessibilityDamage::empty();
+        }
+        match selected {
+            Some(selected) => self.accesskit_node.set_selected(selected),
+            None => self.accesskit_node.clear_selected(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
     fn set_or_clear_live(&mut self, live: Option<Live>) -> LocalAccessibilityDamage {
         if self.accesskit_node.live() == live {
             return LocalAccessibilityDamage::empty();
@@ -1790,7 +1805,7 @@ fn element_supports_click_activation(dom_element: &ServoLayoutElement<'_>) -> bo
         .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"));
     if matches!(
         role_from_role_attribute(dom_element),
-        Some(Role::Button | Role::CheckBox | Role::RadioButton | Role::Switch)
+        Some(Role::Button | Role::CheckBox | Role::RadioButton | Role::Switch | Role::Tab | Role::ListBoxOption)
     ) {
         return !aria_disabled;
     }
