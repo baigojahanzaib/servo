@@ -63,3 +63,22 @@ storage verified + `keys()` implemented (inc-141, PR #523), but the
 capstone blocks the "offline apps work" verdict until the post-registration
 wedge is root-caused. Honest master-table status: **SW core verified,
 integration wedge open**.
+
+
+## CORRECTION (same-day, same session)
+
+The timer-freeze half of this wedge is **refuted as a harness artifact**:
+follow-up probes showed `setTimeout` stopping ~2s after load on a plain
+page with NO service worker at all. Servo throttles pipelines whose window
+lacks focus/visibility (`set_throttled` → `slow_down_timers`); on the
+WM-less Xvfb harness the window never gains proper focus, so timers die.
+Raising+focusing the window (xdotool windowraise/windowfocus) releases the
+throttle — delayed timers all fired immediately.
+
+What survives the correction: after registration resolves, the SW chain
+(`ready` resolution → activation completion) still does not advance even
+with the window focused — the lifecycle-timing questions from inc-140
+(stale `state`, `claim()` not setting controller) remain the open dig,
+but there is no evidence of a general event-loop wedge. Downgrading the
+master-table status from "integration wedge open" to **lifecycle-timing
+dig open, harness-artifact lesson banked**.
