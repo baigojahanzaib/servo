@@ -604,6 +604,8 @@ impl AccessibilityNode {
                 local_damage.insert(self.set_hidden());
             };
 
+            local_damage.insert(self.update_text_attributes_from_dom_node(dom_node));
+
             let bounds = process_box_area_request(
                 context.layout_thread,
                 context.stacking_context_tree,
@@ -651,6 +653,47 @@ impl AccessibilityNode {
         match bounds {
             Some(bounds) => self.set_bounds(bounds),
             None => self.clear_bounds(),
+        }
+        local_damage
+    }
+
+    /// Update font attributes for text nodes from their flat-tree parent's computed style.
+    #[expect(unsafe_code)]
+    fn update_text_attributes_from_dom_node(
+        &mut self,
+        dom_node: &ServoLayoutNode<'_>,
+    ) -> LocalAccessibilityDamage {
+        let mut local_damage = LocalAccessibilityDamage::empty();
+        let element = unsafe { dom_node.dangerous_flat_tree_parent() }.and_then(|parent| parent.as_element());
+        let Some(element) = element else {
+            return local_damage;
+        };
+        if element.style_data().is_none() {
+            return local_damage;
+        }
+        let data = element.element_data();
+        let font = data.styles.primary().clone_font();
+        let font_size = font.font_size.computed_size().px();
+        if self.accesskit_node.font_size() != Some(font_size) {
+            self.accesskit_node.set_font_size(font_size);
+            self.dirty_state |= DirtyState::Updated;
+            local_damage.insert(LocalAccessibilityDamage::StateChanged);
+        }
+        let font_weight = font.font_weight.value();
+        if self.accesskit_node.font_weight() != Some(font_weight) {
+            self.accesskit_node.set_font_weight(font_weight);
+            self.dirty_state |= DirtyState::Updated;
+            local_damage.insert(LocalAccessibilityDamage::StateChanged);
+        }
+        let italic = font.font_style != style::font_face::FontStyle::NORMAL;
+        if italic != self.accesskit_node.is_italic() {
+            if italic {
+                self.accesskit_node.set_italic();
+            } else {
+                self.accesskit_node.clear_italic();
+            }
+            self.dirty_state |= DirtyState::Updated;
+            local_damage.insert(LocalAccessibilityDamage::StateChanged);
         }
         local_damage
     }

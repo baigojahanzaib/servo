@@ -1864,6 +1864,31 @@ fn test_accessibility_role_description() {
 }
 
 #[test]
+fn test_accessibility_font_attributes() {
+    let url = "data:text/html,<!DOCTYPE html>               <span id='text' style='font-size:20px;font-weight:700;font-style:italic'>Styled</span>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_attributes = |tree: &accesskit_consumer::Tree, size, italic| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let text = find_first_matching_node(root, |node| {
+            matches!(node.role(), Role::TextRun | Role::Label)
+        })
+        .expect("Static text should be exposed");
+        assert_eq!(text.data().font_size(), Some(size));
+        assert_eq!(text.data().font_weight(), Some(700.0));
+        assert_eq!(text.data().is_italic(), italic);
+    };
+    assert_attributes(&tree, 20.0, true);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('text').style.fontSize='24px';document.getElementById('text').style.fontStyle='normal';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_attributes(&tree, 24.0, false);
+}
+
+#[test]
 fn test_accessibility_empty_input_caret() {
     let url = "data:text/html,<!DOCTYPE html><input id='text' aria-label='Text' placeholder='hint'>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
