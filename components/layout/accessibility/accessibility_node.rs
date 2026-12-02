@@ -443,6 +443,7 @@ impl AccessibilityNode {
             local_damage.insert(self.update_link_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_language_from_dom_element(&dom_element));
             local_damage.insert(self.update_role_description_from_dom_element(&dom_element));
+            local_damage.insert(self.update_braille_metadata_from_dom_element(&dom_element));
             local_damage.insert(self.update_invalid_from_dom_element(&dom_element));
             local_damage.insert(self.update_aria_current_from_dom_element(&dom_element));
             local_damage.insert(self.update_has_popup_from_dom_element(&dom_element));
@@ -817,6 +818,42 @@ impl AccessibilityNode {
         }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::StateChanged
+    }
+
+    /// Update braille-specific label and role description overrides.
+    fn update_braille_metadata_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        let mut changed = false;
+        let braille_label = dom_element
+            .attribute_as_str(&ns!(), &local_name!("aria-braillelabel"))
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if self.accesskit_node.braille_label() != braille_label {
+            match braille_label {
+                Some(value) => self.accesskit_node.set_braille_label(value.to_owned()),
+                None => self.accesskit_node.clear_braille_label(),
+            }
+            changed = true;
+        }
+        let braille_role = dom_element
+            .attribute_as_str(&ns!(), &local_name!("aria-brailleroledescription"))
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if self.accesskit_node.braille_role_description() != braille_role {
+            match braille_role {
+                Some(value) => self.accesskit_node.set_braille_role_description(value.to_owned()),
+                None => self.accesskit_node.clear_braille_role_description(),
+            }
+            changed = true;
+        }
+        if changed {
+            self.dirty_state |= DirtyState::Updated;
+            LocalAccessibilityDamage::StateChanged
+        } else {
+            LocalAccessibilityDamage::empty()
+        }
     }
 
     /// Update invalid-input state from `aria-invalid`. Values other than the
