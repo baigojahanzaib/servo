@@ -1310,6 +1310,31 @@ fn test_accessibility_link_href_mutation_updates_click_action() {
 }
 
 #[test]
+fn test_accessibility_form_control_roles() {
+    let url = "data:text/html,<!DOCTYPE html>\
+               <input aria-label='Name field'>\
+               <input type='checkbox' aria-label='Check me'>\
+               <input type='range' aria-label='Volume'>\
+               <textarea aria-label='Comments'>hello</textarea>\
+               <select aria-label='Choices'><option>One</option></select>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+
+    for role in [
+        Role::TextInput,
+        Role::CheckBox,
+        Role::Slider,
+        Role::MultilineTextInput,
+        Role::ComboBox,
+    ] {
+        assert!(
+            find_first_matching_node(root.clone(), |node| node.role() == role).is_some(),
+            "Tree should include a {role:?}"
+        );
+    }
+}
+
+#[test]
 fn test_accessibility_click_link() {
     let url = "data:text/html,<!DOCTYPE html>\
                <a id='link' href='data:text/html,just%20a%20text%20node'>this is a link</a>";
