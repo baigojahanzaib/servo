@@ -4,7 +4,7 @@ Windows lane, 2026-12-02. Evidence: `inc95-fonttest.png`, `inc95-youtube.png`.
 
 ## Icon fonts — healthy (negative result, decisive)
 
-Probe with Google Material Icons (ligature-based icon font — the hardest icon-font case, requiring OpenType GSUB ligature substitution during text shaping): **home/favorite/settings render as correct glyphs**. Roboto webfont renders in correct typeface; system-font control correct. The icon-font class is healthy including ligature shaping — weather.com's missing glyph icons (scoreboard, minor) are NOT explained by a general icon-font defect; alternate suspects: PUA-codepoint fonts specifically, COLR/SVG-in-font variants, or site-specific font delivery. Low priority (cosmetic, single-site evidence).
+Probe with Google Material Icons (ligature-based icon font — the hardest icon-font case, requiring OpenType GSUB ligature substitution during text shaping): **home/favorite/settings render as correct glyphs**. Roboto webfont renders in correct typeface; system-font control correct. The icon-font class is healthy including ligature shaping — weather.com's missing glyph icons (scoreboard, minor) are NOT explained by a general icon-font defect; follow-up probe with PUA-codepoint delivery (`inc95-fonttest-pua.png`) ALSO renders correct glyphs — both dominant icon-font technologies are healthy; remaining suspects narrow to COLR/SVG-in-font variants or site-specific font delivery. Low priority (cosmetic, single-site evidence).
 
 ## YouTube post-#413 — unchanged, correct
 
