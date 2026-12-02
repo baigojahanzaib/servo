@@ -177,6 +177,19 @@ fn set_webrender_image_key(
 
     paint_api.add_image(image_key, descriptor, data, should_be_cached);
     image.id = Some(image_key);
+
+    // Animated images upload only a bounded frame window. The full decoded
+    // buffer is now redundant net-side state, so drop it immediately rather
+    // than letting a visible animation pin its entire frame sequence forever.
+    if image.frames.len() > 1 {
+        let freed = image.evict_decoded();
+        if freed > 0 {
+            servo_allocator::purge_arenas();
+            if *IMGMEM_DEBUG {
+                eprintln!("IMGMEM evicted {freed} decoded animation bytes after windowed upload");
+            }
+        }
+    }
 }
 
 // ======================================================================
@@ -1003,7 +1016,7 @@ impl ImageCacheStore {
                             // load) — we cannot prove it is far offscreen, so
                             // treat it as protected.
                             .unwrap_or(true);
-                        if protected {
+                        if protected && image.frames.len() == 1 {
                             continue;
                         }
                     }
@@ -1022,7 +1035,9 @@ impl ImageCacheStore {
                         // Eviction unit: the WR key must die with the bytes — in
                         // single-process mode WR holds a clone of the same Arc, so
                         // byte eviction alone frees nothing for any painted image.
-                        if let Some(upload_key) = image.id {
+                        if let Some(upload_key) = image.id &&
+                            image.frames.len() == 1
+                        {
                             self.paint_api.update_images(
                                 self.webview_id.into(),
                                 vec![ImageUpdate::DeleteImage(upload_key)].into(),
@@ -1073,11 +1088,13 @@ impl ImageCacheStore {
                         }
                         let freed = image.evict_decoded();
                         if freed > 0 {
-                            self.paint_api.update_images(
-                                self.webview_id.into(),
-                                vec![ImageUpdate::DeleteImage(upload_key)].into(),
-                            );
-                            self.evicted_upload_keys.insert(upload_key);
+                            if image.frames.len() == 1 {
+                                self.paint_api.update_images(
+                                    self.webview_id.into(),
+                                    vec![ImageUpdate::DeleteImage(upload_key)].into(),
+                                );
+                                self.evicted_upload_keys.insert(upload_key);
+                            }
                             if *IMGMEM_DEBUG {
                                 eprintln!("IMGMEM pressure-valve evicted {freed} bytes for key {upload_key:?}");
                             }

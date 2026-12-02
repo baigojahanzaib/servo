@@ -1907,7 +1907,13 @@ impl Painter {
                         // so they must trigger frame generation themselves.
                         content_updated = true;
                     }
-                    txn.update_image(key, desc, data.into(), &DirtyRect::All)
+                    let is_animated_image = self.animation_image_cache.contains_key(&key);
+                    let data = self.serializable_image_data_to_image_data_maybe_caching(
+                        key,
+                        data,
+                        is_animated_image,
+                    );
+                    txn.update_image(key, desc, data, &DirtyRect::All)
                 },
                 ImageUpdate::UpdateImageForAnimation(image_key, desc) => {
                     if self
