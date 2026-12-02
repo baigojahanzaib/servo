@@ -21,6 +21,7 @@ use js::rust::wrappers2::{
     NewDateObject, NewUCRegExpObject, ObjectIsDate, ObjectIsRegExp,
 };
 use js::rust::{HandleObject, MutableHandleObject, MutableHandleValue};
+use layout_api::AccessibilityDamage;
 use num_traits::ToPrimitive;
 use script_bindings::cell::{DomRefCell, Ref};
 use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethods;
@@ -1128,6 +1129,18 @@ impl<'dom> LayoutDom<'dom, HTMLInputElement> {
         text_input.selection_for_layout
     }
 
+    pub(crate) fn textual_value_for_layout(self) -> Option<String> {
+        let element = self.unsafe_get();
+        if !element.is_textual_or_password.get() {
+            return None;
+        }
+        Some(element.text_input.borrow().get_content().into())
+    }
+
+    pub(crate) fn checkedness_for_layout(self) -> bool {
+        self.unsafe_get().checkedness.get()
+    }
+
     pub(crate) fn width(self) -> LengthOrPercentageOrAuto {
         self.image_button_dimension(&local_name!("width"))
     }
@@ -1269,6 +1282,8 @@ impl TextControlElement for HTMLInputElement {
         self.update_placeholder_shown_state(cx.no_gc());
         self.upcast::<Node>()
             .dirty(cx.no_gc(), NodeDamage::ContentOrHeritage);
+        self.upcast::<Node>()
+            .add_pending_accessibility_damage(cx.no_gc(), AccessibilityDamage::Node);
     }
 
     fn handle_key_reaction(&self, cx: &mut JSContext, action: KeyReaction) {
@@ -2068,6 +2083,8 @@ impl HTMLInputElement {
     fn update_checkedness(&self, cx: &mut JSContext, checked: bool, dirty: bool) {
         let previously_checked = self.checkedness.replace(checked);
         self.update_checked_state(cx.no_gc());
+        self.upcast::<Node>()
+            .add_pending_accessibility_damage(cx.no_gc(), AccessibilityDamage::Node);
 
         if dirty {
             self.checked_changed.set(true);
@@ -2382,6 +2399,8 @@ impl HTMLInputElement {
     fn value_changed(&self, cx: &mut JSContext, changed_by_user: bool) {
         self.changed_by_user_while_focused
             .set(changed_by_user && self.upcast::<Element>().focus_state());
+        self.upcast::<Node>()
+            .add_pending_accessibility_damage(cx.no_gc(), AccessibilityDamage::Node);
         self.maybe_update_shared_selection();
         self.update_related_validity_states(cx);
         if self.upcast::<Node>().is_connected() {

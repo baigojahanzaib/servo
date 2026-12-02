@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 
 use accesskit::Role::{self, GenericContainer};
-use accesskit::{Action, ActionRequest, Affine, NodeId, Rect, TreeId, TreeUpdate};
+use accesskit::{Action, ActionRequest, Affine, NodeId, Rect, Toggled, TreeId, TreeUpdate};
 use accesskit_consumer::TreeChangeHandler;
 use euclid::Scale;
 use servo::{
@@ -1332,6 +1332,68 @@ fn test_accessibility_form_control_roles() {
             "Tree should include a {role:?}"
         );
     }
+}
+
+#[test]
+fn test_accessibility_form_control_state_and_dynamic_updates() {
+    let url = "data:text/html,<!DOCTYPE html>\
+               <input id='text' aria-label='Name field' placeholder='Your name' required readonly>\
+               <input id='check' type='checkbox' aria-label='Check me' checked>\
+               <input aria-label='Disabled field' disabled>\
+               <textarea aria-label='Comments'>hello</textarea>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+
+    {
+        let root = assert_tree_structure_and_get_root_web_area(&tree);
+        let text = find_first_matching_node(root.clone(), |node| node.role() == Role::TextInput)
+            .expect("Tree should include the text input");
+        assert_eq!(text.label(), Some("Name field".to_owned()));
+        assert_eq!(text.data().placeholder(), Some("Your name"));
+        assert_eq!(text.value().as_deref(), Some(""));
+        assert!(text.is_required());
+        assert!(text.is_read_only());
+
+        let disabled = find_first_matching_node(root.clone(), |node| {
+            node.role() == Role::TextInput && node.label() == Some("Disabled field".to_owned())
+        })
+        .expect("Tree should include the disabled input");
+        assert!(disabled.is_disabled());
+
+        let checkbox = find_first_matching_node(root.clone(), |node| node.role() == Role::CheckBox)
+            .expect("Tree should include the checkbox");
+        assert_eq!(checkbox.label(), Some("Check me".to_owned()));
+        assert_eq!(checkbox.toggled(), Some(Toggled::True));
+
+        let textarea = find_first_matching_node(root, |node| {
+            node.role() == Role::MultilineTextInput
+        })
+        .expect("Tree should include the textarea");
+        assert_eq!(textarea.label(), Some("Comments".to_owned()));
+        assert_eq!(textarea.value().as_deref(), Some("hello"));
+    }
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('text').value = 'xyz';\
+         document.getElementById('check').checked = false;\
+         document.querySelector('textarea').value = 'bye';",
+    );
+
+    let update = expect_single_update(&servo_test, delegate);
+    tree.update_and_process_changes(update, &mut NoOpChangeHandler);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let text = find_first_matching_node(root.clone(), |node| node.role() == Role::TextInput)
+        .expect("Tree should still include the text input");
+    assert_eq!(text.value().as_deref(), Some("xyz"));
+    let checkbox = find_first_matching_node(root.clone(), |node| node.role() == Role::CheckBox)
+        .expect("Tree should still include the checkbox");
+    assert_eq!(checkbox.toggled(), Some(Toggled::False));
+    let textarea = find_first_matching_node(root, |node| {
+        node.role() == Role::MultilineTextInput
+    })
+    .expect("Tree should still include the textarea");
+    assert_eq!(textarea.value().as_deref(), Some("bye"));
 }
 
 #[test]

@@ -22,6 +22,8 @@ use style::stylist::RuleInclusion;
 
 use crate::dom::bindings::root::LayoutDom;
 use crate::dom::element::Element;
+use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
+use crate::dom::html::form_controls::htmltextareaelement::HTMLTextAreaElement;
 use crate::dom::node::{Node, NodeFlags};
 use crate::layout_dom::{
     ServoDangerousStyleElement, ServoDangerousStyleShadowRoot, ServoLayoutDomTypeBundle,
@@ -60,6 +62,25 @@ impl<'dom> ServoLayoutElement<'dom> {
     /// Note: This should *not* be exposed to layout as it allows access to an ancestor element.
     pub(super) fn shadow_root(&self) -> Option<ServoDangerousStyleShadowRoot<'dom>> {
         self.element.get_shadow_root_for_layout().map(Into::into)
+    }
+
+    /// The current text-control value, using the layout-safe text input state rather
+    /// than only the static `value` attribute. `None` means this is not a text control.
+    pub fn accessibility_text_value(&self) -> Option<String> {
+        if let Some(input) = self.element.downcast::<HTMLInputElement>() {
+            return input.textual_value_for_layout();
+        }
+        if let Some(textarea) = self.element.downcast::<HTMLTextAreaElement>() {
+            return Some(textarea.value_for_layout());
+        }
+        None
+    }
+
+    /// The current checkedness of an input control, if this element is one.
+    pub fn accessibility_checkedness(&self) -> Option<bool> {
+        self.element
+            .downcast::<HTMLInputElement>()
+            .map(|input| input.checkedness_for_layout())
     }
 }
 
