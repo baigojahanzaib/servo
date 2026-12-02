@@ -24,6 +24,7 @@ use style::stylist::RuleInclusion;
 use crate::dom::bindings::root::LayoutDom;
 use crate::dom::element::Element;
 use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
+use crate::dom::html::form_controls::htmlselectelement::HTMLSelectElement;
 use crate::dom::html::form_controls::htmltextareaelement::HTMLTextAreaElement;
 use crate::dom::node::{Node, NodeFlags};
 use crate::layout_dom::{
@@ -355,6 +356,16 @@ impl<'dom> ServoLayoutElement<'dom> {
             return Some(textarea.value_for_layout());
         }
         None
+    }
+
+    /// Whether this element's user-agent shadow contents currently carry
+    /// accessibility semantics that cannot yet be serialized directly from the host.
+    pub fn accessibility_preserves_ua_widget_contents(&self) -> bool {
+        if let Some(input) = self.element.downcast::<HTMLInputElement>() {
+            return input.is_textual_or_password_for_layout();
+        }
+        self.element.downcast::<HTMLTextAreaElement>().is_some() ||
+            self.element.downcast::<HTMLSelectElement>().is_some()
     }
 
     /// The current text-control selection, if this element is a focused textual control.

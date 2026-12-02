@@ -339,7 +339,14 @@ impl AccessibilityNode {
         tree: &mut AccessibilityTree,
         update: &mut AccessibilityUpdate<'update>,
     ) -> LocalAccessibilityDamage {
-        let mut remaining_dom_children = dom_node.flat_tree_children().peekable();
+        // User-agent shadow internals are implementation details of native widgets;
+        // assistive technology should see the host control, not its private shadow DOM.
+        // Text controls and selects are exceptions: AccessKit text positions and
+        // selections require editable text runs, while combobox values currently
+        // come from the select's shadow text.
+        let mut remaining_dom_children = accessibility_flat_tree_children(dom_node)
+            .into_iter()
+            .peekable();
         let mut old_child_ids = self.child_ids().iter().peekable();
 
         // Iterate over existing children and DOM children while they match. No action is necessary
@@ -2477,6 +2484,34 @@ fn input_role(dom_element: &ServoLayoutElement<'_>) -> Role {
         "color" => Role::ColorWell,
         _ => Role::TextInput,
     }
+}
+
+fn collect_accessibility_flat_tree_children<'dom>(
+    dom_node: &ServoLayoutNode<'dom>,
+    children: &mut Vec<ServoLayoutNode<'dom>>,
+) {
+    for child in dom_node.flat_tree_children() {
+        if !child.is_in_ua_widget() || child.is_in_semantic_ua_widget() {
+            children.push(child);
+            continue;
+        }
+        // Preserve light DOM assigned through slots in user-agent widgets while
+        // still hiding the private shadow nodes around those slots.
+        if child
+            .as_element()
+            .is_some_and(|element| element.local_name() == &local_name!("slot"))
+        {
+            collect_accessibility_flat_tree_children(&child, children);
+        }
+    }
+}
+
+fn accessibility_flat_tree_children<'dom>(
+    dom_node: &ServoLayoutNode<'dom>,
+) -> Vec<ServoLayoutNode<'dom>> {
+    let mut children = Vec::new();
+    collect_accessibility_flat_tree_children(dom_node, &mut children);
+    children
 }
 
 fn role_from_dom_node(dom_node: &ServoLayoutNode<'_>) -> Role {

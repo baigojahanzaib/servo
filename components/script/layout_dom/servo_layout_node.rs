@@ -111,6 +111,19 @@ impl ServoLayoutNode<'_> {
     pub fn is_in_ua_widget(&self) -> bool {
         self.node.is_in_ua_widget()
     }
+
+    /// Whether this node is inside a user-agent shadow tree whose contents carry accessibility semantics.
+    pub fn is_in_semantic_ua_widget(&self) -> bool {
+        if !self.is_in_ua_widget() {
+            return false;
+        }
+        self.node
+            .containing_shadow_root_for_layout()
+            .is_some_and(|shadow_root| {
+                ServoLayoutElement::from(shadow_root.get_host_for_layout())
+                    .accessibility_preserves_ua_widget_contents()
+            })
+    }
 }
 
 impl<'dom> From<LayoutDom<'dom, Node>> for ServoLayoutNode<'dom> {
