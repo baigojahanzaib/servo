@@ -4333,6 +4333,10 @@ impl ScriptThread {
             .window()
             .layout()
             .handle_accessibility_action(action_request);
+        // Pending actions are resolved into DOM nodes while layout updates the
+        // accessibility tree. They otherwise produce no input, timer, or damage
+        // that would schedule a rendering update on a static page.
+        self.set_needs_rendering_update();
     }
 
     /// Handle a "navigate an iframe" message from the constellation.

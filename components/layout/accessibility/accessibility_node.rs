@@ -323,14 +323,7 @@ impl AccessibilityNode {
         let clickable = dom_node
             .as_element()
             .is_some_and(|element| element_supports_click_activation(&element));
-        if self.accesskit_node.supports_action(Action::Click) != clickable {
-            if clickable {
-                self.accesskit_node.add_action(Action::Click);
-            } else {
-                self.accesskit_node.remove_action(Action::Click);
-            }
-            self.dirty_state |= DirtyState::Updated;
-        }
+        self.update_action_support(Action::Click, clickable);
 
         if let Some(dom_element) = dom_node.as_element() {
             local_damage.insert(self.update_form_control_properties_from_dom_element(&dom_element));
@@ -368,6 +361,9 @@ impl AccessibilityNode {
             .then(|| dom_element.accessibility_value())
             .flatten();
         local_damage.insert(self.set_or_clear_value(value.as_deref()));
+        let numeric_step = is_numeric_control
+            .then(|| dom_element.accessibility_numeric_step())
+            .flatten();
         if is_numeric_control {
             local_damage.insert(
                 self.set_or_clear_numeric_value(dom_element.accessibility_numeric_value()),
@@ -378,9 +374,7 @@ impl AccessibilityNode {
             local_damage.insert(
                 self.set_or_clear_max_numeric_value(dom_element.accessibility_numeric_maximum()),
             );
-            local_damage.insert(
-                self.set_or_clear_numeric_value_step(dom_element.accessibility_numeric_step()),
-            );
+            local_damage.insert(self.set_or_clear_numeric_value_step(numeric_step));
         } else {
             local_damage.insert(self.set_or_clear_numeric_value(None));
             local_damage.insert(self.set_or_clear_min_numeric_value(None));
@@ -396,21 +390,25 @@ impl AccessibilityNode {
             local_damage.insert(self.clear_toggled_state());
         }
 
-        local_damage.insert(self.set_or_clear_disabled(
-            dom_element
-                .attribute(&ns!(), &local_name!("disabled"))
-                .is_some(),
-        ));
+        let disabled = dom_element
+            .attribute(&ns!(), &local_name!("disabled"))
+            .is_some();
+        let read_only = dom_element
+            .attribute(&ns!(), &local_name!("readonly"))
+            .is_some();
+        local_damage.insert(self.set_or_clear_disabled(disabled));
         local_damage.insert(self.set_or_clear_required(
             dom_element
                 .attribute(&ns!(), &local_name!("required"))
                 .is_some(),
         ));
-        local_damage.insert(self.set_or_clear_read_only(
-            dom_element
-                .attribute(&ns!(), &local_name!("readonly"))
-                .is_some(),
-        ));
+        local_damage.insert(self.set_or_clear_read_only(read_only));
+
+        let numeric_read_only = read_only && self.role() == Role::SpinButton;
+        let numeric_actions =
+            is_numeric_control && numeric_step.is_some() && !disabled && !numeric_read_only;
+        self.update_action_support(Action::Increment, numeric_actions);
+        self.update_action_support(Action::Decrement, numeric_actions);
         local_damage
     }
 
@@ -569,7 +567,7 @@ impl AccessibilityNode {
                 continue;
             }
             match child.role() {
-                Role::TextRun => {
+                Role::TextRun | Role::Label => {
                     if let Some(child_text) = child.value() {
                         text.push_str(child_text);
                     }
@@ -703,6 +701,18 @@ impl AccessibilityNode {
 
     pub(super) fn role(&self) -> Role {
         self.accesskit_node.role()
+    }
+
+    fn update_action_support(&mut self, action: Action, supported: bool) {
+        if self.accesskit_node.supports_action(action) == supported {
+            return;
+        }
+        if supported {
+            self.accesskit_node.add_action(action);
+        } else {
+            self.accesskit_node.remove_action(action);
+        }
+        self.dirty_state |= DirtyState::Updated;
     }
 
     pub(super) fn set_role(&mut self, role: Role) -> LocalAccessibilityDamage {
