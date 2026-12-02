@@ -8,7 +8,7 @@ use std::iter::repeat;
 use std::sync::atomic;
 use std::sync::atomic::AtomicU64;
 
-use accesskit::{ActionRequest, NodeId, Role};
+use accesskit::{ActionRequest, HasPopup, NodeId, Role};
 use layout_api::{
     AccessibilityActionRequest, AccessibilityDamage, LayoutNode, node_id_from_scroll_id,
 };
@@ -337,6 +337,52 @@ impl AccessibilityTree {
             }
             let mut node = node.borrow_mut();
             if node.resolve_dom_relationships(|id| ids_to_node_ids.get(id).copied()) {
+                update.add(&mut node);
+            }
+        }
+
+        let mut popup_sources: FxHashMap<NodeId, NodeId> = FxHashMap::default();
+        for node_id in &ordered_live_node_ids {
+            let Some(node) = self.nodes.get(node_id) else {
+                continue;
+            };
+            let (has_popup, controls) = {
+                let node = node.borrow();
+                (
+                    node.accessibility_has_popup(),
+                    node.accessibility_controls().to_vec(),
+                )
+            };
+            let Some(has_popup) = has_popup else {
+                continue;
+            };
+            for target_id in controls {
+                if popup_sources.contains_key(&target_id) {
+                    continue;
+                }
+                let Some(target) = self.nodes.get(&target_id) else {
+                    continue;
+                };
+                let target_role = target.borrow().role();
+                let target_matches_popup_type = match has_popup {
+                    HasPopup::Menu => target_role == Role::Menu,
+                    HasPopup::Listbox => target_role == Role::ListBox,
+                    HasPopup::Tree => target_role == Role::Tree,
+                    HasPopup::Grid => target_role == Role::Grid,
+                    HasPopup::Dialog => target_role == Role::Dialog,
+                };
+                if target_matches_popup_type {
+                    popup_sources.insert(target_id, *node_id);
+                }
+            }
+        }
+
+        for node_id in &ordered_live_node_ids {
+            let Some(node) = self.nodes.get(node_id) else {
+                continue;
+            };
+            let mut node = node.borrow_mut();
+            if node.update_popup_for(popup_sources.get(node_id).copied()) {
                 update.add(&mut node);
             }
         }

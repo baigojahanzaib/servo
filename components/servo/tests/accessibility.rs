@@ -1590,6 +1590,36 @@ fn test_accessibility_aria_controls_relationship() {
     assert!(source.controls().is_empty());
 }
 #[test]
+fn test_accessibility_popup_for_reverse_relationship() {
+    let url = "data:text/html,<!DOCTYPE html><button id='trigger' aria-haspopup='listbox' aria-controls='choices'>Open</button>";
+    let (servo_test, delegate, webview, _tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "const choices=document.createElement('div');choices.id='choices';choices.setAttribute('role','listbox');choices.textContent='Choices';document.body.appendChild(choices);");
+    let update = expect_single_update(&servo_test, delegate.clone());
+    let source = find_node_with_role(&update, Role::Button);
+    let (target_id, target) = update
+        .nodes
+        .iter()
+        .find(|(_, node)| node.html_id() == Some("choices"))
+        .expect("Popup target should be serialized");
+    let (source_id, _) = update
+        .nodes
+        .iter()
+        .find(|(_, node)| node.html_id() == Some("trigger"))
+        .expect("Popup source should be serialized");
+    assert_eq!(source.controls(), &[*target_id]);
+    assert_eq!(target.popup_for(), Some(*source_id));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('trigger').removeAttribute('aria-controls');",
+    );
+    let update = expect_single_update(&servo_test, delegate.clone());
+    let target = find_node_matching(&update, |_id, node| node.html_id() == Some("choices"));
+    assert_eq!(target.popup_for(), None);
+}
+
+#[test]
 fn test_accessibility_index_text() {
     let url = "data:text/html,<!DOCTYPE html><div id='cell' aria-rowindextext='Row three' aria-colindextext='Column B'>Cell</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
