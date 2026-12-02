@@ -225,6 +225,12 @@ pub trait ImageCache: Sync + Send {
     /// be generated properly.
     fn get_image_key(&self) -> Option<ImageKey>;
 
+    /// Get (creating+uploading on first use) the shared 1x1 opaque-white mask image
+    /// key used for polygon clip-path clips. Returns None when keys cannot be generated.
+    fn polygon_clip_mask_key(&self) -> Option<ImageKey> {
+        None
+    }
+
     /// Definitively check whether there is a cached, fully loaded image available.
     fn get_image(
         &self,

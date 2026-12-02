@@ -504,7 +504,29 @@ impl DisplayListBuilder<'_> {
         );
 
         let spatial_id = self.spatial_id(clip.parent_scroll_node_id);
-        let new_clip_id = if clip.radii.is_zero() {
+        let new_clip_id = if let Some((ref points, evenodd)) = clip.polygon {
+            // Polygon clip-path: webrender implements exact point-in-polygon clip
+            // masks natively. The image component is a 1x1 opaque white mask, so the
+            // intersection is exactly the polygonal region. When the mask key cannot
+            // be produced (image cache unavailable), fall back to the bounding rect —
+            // a loose clip, but strictly better than no clipping at all.
+            let fill_rule = if evenodd {
+                webrender_api::FillRule::Evenodd
+            } else {
+                webrender_api::FillRule::Nonzero
+            };
+            match self.image_resolver.image_cache.polygon_clip_mask_key() {
+                Some(image) => {
+                    let image_mask = webrender_api::ImageMask {
+                        image,
+                        rect: clip.rect,
+                    };
+                    self.wr()
+                        .define_clip_image_mask(spatial_id, image_mask, points, fill_rule)
+                },
+                None => self.wr().define_clip_rect(spatial_id, clip.rect),
+            }
+        } else if clip.radii.is_zero() {
             self.wr().define_clip_rect(spatial_id, clip.rect)
         } else {
             self.wr().define_clip_rounded_rect(
@@ -552,6 +574,7 @@ impl DisplayListBuilder<'_> {
             rect,
             parent_scroll_node_id: state.spatial_id,
             parent_clip_id: state.clip_id,
+            polygon: None,
         }))
     }
 

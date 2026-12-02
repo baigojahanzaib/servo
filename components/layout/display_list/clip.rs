@@ -45,6 +45,10 @@ pub(crate) struct Clip {
     pub rect: LayoutRect,
     pub parent_scroll_node_id: ScrollTreeNodeId,
     pub parent_clip_id: ClipId,
+    /// Polygon clip data (points in layout space, evenodd fill flag) when this clip
+    /// is a `clip-path: polygon()`. `rect` then holds the polygon bounding box.
+    #[ignore_malloc_size_of = "webrender layout types do not implement MallocSizeOf"]
+    pub polygon: Option<(Vec<LayoutPoint>, bool)>,
 }
 
 /// A simple vector of [`Clip`] that is built during `StackingContextTree` construction.
@@ -72,6 +76,27 @@ impl StackingContextTreeClipStore {
             rect,
             parent_scroll_node_id,
             parent_clip_id,
+            polygon: None,
+        });
+        id
+    }
+
+    pub(crate) fn add_polygon(
+        &mut self,
+        points: Vec<LayoutPoint>,
+        evenodd: bool,
+        bounding_rect: LayoutRect,
+        parent_scroll_node_id: ScrollTreeNodeId,
+        parent_clip_id: ClipId,
+    ) -> ClipId {
+        let id = ClipId(self.0.len());
+        self.0.push(Clip {
+            id,
+            radii: webrender_api::BorderRadius::zero(),
+            rect: bounding_rect,
+            parent_scroll_node_id,
+            parent_clip_id,
+            polygon: Some((points, evenodd)),
         });
         id
     }
@@ -107,7 +132,7 @@ impl StackingContextTreeClipStore {
                         parent_scroll_node_id,
                         parent_clip_chain_id,
                     ),
-                BasicShape::Polygon(ref polygon) => {
+                BasicShape::Polygon(polygon) => {
                     // Arbitrary polygon clipping is not yet implemented (it needs
                     // mask-based clips — see docs/audit/inc-97). One special case
                     // IS correct to handle with the rect machinery: a polygon whose
@@ -138,7 +163,36 @@ impl StackingContextTreeClipStore {
                             parent_clip_chain_id,
                         ))
                     } else {
-                        None
+                        // General polygon clipping: webrender implements exact
+                        // point-in-polygon clip masks natively (inc-103), so we emit
+                        // the absolute polygon points and let the display-list
+                        // conversion produce an image-mask clip.
+                        let origin = layout_rect.min;
+                        let points: Vec<LayoutPoint> = polygon
+                            .coordinates
+                            .iter()
+                            .map(|coord| {
+                                LayoutPoint::new(
+                                    origin.x + coord.0.resolve(width_len).px(),
+                                    origin.y + coord.1.resolve(height_len).px(),
+                                )
+                            })
+                            .collect();
+                        let bounding_rect = LayoutRect::from_origin_and_size(
+                            LayoutPoint::new(origin.x + min_x, origin.y + min_y),
+                            LayoutSize::new(max_x - min_x, max_y - min_y),
+                        );
+                        let evenodd = matches!(
+                            polygon.fill,
+                            style::values::generics::basic_shape::FillRule::Evenodd
+                        );
+                        Some(self.add_polygon(
+                            points,
+                            evenodd,
+                            bounding_rect,
+                            parent_scroll_node_id,
+                            parent_clip_chain_id,
+                        ))
                     }
                 },
                 BasicShape::PathOrShape(_) => None,

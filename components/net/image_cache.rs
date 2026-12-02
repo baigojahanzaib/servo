@@ -544,6 +544,7 @@ impl SvgRasterizationTaskStore {
 /// ## Image cache implementation.
 #[derive(MallocSizeOf)]
 struct ImageCacheStore {
+    polygon_mask_key: Option<WebRenderImageKey>,
     /// Images that are loading over network, or decoding.
     pending_loads: AllPendingLoads,
 
@@ -1285,6 +1286,7 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
 
         Arc::new(ImageCacheImpl {
             store: Arc::new(Mutex::new(ImageCacheStore {
+                polygon_mask_key: None,
                 pending_loads: AllPendingLoads::new(),
                 completed_loads: HashMap::new(),
                 completed_loads_bytes: 0,
@@ -1409,6 +1411,31 @@ impl ImageCache for ImageCacheImpl {
     #[cfg(feature = "test-util")]
     fn number_of_rasterize_tasks(&self) -> usize {
         self.store.lock().number_of_rasterize_tasks()
+    }
+
+    fn polygon_clip_mask_key(&self) -> Option<WebRenderImageKey> {
+        let mut store = self.store.lock();
+        if let Some(key) = store.polygon_mask_key {
+            return Some(key);
+        }
+        let key = store.paint_api.generate_image_key_blocking(store.webview_id)?;
+        // 1x1 opaque white RGBA. The clip shader intersects image coverage with the
+        // polygon, so a fully-opaque image yields exactly the polygonal region.
+        let bytes = vec![255u8, 255, 255, 255];
+        let shared = servo_base::generic_channel::GenericSharedMemory::from_bytes(&bytes);
+        let descriptor = webrender_api::ImageDescriptor::new(
+            1, 1,
+            webrender_api::ImageFormat::RGBA8,
+            webrender_api::ImageDescriptorFlags::empty(),
+        );
+        store.paint_api.add_image(
+            key,
+            descriptor,
+            SerializableImageData::Raw(shared),
+            false,
+        );
+        store.polygon_mask_key = Some(key);
+        Some(key)
     }
 
     fn get_image_key(&self) -> Option<WebRenderImageKey> {
