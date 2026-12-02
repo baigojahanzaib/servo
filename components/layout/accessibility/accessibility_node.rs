@@ -388,6 +388,7 @@ impl AccessibilityNode {
             local_damage.insert(self.update_language_from_dom_element(&dom_element));
             local_damage.insert(self.update_role_description_from_dom_element(&dom_element));
             local_damage.insert(self.update_invalid_from_dom_element(&dom_element));
+            local_damage.insert(self.update_description_from_dom_element(&dom_element));
             local_damage.insert(self.update_form_control_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_image_properties_from_dom_element(&dom_element));
         }
@@ -506,6 +507,26 @@ impl AccessibilityNode {
         match invalid {
             Some(invalid) => self.accesskit_node.set_invalid(invalid),
             None => self.accesskit_node.clear_invalid(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    /// Update accessible descriptions from direct `aria-description` text.
+    fn update_description_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        let description = dom_element
+            .attribute_as_str(&ns!(), &local_name!("aria-description"))
+            .map(str::trim)
+            .filter(|description| !description.is_empty());
+        if self.accesskit_node.description() == description {
+            return LocalAccessibilityDamage::empty();
+        }
+        match description {
+            Some(description) => self.accesskit_node.set_description(description.to_owned()),
+            None => self.accesskit_node.clear_description(),
         }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::StateChanged
