@@ -99,9 +99,9 @@ interface mixin NavigatorContentUtils {
 // non-Chrome fingerprint to sign-in/anti-fraud probes; the objects exist but
 // their methods would only ever report "no devices".
 partial interface Navigator {
-  [SameObject, SecureContext] readonly attribute HID hid;
-  [SameObject, SecureContext] readonly attribute USB usb;
-  [SameObject, SecureContext] readonly attribute Serial serial;
+  [SameObject, SecureContext, Pref="dom_hid_enabled"] readonly attribute HID hid;
+  [SameObject, SecureContext, Pref="dom_webusb_enabled"] readonly attribute USB usb;
+  [SameObject, SecureContext, Pref="dom_webserial_enabled"] readonly attribute Serial serial;
   [SecureContext, Throws] Promise<undefined> share(optional ShareData data = {});
 };
 

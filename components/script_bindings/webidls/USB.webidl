@@ -3,6 +3,6 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 // https://wicg.github.io/webusb/#usb-interface — object surface only.
-[Exposed=Window, SecureContext]
+[Exposed=Window, SecureContext, Pref="dom_webusb_enabled"]
 interface USB : EventTarget {
 };
