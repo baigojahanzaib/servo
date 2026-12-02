@@ -233,6 +233,27 @@ impl<'dom> ServoLayoutElement<'dom> {
         aria_name_for_layout(self.element)
     }
 
+    /// The resolved target URL for a hyperlink element, if it has a valid `href`.
+    pub fn accessibility_url(&self) -> Option<String> {
+        if self.element.local_name() != &local_name!("a") &&
+            self.element.local_name() != &local_name!("area")
+        {
+            return None;
+        }
+        let href = self
+            .element
+            .get_attr_val_for_layout(&ns!(), &local_name!("href"))?;
+        self.element
+            .upcast::<Node>()
+            .unsafe_get()
+            .owner_doc()
+            .base_url()
+            .join(href)
+            .ok()
+            .map(|url| url.as_str().to_owned())
+    }
+
+
     /// The current control value, using layout-safe live control state rather
     /// than only the static `value` attribute. `None` means this is not a value-bearing control.
     pub fn accessibility_value(&self) -> Option<String> {
