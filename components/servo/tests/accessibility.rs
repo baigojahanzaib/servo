@@ -1941,6 +1941,16 @@ fn test_accessibility_text_decorations() {
 }
 
 #[test]
+fn test_accessibility_font_family() {
+    let url = "data:text/html,<!DOCTYPE html><div style='font-family:monospace'>mono</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let text = find_first_matching_node(root, |node| node.value() == Some("mono".to_owned()))
+        .expect("Static text should be exposed");
+    assert_eq!(text.data().font_family(), Some("monospace"));
+}
+
+#[test]
 fn test_accessibility_text_direction() {
     let url = "data:text/html,<!DOCTYPE html>               <div>Left to right</div><div style='direction:rtl'>Right to left</div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
