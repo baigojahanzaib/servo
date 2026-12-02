@@ -325,6 +325,9 @@ impl TextControlElement for HTMLTextAreaElement {
             selection
         };
 
+        self.upcast::<Node>()
+            .add_pending_accessibility_damage_for_control_state(AccessibilityDamage::Node);
+
         if self
             .text_input_widget
             .borrow()

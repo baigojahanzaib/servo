@@ -1287,6 +1287,9 @@ impl TextControlElement for HTMLInputElement {
             selection
         };
 
+        self.upcast::<Node>()
+            .add_pending_accessibility_damage_for_control_state(AccessibilityDamage::Node);
+
         // If an already laid out text run exists, we only need to repaint. If it doesn't
         // exist (or the layout box is for different element type), it indicates that
         // layout is not up-to-date and layout will get the selection value from the DOM

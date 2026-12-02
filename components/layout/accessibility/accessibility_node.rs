@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::fmt::Debug;
 use std::sync::LazyLock;
 
-use accesskit::{Action, Affine, NodeId, Orientation, Role, Toggled};
+use accesskit::{Action, Affine, NodeId, Orientation, Role, TextPosition, TextSelection, Toggled};
 use app_units::Au;
 use bitflags::bitflags;
 use euclid::Rect;
@@ -20,7 +20,7 @@ use num_traits::ToPrimitive;
 use rustc_hash::{FxHashMap, FxHashSet};
 use script::layout_dom::{ServoLayoutElement, ServoLayoutNode};
 use servo_base::print_tree::PrintTree;
-use servo_base::text::RangeAny;
+use servo_base::text::{AssumeUnder4GB, RangeAny, Utf32CodeUnits};
 use servo_config::pref;
 use style::dom::{NodeInfo, OpaqueNode};
 use style_traits::CSSPixel;
@@ -41,6 +41,22 @@ fn au_rect_to_accesskit_rect(rect: Rect<Au, CSSPixel>) -> accesskit::Rect {
         rect.max_x().to_f64_px(),
         rect.max_y().to_f64_px(),
     )
+}
+
+fn utf32_offset_to_grapheme_index(text: &str, offset: Utf32CodeUnits) -> usize {
+    let byte_offset = offset
+        .to_utf8_code_units_in(AssumeUnder4GB, text)
+        .0 as usize;
+    let mut grapheme_index = 0;
+    for boundary in GraphemeClusterSegmenter::new().segment_str(text) {
+        if boundary > byte_offset {
+            break;
+        }
+        if boundary != 0 {
+            grapheme_index += 1;
+        }
+    }
+    grapheme_index
 }
 
 fn scroll_offset_to_affine(layout_vector: LayoutVector2D) -> Affine {
@@ -69,6 +85,9 @@ pub(super) struct AccessibilityNode {
     /// This node's scroll offset, if it is a scroll container which has scrolled. This is used to
     /// translate this node's children.
     scroll_offset: Option<LayoutVector2D>,
+    /// The current text-control selection for this element, if any. This is resolved
+    /// against this node's text-run descendants after they have been updated.
+    text_control_selection: Option<RangeAny<Utf32CodeUnits>>,
     /// Any dirty state for the current update.
     dirty_state: DirtyState,
 }
@@ -86,6 +105,7 @@ impl AccessibilityNode {
             child_nodes: vec![],
             opaque_node: None,
             scroll_offset: None,
+            text_control_selection: None,
             dirty_state: DirtyState::empty(),
         }
     }
@@ -435,6 +455,11 @@ impl AccessibilityNode {
             is_numeric_control && numeric_step.is_some() && !disabled && !numeric_read_only;
         self.update_action_support(Action::Increment, numeric_actions);
         self.update_action_support(Action::Decrement, numeric_actions);
+        let text_control_selection = dom_element.accessibility_text_selection();
+        if self.text_control_selection != text_control_selection {
+            self.text_control_selection = text_control_selection;
+            local_damage.insert(LocalAccessibilityDamage::StateChanged);
+        }
         local_damage
     }
 
@@ -579,7 +604,78 @@ impl AccessibilityNode {
             }
         }
 
+        if matches!(self.role(), Role::TextInput | Role::MultilineTextInput) {
+            new_damage.insert(self.update_text_selection_from_children());
+        }
+
         new_damage
+    }
+
+    fn update_text_selection_from_children(&mut self) -> LocalAccessibilityDamage {
+        let Some(range) = self.text_control_selection else {
+            return self.set_or_clear_text_selection(None);
+        };
+        let control_text = self.accesskit_node.value().unwrap_or_default().to_owned();
+        let Some((text_run_id, text_run_value)) = self.sole_visible_text_run() else {
+            return self.set_or_clear_text_selection(None);
+        };
+        if control_text.is_empty() || control_text != text_run_value {
+            return self.set_or_clear_text_selection(None);
+        }
+
+        let total_chars = Utf32CodeUnits::length_of(AssumeUnder4GB, &control_text);
+        let start = range.start().unwrap_or(Utf32CodeUnits(0));
+        let end = range.end().unwrap_or(total_chars);
+        let anchor_index = utf32_offset_to_grapheme_index(&control_text, start);
+        let focus_index = utf32_offset_to_grapheme_index(&control_text, end);
+        self.set_or_clear_text_selection(Some(TextSelection {
+            anchor: TextPosition {
+                node: text_run_id,
+                character_index: anchor_index,
+            },
+            focus: TextPosition {
+                node: text_run_id,
+                character_index: focus_index,
+            },
+        }))
+    }
+
+    fn sole_visible_text_run(&self) -> Option<(NodeId, String)> {
+        let mut found = None;
+        let mut children = VecDeque::from_iter(self.children().cloned());
+        while let Some(child) = children.pop_front() {
+            let child = child.borrow();
+            if child.is_hidden() {
+                continue;
+            }
+            if child.role() == Role::TextRun {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((child.id, child.accesskit_node.value().unwrap_or_default().to_owned()));
+                continue;
+            }
+            for node in child.children().rev() {
+                children.push_front(node.clone());
+            }
+        }
+        found
+    }
+
+    fn set_or_clear_text_selection(
+        &mut self,
+        selection: Option<TextSelection>,
+    ) -> LocalAccessibilityDamage {
+        if self.accesskit_node.text_selection().copied() == selection {
+            return LocalAccessibilityDamage::empty();
+        }
+        if let Some(selection) = selection {
+            self.accesskit_node.set_text_selection(selection);
+        } else {
+            self.accesskit_node.clear_text_selection();
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
     }
 
     fn label_from_descendants(&self) -> Option<String> {
