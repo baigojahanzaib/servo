@@ -1129,16 +1129,50 @@ impl<'dom> LayoutDom<'dom, HTMLInputElement> {
         text_input.selection_for_layout
     }
 
-    pub(crate) fn textual_value_for_layout(self) -> Option<String> {
-        let element = self.unsafe_get();
-        if !element.is_textual_or_password.get() {
-            return None;
-        }
-        Some(element.text_input.borrow().get_content().into())
-    }
-
     pub(crate) fn checkedness_for_layout(self) -> bool {
         self.unsafe_get().checkedness.get()
+    }
+
+    #[expect(unsafe_code)]
+    pub(crate) fn value_for_layout(self) -> Option<String> {
+        let element = self.unsafe_get();
+        if element.value_mode() != ValueMode::Value {
+            return None;
+        }
+        if element.is_textual_or_password.get() {
+            return Some(element.text_input.borrow().get_content().into());
+        }
+        let value = unsafe { element.internal_value.borrow_for_layout() }.clone();
+        Some(value.into())
+    }
+
+    #[expect(unsafe_code)]
+    pub(crate) fn numeric_value_for_layout(self) -> Option<f64> {
+        let element = self.unsafe_get();
+        let value = unsafe { element.internal_value.borrow_for_layout() }.clone();
+        let value: String = value.into();
+        element
+            .convert_string_to_number(&value)
+            .or_else(|| {
+                matches!(*element.input_type(), InputType::Range(_))
+                    .then(|| element.default_range_value())
+            })
+    }
+
+    pub(crate) fn numeric_minimum_for_layout(self) -> Option<f64> {
+        let element = self.unsafe_get();
+        self.upcast::<Element>()
+            .get_attr_val_for_layout(&ns!(), &local_name!("min"))
+            .and_then(|value| element.convert_string_to_number(value))
+            .or_else(|| element.default_minimum())
+    }
+
+    pub(crate) fn numeric_maximum_for_layout(self) -> Option<f64> {
+        let element = self.unsafe_get();
+        self.upcast::<Element>()
+            .get_attr_val_for_layout(&ns!(), &local_name!("max"))
+            .and_then(|value| element.convert_string_to_number(value))
+            .or_else(|| element.default_maximum())
     }
 
     pub(crate) fn width(self) -> LengthOrPercentageOrAuto {
