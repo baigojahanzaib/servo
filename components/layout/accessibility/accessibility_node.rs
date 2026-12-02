@@ -568,6 +568,18 @@ impl AccessibilityNode {
         self.accesskit_node.owns()
     }
 
+    pub(super) fn update_member_of(&mut self, group: Option<NodeId>) -> bool {
+        if self.accesskit_node.member_of() == group {
+            return false;
+        }
+        match group {
+            Some(group) => self.accesskit_node.set_member_of(group),
+            None => self.accesskit_node.clear_member_of(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        true
+    }
+
     pub(super) fn update_radio_group(&mut self, members: Vec<NodeId>) -> bool {
         if self.accesskit_node.radio_group() == members.as_slice() {
             return false;
