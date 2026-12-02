@@ -283,7 +283,7 @@ fn test_accessibility_basic_mutation() {
         "document.getElementById('h2').remove();",
     );
 
-    let update = expect_single_update(&servo_test, delegate);
+    let update = expect_single_update(&servo_test, delegate.clone());
     // The `<html>` element is also re-sent, because removing the `<h2>` made the document shorter
     // and therefore changed its bounds.
     assert_eq!(update.nodes.len(), 2);
@@ -1517,6 +1517,27 @@ fn test_accessibility_table_metadata() {
     let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('cell').setAttribute('aria-rowindex','4');");
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
     assert_metadata(&tree, Some(3));
+}
+
+#[test]
+fn test_accessibility_aria_controls_relationship() {
+    let url = "data:text/html,<!DOCTYPE html><button aria-controls='panel'>Control</button>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let button = find_first_matching_node(root, |node| node.role() == Role::Button).expect("Button should exist");
+    assert!(button.data().controls().is_empty());
+
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "const panel=document.createElement('div');panel.id='panel';panel.textContent='Panel';document.body.appendChild(panel);");
+    let update = expect_single_update(&servo_test, delegate.clone());
+    let source = find_node_with_role(&update, Role::Button);
+    let (target_id, _) = update.nodes.iter().find(|(_, node)| node.html_tag() == Some("div")).expect("New panel should be serialized");
+    assert_eq!(source.controls(), &[*target_id]);
+
+    tree.update_and_process_changes(update, &mut NoOpChangeHandler);
+    let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('panel').remove();");
+    let update = expect_single_update(&servo_test, delegate.clone());
+    let source = find_node_with_role(&update, Role::Button);
+    assert!(source.controls().is_empty());
 }
 
 #[test]
