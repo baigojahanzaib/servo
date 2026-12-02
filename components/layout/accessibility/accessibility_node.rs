@@ -459,7 +459,7 @@ impl AccessibilityNode {
         } else if dom_node.is_text_node() {
             if let Some(layout_data) = dom_node.layout_data() &&
                 let Some(rendered_text) = layout_data.rendered_text(RangeAny::new(None, None)) &&
-                !rendered_text.is_empty()
+                !rendered_text.trim().is_empty()
             {
                 trace!("node text content = {rendered_text:?}");
                 // FIXME: this should take into account editing selection units (grapheme clusters?)
