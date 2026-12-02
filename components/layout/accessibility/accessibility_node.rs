@@ -1011,7 +1011,11 @@ fn role_from_dom_node(dom_node: &ServoLayoutNode<'_>) -> Role {
                 .unwrap_or(&Role::GenericContainer)
         })
     } else if dom_node.type_id() == Some(LayoutNodeType::Text) {
-        Role::TextRun
+        if dom_node.is_in_ua_widget() {
+            Role::TextRun
+        } else {
+            Role::Label
+        }
     } else {
         Role::GenericContainer
     }
