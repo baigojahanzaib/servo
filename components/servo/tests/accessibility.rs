@@ -1815,6 +1815,34 @@ fn test_accessibility_link_url() {
 }
 
 #[test]
+fn test_accessibility_language() {
+    let url = "data:text/html,<!DOCTYPE html>               <span id='language' lang='fr-CA'>Bonjour</span><span>Hello</span>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_languages = |tree: &accesskit_consumer::Tree, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let french = find_first_matching_node(root.clone(), |node| {
+            node.data().html_tag() == Some("span") && node.data().language() != None
+        })
+        .expect("French span should expose a language");
+        assert_eq!(french.data().language(), Some(expected));
+        let english = find_first_matching_node(root, |node| {
+            node.data().html_tag() == Some("span") && node.data().language() == None
+        })
+        .expect("Span without lang should not expose a language");
+        assert_eq!(english.data().language(), None);
+    };
+    assert_languages(&tree, "fr-CA");
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('language').setAttribute('lang', 'es');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_languages(&tree, "es");
+}
+
+#[test]
 fn test_accessibility_empty_input_caret() {
     let url = "data:text/html,<!DOCTYPE html><input id='text' aria-label='Text' placeholder='hint'>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
