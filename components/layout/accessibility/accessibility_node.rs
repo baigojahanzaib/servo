@@ -868,9 +868,18 @@ impl AccessibilityNode {
                 }),
         ));
         let is_numeric_control = matches!(self.role(), Role::Slider | Role::SpinButton);
-        let value = (!is_numeric_control)
-            .then(|| dom_element.accessibility_value())
+        let aria_value_text = is_numeric_control
+            .then(|| {
+                dom_element
+                    .attribute_as_str(&ns!(), &local_name!("aria-valuetext"))
+                    .filter(|value| !value.is_empty())
+            })
             .flatten();
+        let value = aria_value_text.map(str::to_owned).or_else(|| {
+            (!is_numeric_control)
+                .then(|| dom_element.accessibility_value())
+                .flatten()
+        });
         local_damage.insert(self.set_or_clear_value(value.as_deref()));
         let numeric_step = is_numeric_control
             .then(|| dom_element.accessibility_numeric_step())
