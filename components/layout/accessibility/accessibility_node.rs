@@ -521,6 +521,11 @@ impl AccessibilityNode {
         self.radio_group_key.as_ref()
     }
 
+
+    pub(super) fn accessibility_owns(&self) -> &[NodeId] {
+        self.accesskit_node.owns()
+    }
+
     pub(super) fn update_radio_group(&mut self, members: Vec<NodeId>) -> bool {
         if self.accesskit_node.radio_group() == members.as_slice() {
             return false;
