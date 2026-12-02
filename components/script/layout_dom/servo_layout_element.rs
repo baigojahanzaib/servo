@@ -253,6 +253,13 @@ impl<'dom> ServoLayoutElement<'dom> {
             .downcast::<HTMLInputElement>()
             .and_then(|input| input.numeric_maximum_for_layout())
     }
+
+    /// The numeric step of an input control, if this element is one.
+    pub fn accessibility_numeric_step(&self) -> Option<f64> {
+        self.element
+            .downcast::<HTMLInputElement>()
+            .and_then(|input| input.numeric_step_for_layout())
+    }
 }
 
 impl<'dom> From<LayoutDom<'dom, Element>> for ServoLayoutElement<'dom> {

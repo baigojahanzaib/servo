@@ -378,10 +378,14 @@ impl AccessibilityNode {
             local_damage.insert(
                 self.set_or_clear_max_numeric_value(dom_element.accessibility_numeric_maximum()),
             );
+            local_damage.insert(
+                self.set_or_clear_numeric_value_step(dom_element.accessibility_numeric_step()),
+            );
         } else {
             local_damage.insert(self.set_or_clear_numeric_value(None));
             local_damage.insert(self.set_or_clear_min_numeric_value(None));
             local_damage.insert(self.set_or_clear_max_numeric_value(None));
+            local_damage.insert(self.set_or_clear_numeric_value_step(None));
         }
 
         if matches!(self.role(), Role::CheckBox | Role::RadioButton) {
@@ -796,6 +800,19 @@ impl AccessibilityNode {
             self.accesskit_node.set_max_numeric_value(value);
         } else {
             self.accesskit_node.clear_max_numeric_value();
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    fn set_or_clear_numeric_value_step(&mut self, value: Option<f64>) -> LocalAccessibilityDamage {
+        if self.accesskit_node.numeric_value_step() == value {
+            return LocalAccessibilityDamage::empty();
+        }
+        if let Some(value) = value {
+            self.accesskit_node.set_numeric_value_step(value);
+        } else {
+            self.accesskit_node.clear_numeric_value_step();
         }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::StateChanged

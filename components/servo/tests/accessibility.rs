@@ -1525,7 +1525,7 @@ fn test_accessibility_empty_alt_image_is_presentational() {
 
 #[test]
 fn test_accessibility_numeric_and_nontext_input_values() {
-    let url = "data:text/html,<!DOCTYPE html>               <input id='range' type='range' aria-label='Volume' min='10' max='90' value='25'>               <input type='number' aria-label='Count' min='1' max='9' value='7'>               <input type='date' aria-label='Day' value='2024-01-02'>";
+    let url = "data:text/html,<!DOCTYPE html>               <input id='range' type='range' aria-label='Volume' min='10' max='90' step='5' value='25'>               <input type='number' aria-label='Count' min='1' max='9' value='7'>               <input type='date' aria-label='Day' value='2024-01-02'>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
     {
         let root = assert_tree_structure_and_get_root_web_area(&tree);
@@ -1534,6 +1534,7 @@ fn test_accessibility_numeric_and_nontext_input_values() {
         assert_eq!(range.numeric_value(), Some(25.0));
         assert_eq!(range.min_numeric_value(), Some(10.0));
         assert_eq!(range.max_numeric_value(), Some(90.0));
+        assert_eq!(range.numeric_value_step(), Some(5.0));
         assert_eq!(range.value(), None);
 
         let number = find_first_matching_node(root.clone(), |node| node.role() == Role::SpinButton)
@@ -1550,13 +1551,14 @@ fn test_accessibility_numeric_and_nontext_input_values() {
     let _ = evaluate_javascript(
         &servo_test,
         webview,
-        "document.getElementById('range').value = '75';",
+        "document.getElementById('range').value = '75'; document.getElementById('range').step = '10';",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
     let root = assert_tree_structure_and_get_root_web_area(&tree);
     let range = find_first_matching_node(root, |node| node.role() == Role::Slider)
         .expect("Tree should still include the range input");
     assert_eq!(range.numeric_value(), Some(75.0));
+    assert_eq!(range.numeric_value_step(), Some(10.0));
 }
 
 #[test]
