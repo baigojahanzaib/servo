@@ -154,6 +154,7 @@ readystatechange
 referrer
 reftest-wait
 rejectionhandled
+release
 removetrack
 reset
 resize
