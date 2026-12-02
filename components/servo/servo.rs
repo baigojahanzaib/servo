@@ -1346,6 +1346,18 @@ impl Servo {
             ));
     }
 
+    /// Notify Servo that the user or notification platform closed a displayed notification.
+    /// Script-initiated `Notification.close()` already delivers its own close event and must
+    /// not be reported through this path.
+    pub fn notify_notification_closed(&self, webview_id: WebViewId, notification_id: String) {
+        self.0
+            .constellation_proxy
+            .send(EmbedderToConstellationMessage::NotificationClose(
+                webview_id,
+                notification_id,
+            ));
+    }
+
     pub fn execute_webdriver_command(&self, command: WebDriverCommandMsg) {
         self.0
             .constellation_proxy

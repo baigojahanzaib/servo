@@ -306,6 +306,13 @@ impl Notification {
             .queue_simple_event(self.upcast(), atom!("click"));
     }
 
+    pub(crate) fn queue_close_event(&self) {
+        self.global()
+            .task_manager()
+            .dom_manipulation_task_source()
+            .queue_simple_event(self.upcast(), atom!("close"));
+    }
+
     /// Create an [`embedder_traits::Notification`].
     fn to_embedder_notification(&self) -> EmbedderNotification {
         let icon_resource = self

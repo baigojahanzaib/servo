@@ -1467,6 +1467,9 @@ where
             EmbedderToConstellationMessage::NotificationClick(webview_id, notification_id) => {
                 self.forward_notification_click(webview_id, notification_id);
             },
+            EmbedderToConstellationMessage::NotificationClose(webview_id, notification_id) => {
+                self.forward_notification_close(webview_id, notification_id);
+            },
             EmbedderToConstellationMessage::NotifyMemoryPressure => {
                 self.handle_notify_memory_pressure();
             },
@@ -3521,6 +3524,22 @@ where
                 pipeline_id,
                 ScriptThreadMessage::NotificationClick(pipeline_id, notification_id.clone()),
                 "Notification click failed: sending message to pipeline failed.",
+            );
+        }
+    }
+
+    fn forward_notification_close(&mut self, webview_id: WebViewId, notification_id: String) {
+        let pipeline_ids: Vec<_> = self
+            .pipelines
+            .values()
+            .filter(|pipeline| pipeline.webview_id == webview_id)
+            .map(|pipeline| pipeline.id)
+            .collect();
+        for pipeline_id in pipeline_ids {
+            self.send_message_to_pipeline(
+                pipeline_id,
+                ScriptThreadMessage::NotificationClose(pipeline_id, notification_id.clone()),
+                "Notification close failed: sending message to pipeline failed.",
             );
         }
     }

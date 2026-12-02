@@ -38,7 +38,7 @@ impl WebViewDelegate for NotificationDelegate {
 }
 
 #[test]
-fn test_notification_click_event_routing() {
+fn test_notification_click_and_close_event_routing() {
     let servo_test = ServoTest::new_with_builder(|builder| {
         let mut preferences = Preferences::default();
         preferences.dom_permissions_testing_allowed_in_nonsecure_contexts = true;
@@ -54,12 +54,7 @@ fn test_notification_click_event_routing() {
     let result = evaluate_javascript(
         &servo_test,
         webview.clone(),
-        "window.notificationClickCount = 0; \
-         (() => { \
-           const notification = new Notification('hello'); \
-           notification.onclick = () => { window.notificationClickCount += 1; }; \
-         })(); \
-         true",
+        "window.notificationClickCount = 0; window.notificationCloseCount = 0;          (() => {            const notification = new Notification('hello');            notification.onclick = () => { window.notificationClickCount += 1; };            notification.onclose = () => { window.notificationCloseCount += 1; };          })();          true",
     );
     assert_eq!(result, Ok(JSValue::Boolean(true)));
 
@@ -67,13 +62,28 @@ fn test_notification_click_event_routing() {
     let notification_id = delegate.notifications.borrow()[0].id.clone();
     servo_test
         .servo()
-        .activate_notification(webview.id(), notification_id);
-
+        .activate_notification(webview.id(), notification_id.clone());
+    let mut click_seen = false;
     for _ in 0..10 {
         let result = evaluate_javascript(&servo_test, webview.clone(), "window.notificationClickCount");
+        if result == Ok(JSValue::Number(1.0)) {
+            click_seen = true;
+            break;
+        }
+    }
+    assert!(click_seen, "notification click event did not run");
+
+    servo_test
+        .servo()
+        .notify_notification_closed(webview.id(), notification_id.clone());
+    servo_test
+        .servo()
+        .notify_notification_closed(webview.id(), notification_id);
+    for _ in 0..10 {
+        let result = evaluate_javascript(&servo_test, webview.clone(), "window.notificationCloseCount");
         if result == Ok(JSValue::Number(1.0)) {
             return;
         }
     }
-    panic!("notification click event did not run");
+    panic!("external notification close event did not run exactly once");
 }
