@@ -1352,12 +1352,13 @@ pub struct ImageCacheImpl {
 impl ImageCache for ImageCacheImpl {
     /// Stage 2b scroll-driven re-upload: layout reports evicted keys that
     /// scrolled back near the viewport; re-materialize and re-add each.
-    fn reupload_evicted_images(&self, keys: Vec<WebRenderImageKey>) {
+    fn reupload_evicted_images(&self, mut keys: Vec<WebRenderImageKey>) {
         if keys.is_empty() {
             return;
         }
         let mut store = self.store.lock();
-        if store.evicted_upload_keys.is_empty() {
+        keys.retain(|key| store.evicted_upload_keys.contains(key));
+        if keys.is_empty() {
             return;
         }
         // Reverse index: WR key -> raster image, built once per scroll batch
