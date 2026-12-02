@@ -1552,6 +1552,21 @@ fn test_accessibility_index_text() {
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
     assert_text(&tree, Some("Row four"));
 }
+#[test]
+fn test_accessibility_basic_table_structure() {
+    let url = "data:text/html,<!DOCTYPE html><table><tr><td>Alpha</td></tr></table>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let table = find_first_matching_node(root, |node| node.role() == Role::Table)
+        .expect("Table should be exposed");
+    let rowgroup = find_first_matching_node(table, |node| node.role() == Role::RowGroup)
+        .expect("Implicit table body should be a row group");
+    let row = find_first_matching_node(rowgroup, |node| node.role() == Role::Row)
+        .expect("Table row should be exposed");
+    let cell = find_first_matching_node(row, |node| node.role() == Role::Cell)
+        .expect("Table cell should be exposed");
+    assert!(cell.children().any(|child| child.value().as_deref() == Some("Alpha")));
+}
 
 #[test]
 fn test_accessibility_region_flags() {
