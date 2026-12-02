@@ -341,6 +341,10 @@ pub(crate) struct GlobalScope {
     notification_permission_request_callback_map:
         DomRefCell<HashMap<String, TracedCallback<NotificationPermissionCallback>>>,
 
+    /// Displayed non-persistent notifications, keyed by their embedder-facing identifier.
+    notification_map:
+        DomRefCell<HashMap<String, Dom<crate::dom::serviceworker::notification::Notification>>>,
+
     /// An import map allows control over module specifier resolution.
     /// For now, only Window global objects have their import map modified from the initial empty one.
     ///
@@ -496,6 +500,7 @@ impl GlobalScope {
             byte_length_queuing_strategy_size_function: OnceCell::new(),
             count_queuing_strategy_size_function: OnceCell::new(),
             notification_permission_request_callback_map: Default::default(),
+            notification_map: Default::default(),
             import_map: Default::default(),
             resolved_module_set: Default::default(),
             fetch_group: DomRefCell::new(FetchGroup::new(resource_threads_sender)),
@@ -3352,6 +3357,31 @@ impl GlobalScope {
         self.notification_permission_request_callback_map
             .borrow_mut()
             .remove(&callback_id)
+    }
+
+    pub(crate) fn register_notification(
+        &self,
+        id: String,
+        notification: &crate::dom::serviceworker::notification::Notification,
+    ) {
+        self.notification_map
+            .borrow_mut()
+            .insert(id, Dom::from_ref(notification));
+    }
+
+    pub(crate) fn unregister_notification(&self, id: &str) {
+        self.notification_map.borrow_mut().remove(id);
+    }
+
+    pub(crate) fn fire_notification_click(&self, id: &str) {
+        let notification = self
+            .notification_map
+            .borrow()
+            .get(id)
+            .map(|notification| DomRoot::from_ref(&**notification));
+        if let Some(notification) = notification {
+            notification.queue_click_event();
+        }
     }
 
     pub(crate) fn fetch_group(&self) -> Ref<'_, FetchGroup> {

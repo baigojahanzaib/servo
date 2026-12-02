@@ -2236,6 +2236,11 @@ impl ScriptThread {
             ScriptThreadMessage::ForwardAccessibilityAction(pipeline_id, action_request) => {
                 self.forward_accessibility_action(pipeline_id, action_request);
             },
+            ScriptThreadMessage::NotificationClick(pipeline_id, notification_id) => {
+                if let Some(global) = self.documents.borrow().find_global(pipeline_id) {
+                    global.fire_notification_click(&notification_id);
+                }
+            },
             ScriptThreadMessage::TriggerGarbageCollection => unsafe {
                 // Keep no empty chunks in reserve so the GC below actually
                 // decommits them back to the OS instead of caching them for

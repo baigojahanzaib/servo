@@ -1335,6 +1335,17 @@ impl Servo {
             .send(EmbedderToConstellationMessage::NotifyMemoryPressure);
     }
 
+    /// Notify Servo that a displayed notification was clicked by the user. The click is
+    /// forwarded to the document that created the notification so its `click` event handlers run.
+    pub fn activate_notification(&self, webview_id: WebViewId, notification_id: String) {
+        self.0
+            .constellation_proxy
+            .send(EmbedderToConstellationMessage::NotificationClick(
+                webview_id,
+                notification_id,
+            ));
+    }
+
     pub fn execute_webdriver_command(&self, command: WebDriverCommandMsg) {
         self.0
             .constellation_proxy

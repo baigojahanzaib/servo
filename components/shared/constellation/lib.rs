@@ -124,6 +124,8 @@ pub enum EmbedderToConstellationMessage {
     SetAccessibilityActive(WebViewId, bool),
     /// Forward an incoming [`accesskit::ActionRequest`] to the correct pipeline.
     ForwardAccessibilityAction(ActionRequest),
+    /// Forward activation of a displayed notification back to the notification's originating document.
+    NotificationClick(WebViewId, String),
     /// Clears the session history for the `WebView` with the given `WebViewId`, leaving
     /// the `WebView` with only the current URL in its session history.
     ClearSessionHistory(WebViewId),
