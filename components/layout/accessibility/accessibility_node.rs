@@ -388,6 +388,7 @@ impl AccessibilityNode {
 
         if let Some(dom_element) = dom_node.as_element() {
             local_damage.insert(self.update_accessibility_name_from_dom_element(&dom_element));
+            local_damage.insert(self.update_aria_hidden_from_dom_element(&dom_element));
             local_damage.insert(self.update_orientation_from_dom_element(&dom_element));
             local_damage.insert(self.update_link_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_language_from_dom_element(&dom_element));
@@ -428,6 +429,30 @@ impl AccessibilityNode {
             return self.clear_label();
         }
         LocalAccessibilityDamage::empty()
+    }
+
+    /// Update direct `aria-hidden` state. Hiddenness intentionally remains a
+    /// property of the declaring accessibility node; consumers treat the whole
+    /// subtree as hidden, while script marks the subtree dirty on mutations so
+    /// stale content is refreshed when the subtree becomes visible again.
+    fn update_aria_hidden_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        let aria_hidden = dom_element
+            .attribute_as_str(&ns!(), &local_name!("aria-hidden"))
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"));
+        let display_none = if dom_element.style_data().is_some() {
+            let data = dom_element.element_data();
+            data.styles.primary().get_display().is_none()
+        } else {
+            false
+        };
+        if aria_hidden || display_none {
+            self.set_hidden()
+        } else {
+            self.clear_hidden()
+        }
     }
 
     /// Update orientation from explicit ARIA state and role-specific defaults.
@@ -791,7 +816,10 @@ impl AccessibilityNode {
         {
             let data = dom_element.element_data();
             let style = data.styles.primary();
-            if style.get_display().is_none() {
+            let aria_hidden = dom_element
+                .attribute_as_str(&ns!(), &local_name!("aria-hidden"))
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"));
+            if style.get_display().is_none() || aria_hidden {
                 self.clear_bounds();
                 local_damage.insert(self.set_hidden());
             } else {
