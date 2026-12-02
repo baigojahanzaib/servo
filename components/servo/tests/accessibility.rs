@@ -1954,6 +1954,32 @@ fn test_accessibility_text_direction() {
 }
 
 #[test]
+fn test_accessibility_text_character_geometry() {
+    let url = "data:text/html,<!DOCTYPE html>               <div style='position:absolute;left:0;top:0;font:16px/20px serif'>abcd</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let text = find_first_matching_node(root, |node| node.value() == Some("abcd".to_owned()))
+        .expect("Static text should be exposed");
+    let lengths = text.data().character_lengths();
+    let positions = text
+        .data()
+        .character_positions()
+        .expect("Simple text should expose character positions");
+    let widths = text
+        .data()
+        .character_widths()
+        .expect("Simple text should expose character widths");
+    assert_eq!(positions.len(), lengths.len());
+    assert_eq!(widths.len(), lengths.len());
+    assert_eq!(positions[0], 0.0);
+    assert!(positions.windows(2).all(|pair| pair[1] > pair[0]));
+    assert!(widths.iter().all(|width| *width > 0.0));
+    let end = positions.last().unwrap() + widths.last().unwrap();
+    let bounds_width = (text.data().bounds().unwrap().x1 - text.data().bounds().unwrap().x0) as f32;
+    assert!((end - bounds_width).abs() < 1.0, "end {end} should match bounds width {bounds_width}");
+}
+
+#[test]
 fn test_accessibility_empty_input_caret() {
     let url = "data:text/html,<!DOCTYPE html><input id='text' aria-label='Text' placeholder='hint'>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
