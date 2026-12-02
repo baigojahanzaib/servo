@@ -256,10 +256,15 @@ impl AnimationManager {
         }
     }
 
-    /// Cancel animations for the given node, if any exist.
-    pub(crate) fn cancel_animations_for_node(&self, node: &Node) {
+    /// Cancel animations for the given node, if any exist. Returns the
+    /// WebRender key of an animated image whose last animation consumer was
+    /// removed.
+    pub(crate) fn cancel_animations_for_node(
+        &self,
+        node: &Node,
+    ) -> Option<webrender_api::ImageKey> {
         if !node.get_flag(NodeFlags::HAS_EVER_ANIMATED) {
-            return;
+            return None;
         }
 
         let opaque_node = node.to_opaque();
@@ -276,10 +281,14 @@ impl AnimationManager {
             }
         }
 
-        self.animating_images().write().remove(opaque_node);
+        let image_key = self
+            .animating_images()
+            .write()
+            .remove_and_unreferenced_image_key(opaque_node);
         self.rooted_image_nodes
             .borrow_mut()
             .remove(&NoTrace(opaque_node));
+        image_key
     }
 
     /// This does five things:
@@ -318,15 +327,27 @@ impl AnimationManager {
         self.update_running_animations_presence(window, have_running_animations);
 
         // Cancel animations for any images that are no longer rendering.
+        let mut unreferenced_image_keys = Vec::new();
         self.rooted_image_nodes
             .borrow_mut()
             .retain(|opaque_node, node| {
                 if node.is_being_rendered(None) {
                     return true;
                 }
-                self.animating_images.write().remove(opaque_node.0);
+                if let Some(image_key) = self
+                    .animating_images
+                    .write()
+                    .remove_and_unreferenced_image_key(opaque_node.0)
+                {
+                    unreferenced_image_keys.push(image_key);
+                }
                 false
             });
+        for image_key in unreferenced_image_keys {
+            window
+                .image_cache()
+                .release_unreferenced_animated_image(image_key);
+        }
 
         if self.animating_images().write().clear_dirty() {
             self.root_nodes_with_newly_animating_images();

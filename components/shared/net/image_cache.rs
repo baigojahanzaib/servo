@@ -306,6 +306,13 @@ pub trait ImageCache: Sync + Send {
     /// No-op for caches without eviction support.
     fn enforce_memory_budgets(&self) {}
 
+    /// Release the WebRender upload for an animated image that no longer has
+    /// any rendered animation consumer. The cached image itself remains
+    /// available and can be re-uploaded through the normal eviction re-upload
+    /// path if it becomes visible again. No-op for caches without eviction
+    /// support.
+    fn release_unreferenced_animated_image(&self, _key: ImageKey) {}
+
     /// Removes the completed image from the image_cache, identified by url, origin, and cors
     fn evict_completed_image(
         &self,

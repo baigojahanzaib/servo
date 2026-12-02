@@ -1390,6 +1390,30 @@ impl ImageCache for ImageCacheImpl {
         store.enforce_resident_byte_budget();
     }
 
+    fn release_unreferenced_animated_image(&self, key: WebRenderImageKey) {
+        let mut store = self.store.lock();
+        let is_cached_animated_image = store.completed_loads.values().any(|load| {
+            matches!(
+                &load.image_response,
+                ImageResponse::Loaded(Image::Raster(image), _)
+                    if image.id == Some(key) && image.frames.len() > 1
+            )
+        });
+        if !is_cached_animated_image || store.evicted_upload_keys.contains(&key) {
+            return;
+        }
+
+        store.paint_api.update_images(
+            store.webview_id.into(),
+            vec![ImageUpdate::DeleteImage(key)].into(),
+        );
+        store.evicted_upload_keys.insert(key);
+        pixels::IMAGE_GEOMETRY.write().unwrap().remove(&key);
+        if *IMGMEM_DEBUG {
+            eprintln!("IMGMEM released unreferenced animated image key {key:?}");
+        }
+    }
+
     fn memory_reports(&self, prefix: &str, ops: &mut MallocSizeOfOps) -> Vec<Report> {
         let store_size = self.store.lock().size_of(ops);
         let fontdb_size = self.usvg_options.conditional_size_of(ops);
