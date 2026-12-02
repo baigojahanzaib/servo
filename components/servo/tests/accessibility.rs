@@ -1360,6 +1360,31 @@ fn test_accessibility_aria_hidden() {
 }
 
 #[test]
+fn test_accessibility_heading_levels() {
+    let url = "data:text/html,<!DOCTYPE html><h1 id='native'>Native</h1><h3 aria-level='5'>Override</h3><div id='custom' role='heading'>Custom</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_heading_level = |tree: &accesskit_consumer::Tree, label, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let heading = find_first_matching_node(root, |node| {
+            node.role() == Role::Heading && node.label().as_deref() == Some(label)
+        })
+        .unwrap_or_else(|| panic!("Heading {label} should be exposed"));
+        assert_eq!(heading.level(), expected);
+    };
+    assert_heading_level(&tree, "Native", Some(0));
+    assert_heading_level(&tree, "Override", Some(4));
+    assert_heading_level(&tree, "Custom", Some(1));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('native').setAttribute('aria-level','6');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_heading_level(&tree, "Native", Some(5));
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);

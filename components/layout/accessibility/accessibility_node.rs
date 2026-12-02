@@ -389,6 +389,7 @@ impl AccessibilityNode {
         if let Some(dom_element) = dom_node.as_element() {
             local_damage.insert(self.update_accessibility_name_from_dom_element(&dom_element));
             local_damage.insert(self.update_aria_hidden_from_dom_element(&dom_element));
+            local_damage.insert(self.update_heading_level_from_dom_element(&dom_element));
             local_damage.insert(self.update_orientation_from_dom_element(&dom_element));
             local_damage.insert(self.update_link_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_language_from_dom_element(&dom_element));
@@ -453,6 +454,33 @@ impl AccessibilityNode {
         } else {
             self.clear_hidden()
         }
+    }
+
+    /// Update heading levels. `aria-level` is one-based in ARIA and zero-based
+    /// in AccessKit; valid explicit values override native `<h1>`-`<h6>` levels.
+    /// ARIA heading roles without any other level default to level 2.
+    fn update_heading_level_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        if self.role() != Role::Heading {
+            return self.set_or_clear_level(None);
+        }
+        let explicit = dom_element
+            .attribute_as_str(&ns!(), &local_name!("aria-level"))
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .filter(|level| *level > 0);
+        let implicit = match dom_element.local_name().to_ascii_lowercase() {
+            local_name!("h1") => Some(1),
+            local_name!("h2") => Some(2),
+            local_name!("h3") => Some(3),
+            local_name!("h4") => Some(4),
+            local_name!("h5") => Some(5),
+            local_name!("h6") => Some(6),
+            _ => Some(2),
+        };
+        let level = explicit.or(implicit).map(|level| level - 1);
+        self.set_or_clear_level(level)
     }
 
     /// Update orientation from explicit ARIA state and role-specific defaults.
@@ -1453,6 +1481,18 @@ impl AccessibilityNode {
             set(&mut self.accesskit_node);
         } else {
             clear(&mut self.accesskit_node);
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    fn set_or_clear_level(&mut self, level: Option<usize>) -> LocalAccessibilityDamage {
+        if self.accesskit_node.level() == level {
+            return LocalAccessibilityDamage::empty();
+        }
+        match level {
+            Some(level) => self.accesskit_node.set_level(level),
+            None => self.accesskit_node.clear_level(),
         }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::StateChanged
