@@ -144,6 +144,7 @@ pub(super) struct AccessibilityNode {
     aria_controls_ids: Vec<String>,
     aria_details_id: Option<String>,
     aria_flowto_ids: Vec<String>,
+    aria_owns_ids: Vec<String>,
     aria_describedby_ids: Vec<String>,
     aria_labelledby_ids: Vec<String>,
     aria_active_descendant_id: Option<String>,
@@ -178,6 +179,7 @@ impl AccessibilityNode {
             aria_controls_ids: Vec::new(),
             aria_details_id: None,
             aria_flowto_ids: Vec::new(),
+            aria_owns_ids: Vec::new(),
             aria_describedby_ids: Vec::new(),
             aria_labelledby_ids: Vec::new(),
             aria_active_descendant_id: None,
@@ -489,6 +491,9 @@ impl AccessibilityNode {
         self.aria_flowto_ids = split_aria_idrefs(
             dom_element.attribute_as_str(&ns!(), &local_name!("aria-flowto")),
         );
+        self.aria_owns_ids = split_aria_idrefs(
+            dom_element.attribute_as_str(&ns!(), &local_name!("aria-owns")),
+        );
         self.aria_describedby_ids = split_aria_idrefs(
             dom_element.attribute_as_str(&ns!(), &local_name!("aria-describedby")),
         );
@@ -582,6 +587,16 @@ impl AccessibilityNode {
                 self.accesskit_node.clear_flow_to();
             } else {
                 self.accesskit_node.set_flow_to(flow_to);
+            }
+            changed = true;
+        }
+
+        let owns = resolve_list(&self.aria_owns_ids);
+        if self.accesskit_node.owns() != owns.as_slice() {
+            if owns.is_empty() {
+                self.accesskit_node.clear_owns();
+            } else {
+                self.accesskit_node.set_owns(owns);
             }
             changed = true;
         }

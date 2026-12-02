@@ -1665,10 +1665,10 @@ fn test_accessibility_setsize_propagates_to_container() {
 
 #[test]
 fn test_accessibility_idref_relationships() {
-    let url = "data:text/html,<!DOCTYPE html><input id='source' aria-controls='panel' aria-details='details' aria-flowto='flow1 flow2' aria-describedby='description' aria-labelledby='label1 label2' aria-activedescendant='item' aria-errormessage='error'>";
+    let url = "data:text/html,<!DOCTYPE html><input id='source' aria-controls='panel' aria-details='details' aria-flowto='flow1 flow2' aria-owns='owned1 owned2' aria-describedby='description' aria-labelledby='label1 label2' aria-activedescendant='item' aria-errormessage='error'>";
     let (servo_test, delegate, webview, _tree, _updates) = build_webview_tree_and_updates(url);
 
-    let _ = evaluate_javascript(&servo_test, webview.clone(), "for (const id of ['panel','details','flow1','flow2','description','label1','label2','item','error']) { const element=document.createElement('div'); element.id=id; element.textContent=id; document.body.appendChild(element); }");
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "for (const id of ['panel','details','flow1','flow2','owned1','owned2','description','label1','label2','item','error']) { const element=document.createElement('div'); element.id=id; element.textContent=id; document.body.appendChild(element); }");
     let update = expect_single_update(&servo_test, delegate.clone());
     let source = update
         .nodes
@@ -1688,6 +1688,8 @@ fn test_accessibility_idref_relationships() {
     let details = target_id("details");
     let flow1 = target_id("flow1");
     let flow2 = target_id("flow2");
+    let owned1 = target_id("owned1");
+    let owned2 = target_id("owned2");
     let description = target_id("description");
     let label1 = target_id("label1");
     let label2 = target_id("label2");
@@ -1697,12 +1699,13 @@ fn test_accessibility_idref_relationships() {
     assert_eq!(source.controls(), &[panel]);
     assert_eq!(source.details(), &[details]);
     assert_eq!(source.flow_to(), &[flow1, flow2]);
+    assert_eq!(source.owns(), &[owned1, owned2]);
     assert_eq!(source.described_by(), &[description]);
     assert_eq!(source.labelled_by(), &[label1, label2]);
     assert_eq!(source.active_descendant(), Some(item));
     assert_eq!(source.error_message(), Some(error));
 
-    let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('item').remove();");
+    let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('item').remove(); document.getElementById('owned1').remove();");
     let update = expect_single_update(&servo_test, delegate);
     let source = update
         .nodes
@@ -1711,6 +1714,7 @@ fn test_accessibility_idref_relationships() {
         .map(|(_, node)| node)
         .expect("Relationship source should be serialized after target removal");
     assert_eq!(source.active_descendant(), None);
+    assert_eq!(source.owns(), &[owned2]);
 }
 
 #[test]
