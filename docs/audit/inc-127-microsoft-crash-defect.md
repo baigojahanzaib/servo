@@ -28,6 +28,10 @@ Initial HTML scan (curl, full homepage): **zero** `<template>` elements, zero cu
 
 Determinism test: after 2/2 consistent crashes earlier in the evening, the homepage **rendered successfully 3/3 consecutive runs** on the same binary — nav, hero, Personal/Business toggle, popups all painting. The crash is a **race**, not deterministic — strongly reinforcing class 1 (script-inserted content landing in the gap between restyle and layout traversal; whether layout observes the unstyled node depends on timing). Scoping: /en-us/windows and support.microsoft.com render reliably — homepage-specific mutation pattern. Additional observation: when the homepage does render, horizontal layout looks shifted/clipped at 1280px viewport with dead space right — possible secondary layout issue worth a look once the crash is fixed. NOTE: a diagnostic build printing the unstyled element's identity produced no output — either the race didn't trigger or panic-thread stderr is lost on windows; stderr-based diagnosis is unreliable here.
 
+## Discrimination round 3 — race is load-sensitive
+
+Extended sampling: 0 crashes in 8 consecutive idle-machine runs after the initial 2/2 crashes. Key correlation: **the original crashes occurred while release builds were running (heavy CPU contention); all idle-machine runs render fine.** The race window is load-sensitive — CPU contention widens the gap between restyle and layout traversal, making the unstyled node observable. **Repro recipe for the dig: probe microsoft.com under parallel CPU load** (e.g. during a compile) rather than idle.
+
 ## Dig plan (next session-scale item)
 
 1. Reduce: binary-search the page's DOM/script features (template usage, custom elements, mutation timing).
