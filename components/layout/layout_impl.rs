@@ -206,7 +206,7 @@ pub struct LayoutThread {
     box_tree: RefCell<Option<Arc<BoxTree>>>,
 
     /// The fragment tree.
-    fragment_tree: RefCell<Option<Rc<FragmentTree>>>,
+    pub(crate) fragment_tree: RefCell<Option<Rc<FragmentTree>>>,
 
     /// The [`StackingContextTree`] cached from previous layouts.
     stacking_context_tree: RefCell<Option<StackingContextTree>>,

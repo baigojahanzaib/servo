@@ -541,6 +541,19 @@ impl AccessibilityNode {
                 local_damage.insert(self.set_hidden());
             };
 
+            let bounds = process_box_area_request(
+                context.layout_thread,
+                context.stacking_context_tree,
+                *dom_node,
+                BoxAreaType::Border,
+                BoxAreaInclusion::Inlines,
+            )
+            .map(au_rect_to_accesskit_rect);
+            match bounds {
+                Some(bounds) => self.set_bounds(bounds),
+                None => self.clear_bounds(),
+            }
+
             return local_damage;
         }
 
@@ -568,11 +581,6 @@ impl AccessibilityNode {
         // For now only nodes with a box of their own get bounds; anything else, including
         // `display: none` content, gets its bounds cleared. That leaves two kinds of nodes
         // without geometry which assistive technology would like to have some:
-        //
-        // TODO(#47164): A text node never has bounds of its own: `LayoutBox::Text` has no
-        // `LayoutBoxBase`, and `Fragment::Text` has no box area, so the query above always returns
-        // `None` for one. Text nodes should get the union of the rectangles of their own
-        // `Fragment::Text` fragments, once `cumulative_box_area_rect()` can handle those.
         //
         // TODO(#47163): A `display: contents` element generates no box either. Other
         // engines (Blink, WebKit, Gecko) compute its bounds as the union of the bounding boxes of
