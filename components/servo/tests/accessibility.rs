@@ -2186,6 +2186,19 @@ fn test_accessibility_fieldset_legend_name() {
 }
 
 #[test]
+fn test_accessibility_embedded_container_roles() {
+    let url = "data:text/html,<!DOCTYPE html>        <blockquote aria-label='Quote'>quoted</blockquote>        <iframe title='Embedded frame'></iframe>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let blockquote = find_first_matching_node(root, |node| node.role() == Role::Blockquote)
+        .expect("blockquote should be exposed");
+    assert_eq!(blockquote.label(), Some("Quote".to_owned()));
+    let iframe = find_first_matching_node(root, |node| node.role() == Role::Iframe)
+        .expect("iframe element should be exposed");
+    assert_eq!(iframe.label(), Some("Embedded frame".to_owned()));
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
