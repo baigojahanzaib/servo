@@ -1565,6 +1565,25 @@ fn test_accessibility_empty_alt_image_is_presentational() {
 }
 
 #[test]
+fn test_accessibility_text_character_lengths() {
+    let url = "data:text/html,<!DOCTYPE html>               <input aria-label='Unicode input' value='aé🦀'>               <p>aé🦀</p>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+
+    let input_text = find_first_matching_node(root.clone(), |node| {
+        node.role() == Role::TextRun && node.value().as_deref() == Some("aé🦀")
+    })
+    .expect("Input text should be exposed as a text run");
+    assert_eq!(input_text.data().character_lengths(), &[1, 2, 4]);
+
+    let static_text = find_first_matching_node(root, |node| {
+        node.role() == Role::Label && node.value().as_deref() == Some("aé🦀")
+    })
+    .expect("Static text should be exposed as a label");
+    assert_eq!(static_text.data().character_lengths(), &[1, 2, 4]);
+}
+
+#[test]
 fn test_accessibility_slider_orientation() {
     let url = "data:text/html,<!DOCTYPE html>               <input id='horizontal' type='range' aria-label='Horizontal'>               <input type='range' aria-label='Vertical' aria-orientation='vertical'>               <input type='number' aria-label='Number'>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
