@@ -817,7 +817,7 @@ impl Node {
                 .script_thread()
                 .set_needs_rendering_update();
             self.add_associated_label_control_accessibility_damage(no_gc);
-            self.add_aria_labelledby_dependent_accessibility_damage(no_gc);
+            self.add_aria_reference_dependent_accessibility_damage(no_gc);
         }
     }
 
@@ -878,11 +878,11 @@ impl Node {
         }
     }
 
-    /// Accessible names can depend on the text of elements referenced by
-    /// `aria-labelledby`. Damage inside a referenced element therefore also
-    /// damages every element that references its ID. This scan mirrors the
-    /// document-wide lookup used when layout serializes the accessible name.
-    fn add_aria_labelledby_dependent_accessibility_damage(&self, no_gc: &NoGC) {
+    /// Accessible names and descriptions can depend on the text of elements referenced by
+    /// `aria-labelledby` or `aria-describedby`. Damage inside a referenced element therefore
+    /// also damages every element that references its ID. This scan mirrors the document-wide
+    /// lookup used when layout serializes those strings.
+    fn add_aria_reference_dependent_accessibility_damage(&self, no_gc: &NoGC) {
         let mut referenced_ids = HashSet::new();
         for element in self
             .inclusive_ancestors(ShadowIncluding::No)
@@ -905,14 +905,19 @@ impl Node {
             let Some(element) = node.downcast::<Element>() else {
                 continue;
             };
-            let labelledby = element
-                .get_string_attribute(&local_name!("aria-labelledby"))
-                .to_string();
-            if labelledby.is_empty() ||
-                !labelledby
+            let is_dependent = [
+                local_name!("aria-labelledby"),
+                local_name!("aria-describedby"),
+            ]
+            .iter()
+            .any(|attribute| {
+                element
+                    .get_string_attribute(attribute)
+                    .to_string()
                     .split_whitespace()
                     .any(|id| referenced_ids.contains(id))
-            {
+            });
+            if !is_dependent {
                 continue;
             }
             document
