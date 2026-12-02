@@ -1,0 +1,77 @@
+<!doctype html><meta charset=utf-8><pre id=out>running</pre><script>
+const R=[];function rec(n,ok,d){R.push((ok?"PASS":"FAIL")+" "+n+(d?" "+d:""))}
+function finish(){const s="IDBTEST "+R.join(" | ");document.getElementById("out").textContent=s;fetch("/swlog?"+encodeURIComponent(s)).catch(()=>{})}
+function p(r){return new Promise((res,rej)=>{r.onsuccess=e=>res(e.target.result);r.onerror=e=>rej(e.target.error||new Error("reqerr"))})}
+let db;
+function st(name,mode){return db.transaction(name,mode||"readonly").objectStore(name)}
+function scan(cur){return new Promise((res,rej)=>{const keys=[],vals=[];cur.onsuccess=e=>{const c=e.target.result;if(!c)return res({keys,vals});keys.push(c.key);vals.push(c.value);c.continue()};cur.onerror=e=>rej(e)})}
+(async()=>{try{
+const rq=indexedDB.open("t1",1);
+rq.onupgradeneeded=e=>{const d=e.target.result;
+ const os=d.createObjectStore("kv",{keyPath:"id"});
+ os.createIndex("byTag","tags",{multiEntry:true});
+ os.createIndex("byName","name");
+ d.createObjectStore("auto",{autoIncrement:true});
+ d.createObjectStore("out");};
+db=await p(rq);rec("open-schema",true);
+// seed in ONE readwrite tx with all requests queued synchronously
+await new Promise((res,rej)=>{const tx=db.transaction("kv","readwrite");const s=tx.objectStore("kv");
+ s.put({id:1,name:"alpha",tags:["a","b","c"]});
+ s.put({id:2,name:"beta",tags:["b","d"]});
+ s.put({id:3,name:"gamma",tags:["e"]});
+ tx.oncomplete=()=>res();tx.onerror=e=>rej(e.target.error);tx.onabort=e=>rej(new Error("abort"))});
+rec("put-keypath",true);
+rec("get-keypath",(await p(st("kv").get(1))).name==="alpha");
+rec("count",(await p(st("kv").count()))===3);
+rec("getall",(await p(st("kv").getAll())).length===3);
+rec("getallkeys",(await p(st("kv").getAllKeys())).length===3);
+rec("index-get",(await p(st("kv").index("byName").get("beta"))).id===2);
+rec("index-count",(await p(st("kv").index("byName").count()))===3);
+try{
+ const mi=st("kv").index("byTag");
+ rec("multientry-get",!!(await p(mi.get("b"))));
+ rec("multientry-count-b",(await p(st("kv").index("byTag").count(IDBKeyRange.only("b"))))===2);
+ rec("multientry-count-d",(await p(st("kv").index("byTag").count(IDBKeyRange.only("d"))))===1);
+ rec("multientry-absent",(await p(st("kv").index("byTag").count(IDBKeyRange.only("zzz"))))===0);
+ const sc=await scan(st("kv").index("byTag").openCursor(IDBKeyRange.only("b")));
+ rec("multientry-cursor",sc.vals.map(v=>v.id).sort().join(",")==="1,2",sc.vals.map(v=>v.id).join(","));
+}catch(e){rec("multientry-block",false,String(e).slice(0,60))}
+rec("range-bound",(await p(st("kv").getAll(IDBKeyRange.bound(1,2)))).length===2);
+rec("range-lower",(await p(st("kv").getAll(IDBKeyRange.lowerBound(2)))).length===2);
+rec("range-upper-open",(await p(st("kv").getAll(IDBKeyRange.upperBound(2,true)))).length===1);
+const k1=await p(db.transaction("auto","readwrite").objectStore("auto").put({v:"x"}));
+const k2=await p(db.transaction("auto","readwrite").objectStore("auto").put({v:"y"}));
+rec("autoinc",typeof k1==="number"&&k2===k1+1,k1+","+k2);
+await p(db.transaction("out","readwrite").objectStore("out").put("stringval","sk"));
+await p(db.transaction("out","readwrite").objectStore("out").put(42,7));
+rec("outofline-string",(await p(st("out").get("sk")))==="stringval");
+rec("outofline-num",(await p(st("out").get(7)))===42);
+const fw=await scan(st("kv").openCursor());
+rec("cursor-fwd-order",fw.keys.join(",")==="1,2,3",fw.keys.join(","));
+const rv=await scan(st("kv").openCursor(null,"prev"));
+rec("cursor-rev-order",rv.keys.join(",")==="3,2,1",rv.keys.join(","));
+await new Promise((res,rej)=>{const tx=db.transaction("kv","readwrite");const c=tx.objectStore("kv").openCursor();
+ c.onsuccess=e=>{const cur=e.target.result;if(!cur)return;if(cur.key===1){const v=cur.value;v.name="ALPHA2";cur.update(v)}cur.continue()};
+ tx.oncomplete=()=>res();tx.onerror=e=>rej(e.target.error);tx.onabort=e=>rej(new Error("abort"))});
+rec("cursor-update",(await p(st("kv").get(1))).name==="ALPHA2");
+await p(db.transaction("kv","readwrite").objectStore("kv").delete(3));
+rec("delete",(await p(st("kv").count()))===2);
+try{const txab=db.transaction("kv","readwrite");
+ txab.objectStore("kv").put({id:99,name:"x",tags:[]});
+ txab.abort();
+ await new Promise(res=>{txab.onabort=()=>res();txab.oncomplete=()=>res()});
+ rec("abort-rollback",(await p(st("kv").get(99)))===undefined);
+}catch(e){rec("abort-rollback",false,String(e).slice(0,50))}
+db.close();
+db=await p(indexedDB.open("t1",1));
+rec("reopen-persist",(await p(st("kv").get(1))).name==="ALPHA2");
+db.close();
+const rq2=indexedDB.open("t1",2);
+rq2.onupgradeneeded=e=>{e.target.result.createObjectStore("v2store")};
+db=await p(rq2);
+rec("versionchange",db.objectStoreNames.contains("v2store"));
+rec("DONE",true);
+}catch(e){rec("FATAL",false,String(e&&e.message||e).slice(0,80))}
+finish();
+})();
+</script>
