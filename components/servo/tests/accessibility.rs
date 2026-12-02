@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use accesskit::Role::{self, GenericContainer};
 use accesskit::{
-    Action, ActionData, ActionRequest, Affine, NodeId, Orientation, Rect, TextPosition,
+    Action, ActionData, ActionRequest, Affine, Invalid, NodeId, Orientation, Rect, TextPosition,
     TextAlign, TextDecorationStyle, TextDirection, TextSelection, Toggled, TreeId, TreeUpdate,
 };
 use accesskit_consumer::{FilterResult, TreeChangeHandler, common_filter};
@@ -2008,6 +2008,27 @@ fn test_accessibility_text_decoration_propagation() {
     let blocked = find_first_matching_node(root, |node| node.value() == Some("blocked".to_owned()))
         .expect("Inline-block text should be exposed");
     assert_eq!(blocked.data().underline(), None);
+}
+
+#[test]
+fn test_accessibility_aria_invalid() {
+    let url = "data:text/html,<!DOCTYPE html><input id='text' aria-label='Text' aria-invalid='spelling'>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let input = find_first_matching_node(root, |node| node.role() == Role::TextInput)
+        .expect("Input should be exposed");
+    assert_eq!(input.data().invalid(), Some(Invalid::Spelling));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('text').setAttribute('aria-invalid','grammar');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let input = find_first_matching_node(root, |node| node.role() == Role::TextInput)
+        .expect("Input should be exposed");
+    assert_eq!(input.data().invalid(), Some(Invalid::Grammar));
 }
 
 #[test]

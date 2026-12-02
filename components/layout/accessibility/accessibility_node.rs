@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::fmt::Debug;
 use std::sync::LazyLock;
 
-use accesskit::{Action, Affine, NodeId, Orientation, Role, TextPosition, TextSelection, Toggled};
+use accesskit::{Action, Affine, Invalid, NodeId, Orientation, Role, TextPosition, TextSelection, Toggled};
 use app_units::Au;
 use bitflags::bitflags;
 use euclid::Rect;
@@ -387,6 +387,7 @@ impl AccessibilityNode {
             local_damage.insert(self.update_link_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_language_from_dom_element(&dom_element));
             local_damage.insert(self.update_role_description_from_dom_element(&dom_element));
+            local_damage.insert(self.update_invalid_from_dom_element(&dom_element));
             local_damage.insert(self.update_form_control_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_image_properties_from_dom_element(&dom_element));
         }
@@ -473,6 +474,38 @@ impl AccessibilityNode {
         match description {
             Some(description) => self.accesskit_node.set_role_description(description.to_owned()),
             None => self.accesskit_node.clear_role_description(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    /// Update invalid-input state from `aria-invalid`. Values other than the
+    /// recognized spelling/grammar tokens and explicit false are true according
+    /// to ARIA's token fallback behavior.
+    fn update_invalid_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        let invalid = dom_element
+            .attribute_as_str(&ns!(), &local_name!("aria-invalid"))
+            .map(str::trim)
+            .and_then(|value| {
+                if value.eq_ignore_ascii_case("false") {
+                    None
+                } else if value.eq_ignore_ascii_case("spelling") {
+                    Some(Invalid::Spelling)
+                } else if value.eq_ignore_ascii_case("grammar") {
+                    Some(Invalid::Grammar)
+                } else {
+                    Some(Invalid::True)
+                }
+            });
+        if self.accesskit_node.invalid() == invalid {
+            return LocalAccessibilityDamage::empty();
+        }
+        match invalid {
+            Some(invalid) => self.accesskit_node.set_invalid(invalid),
+            None => self.accesskit_node.clear_invalid(),
         }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::StateChanged
