@@ -826,6 +826,18 @@ impl AccessibilityNode {
             }
         }
 
+        let overline = decoration_line
+            .intersects(TextDecorationLine::OVERLINE)
+            .then(|| accesskit_text_decoration(decoration_style, decoration_color));
+        if self.accesskit_node.overline() != overline {
+            match overline {
+                Some(overline) => self.accesskit_node.set_overline(overline),
+                None => self.accesskit_node.clear_overline(),
+            }
+            self.dirty_state |= DirtyState::Updated;
+            local_damage.insert(LocalAccessibilityDamage::StateChanged);
+        }
+
         let text_direction = if style.writing_mode.is_vertical() {
             if style.writing_mode.is_inline_tb() {
                 accesskit::TextDirection::TopToBottom
