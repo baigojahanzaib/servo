@@ -33,6 +33,7 @@ malloc_size_of::malloc_size_of_is_0!(AccessibilityDamage);
 pub static SUPPORTED_ARIA_ROLES: LazyLock<FxHashSet<Atom>> = LazyLock::new(|| {
     [
         Atom::from("alert"),
+        Atom::from("alertdialog"),
         Atom::from("article"),
         Atom::from("banner"),
         Atom::from("blockquote"),
@@ -46,6 +47,7 @@ pub static SUPPORTED_ARIA_ROLES: LazyLock<FxHashSet<Atom>> = LazyLock::new(|| {
         Atom::from("contentinfo"),
         Atom::from("definition"),
         Atom::from("deletion"),
+        Atom::from("dialog"),
         Atom::from("directory"),
         Atom::from("document"),
         Atom::from("emphasis"),
@@ -109,6 +111,7 @@ pub static SUPPORTED_ARIA_ROLES: LazyLock<FxHashSet<Atom>> = LazyLock::new(|| {
 pub static ARIA_ROLE_TO_ACCESSKIT_ROLE: LazyLock<FxHashMap<Atom, Role>> = LazyLock::new(|| {
     [
         (Atom::from("alert"), Role::Alert),
+        (Atom::from("alertdialog"), Role::AlertDialog),
         (Atom::from("article"), Role::Article),
         (Atom::from("banner"), Role::Banner),
         (Atom::from("blockquote"), Role::Blockquote),
@@ -122,6 +125,7 @@ pub static ARIA_ROLE_TO_ACCESSKIT_ROLE: LazyLock<FxHashMap<Atom, Role>> = LazyLo
         (Atom::from("contentinfo"), Role::ContentInfo),
         (Atom::from("definition"), Role::Definition),
         (Atom::from("deletion"), Role::ContentDeletion),
+        (Atom::from("dialog"), Role::Dialog),
         (Atom::from("directory"), Role::Unknown),
         (Atom::from("document"), Role::Document),
         (Atom::from("emphasis"), Role::Emphasis),
