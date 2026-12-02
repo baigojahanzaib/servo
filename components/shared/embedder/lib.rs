@@ -1169,6 +1169,18 @@ pub enum JavaScriptEvaluationError {
     SerializationError(JavaScriptEvaluationResultSerializationError),
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum ScreenshotReadiness {
+    /// Wait until the document has finished loading, all resources needed for rendering are
+    /// available, and the rendering is up-to-date. This is appropriate for reftests and other
+    /// deterministic screenshot captures.
+    Complete,
+    /// Wait only until rendering reflects the current document state, without waiting for the
+    /// document `load` event or for still-loading resources. This matches WebDriver screenshot
+    /// semantics, where loading must not prevent a best-effort capture of the current page.
+    CurrentRendering,
+}
+
 #[repr(i32)]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub enum ScreenshotCaptureError {

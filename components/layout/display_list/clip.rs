@@ -45,6 +45,10 @@ pub(crate) struct Clip {
     pub rect: LayoutRect,
     pub parent_scroll_node_id: ScrollTreeNodeId,
     pub parent_clip_id: ClipId,
+    /// Polygon clip data (points in layout space, evenodd fill flag) when this clip
+    /// is a `clip-path: polygon()`. `rect` then holds the polygon bounding box.
+    #[ignore_malloc_size_of = "webrender layout types do not implement MallocSizeOf"]
+    pub polygon: Option<(Vec<LayoutPoint>, bool)>,
 }
 
 /// A simple vector of [`Clip`] that is built during `StackingContextTree` construction.
@@ -72,6 +76,27 @@ impl StackingContextTreeClipStore {
             rect,
             parent_scroll_node_id,
             parent_clip_id,
+            polygon: None,
+        });
+        id
+    }
+
+    pub(crate) fn add_polygon(
+        &mut self,
+        points: Vec<LayoutPoint>,
+        evenodd: bool,
+        bounding_rect: LayoutRect,
+        parent_scroll_node_id: ScrollTreeNodeId,
+        parent_clip_id: ClipId,
+    ) -> ClipId {
+        let id = ClipId(self.0.len());
+        self.0.push(Clip {
+            id,
+            radii: webrender_api::BorderRadius::zero(),
+            rect: bounding_rect,
+            parent_scroll_node_id,
+            parent_clip_id,
+            polygon: Some((points, evenodd)),
         });
         id
     }
@@ -99,7 +124,7 @@ impl StackingContextTreeClipStore {
             ShapeBox::MarginBox => *fragment_builder.margin_rect(),
         };
         if let ClipPath::Shape(shape, _) = clip_path {
-            match **shape {
+            match &**shape {
                 BasicShape::Circle(_) | BasicShape::Ellipse(_) | BasicShape::Rect(_) => self
                     .add_for_basic_shape(
                         shape,
@@ -107,7 +132,70 @@ impl StackingContextTreeClipStore {
                         parent_scroll_node_id,
                         parent_clip_chain_id,
                     ),
-                BasicShape::Polygon(_) | BasicShape::PathOrShape(_) => None,
+                BasicShape::Polygon(polygon) => {
+                    // Arbitrary polygon clipping is not yet implemented (it needs
+                    // mask-based clips — see docs/audit/inc-97). One special case
+                    // IS correct to handle with the rect machinery: a polygon whose
+                    // bounding box has zero area can cover nothing, so it clips
+                    // everything. This is not exotic — the zero-area polygon is a
+                    // widespread visually-hidden accessibility pattern (used by
+                    // ebay among others), and treating it as no-op renders hidden
+                    // content visible.
+                    let width_len = Length::new(layout_rect.width());
+                    let height_len = Length::new(layout_rect.height());
+                    let mut min_x = f32::INFINITY;
+                    let mut min_y = f32::INFINITY;
+                    let mut max_x = f32::NEG_INFINITY;
+                    let mut max_y = f32::NEG_INFINITY;
+                    for coord in polygon.coordinates.iter() {
+                        let x = coord.0.resolve(width_len).px();
+                        let y = coord.1.resolve(height_len).px();
+                        min_x = min_x.min(x);
+                        min_y = min_y.min(y);
+                        max_x = max_x.max(x);
+                        max_y = max_y.max(y);
+                    }
+                    if max_x - min_x <= 0.0 || max_y - min_y <= 0.0 {
+                        Some(self.add(
+                            webrender_api::BorderRadius::zero(),
+                            LayoutRect::from_origin_and_size(layout_rect.min, LayoutSize::zero()),
+                            parent_scroll_node_id,
+                            parent_clip_chain_id,
+                        ))
+                    } else {
+                        // General polygon clipping: webrender implements exact
+                        // point-in-polygon clip masks natively (inc-103), so we emit
+                        // the absolute polygon points and let the display-list
+                        // conversion produce an image-mask clip.
+                        let origin = layout_rect.min;
+                        let points: Vec<LayoutPoint> = polygon
+                            .coordinates
+                            .iter()
+                            .map(|coord| {
+                                LayoutPoint::new(
+                                    origin.x + coord.0.resolve(width_len).px(),
+                                    origin.y + coord.1.resolve(height_len).px(),
+                                )
+                            })
+                            .collect();
+                        let bounding_rect = LayoutRect::from_origin_and_size(
+                            LayoutPoint::new(origin.x + min_x, origin.y + min_y),
+                            LayoutSize::new(max_x - min_x, max_y - min_y),
+                        );
+                        let evenodd = matches!(
+                            polygon.fill,
+                            style::values::generics::basic_shape::FillRule::Evenodd
+                        );
+                        Some(self.add_polygon(
+                            points,
+                            evenodd,
+                            bounding_rect,
+                            parent_scroll_node_id,
+                            parent_clip_chain_id,
+                        ))
+                    }
+                },
+                BasicShape::PathOrShape(_) => None,
             }
         } else {
             Some(self.add(

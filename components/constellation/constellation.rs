@@ -1517,9 +1517,10 @@ where
                     ));
                 }
             },
-            EmbedderToConstellationMessage::RequestScreenshotReadiness(webview_id) => {
+            EmbedderToConstellationMessage::RequestScreenshotReadiness(webview_id, readiness) => {
                 if let Some(webview) = self.webviews.get_mut(&webview_id) {
                     webview.handle_screenshot_readiness_request(
+                        readiness,
                         &self.browsing_contexts,
                         &self.pipelines,
                     );
@@ -1652,15 +1653,21 @@ where
         evaluation_id: JavaScriptEvaluationId,
         script: String,
     ) {
-        let browsing_context_id = BrowsingContextId::from(webview_id);
+        // Resolve through the canonical webview tracking: the dead
+        // `browsing_contexts` map is never populated anywhere in the
+        // constellation, so the original lookup always failed with
+        // `InternalError` — embedder `evaluate_javascript` never worked.
+        // `WebViewNotReady` covers both a missing webview and a webview whose
+        // first document is still loading (no active pipeline yet).
         let Some(pipeline) = self
-            .browsing_contexts
-            .get(&browsing_context_id)
-            .and_then(|browsing_context| self.pipelines.get(&browsing_context.pipeline_id))
+            .webviews
+            .get(&webview_id)
+            .and_then(|webview| webview.active_top_level_pipeline_id)
+            .and_then(|pipeline_id| self.pipelines.get(&pipeline_id))
         else {
             self.handle_finish_javascript_evaluation(
                 evaluation_id,
-                Err(JavaScriptEvaluationError::InternalError),
+                Err(JavaScriptEvaluationError::WebViewNotReady),
             );
             return;
         };

@@ -7,7 +7,9 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use embedder_traits::user_contents::UserContentManagerId;
-use embedder_traits::{InputEvent, MouseLeftViewportEvent, Theme, ViewportDetails};
+use embedder_traits::{
+    InputEvent, MouseLeftViewportEvent, ScreenshotReadiness, Theme, ViewportDetails,
+};
 use euclid::Size2D;
 use log::{debug, warn};
 use paint_api::{PaintMessage, PaintProxy};
@@ -367,6 +369,7 @@ impl ConstellationWebView {
     #[servo_tracing::instrument(skip_all)]
     pub(crate) fn handle_screenshot_readiness_request(
         &mut self,
+        readiness: ScreenshotReadiness,
         browsing_contexts: &FxHashMap<BrowsingContextId, BrowsingContext>,
         pipelines: &FxHashMap<PipelineId, Pipeline>,
     ) {
@@ -374,6 +377,7 @@ impl ConstellationWebView {
             .push(ScreenshotReadinessRequest {
                 pipeline_states: Default::default(),
                 state: Default::default(),
+                readiness,
             });
         self.send_screenshot_readiness_requests_to_pipelines(browsing_contexts, pipelines);
     }
@@ -416,6 +420,7 @@ impl ConstellationWebView {
                     .send(ScriptThreadMessage::RequestScreenshotReadiness(
                         pipeline.webview_id,
                         pipeline_id,
+                        screenshot_request.readiness,
                     ));
                 Some((pipeline_id, None))
             })
@@ -441,6 +446,12 @@ impl ConstellationWebView {
                     return true;
                 }
 
+                if let ScreenshotReadinessResponse::Ready(_, readiness) = response &&
+                    readiness != screenshot_request.readiness
+                {
+                    return true;
+                }
+
                 let mut has_pending_pipeline = false;
                 screenshot_request
                     .pipeline_states
@@ -450,7 +461,7 @@ impl ConstellationWebView {
                             return true;
                         }
                         match response {
-                            ScreenshotReadinessResponse::Ready(epoch) => {
+                            ScreenshotReadinessResponse::Ready(epoch, _) => {
                                 *state = Some(epoch);
                                 true
                             },
@@ -475,6 +486,7 @@ impl ConstellationWebView {
                 paint_proxy.send(PaintMessage::ScreenshotReadinessReponse(
                     self.webview_id,
                     pipelines_and_epochs,
+                    screenshot_request.readiness,
                 ));
 
                 false

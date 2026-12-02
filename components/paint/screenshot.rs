@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use embedder_traits::ScreenshotCaptureError;
+use embedder_traits::{ScreenshotCaptureError, ScreenshotReadiness};
 use euclid::{Point2D, Size2D};
 use image::RgbaImage;
 use log::error;
@@ -22,6 +22,7 @@ pub(crate) struct ScreenshotRequest {
     rect: Option<DeviceRect>,
     callback: Box<dyn FnOnce(Result<RgbaImage, ScreenshotCaptureError>) + 'static>,
     phase: ScreenshotRequestPhase,
+    readiness: ScreenshotReadiness,
 }
 
 /// Screenshots requests happen in three phases:
@@ -68,6 +69,7 @@ impl ScreenshotTaker {
         &self,
         webview_id: WebViewId,
         rect: Option<DeviceRect>,
+        readiness: ScreenshotReadiness,
         callback: Box<dyn FnOnce(Result<RgbaImage, ScreenshotCaptureError>) + 'static>,
     ) {
         self.requests.borrow_mut().push(ScreenshotRequest {
@@ -75,6 +77,7 @@ impl ScreenshotTaker {
             rect,
             callback,
             phase: ScreenshotRequestPhase::ConstellationRequest,
+            readiness,
         });
     }
 
@@ -82,12 +85,14 @@ impl ScreenshotTaker {
         &self,
         webview_id: WebViewId,
         expected_epochs: FxHashMap<PipelineId, Epoch>,
+        readiness: ScreenshotReadiness,
         renderer: &Painter,
     ) {
         let expected_epochs = Rc::new(expected_epochs);
 
         for screenshot_request in self.requests.borrow_mut().iter_mut() {
             if screenshot_request.webview_id != webview_id ||
+                screenshot_request.readiness != readiness ||
                 screenshot_request.phase != ScreenshotRequestPhase::ConstellationRequest
             {
                 continue;

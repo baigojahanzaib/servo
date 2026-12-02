@@ -544,6 +544,7 @@ impl SvgRasterizationTaskStore {
 /// ## Image cache implementation.
 #[derive(MallocSizeOf)]
 struct ImageCacheStore {
+    polygon_mask_key: Option<WebRenderImageKey>,
     /// Images that are loading over network, or decoding.
     pending_loads: AllPendingLoads,
 
@@ -1285,6 +1286,7 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
 
         Arc::new(ImageCacheImpl {
             store: Arc::new(Mutex::new(ImageCacheStore {
+                polygon_mask_key: None,
                 pending_loads: AllPendingLoads::new(),
                 completed_loads: HashMap::new(),
                 completed_loads_bytes: 0,
@@ -1409,6 +1411,30 @@ impl ImageCache for ImageCacheImpl {
     #[cfg(feature = "test-util")]
     fn number_of_rasterize_tasks(&self) -> usize {
         self.store.lock().number_of_rasterize_tasks()
+    }
+
+    fn upload_clip_mask_image(
+        &self,
+        width: i32,
+        height: i32,
+        rgba: Vec<u8>,
+    ) -> Option<WebRenderImageKey> {
+        let store = self.store.lock();
+        let key = store.paint_api.generate_image_key_blocking(store.webview_id)?;
+        let shared = servo_base::generic_channel::GenericSharedMemory::from_bytes(&rgba);
+        let descriptor = webrender_api::ImageDescriptor::new(
+            width,
+            height,
+            webrender_api::ImageFormat::RGBA8,
+            webrender_api::ImageDescriptorFlags::empty(),
+        );
+        store.paint_api.add_image(
+            key,
+            descriptor,
+            SerializableImageData::Raw(shared),
+            false,
+        );
+        Some(key)
     }
 
     fn get_image_key(&self) -> Option<WebRenderImageKey> {

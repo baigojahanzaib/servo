@@ -225,6 +225,15 @@ pub trait ImageCache: Sync + Send {
     /// be generated properly.
     fn get_image_key(&self) -> Option<ImageKey>;
 
+    /// Upload an 8-bit-per-channel RGBA image for use as a WebRender clip mask,
+    /// returning its key. Returns None when keys cannot be generated. Used by
+    /// layout to implement `clip-path: polygon()` (webrender consumes image
+    /// masks but does not rasterize polygons itself).
+    fn upload_clip_mask_image(&self, width: i32, height: i32, rgba: Vec<u8>) -> Option<ImageKey> {
+        let _ = (width, height, rgba);
+        None
+    }
+
     /// Definitively check whether there is a cached, fully loaded image available.
     fn get_image(
         &self,

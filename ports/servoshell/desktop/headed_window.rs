@@ -779,7 +779,7 @@ impl HeadedWindow {
                 },
                 egui_winit::accesskit_winit::WindowEvent::ActionRequested(req) => {
                     if req.target_tree != accesskit::TreeId::ROOT {
-                        // TODO(#4344): Forward action to Servo
+                        state.servo().forward_accessibility_action(req.clone());
                     }
                 },
                 egui_winit::accesskit_winit::WindowEvent::AccessibilityDeactivated => {
@@ -1163,6 +1163,13 @@ impl PlatformWindow for HeadedWindow {
         self.gui
             .borrow_mut()
             .notify_accessibility_tree_update(tree_update);
+        // Tree updates arrive asynchronously after the initial accessibility
+        // activation redraw. They are only forwarded to the platform adapter
+        // during a GUI frame, so a static page would otherwise keep them queued
+        // forever and expose shell chrome without any web content.
+        let _ = self
+            .event_loop_proxy
+            .send_event(AppEvent::RequestRepaint(self.id()));
     }
 }
 

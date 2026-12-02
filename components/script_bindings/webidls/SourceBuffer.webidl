@@ -13,7 +13,7 @@ interface SourceBuffer : EventTarget {
   readonly attribute TimeRanges buffered;
   [Throws] attribute double timestampOffset;
   readonly attribute double appendWindowStart;
-  [Throws] attribute double appendWindowEnd;
+  [Throws] attribute unrestricted double appendWindowEnd;
            attribute EventHandler onupdatestart;
            attribute EventHandler onupdate;
            attribute EventHandler onupdateend;

@@ -87,6 +87,10 @@ impl AccessibilityData {
         self.rooted_nodes.clear();
     }
 
+    pub(crate) fn has_pending_accessibility_damage(&self) -> bool {
+        !self.pending_damage.borrow().is_empty()
+    }
+
     /// Track accessibility damage to the given node caused by mutations in the DOM tree.
     pub(crate) fn add_pending_accessibility_damage_for_node(
         &self,
