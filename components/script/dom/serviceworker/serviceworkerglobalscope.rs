@@ -711,14 +711,21 @@ impl ServiceWorkerGlobalScope {
         // complete until every promise passed to waitUntil has settled.
         // Without this, activation raced cache population — the canonical
         // install-time addAll pattern could lose its writes.
-        let promise_values = event_val.take_extended_promises();
+        let promise_values = event_val.borrow_extended_promises();
         let total = promise_values.len();
         let state = std::rc::Rc::new(InstallSettleState {
             settled: std::cell::Cell::new(0),
             failed: std::cell::Cell::new(false),
         });
         let worker_id = self.worker_id;
-        for val in promise_values {
+        for heap in promise_values.iter() {
+            // Read the value out of the live (GC-traced) Heap cell and root it
+            // before any operation that can allocate. Copying bare JSVals out
+            // of these cells ahead of time untraces them: a compacting GC in
+            // between can move the promise object, leaving a dangling pointer
+            // that crashes inside SpiderMonkey or silently never settles.
+            rooted!(&in(cx) let mut val = UndefinedValue());
+            val.set(heap.get());
             if !val.is_object() {
                 // Non-promise values resolve immediately per spec's wrapping.
                 state.settled.set(state.settled.get() + 1);
