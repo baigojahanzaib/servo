@@ -1614,6 +1614,18 @@ fn test_accessibility_text_input_selection() {
 }
 
 #[test]
+fn test_accessibility_text_word_starts() {
+    let url = "data:text/html,<!DOCTYPE html><p>one two</p>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let text = find_first_matching_node(root, |node| {
+        node.role() == Role::Label && node.value().as_deref() == Some("one two")
+    })
+    .expect("Static text should be exposed");
+    assert_eq!(text.data().word_starts(), &[4]);
+}
+
+#[test]
 fn test_accessibility_slider_orientation() {
     let url = "data:text/html,<!DOCTYPE html>               <input id='horizontal' type='range' aria-label='Horizontal'>               <input type='range' aria-label='Vertical' aria-orientation='vertical'>               <input type='number' aria-label='Number'>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
