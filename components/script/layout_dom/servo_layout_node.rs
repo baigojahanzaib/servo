@@ -106,6 +106,13 @@ impl<'dom> ServoLayoutNode<'dom> {
     }
 }
 
+impl ServoLayoutNode<'_> {
+    /// Whether this node is inside a user-agent widget shadow tree.
+    pub fn is_in_ua_widget(&self) -> bool {
+        self.node.is_in_ua_widget()
+    }
+}
+
 impl<'dom> From<LayoutDom<'dom, Node>> for ServoLayoutNode<'dom> {
     fn from(node: LayoutDom<'dom, Node>) -> Self {
         Self {

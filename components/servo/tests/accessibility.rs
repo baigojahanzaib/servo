@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use accesskit::Role::{self, GenericContainer};
 use accesskit::{Action, ActionRequest, Affine, NodeId, Rect, Toggled, TreeId, TreeUpdate};
-use accesskit_consumer::TreeChangeHandler;
+use accesskit_consumer::{FilterResult, TreeChangeHandler, common_filter};
 use euclid::Scale;
 use servo::{
     DiagnosticsLoggingOption, InputEvent, Key, KeyState, KeyboardEvent, LoadStatus, NamedKey, Opts,
@@ -1481,6 +1481,18 @@ fn test_accessibility_image_alt_name_and_mutation() {
     let image = find_first_matching_node(root, |node| node.role() == Role::Image)
         .expect("Tree should still include the image");
     assert_eq!(image.label(), Some("Updated image".to_owned()));
+}
+
+#[test]
+fn test_accessibility_static_text_is_exposed() {
+    let url = "data:text/html,<!DOCTYPE html><p>Visible paragraph text</p>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let text = find_first_matching_node(root, |node| {
+        node.role() == Role::Label && node.value().as_deref() == Some("Visible paragraph text")
+    })
+    .expect("Paragraph text should be exposed as a label");
+    assert_eq!(common_filter(&text), FilterResult::Include);
 }
 
 #[test]
