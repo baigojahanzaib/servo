@@ -2043,6 +2043,31 @@ fn test_accessibility_native_disclosure_state() {
 }
 
 #[test]
+fn test_accessibility_named_section_region() {
+    let url = "data:text/html,<!DOCTYPE html><section id='section'><p>Section contents</p></section><section aria-labelledby='heading'><h2 id='heading'>Labelled section</h2></section>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let count_regions = |tree: &accesskit_consumer::Tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let mut count = 0;
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            count += usize::from(node.role() == Role::Region);
+            stack.extend(node.children());
+        }
+        count
+    };
+    assert_eq!(count_regions(&tree), 1);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('section').setAttribute('aria-label','Named section');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_eq!(count_regions(&tree), 2);
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);

@@ -2888,6 +2888,23 @@ fn role_from_dom_node(dom_node: &ServoLayoutNode<'_>) -> Role {
             if local_name == local_name!("select") {
                 return Role::ComboBox;
             }
+            if local_name == local_name!("section") {
+                let has_author_name = [
+                    local_name!("aria-label"),
+                    local_name!("aria-labelledby"),
+                ]
+                .iter()
+                .any(|name| {
+                    dom_element
+                        .attribute_as_str(&ns!(), name)
+                        .is_some_and(|value| !value.trim().is_empty())
+                });
+                return if has_author_name {
+                    Role::Region
+                } else {
+                    Role::GenericContainer
+                };
+            }
             if local_name == local_name!("th") {
                 return if dom_element.accessibility_table_header_is_row() {
                     Role::RowHeader
