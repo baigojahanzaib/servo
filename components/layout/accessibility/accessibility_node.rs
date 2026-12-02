@@ -777,6 +777,17 @@ impl AccessibilityNode {
             local_damage.insert(LocalAccessibilityDamage::StateChanged);
         }
 
+        let background_color = style.resolve_color(&style.get_background().background_color);
+        let background_color = (background_color.alpha > 0.0).then(|| accesskit_color(background_color));
+        if self.accesskit_node.background_color() != background_color {
+            match background_color {
+                Some(color) => self.accesskit_node.set_background_color(color),
+                None => self.accesskit_node.clear_background_color(),
+            }
+            self.dirty_state |= DirtyState::Updated;
+            local_damage.insert(LocalAccessibilityDamage::StateChanged);
+        }
+
         let decoration_line = style.get_text_decoration_line();
         let decoration_color = style.resolve_color(style.get_text_decoration_color());
         let decoration_style = style.slow_clone_text_decoration_style();

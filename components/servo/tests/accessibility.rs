@@ -1951,6 +1951,28 @@ fn test_accessibility_font_family() {
 }
 
 #[test]
+fn test_accessibility_text_background_color() {
+    let url = "data:text/html,<!DOCTYPE html><div id='text' style='background-color:rgb(10,20,30)'>highlighted</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let text = find_first_matching_node(root, |node| node.value() == Some("highlighted".to_owned()))
+        .expect("Static text should be exposed");
+    let color = text.data().background_color().expect("Background color should be exposed");
+    assert_eq!((color.red, color.green, color.blue, color.alpha), (10, 20, 30, 255));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('text').style.backgroundColor='transparent';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let text = find_first_matching_node(root, |node| node.value() == Some("highlighted".to_owned()))
+        .expect("Static text should be exposed");
+    assert_eq!(text.data().background_color(), None);
+}
+
+#[test]
 fn test_accessibility_text_direction() {
     let url = "data:text/html,<!DOCTYPE html>               <div>Left to right</div><div style='direction:rtl'>Right to left</div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
