@@ -806,6 +806,13 @@ impl Node {
             document
                 .accessibility_data_mut()
                 .add_pending_accessibility_damage_for_node(self, damage);
+            // Rendering updates are otherwise scheduled only in response to timer or
+            // renderer ticks. Accessibility-only mutations (such as adding `href`)
+            // produce neither, so wake the script thread's current event-loop turn.
+            document
+                .window()
+                .script_thread()
+                .set_needs_rendering_update();
         }
     }
 

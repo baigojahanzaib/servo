@@ -1289,6 +1289,27 @@ fn test_accessibility_clickable_roles_and_actions() {
 }
 
 #[test]
+fn test_accessibility_link_href_mutation_updates_click_action() {
+    let url = "data:text/html,<!DOCTYPE html><a id='link'>Example link</a>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    assert!(find_first_matching_node(root, |node| node.role() == Role::Link).is_none());
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('link').setAttribute('href', '#target');",
+    );
+
+    let update = expect_single_update(&servo_test, delegate);
+    tree.update_and_process_changes(update, &mut NoOpChangeHandler);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let link = find_first_matching_node(root, |node| node.role() == Role::Link)
+        .expect("Adding href should expose the anchor as a link");
+    assert!(link.data().supports_action(Action::Click));
+}
+
+#[test]
 fn test_accessibility_click_link() {
     let url = "data:text/html,<!DOCTYPE html>\
                <a id='link' href='data:text/html,just%20a%20text%20node'>this is a link</a>";
