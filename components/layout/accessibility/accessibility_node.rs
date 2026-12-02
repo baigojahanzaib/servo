@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::fmt::Debug;
 use std::sync::LazyLock;
 
-use accesskit::{Action, Affine, NodeId, Role, Toggled};
+use accesskit::{Action, Affine, NodeId, Orientation, Role, Toggled};
 use app_units::Au;
 use bitflags::bitflags;
 use euclid::Rect;
@@ -326,11 +326,36 @@ impl AccessibilityNode {
         self.update_action_support(Action::Click, clickable);
 
         if let Some(dom_element) = dom_node.as_element() {
+            local_damage.insert(self.update_orientation_from_dom_element(&dom_element));
             local_damage.insert(self.update_form_control_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_image_properties_from_dom_element(&dom_element));
         }
 
         local_damage
+    }
+
+    /// Update orientation from explicit ARIA state and role-specific defaults.
+    /// ARIA defines a horizontal default for sliders and a vertical default for
+    /// scrollbars; other roles remain undefined unless the attribute is explicit.
+    fn update_orientation_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        let explicit = match dom_element
+            .attribute_as_str(&ns!(), &local_name!("aria-orientation"))
+        {
+            Some(value) if value.eq_ignore_ascii_case("horizontal") => {
+                Some(Orientation::Horizontal)
+            },
+            Some(value) if value.eq_ignore_ascii_case("vertical") => Some(Orientation::Vertical),
+            _ => None,
+        };
+        let orientation = explicit.or(match self.role() {
+            Role::Slider => Some(Orientation::Horizontal),
+            Role::ScrollBar => Some(Orientation::Vertical),
+            _ => None,
+        });
+        self.set_or_clear_orientation(orientation)
     }
 
     /// Update form-control state from layout-safe DOM state. Attribute-backed
@@ -810,6 +835,22 @@ impl AccessibilityNode {
             self.accesskit_node.set_max_numeric_value(value);
         } else {
             self.accesskit_node.clear_max_numeric_value();
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    fn set_or_clear_orientation(
+        &mut self,
+        orientation: Option<Orientation>,
+    ) -> LocalAccessibilityDamage {
+        if self.accesskit_node.orientation() == orientation {
+            return LocalAccessibilityDamage::empty();
+        }
+        if let Some(orientation) = orientation {
+            self.accesskit_node.set_orientation(orientation);
+        } else {
+            self.accesskit_node.clear_orientation();
         }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::StateChanged
