@@ -1574,6 +1574,20 @@ fn test_accessibility_grid_roles_sort_and_posinset() {
 }
 
 #[test]
+fn test_accessibility_list_tree_and_menu_roles() {
+    let url = "data:text/html,<!DOCTYPE html><div role='tree'><div role='treeitem'>Tree item</div></div><div role='menu'><div role='menuitemcheckbox' aria-checked='mixed'>Menu item</div></div><div role='radiogroup'><div role='radio'>Choice</div></div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    assert!(find_first_matching_node(root, |node| node.role() == Role::Tree).is_some());
+    assert!(find_first_matching_node(root, |node| node.role() == Role::TreeItem).is_some());
+    assert!(find_first_matching_node(root, |node| node.role() == Role::Menu).is_some());
+    let menu_item = find_first_matching_node(root, |node| node.role() == Role::MenuItemCheckBox)
+        .expect("Menu item checkbox should be exposed");
+    assert_eq!(menu_item.data().toggled(), Some(accesskit::Toggled::Mixed));
+    assert!(find_first_matching_node(root, |node| node.role() == Role::RadioGroup).is_some());
+}
+
+#[test]
 fn test_accessibility_setsize_propagates_to_container() {
     let url = "data:text/html,<!DOCTYPE html><div role='listbox'><div role='option' aria-posinset='1' aria-setsize='2'>One</div><div role='option' aria-posinset='2' aria-setsize='2'>Two</div></div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
