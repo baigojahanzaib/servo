@@ -1874,6 +1874,23 @@ fn test_accessibility_native_input_click_actions() {
 }
 
 #[test]
+fn test_accessibility_braille_metadata() {
+    let url = "data:text/html,<!DOCTYPE html><div id='widget' role='button' aria-label='Play' aria-braillelabel='pl' aria-brailleroledescription='media button'>Play</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_braille = |tree: &accesskit_consumer::Tree, label, role_description| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let widget = find_first_matching_node(root, |node| node.role() == Role::Button)
+            .expect("Button should be exposed");
+        assert_eq!(widget.data().braille_label(), label);
+        assert_eq!(widget.data().braille_role_description(), role_description);
+    };
+    assert_braille(&tree, Some("pl"), Some("media button"));
+    let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('widget').removeAttribute('aria-braillelabel');document.getElementById('widget').setAttribute('aria-brailleroledescription','audio button');");
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_braille(&tree, None, Some("audio button"));
+}
+
+#[test]
 fn test_accessibility_interactive_aria_roles() {
     let url = "data:text/html,<!DOCTYPE html><div role='button' aria-label='Press'>button text</div><div role='checkbox' aria-label='Check' aria-checked='mixed'>checkbox text</div><div role='radio' aria-label='Choose'>radio text</div><div role='switch' aria-label='Power' aria-checked='true'>switch text</div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
