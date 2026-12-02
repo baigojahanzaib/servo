@@ -2199,6 +2199,38 @@ fn test_accessibility_embedded_container_roles() {
 }
 
 #[test]
+fn test_accessibility_native_text_semantic_roles() {
+    let url = "data:text/html,<!DOCTYPE html><p>        <abbr>ABBR</abbr><code>code</code><del>deleted</del><em>emphasis</em>        <ins>inserted</ins><kbd>key</kbd><mark>marked</mark><ruby>ruby</ruby>        <strong>strong</strong><time>today</time></p>        <search>search</search><menu><li>item</li></menu>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    for role in [
+        Role::Abbr,
+        Role::Code,
+        Role::ContentDeletion,
+        Role::Emphasis,
+        Role::ContentInsertion,
+        Role::Keyboard,
+        Role::Mark,
+        Role::Ruby,
+        Role::Strong,
+        Role::Time,
+        Role::Search,
+    ] {
+        assert!(
+            find_first_matching_node(root, |node| node.role() == role).is_some(),
+            "missing native semantic role {role:?}"
+        );
+    }
+    assert!(
+        find_first_matching_node(root, |node| {
+            node.role() == Role::List && node.data().html_tag() == Some("menu")
+        })
+        .is_some(),
+        "menu should be exposed as a list"
+    );
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
