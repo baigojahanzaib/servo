@@ -13,7 +13,7 @@ use std::rc::Rc;
 use accesskit::Role::{self, GenericContainer};
 use accesskit::{
     Action, ActionData, ActionRequest, Affine, NodeId, Orientation, Rect, TextPosition,
-    TextAlign, TextSelection, Toggled, TreeId, TreeUpdate,
+    TextAlign, TextDecorationStyle, TextSelection, Toggled, TreeId, TreeUpdate,
 };
 use accesskit_consumer::{FilterResult, TreeChangeHandler, common_filter};
 use euclid::Scale;
@@ -1911,6 +1911,33 @@ fn test_accessibility_text_align() {
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
     assert_align(&tree, TextAlign::Right);
+}
+
+#[test]
+fn test_accessibility_text_decorations() {
+    let url = "data:text/html,<!DOCTYPE html>               <span id='text' style='text-decoration:underline dotted rgb(255,0,0)'>Decorated</span>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let text = find_first_matching_node(root, |node| matches!(node.role(), Role::TextRun | Role::Label))
+        .expect("Static text should be exposed");
+    let underline = text.data().underline().expect("Underline should be exposed");
+    assert_eq!(underline.style, TextDecorationStyle::Dotted);
+    assert_eq!((underline.color.red, underline.color.green, underline.color.blue), (255, 0, 0));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('text').style.textDecorationLine='line-through';document.getElementById('text').style.textDecorationStyle='solid';document.getElementById('text').style.textDecorationColor='rgb(0,255,0)';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let text = find_first_matching_node(root, |node| matches!(node.role(), Role::TextRun | Role::Label))
+        .expect("Static text should be exposed");
+    assert_eq!(text.data().underline(), None);
+    let strike = text.data().strikethrough().expect("Strikethrough should be exposed");
+    assert_eq!(strike.style, TextDecorationStyle::Solid);
+    assert_eq!((strike.color.red, strike.color.green, strike.color.blue), (0, 255, 0));
 }
 
 #[test]

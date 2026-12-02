@@ -5561,6 +5561,18 @@ impl VirtualMethods for Element {
         // examples include `href`, `disabled`, `aria-label`, `value`, and `type`.
         self.upcast::<Node>()
             .add_pending_accessibility_damage(cx.no_gc(), AccessibilityDamage::Node);
+        if attr.namespace() == &ns!() &&
+            matches!(
+                attr.local_name(),
+                &local_name!("class") | &local_name!("style")
+            )
+        {
+            self.upcast::<Node>()
+                .add_pending_accessibility_damage_for_subtree(
+                    cx.no_gc(),
+                    AccessibilityDamage::Layout,
+                );
+        }
 
         // TODO: This should really only take into account the actual attributes that are used
         // for the content attribute property.

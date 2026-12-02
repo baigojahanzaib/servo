@@ -23,7 +23,8 @@ use servo_base::print_tree::PrintTree;
 use servo_base::text::{AssumeUnder4GB, RangeAny, Utf32CodeUnits};
 use servo_config::pref;
 use style::dom::{NodeInfo, OpaqueNode};
-use style::values::specified::text::TextAlignKeyword;
+use style::values::computed::TextDecorationLine;
+use style::values::specified::text::{TextAlignKeyword, TextDecorationStyle};
 use style_traits::CSSPixel;
 use web_atoms::{LocalName, local_name, ns};
 use webrender_api::units::LayoutVector2D;
@@ -42,6 +43,37 @@ fn au_rect_to_accesskit_rect(rect: Rect<Au, CSSPixel>) -> accesskit::Rect {
         rect.max_x().to_f64_px(),
         rect.max_y().to_f64_px(),
     )
+}
+
+fn accesskit_color(color: style::color::AbsoluteColor) -> accesskit::Color {
+    let color = color.into_srgb_legacy();
+    let components = *color.raw_components();
+    let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    accesskit::Color {
+        red: channel(components[0]),
+        green: channel(components[1]),
+        blue: channel(components[2]),
+        alpha: channel(components[3]),
+    }
+}
+
+fn accesskit_text_decoration(
+    style: TextDecorationStyle,
+    color: style::color::AbsoluteColor,
+) -> accesskit::TextDecoration {
+    let style = match style {
+        TextDecorationStyle::Dotted => accesskit::TextDecorationStyle::Dotted,
+        TextDecorationStyle::Dashed => accesskit::TextDecorationStyle::Dashed,
+        TextDecorationStyle::Double => accesskit::TextDecorationStyle::Double,
+        TextDecorationStyle::Wavy => accesskit::TextDecorationStyle::Wavy,
+        TextDecorationStyle::None | TextDecorationStyle::Solid => {
+            accesskit::TextDecorationStyle::Solid
+        },
+    };
+    accesskit::TextDecoration {
+        style,
+        color: accesskit_color(color),
+    }
 }
 
 fn utf32_offset_to_grapheme_index(text: &str, offset: Utf32CodeUnits) -> usize {
@@ -687,17 +719,35 @@ impl AccessibilityNode {
             self.dirty_state |= DirtyState::Updated;
             local_damage.insert(LocalAccessibilityDamage::StateChanged);
         }
-        let color = style.get_color().into_srgb_legacy();
-        let components = *color.raw_components();
-        let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let foreground_color = accesskit::Color {
-            red: channel(components[0]),
-            green: channel(components[1]),
-            blue: channel(components[2]),
-            alpha: channel(components[3]),
-        };
+        let foreground_color = accesskit_color(*style.get_color());
         if self.accesskit_node.foreground_color() != Some(foreground_color) {
             self.accesskit_node.set_foreground_color(foreground_color);
+            self.dirty_state |= DirtyState::Updated;
+            local_damage.insert(LocalAccessibilityDamage::StateChanged);
+        }
+
+        let decoration_line = style.get_text_decoration_line();
+        let decoration_color = style.resolve_color(style.get_text_decoration_color());
+        let decoration_style = style.slow_clone_text_decoration_style();
+        let underline = decoration_line
+            .intersects(TextDecorationLine::UNDERLINE)
+            .then(|| accesskit_text_decoration(decoration_style, decoration_color));
+        if self.accesskit_node.underline() != underline {
+            match underline {
+                Some(underline) => self.accesskit_node.set_underline(underline),
+                None => self.accesskit_node.clear_underline(),
+            }
+            self.dirty_state |= DirtyState::Updated;
+            local_damage.insert(LocalAccessibilityDamage::StateChanged);
+        }
+        let strikethrough = decoration_line
+            .intersects(TextDecorationLine::LINE_THROUGH)
+            .then(|| accesskit_text_decoration(decoration_style, decoration_color));
+        if self.accesskit_node.strikethrough() != strikethrough {
+            match strikethrough {
+                Some(strikethrough) => self.accesskit_node.set_strikethrough(strikethrough),
+                None => self.accesskit_node.clear_strikethrough(),
+            }
             self.dirty_state |= DirtyState::Updated;
             local_damage.insert(LocalAccessibilityDamage::StateChanged);
         }
