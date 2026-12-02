@@ -370,27 +370,46 @@ impl AccessibilityTree {
             }
         }
 
-        let mut radio_groups: FxHashMap<(RadioGroupKey, Option<NodeId>), Vec<NodeId>> =
-            FxHashMap::default();
+        #[derive(Clone, Eq, Hash, PartialEq)]
+        enum RadioGrouping {
+            Native(RadioGroupKey, Option<NodeId>),
+            Container(NodeId),
+            Singleton(NodeId),
+        }
+
+        let mut radio_groupings = FxHashMap::default();
+        let mut radio_groups: FxHashMap<RadioGrouping, Vec<NodeId>> = FxHashMap::default();
         for node_id in &ordered_live_node_ids {
             let Some(node) = self.nodes.get(node_id) else {
                 continue;
             };
-            let key = {
+            let (key, mut ancestor) = {
                 let node = node.borrow();
-                (node.role() == Role::RadioButton)
-                    .then(|| node.radio_group_key().cloned())
-                    .flatten()
+                if node.role() != Role::RadioButton {
+                    continue;
+                }
+                (node.radio_group_key().cloned(), node.parent())
             };
-            let Some(key) = key else {
-                continue;
+            let grouping = if let Some(key) = key {
+                // A missing or empty name puts a native radio button in a singleton group.
+                RadioGrouping::Native(key.clone(), key.0.is_none().then_some(*node_id))
+            } else {
+                let mut container = None;
+                while let Some(current) = ancestor {
+                    let (current_id, role, parent) = {
+                        let current = current.borrow();
+                        (current.id(), current.role(), current.parent())
+                    };
+                    if role == Role::RadioGroup {
+                        container = Some(current_id);
+                        break;
+                    }
+                    ancestor = parent;
+                }
+                container.map_or(RadioGrouping::Singleton(*node_id), RadioGrouping::Container)
             };
-            // A missing or empty name puts a radio button in a singleton group.
-            let singleton = key.0.is_none().then_some(*node_id);
-            radio_groups
-                .entry((key, singleton))
-                .or_default()
-                .push(*node_id);
+            radio_groupings.insert(*node_id, grouping.clone());
+            radio_groups.entry(grouping).or_default().push(*node_id);
         }
 
         for node_id in ordered_live_node_ids {
@@ -402,11 +421,10 @@ impl AccessibilityTree {
                 update.add(&mut node);
             }
             let radio_group_members = if node.role() == Role::RadioButton {
-                node.radio_group_key()
-                    .and_then(|key| {
-                        let singleton = key.0.is_none().then_some(node_id);
-                        radio_groups.get(&(key.clone(), singleton)).cloned()
-                    })
+                radio_groupings
+                    .get(&node_id)
+                    .and_then(|grouping| radio_groups.get(grouping))
+                    .cloned()
                     .unwrap_or_default()
             } else {
                 Vec::new()

@@ -3037,6 +3037,43 @@ fn test_accessibility_native_radio_groups_shadow_roots() {
 }
 
 #[test]
+fn test_accessibility_aria_radio_groups() {
+    let url = concat!(
+        "data:text/html,<!DOCTYPE html>",
+        "<div role='radiogroup'>",
+        "<div role='radio' aria-label='A one'></div>",
+        "<div role='radio' aria-label='A two'></div>",
+        "</div>",
+        "<div role='radiogroup'><div role='radio' aria-label='B one'></div></div>",
+        "<div role='radio' aria-label='Ungrouped'></div>"
+    );
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let radio = |label: &str| {
+        find_first_matching_node(root.clone(), |node| {
+            node.role() == Role::RadioButton && node.label() == Some(label.to_owned())
+        })
+        .expect("ARIA radio should be exposed")
+    };
+    let (a1, a2, b1, ungrouped) = (
+        radio("A one"),
+        radio("A two"),
+        radio("B one"),
+        radio("Ungrouped"),
+    );
+    assert_eq!(
+        a1.data().radio_group(),
+        &[a1.locate().0, a2.locate().0]
+    );
+    assert_eq!(
+        a2.data().radio_group(),
+        &[a1.locate().0, a2.locate().0]
+    );
+    assert_eq!(b1.data().radio_group(), &[b1.locate().0]);
+    assert_eq!(ungrouped.data().radio_group(), &[ungrouped.locate().0]);
+}
+
+#[test]
 fn test_accessibility_click_link() {
     let url = "data:text/html,<!DOCTYPE html>\
                <a id='link' href='data:text/html,just%20a%20text%20node'>this is a link</a>";
