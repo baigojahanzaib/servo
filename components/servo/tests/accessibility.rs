@@ -2108,6 +2108,38 @@ fn test_accessibility_remaining_aria_roles() {
 }
 
 #[test]
+fn test_accessibility_native_disclosure_expand_action() {
+    let url = "data:text/html,<!DOCTYPE html><details id='details'><summary>More information</summary><p>Details content</p></details>";
+    let (servo_test, delegate, _webview, mut tree) = build_webview_and_tree(url);
+    let assert_disclosure = |tree: &accesskit_consumer::Tree, expanded, expand, collapse| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let summary = find_first_matching_node(root, |node| {
+            node.role() == Role::DisclosureTriangle
+        })
+        .expect("Summary should be exposed as a disclosure triangle");
+        assert_eq!(summary.data().is_expanded(), Some(expanded));
+        assert_eq!(summary.data().supports_action(Action::Expand), expand);
+        assert_eq!(summary.data().supports_action(Action::Collapse), collapse);
+    };
+    assert_disclosure(&tree, false, true, false);
+
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let summary = find_first_matching_node(root, |node| {
+        node.role() == Role::DisclosureTriangle
+    })
+    .expect("Summary should be exposed as a disclosure triangle");
+    let (target_node, target_tree) = summary.locate();
+    servo_test.servo.forward_accessibility_action(ActionRequest {
+        action: Action::Expand,
+        target_tree,
+        target_node,
+        data: None,
+    });
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 2);
+    assert_disclosure(&tree, true, false, true);
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
