@@ -1311,6 +1311,29 @@ fn test_accessibility_clickable_roles_and_actions() {
 }
 
 #[test]
+fn test_accessibility_selection_roles() {
+    let url = "data:text/html,<!DOCTYPE html><div role='tablist'><div id='tab' role='tab' aria-label='First' aria-selected='false'>One</div></div><div role='listbox'><div role='option' aria-label='Choice' aria-selected='true'>Choice text</div></div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_selected = |tree: &accesskit_consumer::Tree, role, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let control = find_first_matching_node(root, |node| node.role() == role)
+            .expect("Selection role should be exposed");
+        assert_eq!(control.data().is_selected(), expected);
+        assert!(control.data().supports_action(Action::Click));
+    };
+    assert_selected(&tree, Role::Tab, Some(false));
+    assert_selected(&tree, Role::ListBoxOption, Some(true));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('tab').setAttribute('aria-selected','true');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_selected(&tree, Role::Tab, Some(true));
+}
+
+#[test]
 fn test_accessibility_aria_live() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
