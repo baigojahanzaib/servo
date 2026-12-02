@@ -2328,6 +2328,25 @@ fn test_accessibility_scoped_header_footer_roles() {
 }
 
 #[test]
+fn test_accessibility_spelling_grammar_error_flags() {
+    let url = "data:text/html,<!DOCTYPE html>        <div id='spelling' aria-invalid='spelling'>misspelled</div>        <div id='grammar' aria-invalid='grammar'>grammar</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let spelling = find_first_matching_node(root, |node| {
+        node.data().invalid() == Some(Invalid::Spelling)
+    })
+    .expect("spelling-invalid node should be exposed");
+    assert!(spelling.data().is_spelling_error());
+    assert!(!spelling.data().is_grammar_error());
+    let grammar = find_first_matching_node(root, |node| {
+        node.data().invalid() == Some(Invalid::Grammar)
+    })
+    .expect("grammar-invalid node should be exposed");
+    assert!(grammar.data().is_grammar_error());
+    assert!(!grammar.data().is_spelling_error());
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
