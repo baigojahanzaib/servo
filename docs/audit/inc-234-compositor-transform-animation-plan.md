@@ -147,3 +147,16 @@ rather than a broad behavior switch.
 - Any implementation that bypasses these existing ownership boundaries (for
   example script directly guessing spatial nodes) should be treated as a
   prototype artifact, not the mergeable mechanism.
+
+## Largest unresolved design dependency
+
+The intermediate milestone still needs a way to calculate the animated transform
+without invoking full style resolution. Today the authoritative interpolation
+lives inside stylo's private keyframe/`PropertyAnimation` machinery and is only
+applied while computing element style. `getComputedStyle` is not a valid sampling
+source because it forces the very style/layout work this milestone is meant to
+avoid. Before wiring display-list bindings, implement a narrow stylo helper that
+evaluates one already-validated transform-only `Animation` at a timeline value
+and returns a computed transform value. That helper is a prerequisite commit,
+and its output must exactly match the existing style-path interpolation for the
+same animation/time.
