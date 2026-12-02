@@ -360,6 +360,21 @@ impl AnimationManager {
             return;
         }
 
+        // A reinserted image can resume animation without going through the
+        // image-cache read path that normally re-uploads evicted keys. Ensure
+        // every animated consumer key is resident before sending frame updates:
+        // WebRender panics if asked to update a deleted image key.
+        let animated_image_keys: Vec<_> = self
+            .animating_images
+            .read()
+            .node_to_state_map
+            .values()
+            .filter_map(|state| state.image.id)
+            .collect();
+        window
+            .image_cache()
+            .reupload_evicted_images(animated_image_keys);
+
         let mut freed_animation_bytes = 0usize;
         let updates = self
             .animating_images
