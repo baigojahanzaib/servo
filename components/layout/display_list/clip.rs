@@ -107,7 +107,41 @@ impl StackingContextTreeClipStore {
                         parent_scroll_node_id,
                         parent_clip_chain_id,
                     ),
-                BasicShape::Polygon(_) | BasicShape::PathOrShape(_) => None,
+                BasicShape::Polygon(polygon) => {
+                    // Arbitrary polygon clipping is not yet implemented (it needs
+                    // mask-based clips — see docs/audit/inc-97). One special case
+                    // IS correct to handle with the rect machinery: a polygon whose
+                    // bounding box has zero area can cover nothing, so it clips
+                    // everything. This is not exotic — the zero-area polygon is a
+                    // widespread visually-hidden accessibility pattern (used by
+                    // ebay among others), and treating it as no-op renders hidden
+                    // content visible.
+                    let width_len = Length::new(layout_rect.width());
+                    let height_len = Length::new(layout_rect.height());
+                    let mut min_x = f32::INFINITY;
+                    let mut min_y = f32::INFINITY;
+                    let mut max_x = f32::NEG_INFINITY;
+                    let mut max_y = f32::NEG_INFINITY;
+                    for coord in polygon.coordinates.iter() {
+                        let x = coord.0.resolve(width_len).px();
+                        let y = coord.1.resolve(height_len).px();
+                        min_x = min_x.min(x);
+                        min_y = min_y.min(y);
+                        max_x = max_x.max(x);
+                        max_y = max_y.max(y);
+                    }
+                    if max_x - min_x <= 0.0 || max_y - min_y <= 0.0 {
+                        Some(self.add(
+                            webrender_api::BorderRadius::zero(),
+                            LayoutRect::from_origin_and_size(layout_rect.min, LayoutSize::zero()),
+                            parent_scroll_node_id,
+                            parent_clip_chain_id,
+                        ))
+                    } else {
+                        None
+                    }
+                },
+                BasicShape::PathOrShape(_) => None,
             }
         } else {
             Some(self.add(
