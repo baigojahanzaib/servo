@@ -23,7 +23,7 @@ use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::error::Fallible;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
-use crate::dom::bindings::root::DomRoot;
+use crate::dom::bindings::root::{DomRoot, LayoutDom};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::characterdata::CharacterData;
 use crate::dom::document::Document;
@@ -681,6 +681,12 @@ impl VirtualMethods for HTMLOptionElement {
                 }),
             );
         }
+    }
+}
+
+impl LayoutDom<'_, HTMLOptionElement> {
+    pub(crate) fn selectedness_for_layout(self) -> bool {
+        self.unsafe_get().selectedness.get()
     }
 }
 
