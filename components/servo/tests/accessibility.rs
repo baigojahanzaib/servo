@@ -1792,6 +1792,29 @@ fn test_accessibility_form_control_placeholder_title_names() {
 }
 
 #[test]
+fn test_accessibility_link_url() {
+    let url = "data:text/html,<!DOCTYPE html>               <a id='link' href='https://example.com/start'>Example</a>               <a>Not a link</a>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_urls = |tree: &accesskit_consumer::Tree, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let links: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+            node.role() == Role::Link
+        });
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].data().url(), Some(expected));
+    };
+    assert_urls(&tree, "https://example.com/start");
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('link').setAttribute('href', 'https://example.com/changed');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_urls(&tree, "https://example.com/changed");
+}
+
+#[test]
 fn test_accessibility_empty_input_caret() {
     let url = "data:text/html,<!DOCTYPE html><input id='text' aria-label='Text' placeholder='hint'>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
