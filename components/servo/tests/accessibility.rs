@@ -1996,6 +1996,21 @@ fn test_accessibility_text_overline() {
 }
 
 #[test]
+fn test_accessibility_text_decoration_propagation() {
+    let url = "data:text/html,<!DOCTYPE html>               <div style='text-decoration:underline dotted rgb(255,0,0)'><span><em>nested</em></span></div>               <div style='text-decoration:underline'><span style='display:inline-block'>blocked</span></div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let nested = find_first_matching_node(root.clone(), |node| node.value() == Some("nested".to_owned()))
+        .expect("Nested text should be exposed");
+    let underline = nested.data().underline().expect("Propagated underline should be exposed");
+    assert_eq!(underline.style, TextDecorationStyle::Dotted);
+    assert_eq!((underline.color.red, underline.color.green, underline.color.blue), (255, 0, 0));
+    let blocked = find_first_matching_node(root, |node| node.value() == Some("blocked".to_owned()))
+        .expect("Inline-block text should be exposed");
+    assert_eq!(blocked.data().underline(), None);
+}
+
+#[test]
 fn test_accessibility_text_direction() {
     let url = "data:text/html,<!DOCTYPE html>               <div>Left to right</div><div style='direction:rtl'>Right to left</div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);

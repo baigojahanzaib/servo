@@ -34,6 +34,8 @@ use super::accessibility_tree::{AccessibilityTree, AccessibilityUpdate, TreeChan
 use crate::ArcRefCell;
 use crate::accessibility::AccessibilityContext;
 use crate::cell::WeakRefCell;
+use crate::fragment_tree::FragmentFlags;
+use crate::style_ext::ComputedValuesExt;
 use crate::query::{BoxAreaInclusion, process_box_area_request, process_text_character_geometry_request};
 
 /// Convert a rectangle as layout reports it into the one [`accesskit`] wants.
@@ -788,12 +790,35 @@ impl AccessibilityNode {
             local_damage.insert(LocalAccessibilityDamage::StateChanged);
         }
 
-        let decoration_line = style.get_text_decoration_line();
-        let decoration_color = style.resolve_color(style.get_text_decoration_color());
-        let decoration_style = style.slow_clone_text_decoration_style();
-        let underline = decoration_line
-            .intersects(TextDecorationLine::UNDERLINE)
-            .then(|| accesskit_text_decoration(decoration_style, decoration_color));
+        let propagated_decoration = |kind| {
+            let mut current_node = unsafe { dom_node.dangerous_flat_tree_parent() };
+            while let Some(node) = current_node {
+                let Some(element) = node.as_element() else {
+                    current_node = unsafe { node.dangerous_flat_tree_parent() };
+                    continue;
+                };
+                if element.style_data().is_none() {
+                    current_node = unsafe { node.dangerous_flat_tree_parent() };
+                    continue;
+                }
+                let data = element.element_data();
+                let style = data.styles.primary();
+                if style.get_text_decoration_line().intersects(kind) {
+                    return Some(accesskit_text_decoration(
+                        style.slow_clone_text_decoration_style(),
+                        style.resolve_color(style.get_text_decoration_color()),
+                    ));
+                }
+                // Text decorations propagate through inline descendants, but not
+                // into the contents of atomic inline-level boxes such as inline-blocks.
+                if style.is_atomic_inline_level(FragmentFlags::empty()) {
+                    return None;
+                }
+                current_node = unsafe { node.dangerous_flat_tree_parent() };
+            }
+            None
+        };
+        let underline = propagated_decoration(TextDecorationLine::UNDERLINE);
         if self.accesskit_node.underline() != underline {
             match underline {
                 Some(underline) => self.accesskit_node.set_underline(underline),
@@ -802,9 +827,7 @@ impl AccessibilityNode {
             self.dirty_state |= DirtyState::Updated;
             local_damage.insert(LocalAccessibilityDamage::StateChanged);
         }
-        let strikethrough = decoration_line
-            .intersects(TextDecorationLine::LINE_THROUGH)
-            .then(|| accesskit_text_decoration(decoration_style, decoration_color));
+        let strikethrough = propagated_decoration(TextDecorationLine::LINE_THROUGH);
         if self.accesskit_node.strikethrough() != strikethrough {
             match strikethrough {
                 Some(strikethrough) => self.accesskit_node.set_strikethrough(strikethrough),
@@ -826,9 +849,7 @@ impl AccessibilityNode {
             }
         }
 
-        let overline = decoration_line
-            .intersects(TextDecorationLine::OVERLINE)
-            .then(|| accesskit_text_decoration(decoration_style, decoration_color));
+        let overline = propagated_decoration(TextDecorationLine::OVERLINE);
         if self.accesskit_node.overline() != overline {
             match overline {
                 Some(overline) => self.accesskit_node.set_overline(overline),
