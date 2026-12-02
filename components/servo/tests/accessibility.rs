@@ -1502,6 +1502,28 @@ fn test_accessibility_static_text_is_exposed() {
 }
 
 #[test]
+fn test_accessibility_empty_alt_image_is_presentational() {
+    let url = "data:text/html,<!DOCTYPE html><img id='image' src='missing.png' width='32' height='32' alt=''>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    {
+        let root = assert_tree_structure_and_get_root_web_area(&tree);
+        assert!(find_first_matching_node(root, |node| node.role() == Role::Image).is_none());
+    }
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('image').setAttribute('alt', 'Now meaningful');",
+    );
+    let update = expect_single_update(&servo_test, delegate);
+    tree.update_and_process_changes(update, &mut NoOpChangeHandler);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let image = find_first_matching_node(root, |node| node.role() == Role::Image)
+        .expect("A nonempty alt attribute should expose the image");
+    assert_eq!(image.label(), Some("Now meaningful".to_owned()));
+}
+
+#[test]
 fn test_accessibility_click_link() {
     let url = "data:text/html,<!DOCTYPE html>\
                <a id='link' href='data:text/html,just%20a%20text%20node'>this is a link</a>";

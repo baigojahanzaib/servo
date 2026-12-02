@@ -1002,6 +1002,13 @@ fn role_from_dom_node(dom_node: &ServoLayoutNode<'_>) -> Role {
             if local_name == local_name!("select") {
                 return Role::ComboBox;
             }
+            if local_name == local_name!("img") &&
+                dom_element
+                    .attribute_as_str(&ns!(), &local_name!("alt"))
+                    .is_some_and(str::is_empty)
+            {
+                return Role::GenericContainer;
+            }
             if local_name == local_name!("a") &&
                 dom_element
                     .attribute(&ns!(), &local_name!("href"))
