@@ -78,3 +78,33 @@ namespace is global to the webrender instance, NOT per-painter. This simplifies
 implementation: generate one key + upload a 1×1 opaque white image once
 (painter/compositor init, first resource transaction), store the key where layout
 display-list building can reach it, reference it from every polygon mask clip.
+
+## Final plumbing trace (implementation-ready)
+
+- `DisplayListBuilder` (display_list/mod.rs:100) already carries
+  `image_resolver: Arc<ImageResolver>` — the natural access point for the mask key.
+- `ImageResolver` (layout/context.rs:117) holds `image_cache: Arc<dyn ImageCache>`.
+- Key generation exists: `generate_image_key_blocking(webview_id)` on the paint
+  channel (shared/paint/lib.rs:637); the net image cache already uses it internally
+  (net/image_cache.rs:1426) — so keys are reachable through the image cache trait
+  object layout already owns.
+- Upload mechanism: `ImageUpdate::AddImage(key, descriptor, data, is_animated)`
+  applied in painter.rs:1871 — same channel rasterized images use.
+
+## Concrete implementation shape
+
+1. Add a lazily-initialized `polygon_mask_key: OnceCell<Option<ImageKey>>` to
+   ImageResolver (or a small helper): on first polygon clip, generate key via the
+   image cache's key-generation path + queue the 1×1 white RGBA AddImage update
+   through the same image-update flow the cache uses.
+2. clip.rs polygon arm: resolve coords to absolute LayoutPoints, compute bbox,
+   degenerate -> existing zero-rect fast path, else
+   `wr.define_clip_image_mask(spatial_id, ImageMask{image: white_key, rect: bbox}, &points, fill_rule)`.
+3. The Clip struct/add() path is rect-only — the polygon branch needs to add the
+   clip into the same chain structure (study display_list/mod.rs:508-530 chain
+   wiring; define_clip_image_mask returns a ClipId usable in define_clip_chain
+   identically to rect clips).
+
+Remaining uncertainty: exact ImageCache trait method for ad-hoc key generation +
+upload from layout context (the trait surface may need one small addition — the
+implementing type in net/ already has every primitive).
