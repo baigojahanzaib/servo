@@ -1167,6 +1167,10 @@ impl<'dom> LayoutDom<'dom, HTMLInputElement> {
             .or_else(|| element.default_minimum())
     }
 
+    pub(crate) fn numeric_step_for_layout(self) -> Option<f64> {
+        self.unsafe_get().allowed_value_step()
+    }
+
     pub(crate) fn numeric_maximum_for_layout(self) -> Option<f64> {
         let element = self.unsafe_get();
         self.upcast::<Element>()
