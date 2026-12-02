@@ -6,6 +6,7 @@
 
 use std::cell::{Cell, LazyCell};
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::default::Default;
 use std::f64::consts::PI;
 use std::ops::Deref;
@@ -816,6 +817,7 @@ impl Node {
                 .script_thread()
                 .set_needs_rendering_update();
             self.add_associated_label_control_accessibility_damage(no_gc);
+            self.add_aria_labelledby_dependent_accessibility_damage(no_gc);
         }
     }
 
@@ -841,6 +843,49 @@ impl Node {
                     control_node,
                     AccessibilityDamage::Node,
                 );
+        }
+    }
+
+    /// Accessible names can depend on the text of elements referenced by
+    /// `aria-labelledby`. Damage inside a referenced element therefore also
+    /// damages every element that references its ID. This scan mirrors the
+    /// document-wide lookup used when layout serializes the accessible name.
+    fn add_aria_labelledby_dependent_accessibility_damage(&self, no_gc: &NoGC) {
+        let mut referenced_ids = HashSet::new();
+        for element in self
+            .inclusive_ancestors(ShadowIncluding::No)
+            .filter_map(DomRoot::downcast::<Element>)
+        {
+            let id = element.get_string_attribute(&local_name!("id"));
+            if !id.is_empty() {
+                referenced_ids.insert(id.to_string());
+            }
+        }
+        if referenced_ids.is_empty() {
+            return;
+        }
+
+        let document = self.owner_document_unrooted(no_gc);
+        for node in document
+            .upcast::<Node>()
+            .traverse_preorder(ShadowIncluding::No)
+        {
+            let Some(element) = node.downcast::<Element>() else {
+                continue;
+            };
+            let labelledby = element
+                .get_string_attribute(&local_name!("aria-labelledby"))
+                .to_string();
+            if labelledby.is_empty() ||
+                !labelledby
+                    .split_whitespace()
+                    .any(|id| referenced_ids.contains(id))
+            {
+                continue;
+            }
+            document
+                .accessibility_data_mut()
+                .add_pending_accessibility_damage_for_node(&node, AccessibilityDamage::Node);
         }
     }
 
