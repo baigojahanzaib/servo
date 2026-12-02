@@ -1207,6 +1207,7 @@ fn test_accessibility_display_none_change_scroll() {
 
     let main = find_first_matching_node(root, |node| node.role() == Role::Main)
         .expect("Document should contain a main element");
+    let main_id = main.locate().0;
     assert_rect_eq(
         main.bounding_box().expect("main should have bounds"),
         Rect::new(0.0, 0.0, 1000.0, 100.0),
@@ -1254,9 +1255,12 @@ fn test_accessibility_display_none_change_scroll() {
     let update = expect_single_update(&servo_test, delegate.clone());
     assert_eq!(
         update.nodes.len(),
-        2,
-        "only <article> and <div> should be updated"
+        3,
+        "only the scroller, <article>, and <div> should be updated"
     );
+    let main_data = find_node_matching(&update, |id, _node| id == &main_id);
+    assert_eq!(main_data.scroll_x(), Some(0.0));
+    assert_eq!(main_data.scroll_y(), Some(500.0));
     let transform = Affine::translate((0.0, -500.0));
     let article_data = find_node_matching(&update, |id, _node| id == &article_id);
     assert_eq!(article_data.transform(), Some(&transform));

@@ -1991,6 +1991,21 @@ impl AccessibilityNode {
         update: &mut AccessibilityUpdate,
     ) {
         self.scroll_offset = Some(offset);
+        let scroll_x = offset.x.to_f64().unwrap_or(0.0);
+        let scroll_y = offset.y.to_f64().unwrap_or(0.0);
+        let mut scroll_state_changed = false;
+        if self.accesskit_node.scroll_x() != Some(scroll_x) {
+            self.accesskit_node.set_scroll_x(scroll_x);
+            scroll_state_changed = true;
+        }
+        if self.accesskit_node.scroll_y() != Some(scroll_y) {
+            self.accesskit_node.set_scroll_y(scroll_y);
+            scroll_state_changed = true;
+        }
+        if scroll_state_changed {
+            self.dirty_state |= DirtyState::Updated;
+            update.add(self);
+        }
         let transform = scroll_offset_to_affine(offset);
         for child in self.children() {
             let mut child = child.borrow_mut();
