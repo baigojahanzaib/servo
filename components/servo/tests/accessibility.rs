@@ -1911,6 +1911,56 @@ fn test_accessibility_list_item_marker_style() {
 }
 
 #[test]
+fn test_accessibility_native_dialog_modal_state() {
+    let url = "data:text/html,<!DOCTYPE html><dialog id='dialog'><p>Dialog contents</p></dialog>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_modal = |tree: &accesskit_consumer::Tree, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let dialog = find_first_matching_node(root, |node| node.role() == Role::Dialog)
+            .expect("Dialog should be exposed");
+        assert_eq!(dialog.data().is_modal(), expected);
+    };
+    assert_modal(&tree, false);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('dialog').showModal();",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_modal(&tree, true);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('dialog').close();",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_modal(&tree, false);
+}
+
+#[test]
+fn test_accessibility_aria_modal_state() {
+    let url = "data:text/html,<!DOCTYPE html><dialog id='dialog' aria-modal='true'>Dialog</dialog>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_modal = |tree: &accesskit_consumer::Tree, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let dialog = find_first_matching_node(root, |node| node.role() == Role::Dialog)
+            .expect("ARIA dialog should be exposed");
+        assert_eq!(dialog.data().is_modal(), expected);
+    };
+    assert_modal(&tree, true);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('dialog').removeAttribute('aria-modal');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_modal(&tree, false);
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);

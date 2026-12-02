@@ -21,6 +21,7 @@ use style::data::{ElementDataMut, ElementDataRef};
 use style::properties::ComputedValues;
 use style::selector_parser::{PseudoElement, PseudoElementCascadeType};
 use style::stylist::RuleInclusion;
+use stylo_dom::ElementState;
 
 use crate::dom::bindings::root::LayoutDom;
 use crate::dom::element::Element;
@@ -484,6 +485,12 @@ impl<'dom> ServoLayoutElement<'dom> {
             return textarea.selection_for_layout();
         }
         None
+    }
+
+    /// Whether this is a `<dialog>` element whose live state is modal.
+    pub fn accessibility_is_modal_dialog(&self) -> bool {
+        self.element.local_name() == &local_name!("dialog") &&
+            self.element.get_state_for_layout().contains(ElementState::MODAL)
     }
 
     /// The current checkedness of an input control, if this element is one.
