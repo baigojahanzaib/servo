@@ -120,8 +120,30 @@ Preliminary release measurements (single feather-ui process, this VM):
   each subsequent `UpdateImageForAnimation` removed and dropped that staged
   payload before it could flush. Thus WebRender retained the initial 0-15
   window exactly as the color probe inferred.
-- Fix now under compile validation: new `ImageUpdate::UpdateAnimatedImage`
+- Fix validated in release build: new `ImageUpdate::UpdateAnimatedImage`
   variant. The coalescing router treats it as ordered/structural, painter
   replaces the animation-cache Arc and WebRender image data, and the animation
   manager uses it for window replacement. `FEATHER_ANIMWIN_DEBUG` logging and a
-  unit test for `decode_animated_image_window` are present in the working tree.
+  unit test for `decode_animated_image_window` are present.
+- Controlled-color validation (`/home/ubuntu/wltest/validate_animwin.py`, Xvfb
+  `:99`, release binary, 40-frame 256x256 hue-wheel GIF) sampled the image center
+  at 2s intervals: displayed nearest frame indices were `5, 9, 13, 17, 21, 26,
+  30, 34` at t=3..17s. No modulo-16 collapse occurred after the first crossing.
+  Diagnostic logs showed both window uploads and both painter replacements:
+  `active=16 window=16 bytes=4194304` and `active=32 window=32 bytes=2097152`,
+  each followed by `ANIMWIN painter animated update`. This is positive visual
+  confirmation that replacement uploads now reach WebRender and that subsequent
+  offsets are interpreted relative to the newly resident window.
+- Validation runtime RSS for the small controlled-color page was roughly
+  272-280MB across the probe. (That probe is a correctness signal, not the
+  large-image memory benchmark.)
+- Large-image release-build memory validation on Xvfb `:99` with
+  `giftest.html` / `biganim.gif` (200x1024x768 frames, 6.3MiB encoded):
+  total process RSS was 365.6MB at 5s, 366.0MB at 10s, 355.8MB at 20s, and
+  365.6MB at 35s. This is stable across repeated window replacements and inside
+  the original target range (~300-350MB modulo runtime variance), versus the
+  pre-fix ~999MB inc-221 probe.
+- The earlier 677MB reading was an invalid harness invocation: `--help` was
+  accidentally passed as the launch URL and the probe used the real desktop
+  display rather than the controlled GIF page. Refuted as a measurement
+  artifact, not a memory regression.
