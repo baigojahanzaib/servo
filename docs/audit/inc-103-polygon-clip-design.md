@@ -69,3 +69,12 @@ polygon clip references it. Simplest correct shape: a dedicated well-known key
 uploaded at painter initialization (first transaction), constant key value if the
 key namespace allows, else stored on the painter/layout state and threaded into
 display-list building.
+
+## Correction/refinement: key namespace is compositor-global
+
+ImageKeys are allocated centrally through the compositor channel
+(`generate_image_key_blocking(webview_id)`, net/image_cache.rs:1426/2003) — the
+namespace is global to the webrender instance, NOT per-painter. This simplifies
+implementation: generate one key + upload a 1×1 opaque white image once
+(painter/compositor init, first resource transaction), store the key where layout
+display-list building can reach it, reference it from every polygon mask clip.
