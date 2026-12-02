@@ -119,6 +119,7 @@ use crate::dom::bindings::codegen::Bindings::DocumentBinding::{
     DocumentMethods, DocumentReadyState, NamedPropertyValue,
 };
 use crate::dom::bindings::codegen::Bindings::HTMLIFrameElementBinding::HTMLIFrameElementMethods;
+use crate::dom::bindings::codegen::Bindings::HTMLInputElementBinding::HTMLInputElementMethods;
 use crate::dom::bindings::codegen::Bindings::HistoryBinding::History_Binding::HistoryMethods;
 use crate::dom::bindings::codegen::Bindings::ImageBitmapBinding::{
     ImageBitmapOptions, ImageBitmapSource,
@@ -166,6 +167,9 @@ use crate::dom::fetchlaterresult::FetchLaterResult;
 use crate::dom::geolocation::Geolocation;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::history::History;
+use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
+use crate::dom::html::form_controls::input_type::ValueChangeEvents;
+use crate::dom::html::form_controls::text_control::TextControlElement;
 use crate::dom::html::htmlcollection::{CollectionFilter, HTMLCollection};
 use crate::dom::html::htmliframeelement::HTMLIFrameElement;
 use crate::dom::idbfactory::IDBFactory;
@@ -4317,8 +4321,31 @@ impl Window {
         for action_request in actions {
             let target_opaque = action_request.target;
             let target = unsafe { from_untrusted_node_address(target_opaque.into()) };
-            if action_request.action == Action::Click {
-                target.fire_synthetic_pointer_event_not_trusted(cx, atom!("click"));
+            match action_request.action {
+                Action::Click => {
+                    target.fire_synthetic_pointer_event_not_trusted(cx, atom!("click"));
+                },
+                Action::Increment | Action::Decrement => {
+                    if let Some(input) = target.downcast::<HTMLInputElement>() &&
+                        !input.is_read_only_or_disabled()
+                    {
+                        let value_before = input.ValueAsNumber();
+                        let result = if action_request.action == Action::Increment {
+                            input.StepUp(cx, 1)
+                        } else {
+                            input.StepDown(cx, 1)
+                        };
+                        if let Err(error) = result {
+                            debug!("Accessibility numeric step action failed: {error:?}");
+                        } else if input.ValueAsNumber() != value_before {
+                            input.fire_value_change_events(
+                                cx,
+                                ValueChangeEvents::Input | ValueChangeEvents::Change,
+                            );
+                        }
+                    }
+                },
+                _ => {},
             }
         }
     }

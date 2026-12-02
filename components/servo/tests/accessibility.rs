@@ -15,8 +15,8 @@ use accesskit::{Action, ActionRequest, Affine, NodeId, Rect, Toggled, TreeId, Tr
 use accesskit_consumer::{FilterResult, TreeChangeHandler, common_filter};
 use euclid::Scale;
 use servo::{
-    DiagnosticsLoggingOption, InputEvent, Key, KeyState, KeyboardEvent, LoadStatus, NamedKey, Opts,
-    Preferences, Scroll, WebView, WebViewBuilder, WebViewPoint, WebViewVector,
+    DiagnosticsLoggingOption, InputEvent, JSValue, Key, KeyState, KeyboardEvent, LoadStatus,
+    NamedKey, Opts, Preferences, Scroll, WebView, WebViewBuilder, WebViewPoint, WebViewVector,
 };
 use url::Url;
 use webrender_api::units::{DevicePoint, DeviceVector2D};
@@ -1601,6 +1601,79 @@ fn test_accessibility_numeric_and_nontext_input_values() {
 }
 
 #[test]
+fn test_accessibility_numeric_input_increment_decrement_actions() {
+    let url = "data:text/html,<!DOCTYPE html>               <input id='range' type='range' aria-label='Volume' min='10' max='90' step='5' value='25'>               <input type='range' aria-label='Disabled volume' step='5' value='25' disabled>               <input type='range' aria-label='Readonly volume' step='5' value='25' readonly>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "window.numericEvents = []; const range = document.getElementById('range'); range.addEventListener('input', () => numericEvents.push('input')); range.addEventListener('change', () => numericEvents.push('change'));",
+    );
+
+    let (target_node, target_tree) = {
+        let root = assert_tree_structure_and_get_root_web_area(&tree);
+        let range = find_first_matching_node(root.clone(), |node| {
+            node.role() == Role::Slider && node.label() == Some("Volume".to_owned())
+        })
+        .expect("Tree should include the enabled range input");
+        assert!(range.data().supports_action(Action::Increment));
+        assert!(range.data().supports_action(Action::Decrement));
+        let disabled = find_first_matching_node(root.clone(), |node| {
+            node.role() == Role::Slider && node.label() == Some("Disabled volume".to_owned())
+        })
+        .expect("Tree should include the disabled range input");
+        assert!(!disabled.data().supports_action(Action::Increment));
+        assert!(!disabled.data().supports_action(Action::Decrement));
+        let readonly = find_first_matching_node(root, |node| {
+            node.role() == Role::Slider && node.label() == Some("Readonly volume".to_owned())
+        })
+        .expect("Tree should include the readonly range input");
+        assert!(readonly.data().supports_action(Action::Increment));
+        assert!(readonly.data().supports_action(Action::Decrement));
+        range.locate()
+    };
+
+    servo_test.servo.forward_accessibility_action(ActionRequest {
+        action: Action::Increment,
+        target_tree,
+        target_node,
+        data: None,
+    });
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 2);
+    let (target_node, target_tree) = {
+        let root = assert_tree_structure_and_get_root_web_area(&tree);
+        let range = find_first_matching_node(root, |node| {
+            node.role() == Role::Slider && node.label() == Some("Volume".to_owned())
+        })
+        .expect("Tree should still include the range input");
+        assert_eq!(range.numeric_value(), Some(30.0));
+        range.locate()
+    };
+    assert_eq!(
+        evaluate_javascript(&servo_test, webview.clone(), "window.numericEvents.join(',')"),
+        Ok(JSValue::String("input,change".to_owned()))
+    );
+
+    servo_test.servo.forward_accessibility_action(ActionRequest {
+        action: Action::Decrement,
+        target_tree,
+        target_node,
+        data: None,
+    });
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 2);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let range = find_first_matching_node(root, |node| {
+        node.role() == Role::Slider && node.label() == Some("Volume".to_owned())
+    })
+    .expect("Tree should still include the range input");
+    assert_eq!(range.numeric_value(), Some(25.0));
+    assert_eq!(
+        evaluate_javascript(&servo_test, webview, "window.numericEvents.join(',')"),
+        Ok(JSValue::String("input,change,input,change".to_owned()))
+    );
+}
+
+#[test]
 fn test_accessibility_select_value_and_mutation() {
     let url = "data:text/html,<!DOCTYPE html>               <select id='select' aria-label='Choices'><option>One</option><option selected>Two</option></select>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
@@ -1656,7 +1729,7 @@ fn test_accessibility_click_link() {
     let root = assert_tree_structure_and_get_root_web_area(&tree);
     let children: Vec<accesskit_consumer::NodeRef> = root.children().collect();
     let text = children[0];
-    assert_eq!(text.role(), Role::TextRun);
+    assert_eq!(text.role(), Role::Label);
     assert_eq!(text.value(), Some("just a text node".to_owned()));
 }
 
