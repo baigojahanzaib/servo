@@ -16,7 +16,7 @@ use image::{
 use log::debug;
 
 use crate::{
-    CorsStatus, ImageFrame, ImageMetadata, PixelFormat, RasterImage, Repeat,
+    CorsStatus, ImageFrame, ImageMetadata, PixelFormat, RasterImage, Repeat, detect_image_format,
     rgba8_premultiply_inplace,
 };
 
@@ -338,6 +338,41 @@ pub(crate) fn decode_static_image(
     })
 }
 
+/// Decode only a contiguous window of animation frames from encoded source bytes.
+///
+/// Animated decoders are stateful, so frames before `first_frame` still have to be
+/// decoded and discarded. Their pixel buffers are dropped immediately rather than
+/// accumulated into the historical all-frames buffer.
+pub(crate) fn decode_animated_image_window(
+    encoded_bytes: &[u8],
+    first_frame: usize,
+    end_frame: usize,
+) -> Option<Vec<u8>> {
+    let format = detect_image_format(encoded_bytes).ok()?;
+    let decoder = DefaultImageDecoder::make_decoder(format, encoded_bytes).ok()?;
+    if !decoder.is_animated() {
+        return None;
+    }
+
+    let mut window_bytes = Vec::new();
+    let mut frames = decoder.animated_decoder().into_frames();
+    for frame_index in 0..end_frame {
+        let decoded_frame = frames.next()?;
+        let mut decoded_frame = match decoded_frame {
+            Ok(decoded_frame) => decoded_frame,
+            Err(error) => {
+                debug!("decode Animated frame window error: {error}");
+                return None;
+            },
+        };
+        if frame_index >= first_frame {
+            rgba8_premultiply_inplace(decoded_frame.buffer_mut());
+            window_bytes.extend_from_slice(decoded_frame.buffer());
+        }
+    }
+    Some(window_bytes)
+}
+
 pub(crate) fn decode_animated_image<'a, T>(
     cors_status: CorsStatus,
     animated_image_decoder: T,
@@ -422,4 +457,29 @@ where
         is_opaque,
         loop_count: Some(loop_count),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use image::{Frame as AnimationFrame, Rgba, RgbaImage};
+
+    use super::*;
+
+    #[test]
+    fn animated_window_decode_starts_at_requested_frame() {
+        let mut encoded = Vec::new();
+        {
+            let mut encoder = gif::GifEncoder::new(&mut encoded);
+            for index in 0..20u8 {
+                let buffer = RgbaImage::from_pixel(2, 1, Rgba([index * 10, 0, 0, 255]));
+                encoder
+                    .encode_frame(AnimationFrame::new(buffer))
+                    .unwrap();
+            }
+        }
+
+        let window = decode_animated_image_window(&encoded, 16, 20).unwrap();
+        assert_eq!(window.len(), 4 * 2 * 4);
+        assert_eq!(&window[0..8], &[160, 0, 0, 255, 160, 0, 0, 255]);
+    }
 }

@@ -15,8 +15,9 @@ use embedder_traits::{AnimationState as AnimationsPresentState, UntrustedNodeAdd
 use js::context::NoGC;
 use layout_api::AnimatingImages;
 use libc::c_void;
-use paint_api::ImageUpdate;
+use paint_api::{ImageUpdate, SerializableImageData};
 use parking_lot::RwLock;
+use pixels::animated_image_upload_window_start;
 use rustc_hash::FxHashMap;
 use script_bindings::cell::DomRefCell;
 use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
@@ -338,6 +339,7 @@ impl AnimationManager {
             return;
         }
 
+        let mut freed_animation_bytes = 0usize;
         let updates = self
             .animating_images
             .write()
@@ -349,14 +351,42 @@ impl AnimationManager {
                 }
 
                 let image = &state.image;
-                let frame = image
-                    .frame_data(state.active_frame)
-                    .expect("No frame found")
-                    .clone();
-                if let Some(mut descriptor) =
-                    image.webrender_image_descriptor_and_offset_for_frame()
+                let window_start = animated_image_upload_window_start(state.active_frame);
+                if state.uploaded_window_start != Some(window_start) {
+                    let (descriptor, data, _) =
+                        image.webrender_image_descriptor_and_data_for_frame(state.active_frame);
+                    if std::env::var("FEATHER_ANIMWIN_DEBUG").is_ok() {
+                        eprintln!(
+                            "ANIMWIN upload key={:?} active={} window={} offset={} bytes={}",
+                            image.id,
+                            state.active_frame,
+                            window_start,
+                            descriptor.offset,
+                            data.len()
+                        );
+                    }
+                    state.uploaded_window_start = Some(window_start);
+                    freed_animation_bytes += image.evict_decoded();
+                    return Some(ImageUpdate::UpdateAnimatedImage(
+                        image.id.unwrap(),
+                        descriptor,
+                        SerializableImageData::Raw(data),
+                    ));
+                }
+
+                if let Some(descriptor) =
+                    image.webrender_image_descriptor_and_offset_for_frame(state.active_frame)
                 {
-                    descriptor.offset = frame.byte_range.start as i32;
+                    if std::env::var("FEATHER_ANIMWIN_DEBUG").is_ok() {
+                        eprintln!(
+                            "ANIMWIN frame key={:?} active={} window={} uploaded={:?} offset={}",
+                            image.id,
+                            state.active_frame,
+                            window_start,
+                            state.uploaded_window_start,
+                            descriptor.offset
+                        );
+                    }
                     Some(ImageUpdate::UpdateImageForAnimation(
                         image.id.unwrap(),
                         descriptor,
@@ -370,6 +400,9 @@ impl AnimationManager {
         window
             .paint_api()
             .update_images(window.webview_id().into(), updates);
+        if freed_animation_bytes > 0 {
+            servo_allocator::purge_arenas();
+        }
 
         self.maybe_schedule_image_animation_update(window, now);
     }

@@ -897,6 +897,9 @@ pub struct ImageAnimationState {
     #[conditional_malloc_size_of]
     pub image: Arc<RasterImage>,
     pub active_frame: usize,
+    /// The deterministic upload window currently present in WebRender for this image.
+    /// `None` means no window advancement update has been sent since this state was created.
+    pub uploaded_window_start: Option<usize>,
     frame_start_time: f64,
 
     /// The number of loops that have fully completed in this [`ImageAnimationState`].
@@ -917,6 +920,7 @@ impl ImageAnimationState {
         Self {
             image,
             active_frame: 0,
+            uploaded_window_start: Some(0),
             frame_start_time: last_update_time,
             completed_loops: completd_loops,
         }

@@ -419,6 +419,16 @@ pub static IMGMEM_ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(
         .unwrap_or(true)
 });
 
+/// Number of animation frames uploaded to WebRender in one contiguous window.
+/// Bounding the window prevents long animations from pinning their entire decoded
+/// frame sequence in the compositor for the lifetime of the image key.
+pub const ANIMATED_IMAGE_UPLOAD_WINDOW_FRAMES: usize = 16;
+
+/// First frame of the deterministic upload window containing `frame_index`.
+pub fn animated_image_upload_window_start(frame_index: usize) -> usize {
+    (frame_index / ANIMATED_IMAGE_UPLOAD_WINDOW_FRAMES) * ANIMATED_IMAGE_UPLOAD_WINDOW_FRAMES
+}
+
 #[derive(Clone)]
 pub struct RasterImage {
     pub metadata: ImageMetadata,
@@ -536,10 +546,10 @@ impl RasterImage {
         bytes
     }
 
-    /// Evict decoded bytes if this is a static image with retained encoded bytes.
-    /// Returns the number of bytes freed. Animated images are never evicted (v1).
+    /// Evict decoded bytes when encoded bytes were retained for re-decode.
+    /// Returns the number of bytes freed.
     pub fn evict_decoded(&self) -> usize {
-        if self.frames.len() != 1 || self.encoded_bytes.is_none() {
+        if self.encoded_bytes.is_none() {
             return 0;
         }
         let mut guard = self.decoded_residency.write().unwrap();
@@ -562,6 +572,60 @@ impl RasterImage {
         self.frames.get(index)
     }
 
+    fn animation_window_bounds(&self, frame_index: usize) -> (usize, usize) {
+        let start = animated_image_upload_window_start(frame_index);
+        (
+            start,
+            (start + ANIMATED_IMAGE_UPLOAD_WINDOW_FRAMES).min(self.frames.len()),
+        )
+    }
+
+    /// Copy one contiguous animation upload window out of the resident full decode,
+    /// or stream-decode just that window from the encoded source after eviction.
+    /// Animated decoders are stateful, so the streaming path still pays the CPU cost
+    /// of decoding preceding frames, but their pixel buffers are dropped immediately.
+    fn animation_window_bytes(&self, first_frame: usize, end_frame: usize) -> Vec<u8> {
+        let byte_start = self.frames[first_frame].byte_range.start;
+        let byte_end = self.frames[end_frame - 1].byte_range.end;
+        {
+            let guard = self.decoded_residency.read().unwrap();
+            if let DecodedBytes::Resident(ref bytes) = *guard {
+                if byte_end <= bytes.len() {
+                    return bytes[byte_start..byte_end].to_vec();
+                }
+            }
+        }
+
+        let encoded = self
+            .encoded_bytes
+            .as_ref()
+            .expect("Evicted animated image without retained encoded bytes");
+        let bytes = decoding::decode_animated_image_window(encoded, first_frame, end_frame)
+            .expect("Re-decode of animation window failed");
+        debug_assert_eq!(bytes.len(), byte_end - byte_start);
+        bytes
+    }
+
+    fn webrender_frame_offset(&self, frame_index: usize) -> i32 {
+        let frame = self
+            .frames
+            .get(frame_index)
+            .unwrap_or_else(|| panic!("Asked for a frame that did not exist: {frame_index:?}"));
+        if !self.should_animate() {
+            return frame.byte_range.start as i32;
+        }
+        let window_start = animated_image_upload_window_start(frame_index);
+        (frame.byte_range.start - self.frames[window_start].byte_range.start) as i32
+    }
+
+    fn webrender_shared_memory_for_frame(&self, frame_index: usize) -> GenericSharedMemory {
+        if !self.should_animate() {
+            return GenericSharedMemory::from_arc_vec(self.materialize_decoded());
+        }
+        let (first_frame, end_frame) = self.animation_window_bounds(frame_index);
+        GenericSharedMemory::from_vec(self.animation_window_bytes(first_frame, end_frame))
+    }
+
     /// Returns tuple containing three items:
     ///   - An [`ImageDescriptor`] descriptor used to describe this image to WebRender
     ///   - A [`GenericSharedMemory`] containing the image data
@@ -578,17 +642,17 @@ impl RasterImage {
         let (format, data, should_animate) = match self.format {
             PixelFormat::BGRA8 => (
                 WebRenderImageFormat::BGRA8,
-                GenericSharedMemory::from_arc_vec(self.materialize_decoded()),
+                self.webrender_shared_memory_for_frame(frame_index),
                 self.should_animate(),
             ),
             PixelFormat::RGBA8 => (
                 WebRenderImageFormat::RGBA8,
-                GenericSharedMemory::from_arc_vec(self.materialize_decoded()),
+                self.webrender_shared_memory_for_frame(frame_index),
                 self.should_animate(),
             ),
             PixelFormat::RGB8 => {
                 let decoded = self.materialize_decoded();
-            let frame_bytes = &decoded[frame.byte_range.clone()];
+                let frame_bytes = &decoded[frame.byte_range.clone()];
                 let mut bytes = Vec::with_capacity(frame_bytes.len() / 3 * 4);
                 for rgb in frame_bytes.chunks(3) {
                     bytes.extend_from_slice(&[rgb[2], rgb[1], rgb[0], 0xff]);
@@ -614,7 +678,7 @@ impl RasterImage {
             size,
             stride: None,
             format,
-            offset: frame.byte_range.start as i32,
+            offset: self.webrender_frame_offset(frame_index),
             flags,
         };
         (descriptor, data, should_animate)
@@ -622,7 +686,10 @@ impl RasterImage {
 
     /// For animations the image already exists in a cache in 'Painter'. We just send the description.
     /// Currently we do not support 'PixelFormat::RGB8'
-    pub fn webrender_image_descriptor_and_offset_for_frame(&self) -> Option<ImageDescriptor> {
+    pub fn webrender_image_descriptor_and_offset_for_frame(
+        &self,
+        frame_index: usize,
+    ) -> Option<ImageDescriptor> {
         if self.format == PixelFormat::RGB8 ||
             self.format == PixelFormat::K8 ||
             self.format == PixelFormat::KA8
@@ -646,7 +713,7 @@ impl RasterImage {
             size,
             stride: None,
             format,
-            offset: 0,
+            offset: self.webrender_frame_offset(frame_index),
             flags,
         };
         Some(descriptor)

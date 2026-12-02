@@ -151,6 +151,13 @@ impl CoalescingImageUpdateQueue {
                         *state.pending_ordered.entry((painter_id, key)).or_insert(0) += 1;
                         passthrough.push(ImageUpdate::UpdateImage(key, desc, data, Some(epoch)));
                     },
+                    ImageUpdate::UpdateAnimatedImage(key, desc, data) => {
+                        if let Some((_, old_data)) = state.pending.remove(&(painter_id, key)) {
+                            dropped_payloads.push(old_data);
+                        }
+                        *state.pending_ordered.entry((painter_id, key)).or_insert(0) += 1;
+                        passthrough.push(ImageUpdate::UpdateAnimatedImage(key, desc, data));
+                    },
                     ImageUpdate::UpdateImageForAnimation(key, desc) => {
                         if let Some((_, old_data)) = state.pending.remove(&(painter_id, key)) {
                             dropped_payloads.push(old_data);
@@ -1047,6 +1054,10 @@ pub enum ImageUpdate {
         SerializableImageData,
         Option<Epoch>,
     ),
+    /// Replace the bounded pixel window for an animated image. This is ordered
+    /// like a structural update rather than coalesced like an epoch-less video
+    /// frame update.
+    UpdateAnimatedImage(ImageKey, ImageDescriptor, SerializableImageData),
     /// Update an [`ImageDescriptor`] for an existing image. This is used primarily
     /// to modify the data offset for image animations.
     UpdateImageForAnimation(ImageKey, ImageDescriptor),
@@ -1067,6 +1078,11 @@ impl Debug for ImageUpdate {
                 .field(image_key)
                 .field(image_desc)
                 .field(epoch)
+                .finish(),
+            Self::UpdateAnimatedImage(image_key, image_desc, _) => f
+                .debug_tuple("UpdateAnimatedImage")
+                .field(image_key)
+                .field(image_desc)
                 .finish(),
             Self::UpdateImageForAnimation(image_key, image_desc) => f
                 .debug_tuple("UpdateAnimation")
