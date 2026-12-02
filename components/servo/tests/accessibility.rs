@@ -1848,6 +1848,32 @@ fn test_accessibility_checkbox_indeterminate() {
 }
 
 #[test]
+fn test_accessibility_native_input_click_actions() {
+    let url = "data:text/html,<!DOCTYPE html><input type='button' aria-label='Native button'><input type='checkbox' aria-label='Native checkbox'><input type='radio' aria-label='Native radio'><input id='disabled' type='checkbox' aria-label='Disabled checkbox' disabled><input type='text' aria-label='Text input'>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    macro_rules! find_by_label {
+        ($tree:expr, $label:expr) => {{
+            let root = assert_tree_structure_and_get_root_web_area($tree);
+            find_first_matching_node(root, |node| node.label().as_deref() == Some($label))
+                .expect("Input should be exposed")
+        }};
+    }
+    for label in ["Native button", "Native checkbox", "Native radio"] {
+        assert!(find_by_label!(&tree, label).data().supports_action(Action::Click));
+    }
+    assert!(!find_by_label!(&tree, "Disabled checkbox").data().supports_action(Action::Click));
+    assert!(!find_by_label!(&tree, "Text input").data().supports_action(Action::Click));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('disabled').removeAttribute('disabled');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert!(find_by_label!(&tree, "Disabled checkbox").data().supports_action(Action::Click));
+}
+
+#[test]
 fn test_accessibility_interactive_aria_roles() {
     let url = "data:text/html,<!DOCTYPE html><div role='button' aria-label='Press'>button text</div><div role='checkbox' aria-label='Check' aria-checked='mixed'>checkbox text</div><div role='radio' aria-label='Choose'>radio text</div><div role='switch' aria-label='Power' aria-checked='true'>switch text</div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
