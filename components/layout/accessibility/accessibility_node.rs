@@ -2464,7 +2464,19 @@ fn element_supports_click_activation(dom_element: &ServoLayoutElement<'_>) -> bo
     }
 
     let local_name = dom_element.local_name().to_ascii_lowercase();
-    if local_name == local_name!("button") {
+    if matches!(local_name, local_name!("button") | local_name!("input")) {
+        if local_name == local_name!("input") {
+            let input_type = dom_element
+                .attribute_as_str(&ns!(), &local_name!("type"))
+                .unwrap_or("text")
+                .to_ascii_lowercase();
+            if !matches!(
+                input_type.as_str(),
+                "button" | "submit" | "reset" | "image" | "file" | "checkbox" | "radio"
+            ) {
+                return false;
+            }
+        }
         return dom_element
             .attribute(&ns!(), &local_name!("disabled"))
             .is_none() &&
