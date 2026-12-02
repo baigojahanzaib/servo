@@ -498,8 +498,13 @@ impl AccessibilityNode {
     ) -> LocalAccessibilityDamage {
         let mut local_damage = LocalAccessibilityDamage::empty();
 
-        // Don't update bounds on nodes in hidden subtrees.
-        if hidden || !layout_damage.intersects(AccessibilityDamage::Layout) {
+        // Don't update bounds on nodes in hidden subtrees. User-agent text
+        // is meaningful even when empty and therefore may have no layout box
+        // or layout damage of its own.
+        let is_ua_widget_text = dom_node.is_text_node() && dom_node.is_in_ua_widget();
+        if (hidden && !is_ua_widget_text) ||
+            (!layout_damage.intersects(AccessibilityDamage::Layout) && !is_ua_widget_text)
+        {
             return local_damage;
         }
 
@@ -515,8 +520,16 @@ impl AccessibilityNode {
                 local_damage.insert(self.clear_hidden());
             }
         } else if dom_node.is_text_node() {
-            if let Some(layout_data) = dom_node.layout_data() &&
-                let Some(rendered_text) = layout_data.rendered_text(RangeAny::new(None, None)) &&
+            let rendered_text = dom_node.layout_data().and_then(|layout_data| {
+                layout_data.rendered_text(RangeAny::new(None, None))
+            });
+            if dom_node.is_in_ua_widget() {
+                let rendered_text = rendered_text.unwrap_or_default();
+                trace!("UA widget text content = {rendered_text:?}");
+                local_damage.insert(self.set_value(rendered_text.as_str()));
+                local_damage.insert(self.set_text_segmentation_for_text(rendered_text.as_str()));
+                local_damage.insert(self.clear_hidden());
+            } else if let Some(rendered_text) = rendered_text &&
                 !rendered_text.trim().is_empty()
             {
                 trace!("node text content = {rendered_text:?}");
@@ -624,12 +637,9 @@ impl AccessibilityNode {
             return self.set_or_clear_text_selection(None);
         };
         let control_text = self.accesskit_node.value().unwrap_or_default().to_owned();
-        let Some((text_run_id, text_run_value)) = self.sole_visible_text_run() else {
+        let Some(text_run_id) = self.text_run_with_value(&control_text) else {
             return self.set_or_clear_text_selection(None);
         };
-        if control_text.is_empty() || control_text != text_run_value {
-            return self.set_or_clear_text_selection(None);
-        }
 
         let total_chars = Utf32CodeUnits::length_of(AssumeUnder4GB, &control_text);
         let start = range.start().unwrap_or(Utf32CodeUnits(0));
@@ -648,19 +658,18 @@ impl AccessibilityNode {
         }))
     }
 
-    fn sole_visible_text_run(&self) -> Option<(NodeId, String)> {
+    /// Find the single text run matching the control value. Placeholder display can hide
+    /// the empty editor visually, but it remains the logical editing text target.
+    fn text_run_with_value(&self, value: &str) -> Option<NodeId> {
         let mut found = None;
         let mut children = VecDeque::from_iter(self.children().cloned());
         while let Some(child) = children.pop_front() {
             let child = child.borrow();
-            if child.is_hidden() {
-                continue;
-            }
-            if child.role() == Role::TextRun {
+            if child.role() == Role::TextRun && child.accesskit_node.value() == Some(value) {
                 if found.is_some() {
                     return None;
                 }
-                found = Some((child.id, child.accesskit_node.value().unwrap_or_default().to_owned()));
+                found = Some(child.id);
                 continue;
             }
             for node in child.children().rev() {
