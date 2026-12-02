@@ -752,7 +752,7 @@ impl AccessibilityNode {
         let host_uses_attribute_name = matches!(
             local_name,
             local_name!("input") | local_name!("textarea") | local_name!("select") |
-                local_name!("img")
+                local_name!("img") | local_name!("iframe")
         );
         let uses_explicit_or_attribute_name =
             host_uses_attribute_name || explicit_name.is_some();
@@ -761,6 +761,15 @@ impl AccessibilityNode {
 
         if let Some(name) = explicit_name {
             return self.set_or_clear_label(Some(name.as_str()));
+        }
+        // HTML-AAM uses an iframe's `title` as its accessible name rather than merely
+        // as tooltip metadata.
+        if local_name == local_name!("iframe") {
+            let title = dom_element
+                .attribute_as_str(&ns!(), &local_name!("title"))
+                .map(str::trim)
+                .filter(|title| !title.is_empty());
+            return self.set_or_clear_label(title);
         }
         if had_explicit_or_attribute_name && !uses_explicit_or_attribute_name {
             return self.clear_label();
@@ -3043,6 +3052,7 @@ static HTML_ELEMENT_ROLE_MAPPINGS: LazyLock<FxHashMap<LocalName, Role>> = LazyLo
         (local_name!("audio"), Role::Audio),
         (local_name!("aside"), Role::Complementary),
         (local_name!("body"), Role::RootWebArea),
+        (local_name!("blockquote"), Role::Blockquote),
         (local_name!("button"), Role::Button),
         (local_name!("canvas"), Role::Canvas),
         (local_name!("caption"), Role::Caption),
@@ -3064,6 +3074,7 @@ static HTML_ELEMENT_ROLE_MAPPINGS: LazyLock<FxHashMap<LocalName, Role>> = LazyLo
         (local_name!("h6"), Role::Heading),
         (local_name!("header"), Role::Banner),
         (local_name!("hr"), Role::Splitter),
+        (local_name!("iframe"), Role::Iframe),
         (local_name!("meter"), Role::Meter),
         (local_name!("progress"), Role::ProgressIndicator),
         (local_name!("img"), Role::Image),
