@@ -496,6 +496,17 @@ impl AccessibilityTree {
             if node.update_radio_group(radio_group_members) {
                 update.add(&mut node);
             }
+            let member_of = if node.role() == Role::RadioButton {
+                match radio_groupings.get(&node_id) {
+                    Some(RadioGrouping::Container(container)) => Some(*container),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if node.update_member_of(member_of) {
+                update.add(&mut node);
+            }
         }
     }
 

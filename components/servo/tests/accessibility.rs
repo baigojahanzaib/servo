@@ -3296,6 +3296,16 @@ fn test_accessibility_aria_radio_groups() {
         owned2.data().radio_group(),
         &[owned1.locate().0, owned2.locate().0]
     );
+    let groups: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.role() == Role::RadioGroup
+    });
+    assert_eq!(groups.len(), 3);
+    assert_eq!(a1.data().member_of(), Some(groups[0].locate().0));
+    assert_eq!(a2.data().member_of(), Some(groups[0].locate().0));
+    assert_eq!(b1.data().member_of(), Some(groups[1].locate().0));
+    assert_eq!(ungrouped.data().member_of(), None);
+    assert_eq!(owned1.data().member_of(), Some(groups[2].locate().0));
+    assert_eq!(owned2.data().member_of(), Some(groups[2].locate().0));
 }
 
 #[test]
