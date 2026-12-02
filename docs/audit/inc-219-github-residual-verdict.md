@@ -46,3 +46,13 @@ it is merely wasteful.
 ## Residuals unaffected
 - ric-chain hot-drain (spec-allowed busy loop) remains a separate item.
 - RAM (github 1.3GB / blank 257MB RSS) remains the worst budget axis — separate dig.
+
+## Addendum — window-size scaling probe (release build)
+CPU measured while animating on github at two window sizes: 1280x820 → ~716% (multi-core,
+llvmpipe threads), 720x480 → ~450%. Area ratio 3.0x, CPU ratio only 1.6x — a mixed cost
+model: a large area-proportional component (full-screen composite+blit through llvmpipe
+every frame — environmental, evaporates on GPU hardware) plus a content-cost component
+(restyle/layout/display-list/raster of the animated region — hardware-independent).
+`renderer.render(size, 0 /* buffer_age */)` in painter.rs:680 always passes buffer_age 0,
+so WebRender is told nothing about reusable back-buffer content; tile-level reuse inside
+WR is unverified either way.
