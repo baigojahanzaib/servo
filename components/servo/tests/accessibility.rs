@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use accesskit::Role::{self, GenericContainer};
 use accesskit::{
-    Action, ActionData, ActionRequest, Affine, Invalid, NodeId, Orientation, Rect, TextPosition,
+    Action, ActionData, ActionRequest, Affine, Invalid, Live, NodeId, Orientation, Rect, TextPosition,
     TextAlign, TextDecorationStyle, TextDirection, TextSelection, Toggled, TreeId, TreeUpdate,
 };
 use accesskit_consumer::{FilterResult, TreeChangeHandler, common_filter};
@@ -1308,6 +1308,35 @@ fn test_accessibility_clickable_roles_and_actions() {
         .expect("Tree should include the button");
     assert_eq!(button.label(), Some("Press me".to_owned()));
     assert!(button.data().supports_action(Action::Click));
+}
+
+#[test]
+fn test_accessibility_aria_live() {
+    let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite'>Ready</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_live = |tree: &accesskit_consumer::Tree, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let status = find_first_matching_node(root, |node| node.role() == Role::Status)
+            .expect("Status should be exposed");
+        assert_eq!(status.data().live(), expected);
+    };
+    assert_live(&tree, Some(Live::Polite));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('status').setAttribute('aria-live','assertive');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_live(&tree, Some(Live::Assertive));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('status').removeAttribute('aria-live');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_live(&tree, None);
 }
 
 #[test]

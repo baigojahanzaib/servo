@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::fmt::Debug;
 use std::sync::LazyLock;
 
-use accesskit::{Action, Affine, Invalid, NodeId, Orientation, Role, TextPosition, TextSelection, Toggled};
+use accesskit::{Action, Affine, Invalid, Live, NodeId, Orientation, Role, TextPosition, TextSelection, Toggled};
 use app_units::Au;
 use bitflags::bitflags;
 use euclid::Rect;
@@ -579,11 +579,25 @@ impl AccessibilityNode {
                     }
                 })
             });
+        let live = dom_element
+            .attribute_as_str(&ns!(), &local_name!("aria-live"))
+            .and_then(|value| {
+                if value.trim().eq_ignore_ascii_case("off") {
+                    Some(Live::Off)
+                } else if value.trim().eq_ignore_ascii_case("assertive") {
+                    Some(Live::Assertive)
+                } else if value.trim().eq_ignore_ascii_case("polite") {
+                    Some(Live::Polite)
+                } else {
+                    None
+                }
+            });
         let mut local_damage = LocalAccessibilityDamage::empty();
         local_damage.insert(
             self.set_or_clear_expanded(aria_bool(&local_name!("aria-expanded"))),
         );
         local_damage.insert(self.set_or_clear_toggled(toggled));
+        local_damage.insert(self.set_or_clear_live(live));
         local_damage
     }
 
@@ -1373,6 +1387,18 @@ impl AccessibilityNode {
         }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::TextChanged
+    }
+
+    fn set_or_clear_live(&mut self, live: Option<Live>) -> LocalAccessibilityDamage {
+        if self.accesskit_node.live() == live {
+            return LocalAccessibilityDamage::empty();
+        }
+        match live {
+            Some(live) => self.accesskit_node.set_live(live),
+            None => self.accesskit_node.clear_live(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
     }
 
     fn set_or_clear_expanded(&mut self, expanded: Option<bool>) -> LocalAccessibilityDamage {
