@@ -349,6 +349,7 @@ impl AccessibilityNode {
         if let Some(dom_element) = dom_node.as_element() {
             local_damage.insert(self.update_orientation_from_dom_element(&dom_element));
             local_damage.insert(self.update_link_properties_from_dom_element(&dom_element));
+            local_damage.insert(self.update_language_from_dom_element(&dom_element));
             local_damage.insert(self.update_form_control_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_image_properties_from_dom_element(&dom_element));
         }
@@ -393,6 +394,28 @@ impl AccessibilityNode {
         match url {
             Some(url) => self.accesskit_node.set_url(url),
             None => self.accesskit_node.clear_url(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    /// Update the explicit language tag for this element. AccessKit language is
+    /// inherited through the accessibility tree, so only the element declaring
+    /// `lang` carries the property.
+    fn update_language_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        let language = dom_element
+            .attribute_as_str(&ns!(), &local_name!("lang"))
+            .map(str::trim)
+            .filter(|language| !language.is_empty());
+        if self.accesskit_node.language() == language {
+            return LocalAccessibilityDamage::empty();
+        }
+        match language {
+            Some(language) => self.accesskit_node.set_language(language.to_owned()),
+            None => self.accesskit_node.clear_language(),
         }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::StateChanged
