@@ -28,7 +28,7 @@ pub(crate) struct ExtendableEvent {
     /// by the dispatcher after the event completes dispatch. Heap-wrapped so
     /// the values are properly traced across GCs while the event lives.
     #[ignore_malloc_size_of = "mozjs"]
-    extended_promises: script_bindings::cell::DomRefCell<Vec<js::jsapi::Heap<js::jsval::JSVal>>>,
+    extended_promises: script_bindings::cell::DomRefCell<Vec<Box<js::jsapi::Heap<js::jsval::JSVal>>>>,
 }
 
 impl ExtendableEvent {
@@ -113,9 +113,15 @@ impl ExtendableEventMethods<crate::DomTypeHolder> for ExtendableEvent {
         }
         // Step 2: add the promise to the event's extended lifetime promises.
         // Drained by the dispatcher immediately after dispatch completes.
-        let heap = js::jsapi::Heap::default();
-        heap.set(val.get());
-        self.extended_promises.borrow_mut().push(heap);
+        // Safety: a Heap value must be set in its final memory location —
+        // the write barrier records the containing cell's address. Setting
+        // before the move into the Vec (or letting a Vec realloc move it
+        // afterwards) leaves the barrier pointing at stale memory, so the
+        // value escapes GC tracing and is collected underfoot. The Box
+        // allocation never moves once created; the Vec only moves the box.
+        let mut promises = self.extended_promises.borrow_mut();
+        promises.push(Box::new(js::jsapi::Heap::default()));
+        promises.last().unwrap().set(val.get());
         Ok(())
     }
 
