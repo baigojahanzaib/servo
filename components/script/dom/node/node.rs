@@ -62,6 +62,7 @@ use crate::dom::bindings::codegen::Bindings::AttrBinding::AttrMethods;
 use crate::dom::bindings::codegen::Bindings::CharacterDataBinding::CharacterDataMethods;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLCollectionBinding::HTMLCollectionMethods;
+use crate::dom::bindings::codegen::Bindings::HTMLLabelElementBinding::HTMLLabelElementMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLElementBinding::HTMLElementMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::{
     GetRootNodeOptions, NodeConstants, NodeMethods,
@@ -99,6 +100,7 @@ use crate::dom::event::{Event, EventBubbles, EventCancelable, EventFlags};
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::html::htmlbuttonelement::{ButtonType, CommandState, HTMLButtonElement};
+use crate::dom::html::htmllabelelement::HTMLLabelElement;
 use crate::dom::html::htmlcollection::HTMLCollection;
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::html::htmlformelement::FormControl;
@@ -813,6 +815,32 @@ impl Node {
                 .window()
                 .script_thread()
                 .set_needs_rendering_update();
+            self.add_associated_label_control_accessibility_damage(no_gc);
+        }
+    }
+
+    /// Form-control accessible names can depend on the text of associated label
+    /// elements. Damage inside a label therefore also damages its labeled control.
+    /// Add that damage directly rather than recursively through
+    /// [`Self::add_pending_accessibility_damage`], since an implicitly labeled
+    /// control is itself a descendant of the label.
+    fn add_associated_label_control_accessibility_damage(&self, no_gc: &NoGC) {
+        let control = self
+            .inclusive_ancestors(ShadowIncluding::No)
+            .filter_map(DomRoot::downcast::<HTMLLabelElement>)
+            .find_map(|label| label.GetControl(no_gc));
+        let Some(control) = control else {
+            return;
+        };
+        let control_node = control.upcast::<Node>();
+        let document = control_node.owner_document_unrooted(no_gc);
+        if document.accessibility_active() {
+            document
+                .accessibility_data_mut()
+                .add_pending_accessibility_damage_for_node(
+                    control_node,
+                    AccessibilityDamage::Node,
+                );
         }
     }
 

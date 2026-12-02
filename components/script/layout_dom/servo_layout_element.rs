@@ -30,6 +30,140 @@ use crate::layout_dom::{
     ServoLayoutNode,
 };
 
+fn append_layout_text_content(node: LayoutDom<'_, Node>, text: &mut String) {
+    if node.is_text_node_for_layout() {
+        text.push_str(&node.text_content());
+        return;
+    }
+    let mut child = node.first_child_ref();
+    while let Some(current) = child {
+        append_layout_text_content(current, text);
+        child = current.next_sibling_ref();
+    }
+}
+
+fn normalized_layout_text_content(node: LayoutDom<'_, Node>) -> String {
+    let mut text = String::new();
+    append_layout_text_content(node, &mut text);
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn document_root_for_layout(
+    mut node: LayoutDom<'_, Node>,
+) -> LayoutDom<'_, Node> {
+    while let Some(parent) = node.parent_node_ref() {
+        node = parent;
+    }
+    node
+}
+
+fn find_layout_element_by_id<'dom>(
+    node: LayoutDom<'dom, Node>,
+    id: &str,
+) -> Option<LayoutDom<'dom, Element>> {
+    if let Some(element) = node.downcast::<Element>() &&
+        element.get_attr_val_for_layout(&ns!(), &local_name!("id")) == Some(id)
+    {
+        return Some(element);
+    }
+
+    let mut child = node.first_child_ref();
+    while let Some(current) = child {
+        if let Some(found) = find_layout_element_by_id(current, id) {
+            return Some(found);
+        }
+        child = current.next_sibling_ref();
+    }
+    None
+}
+
+fn collect_layout_label_elements<'dom>(
+    node: LayoutDom<'dom, Node>,
+    labels: &mut Vec<LayoutDom<'dom, Element>>,
+) {
+    if let Some(element) = node.downcast::<Element>() &&
+        element.local_name() == &local_name!("label")
+    {
+        labels.push(element);
+    }
+
+    let mut child = node.first_child_ref();
+    while let Some(current) = child {
+        collect_layout_label_elements(current, labels);
+        child = current.next_sibling_ref();
+    }
+}
+
+fn aria_labelledby_name_for_layout<'dom>(
+    element: LayoutDom<'dom, Element>,
+) -> Option<String> {
+    let labelledby = element.get_attr_val_for_layout(&ns!(), &local_name!("aria-labelledby"))?;
+    let root = document_root_for_layout(element.upcast::<Node>());
+    let mut parts = Vec::new();
+    for id in labelledby.split_whitespace() {
+        if let Some(label_element) = find_layout_element_by_id(root, id) {
+            let text = normalized_layout_text_content(label_element.upcast::<Node>());
+            if !text.is_empty() {
+                parts.push(text);
+            }
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+fn associated_label_name_for_layout<'dom>(
+    element: LayoutDom<'dom, Element>,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    let root = document_root_for_layout(element.upcast::<Node>());
+    if let Some(id) = element.get_attr_val_for_layout(&ns!(), &local_name!("id")) {
+        let mut labels = Vec::new();
+        collect_layout_label_elements(root, &mut labels);
+        for label in labels {
+            if label.get_attr_val_for_layout(&ns!(), &local_name!("for")) != Some(id) {
+                continue;
+            }
+            let text = normalized_layout_text_content(label.upcast::<Node>());
+            if !text.is_empty() {
+                parts.push(text);
+            }
+        }
+    }
+
+    let mut ancestor = element.upcast::<Node>().parent_node_ref();
+    while let Some(node) = ancestor {
+        if let Some(ancestor_element) = node.downcast::<Element>() {
+            if ancestor_element.local_name() == &local_name!("label") &&
+                ancestor_element
+                    .get_attr_val_for_layout(&ns!(), &local_name!("for"))
+                    .is_none()
+            {
+                let text = normalized_layout_text_content(ancestor_element.upcast::<Node>());
+                if !text.is_empty() {
+                    parts.push(text);
+                }
+                break;
+            }
+        }
+        ancestor = node.parent_node_ref();
+    }
+
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+fn accessibility_name_for_layout(element: LayoutDom<'_, Element>) -> Option<String> {
+    if let Some(name) = aria_labelledby_name_for_layout(element) {
+        return Some(name);
+    }
+    if let Some(name) = element.get_attr_val_for_layout(&ns!(), &local_name!("aria-label")) {
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !name.is_empty() {
+            return Some(name);
+        }
+    }
+    associated_label_name_for_layout(element)
+}
+
 impl fmt::Debug for LayoutDom<'_, Element> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "<{}", self.local_name())?;
@@ -62,6 +196,13 @@ impl<'dom> ServoLayoutElement<'dom> {
     /// Note: This should *not* be exposed to layout as it allows access to an ancestor element.
     pub(super) fn shadow_root(&self) -> Option<ServoDangerousStyleShadowRoot<'dom>> {
         self.element.get_shadow_root_for_layout().map(Into::into)
+    }
+
+    /// The explicit or label-derived accessible name for this element, if one is available.
+    /// This uses the layout-safe DOM snapshot and does not include every accessible-name
+    /// rule, but covers `aria-labelledby`, `aria-label`, and associated label elements.
+    pub fn accessibility_name(&self) -> Option<String> {
+        accessibility_name_for_layout(self.element)
     }
 
     /// The current text-control value, using the layout-safe text input state rather

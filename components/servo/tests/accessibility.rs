@@ -1397,6 +1397,67 @@ fn test_accessibility_form_control_state_and_dynamic_updates() {
 }
 
 #[test]
+fn test_accessibility_form_control_accessible_names() {
+    let url = "data:text/html,<!DOCTYPE html>\
+               <span id='name-ref'>Labelled by text</span>\
+               <label for='explicit'>Explicit label</label>\
+               <input id='explicit'>\
+               <label>Implicit label <input id='implicit'></label>\
+               <input aria-labelledby='name-ref' aria-label='Ignored label'>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+
+    for expected_label in [
+        "Explicit label",
+        "Implicit label",
+        "Labelled by text",
+    ] {
+        assert!(
+            find_first_matching_node(root.clone(), |node| {
+                node.role() == Role::TextInput &&
+                    node.label() == Some(expected_label.to_owned())
+            })
+            .is_some(),
+            "Tree should include a text input labelled {expected_label:?}"
+        );
+    }
+}
+
+#[test]
+fn test_accessibility_label_text_mutation_updates_control_name() {
+    let url = "data:text/html,<!DOCTYPE html>\
+               <label for='explicit'>Original label</label><input id='explicit'>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    {
+        let root = assert_tree_structure_and_get_root_web_area(&tree);
+        assert!(
+            find_first_matching_node(root, |node| {
+                node.role() == Role::TextInput &&
+                    node.label() == Some("Original label".to_owned())
+            })
+            .is_some()
+        );
+    }
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.querySelector('label').textContent = 'Updated label';",
+    );
+
+    let update = expect_single_update(&servo_test, delegate);
+    tree.update_and_process_changes(update, &mut NoOpChangeHandler);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    assert!(
+        find_first_matching_node(root, |node| {
+            node.role() == Role::TextInput &&
+                node.label() == Some("Updated label".to_owned())
+        })
+        .is_some()
+    );
+}
+
+#[test]
 fn test_accessibility_click_link() {
     let url = "data:text/html,<!DOCTYPE html>\
                <a id='link' href='data:text/html,just%20a%20text%20node'>this is a link</a>";
