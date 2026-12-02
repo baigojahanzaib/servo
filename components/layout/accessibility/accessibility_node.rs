@@ -601,6 +601,24 @@ impl AccessibilityNode {
             self.set_or_clear_selected(aria_bool(&local_name!("aria-selected"))),
         );
         local_damage.insert(self.set_or_clear_live(live));
+        local_damage.insert(self.set_or_clear_flag(
+            aria_bool(&local_name!("aria-busy")),
+            self.accesskit_node.is_busy(),
+            accesskit::Node::set_busy,
+            accesskit::Node::clear_busy,
+        ));
+        local_damage.insert(self.set_or_clear_flag(
+            aria_bool(&local_name!("aria-atomic")),
+            self.accesskit_node.is_live_atomic(),
+            accesskit::Node::set_live_atomic,
+            accesskit::Node::clear_live_atomic,
+        ));
+        local_damage.insert(self.set_or_clear_flag(
+            aria_bool(&local_name!("aria-modal")),
+            self.accesskit_node.is_modal(),
+            accesskit::Node::set_modal,
+            accesskit::Node::clear_modal,
+        ));
         local_damage
     }
 
@@ -1390,6 +1408,26 @@ impl AccessibilityNode {
         }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::TextChanged
+    }
+
+    fn set_or_clear_flag(
+        &mut self,
+        value: Option<bool>,
+        current: bool,
+        set: fn(&mut accesskit::Node),
+        clear: fn(&mut accesskit::Node),
+    ) -> LocalAccessibilityDamage {
+        let enabled = value.unwrap_or(false);
+        if current == enabled {
+            return LocalAccessibilityDamage::empty();
+        }
+        if enabled {
+            set(&mut self.accesskit_node);
+        } else {
+            clear(&mut self.accesskit_node);
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
     }
 
     fn set_or_clear_selected(&mut self, selected: Option<bool>) -> LocalAccessibilityDamage {

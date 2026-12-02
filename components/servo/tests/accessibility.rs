@@ -1311,7 +1311,25 @@ fn test_accessibility_clickable_roles_and_actions() {
 }
 
 #[test]
+fn test_accessibility_region_flags() {
+    let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_flags = |tree: &accesskit_consumer::Tree, busy, atomic| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let status = find_first_matching_node(root, |node| node.role() == Role::Status)
+            .expect("Status should be exposed");
+        assert_eq!(status.data().is_busy(), busy);
+        assert_eq!(status.data().is_live_atomic(), atomic);
+    };
+    assert_flags(&tree, true, true);
+    let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('status').setAttribute('aria-busy','false');document.getElementById('status').removeAttribute('aria-atomic');");
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_flags(&tree, false, false);
+}
+
+#[test]
 fn test_accessibility_selection_roles() {
+
     let url = "data:text/html,<!DOCTYPE html><div role='tablist'><div id='tab' role='tab' aria-label='First' aria-selected='false'>One</div></div><div role='listbox'><div role='option' aria-label='Choice' aria-selected='true'>Choice text</div></div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
     let assert_selected = |tree: &accesskit_consumer::Tree, role, expected| {
