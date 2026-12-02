@@ -160,3 +160,11 @@ evaluates one already-validated transform-only `Animation` at a timeline value
 and returns a computed transform value. That helper is a prerequisite commit,
 and its output must exactly match the existing style-path interpolation for the
 same animation/time.
+
+Correction after further source inspection: the sampling primitive mostly
+already exists. `ElementAnimationSet::get_value_map_for_active_animations(now)`
+is public and internally uses the same private per-animation interpolation path
+as style resolution. Milestone one does not need a new interpolation engine; it
+needs only narrow property classification/extraction from the resulting
+`AnimationValueMap`, plus proof that the map output bits can be converted into
+exactly the same layout transform representation used by normal styling.
