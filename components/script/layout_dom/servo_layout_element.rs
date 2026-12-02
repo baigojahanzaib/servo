@@ -24,7 +24,7 @@ use style::stylist::RuleInclusion;
 use crate::dom::bindings::root::LayoutDom;
 use crate::dom::element::Element;
 use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
-use crate::dom::html::form_controls::htmlselectelement::HTMLSelectElement;
+use crate::dom::html::form_controls::htmloptionelement::HTMLOptionElement;
 use crate::dom::html::form_controls::htmltextareaelement::HTMLTextAreaElement;
 use crate::dom::node::{Node, NodeFlags};
 use crate::layout_dom::{
@@ -94,6 +94,91 @@ fn collect_layout_label_elements<'dom>(
         collect_layout_label_elements(current, labels);
         child = current.next_sibling_ref();
     }
+}
+
+fn collect_select_options_for_layout<'dom>(
+    node: LayoutDom<'dom, Node>,
+    has_optgroup_ancestor: bool,
+    options: &mut Vec<LayoutDom<'dom, Element>>,
+) {
+    let mut child = node.first_child_ref();
+    while let Some(current) = child {
+        if let Some(element) = current.downcast::<Element>() {
+            let local_name = element.local_name();
+            if local_name == &local_name!("option") {
+                options.push(element);
+            } else if local_name != &local_name!("select") &&
+                local_name != &local_name!("hr") &&
+                local_name != &local_name!("datalist")
+            {
+                let is_optgroup = local_name == &local_name!("optgroup");
+                if !(is_optgroup && has_optgroup_ancestor) {
+                    collect_select_options_for_layout(
+                        current,
+                        has_optgroup_ancestor || is_optgroup,
+                        options,
+                    );
+                }
+            }
+        }
+        child = current.next_sibling_ref();
+    }
+}
+
+fn append_option_text_for_layout(node: LayoutDom<'_, Node>, text: &mut String) {
+    if node.is_text_node_for_layout() {
+        text.push_str(&node.text_content());
+        return;
+    }
+    if node
+        .downcast::<Element>()
+        .is_some_and(|element| element.local_name() == &local_name!("script"))
+    {
+        return;
+    }
+    let mut child = node.first_child_ref();
+    while let Some(current) = child {
+        append_option_text_for_layout(current, text);
+        child = current.next_sibling_ref();
+    }
+}
+
+fn option_displayed_label_for_layout(option: LayoutDom<'_, Element>) -> String {
+    let label = option
+        .get_attr_val_for_layout(&ns!(), &local_name!("label"))
+        .filter(|label| !label.is_empty());
+    let text = if let Some(label) = label {
+        label.to_owned()
+    } else {
+        let mut text = String::new();
+        append_option_text_for_layout(option.upcast::<Node>(), &mut text);
+        text
+    };
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn select_value_for_layout(element: LayoutDom<'_, Element>) -> Option<String> {
+    if element.local_name() != &local_name!("select") {
+        return None;
+    }
+    let mut options = Vec::new();
+    collect_select_options_for_layout(element.upcast::<Node>(), false, &mut options);
+    let selected_options = options
+        .iter()
+        .copied()
+        .filter(|option| {
+            option
+                .downcast::<HTMLOptionElement>()
+                .is_some_and(|option| option.selectedness_for_layout())
+        })
+        .collect::<Vec<_>>();
+
+    let value = if selected_options.len() == 1 {
+        option_displayed_label_for_layout(selected_options[0])
+    } else {
+        format!("{} selected", selected_options.len())
+    };
+    (!value.is_empty()).then_some(value)
 }
 
 fn aria_referenced_text_for_layout<'dom>(
@@ -242,6 +327,11 @@ impl<'dom> ServoLayoutElement<'dom> {
         accessibility_name_for_layout(self.element)
     }
 
+    /// The displayed value of a `<select>` control, computed directly from its light-DOM options.
+    pub fn accessibility_select_value(&self) -> Option<String> {
+        select_value_for_layout(self.element)
+    }
+
     /// Whether this table header cell should be exposed as a row header rather
     /// than a column header. This implements the common automatic cases from
     /// HTML-AAM: explicit `scope` first, headers in `thead` as column headers,
@@ -364,8 +454,7 @@ impl<'dom> ServoLayoutElement<'dom> {
         if let Some(input) = self.element.downcast::<HTMLInputElement>() {
             return input.is_textual_or_password_for_layout();
         }
-        self.element.downcast::<HTMLTextAreaElement>().is_some() ||
-            self.element.downcast::<HTMLSelectElement>().is_some()
+        self.element.downcast::<HTMLTextAreaElement>().is_some()
     }
 
     /// The current text-control selection, if this element is a focused textual control.

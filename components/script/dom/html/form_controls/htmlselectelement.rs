@@ -14,6 +14,7 @@ use embedder_traits::{SelectElementOption, SelectElementOptionOrOptgroup};
 use html5ever::{local_name, LocalName, Prefix};
 use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
+use layout_api::AccessibilityDamage;
 use script_bindings::cell::{DomRefCell, Ref};
 use script_bindings::dom::UnrootedDom;
 use style::attr::AttrValue;
@@ -463,10 +464,14 @@ impl HTMLSelectElement {
             format!("{selected_options_count} selected")
         };
 
-        shadow_tree
-            .selected_option
-            .upcast::<CharacterData>()
-            .SetData(cx, displayed_text.trim().into());
+        let displayed_text = displayed_text.trim();
+        let character_data = shadow_tree.selected_option.upcast::<CharacterData>();
+        let value_changed = character_data.Data().str() != displayed_text;
+        character_data.SetData(cx, displayed_text.into());
+        if value_changed {
+            self.upcast::<Node>()
+                .add_pending_accessibility_damage_for_control_state(AccessibilityDamage::Node);
+        }
     }
 
     pub(crate) fn selected_option<'b>(

@@ -2872,14 +2872,15 @@ fn test_accessibility_select_value_and_mutation() {
         let select = find_first_matching_node(root, |node| node.role() == Role::ComboBox)
             .expect("Tree should include the select");
         assert_eq!(select.value().as_deref(), Some("Two"));
+        assert_eq!(select.children().count(), 0);
     }
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('select').selectedIndex = 0;",
     );
-    let updates = wait_for_min_updates(&servo_test, delegate, 2);
+    let updates = wait_for_min_updates(&servo_test, delegate.clone(), 2);
     for update in updates {
         tree.update_and_process_changes(update, &mut NoOpChangeHandler);
     }
@@ -2887,6 +2888,52 @@ fn test_accessibility_select_value_and_mutation() {
     let select = find_first_matching_node(root, |node| node.role() == Role::ComboBox)
         .expect("Tree should still include the select");
     assert_eq!(select.value().as_deref(), Some("One"));
+    assert_eq!(select.children().count(), 0);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.querySelector('#select option').setAttribute('label', 'Updated One');",
+    );
+    let root = apply_single_update(&servo_test, delegate, &mut tree);
+    let select = find_first_matching_node(root, |node| node.role() == Role::ComboBox)
+        .expect("Tree should still include the select");
+    assert_eq!(select.value().as_deref(), Some("Updated One"));
+    assert_eq!(select.children().count(), 0);
+}
+
+#[test]
+fn test_accessibility_select_option_value_sources() {
+    let url = concat!(
+        "data:text/html,<!DOCTYPE html>",
+        "<select aria-label='explicit'>",
+        "<optgroup label='Group'>",
+        "<option selected label='  Explicit   Label  '>Ignored text</option>",
+        "</optgroup>",
+        "</select>",
+        "<select aria-label='whitespace'>",
+        "<option selected>  Text%0A  with     whitespace  </option>",
+        "</select>",
+        "<select aria-label='multiple' multiple>",
+        "<option selected>One</option>",
+        "<option selected>Two</option>",
+        "</select>"
+    );
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let selects = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.role() == Role::ComboBox
+    });
+    assert_eq!(selects.len(), 3);
+    let values = selects
+        .iter()
+        .map(|select| select.value().unwrap_or_default())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        values,
+        vec!["Explicit Label", "Text with whitespace", "2 selected"]
+    );
+    assert!(selects.iter().all(|select| select.children().count() == 0));
 }
 
 #[test]
