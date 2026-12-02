@@ -67,6 +67,8 @@ use crate::url::ensure_blob_referenced_by_url_is_kept_alive;
 #[dom_struct]
 pub(crate) struct Notification {
     eventtarget: EventTarget,
+    /// Opaque identifier shared with the embedder for close/click/action routing.
+    id: String,
     /// <https://notifications.spec.whatwg.org/#service-worker-registration>
     serviceworker_registration: Option<Dom<ServiceWorkerRegistration>>,
     /// <https://notifications.spec.whatwg.org/#concept-title>
@@ -224,6 +226,7 @@ impl Notification {
 
         Self {
             eventtarget: EventTarget::new_inherited(),
+            id: Uuid::new_v4().simple().to_string(),
             // A non-persistent notification is a notification whose service worker registration is null.
             serviceworker_registration: None,
             title: title.traced(),
@@ -300,6 +303,7 @@ impl Notification {
             .as_ref()
             .map(|image| image.to_shared());
         EmbedderNotification {
+            id: self.id.clone(),
             title: self.title.to_string(),
             body: self.body.to_string(),
             tag: self.tag.to_string(),
@@ -633,6 +637,11 @@ impl NotificationMethods<crate::DomTypeHolder> for Notification {
 
         // If notification is a non-persistent notification
         // then queue a task to fire an event named close on the Notification object representing notification.
+        self.global()
+            .send_to_embedder(EmbedderMsg::CloseNotification(
+                self.global().webview_id(),
+                self.id.clone(),
+            ));
         if self.serviceworker_registration.is_none() {
             self.global()
                 .task_manager()

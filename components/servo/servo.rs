@@ -805,6 +805,14 @@ impl ServoInner {
                     None => self.delegate.borrow().show_notification(notification),
                 }
             },
+            EmbedderMsg::CloseNotification(webview_id, notification_id) => {
+                match webview_id.and_then(|webview_id| self.get_webview_handle(webview_id)) {
+                    Some(webview) => webview
+                        .delegate()
+                        .close_notification(webview, &notification_id),
+                    None => self.delegate.borrow().close_notification(&notification_id),
+                }
+            },
             EmbedderMsg::ShowConsoleApiMessage(webview_id, level, message) => {
                 match webview_id.and_then(|webview_id| self.get_webview_handle(webview_id)) {
                     Some(webview) => webview
