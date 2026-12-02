@@ -448,6 +448,7 @@ impl AccessibilityNode {
             local_damage.insert(self.update_aria_current_from_dom_element(&dom_element));
             local_damage.insert(self.update_has_popup_from_dom_element(&dom_element));
             local_damage.insert(self.update_keyboard_shortcut_from_dom_element(&dom_element));
+            local_damage.insert(self.update_access_key_from_dom_element(&dom_element));
             local_damage.insert(self.update_autocomplete_from_dom_element(&dom_element));
             local_damage.insert(self.update_multiselectable_from_dom_element(&dom_element));
             local_damage.insert(self.update_table_metadata_from_dom_element(&dom_element));
@@ -977,6 +978,26 @@ impl AccessibilityNode {
         match shortcut {
             Some(shortcut) => self.accesskit_node.set_keyboard_shortcut(shortcut.to_owned()),
             None => self.accesskit_node.clear_keyboard_shortcut(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    /// Update the author-provided activation key hint from the HTML `accesskey` attribute.
+    fn update_access_key_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        let access_key = dom_element
+            .attribute_as_str(&ns!(), &local_name!("accesskey"))
+            .map(str::trim)
+            .filter(|access_key| !access_key.is_empty());
+        if self.accesskit_node.access_key() == access_key {
+            return LocalAccessibilityDamage::empty();
+        }
+        match access_key {
+            Some(access_key) => self.accesskit_node.set_access_key(access_key.to_owned()),
+            None => self.accesskit_node.clear_access_key(),
         }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::StateChanged

@@ -1454,6 +1454,27 @@ fn test_accessibility_aria_keyshortcuts() {
 }
 
 #[test]
+fn test_accessibility_accesskey() {
+    let url = "data:text/html,<!DOCTYPE html><button id='save' accesskey='s'>Save</button>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_access_key = |tree: &accesskit_consumer::Tree, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let button = find_first_matching_node(root, |node| node.role() == Role::Button)
+            .expect("Button should be exposed");
+        assert_eq!(button.data().access_key(), expected);
+    };
+    assert_access_key(&tree, Some("s"));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('save').setAttribute('accesskey','Control+Alt+S');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_access_key(&tree, Some("Control+Alt+S"));
+}
+
+#[test]
 fn test_accessibility_aria_autocomplete() {
     let url = "data:text/html,<!DOCTYPE html><input id='box' aria-autocomplete='both'>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
