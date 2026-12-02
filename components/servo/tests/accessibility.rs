@@ -1593,11 +1593,13 @@ fn test_accessibility_range_widget_values() {
         .expect("Progress should be exposed");
     assert_eq!(progress.data().numeric_value(), Some(0.25));
     assert_eq!(progress.data().max_numeric_value(), Some(1.0));
+    assert_eq!(progress.children().count(), 0);
     let meter = find_first_matching_node(root, |node| node.role() == Role::Meter)
         .expect("Meter should be exposed");
     assert_eq!(meter.data().numeric_value(), Some(0.5));
     assert_eq!(meter.data().min_numeric_value(), Some(0.2));
     assert_eq!(meter.data().max_numeric_value(), Some(0.8));
+    assert_eq!(meter.children().count(), 0);
 
     let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('slider').setAttribute('aria-valuenow','40');");
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
