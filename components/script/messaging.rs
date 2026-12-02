@@ -116,6 +116,7 @@ impl MixedMessage {
                 ScriptThreadMessage::SetAccessibilityActive(..) => None,
                 ScriptThreadMessage::ForwardAccessibilityAction(id, _) => Some(*id),
                 ScriptThreadMessage::NotificationClick(id, _) => Some(*id),
+                ScriptThreadMessage::NotificationClose(id, _) => Some(*id),
                 ScriptThreadMessage::TriggerGarbageCollection => None,
                 ScriptThreadMessage::SetNetworkOnlineState(_) => None,
             },

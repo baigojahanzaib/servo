@@ -2241,6 +2241,11 @@ impl ScriptThread {
                     global.fire_notification_click(&notification_id);
                 }
             },
+            ScriptThreadMessage::NotificationClose(pipeline_id, notification_id) => {
+                if let Some(global) = self.documents.borrow().find_global(pipeline_id) {
+                    global.fire_notification_close(&notification_id);
+                }
+            },
             ScriptThreadMessage::TriggerGarbageCollection => unsafe {
                 // Keep no empty chunks in reserve so the GC below actually
                 // decommits them back to the OS instead of caching them for

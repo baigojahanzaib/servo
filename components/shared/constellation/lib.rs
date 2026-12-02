@@ -126,6 +126,8 @@ pub enum EmbedderToConstellationMessage {
     ForwardAccessibilityAction(ActionRequest),
     /// Forward activation of a displayed notification back to the notification's originating document.
     NotificationClick(WebViewId, String),
+    /// Forward platform/user closure of a displayed notification back to its originating document.
+    NotificationClose(WebViewId, String),
     /// Clears the session history for the `WebView` with the given `WebViewId`, leaving
     /// the `WebView` with only the current URL in its session history.
     ClearSessionHistory(WebViewId),

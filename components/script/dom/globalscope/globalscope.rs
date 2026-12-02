@@ -3373,6 +3373,13 @@ impl GlobalScope {
         self.notification_map.borrow_mut().remove(id);
     }
 
+    pub(crate) fn fire_notification_close(&self, id: &str) {
+        let notification = self.notification_map.borrow_mut().remove(id);
+        if let Some(notification) = notification {
+            notification.queue_close_event();
+        }
+    }
+
     pub(crate) fn fire_notification_click(&self, id: &str) {
         let notification = self
             .notification_map
