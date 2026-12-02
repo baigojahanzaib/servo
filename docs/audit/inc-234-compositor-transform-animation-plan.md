@@ -131,3 +131,19 @@ rather than a broad behavior switch.
 - `AnimationState::needs_to_be_ticked` is private today. Eligibility should use
   public/added helpers rather than reimplementing lifecycle semantics in
   layout.
+
+## Concrete attachment points
+
+- `PaintDisplayListInfo` is the right transport for layout-to-paint animation
+  metadata. It already carries `caret_property_binding` and is consumed by
+  `Painter` before `PipelineAnimations::handle_new_display_list`.
+- `BaseFragment.tag` already carries the `OpaqueNode` and pseudo-element chain
+  for non-anonymous fragments, so stacking-context construction can key
+  eligibility without new DOM plumbing.
+- `ReferenceFrameNodeInfo` is the right serialized place for an optional
+  transform binding key, because `layout/display_list/mod.rs` already matches
+  on that node when deciding `PropertyBinding::Value` versus what should become
+  `PropertyBinding::Binding`.
+- Any implementation that bypasses these existing ownership boundaries (for
+  example script directly guessing spatial nodes) should be treated as a
+  prototype artifact, not the mergeable mechanism.
