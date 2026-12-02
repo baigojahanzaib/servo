@@ -871,8 +871,15 @@ pub(crate) fn extract_key(
     // multiEntry key with r otherwise. Rethrow any exceptions.
     let key = match multi_entry {
         Some(true) => {
-            // TODO: implement convert_value_to_multientry_key
-            unimplemented!("multiEntry keys are not yet supported");
+            // multiEntry is an index-only concept; object-store key extraction
+            // never uses it and no caller passes Some(true). Index extraction
+            // goes through `extract_index_keys`, which implements multiEntry
+            // fully. Fall back to plain conversion rather than panicking if a
+            // future caller hits this arm.
+            match convert_value_to_key(cx, r.handle(), None)? {
+                ConversionResult::Valid(key) => key,
+                ConversionResult::Invalid => return Ok(ExtractionResult::Invalid),
+            }
         },
         _ => match convert_value_to_key(cx, r.handle(), None)? {
             ConversionResult::Valid(key) => key,
