@@ -397,6 +397,7 @@ impl AccessibilityNode {
             local_damage.insert(self.update_invalid_from_dom_element(&dom_element));
             local_damage.insert(self.update_aria_current_from_dom_element(&dom_element));
             local_damage.insert(self.update_has_popup_from_dom_element(&dom_element));
+            local_damage.insert(self.update_keyboard_shortcut_from_dom_element(&dom_element));
             local_damage.insert(self.update_aria_state_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_description_from_dom_element(&dom_element));
             local_damage.insert(self.update_form_control_properties_from_dom_element(&dom_element));
@@ -670,6 +671,26 @@ impl AccessibilityNode {
         match has_popup {
             Some(has_popup) => self.accesskit_node.set_has_popup(has_popup),
             None => self.accesskit_node.clear_has_popup(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    /// Update keyboard shortcut hints from `aria-keyshortcuts`.
+    fn update_keyboard_shortcut_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        let shortcut = dom_element
+            .attribute_as_str(&ns!(), &local_name!("aria-keyshortcuts"))
+            .map(str::trim)
+            .filter(|shortcut| !shortcut.is_empty());
+        if self.accesskit_node.keyboard_shortcut() == shortcut {
+            return LocalAccessibilityDamage::empty();
+        }
+        match shortcut {
+            Some(shortcut) => self.accesskit_node.set_keyboard_shortcut(shortcut.to_owned()),
+            None => self.accesskit_node.clear_keyboard_shortcut(),
         }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::StateChanged
