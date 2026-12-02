@@ -55,5 +55,26 @@ early as compaction-resistant state; validation results are appended when measur
 
 ## Current implementation status
 
-Code edited on branch `devin/inc-228-animated-image-window`; compile validation
-is in progress on the fresh Linux VM. No measurement has been recorded yet.
+Code edited and committed on branch `devin/inc-228-animated-image-window` as
+commit `21d610357d4` (`images: bound animated image uploads to frame windows`).
+`cargo check` passed through feather shell-new on the fresh Linux VM using
+`LIBCLANG_PATH=/usr/lib/llvm-14/lib SYSTEM_DEPS_DAV1D_BUILD_INTERNAL=always`.
+The release build was still compiling/linking at the last banked state.
+
+Probe state on this VM:
+- fixture directory `/home/ubuntu/wltest` (not `/tmp`; fresh VM state);
+- generated `/home/ubuntu/wltest/biganim.gif`: 200 GIF frames at 1024x768 logical
+  canvas, 10fps, 6.3MiB encoded;
+- `/home/ubuntu/wltest/giftest.html`, `/home/ubuntu/wltest/gifnav.html`,
+  `/home/ubuntu/wltest/bigstatic.png` exist;
+- HTTP server command: `python3 -m http.server 9421 --bind 127.0.0.1` from
+  `/home/ubuntu/wltest` (currently started as a background process);
+- RSS probe harness: `/home/ubuntu/wltest/measure_feather_rss.py`; usage
+  `python3 measure_feather_rss.py http://127.0.0.1:9421/giftest.html 35 gif`.
+  It launches `/home/ubuntu/repos/feather/shell-new/target/release/feather-ui`
+  with `FEATHER_START_URL`, sums `/proc` VmRSS for matching feather processes,
+  samples at 5/10/20/35s, and terminates them afterward.
+- Do not run recursive `rustfmt` in the servo repo; it creates large unrelated
+  formatting diffs. Keep edits focused.
+
+No runtime measurement has been recorded yet.
