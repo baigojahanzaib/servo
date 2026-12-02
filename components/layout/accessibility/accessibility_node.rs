@@ -22,11 +22,13 @@ use script::layout_dom::{ServoLayoutElement, ServoLayoutNode};
 use servo_base::print_tree::PrintTree;
 use servo_base::text::{AssumeUnder4GB, RangeAny, Utf32CodeUnits};
 use servo_config::pref;
+use style::counter_style::CounterStyle;
 use style::dom::{NodeInfo, OpaqueNode};
-use style::values::computed::TextDecorationLine;
+use style::values::computed::{Image, TextDecorationLine};
 use style::values::computed::font::SingleFontFamily;
 use style::values::specified::text::{TextAlignKeyword, TextDecorationStyle};
 use style_traits::{CSSPixel, ToCss};
+use stylo_atoms::atom;
 use web_atoms::{LocalName, local_name, ns};
 use webrender_api::units::LayoutVector2D;
 
@@ -442,6 +444,7 @@ impl AccessibilityNode {
             local_damage.insert(self.update_aria_hidden_from_dom_element(&dom_element));
             local_damage.insert(self.update_heading_level_from_dom_element(&dom_element));
             local_damage.insert(self.update_orientation_from_dom_element(&dom_element));
+            local_damage.insert(self.update_list_style_from_dom_element(&dom_element));
             local_damage.insert(self.update_link_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_language_from_dom_element(&dom_element));
             local_damage.insert(self.update_role_description_from_dom_element(&dom_element));
@@ -822,6 +825,54 @@ impl AccessibilityNode {
         match language {
             Some(language) => self.accesskit_node.set_language(language.to_owned()),
             None => self.accesskit_node.clear_language(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    /// Update list-item marker style from the computed CSS list properties.
+    fn update_list_style_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        if self.role() != Role::ListItem || dom_element.style_data().is_none() {
+            if self.accesskit_node.list_style().is_some() {
+                self.accesskit_node.clear_list_style();
+                self.dirty_state |= DirtyState::Updated;
+                return LocalAccessibilityDamage::StateChanged;
+            }
+            return LocalAccessibilityDamage::empty();
+        }
+        let element_data = dom_element.element_data();
+        let list_style = element_data.styles.primary().get_list();
+        let style = if !matches!(list_style.list_style_image, Image::None) {
+            Some(accesskit::ListStyle::Image)
+        } else {
+            match &list_style.list_style_type.0 {
+                CounterStyle::None => None,
+                CounterStyle::Name(name) if name.0 == atom!("disc") => {
+                    Some(accesskit::ListStyle::Disc)
+                },
+                CounterStyle::Name(name) if name.0 == atom!("circle") => {
+                    Some(accesskit::ListStyle::Circle)
+                },
+                CounterStyle::Name(name) if name.0 == atom!("square") => {
+                    Some(accesskit::ListStyle::Square)
+                },
+                CounterStyle::Name(name)
+                    if name.0 == atom!("decimal") || name.0 == atom!("decimal-leading-zero") =>
+                {
+                    Some(accesskit::ListStyle::Numeric)
+                },
+                _ => Some(accesskit::ListStyle::Other),
+            }
+        };
+        if self.accesskit_node.list_style() == style {
+            return LocalAccessibilityDamage::empty();
+        }
+        match style {
+            Some(style) => self.accesskit_node.set_list_style(style),
+            None => self.accesskit_node.clear_list_style(),
         }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::StateChanged

@@ -1801,6 +1801,27 @@ fn test_accessibility_table_header_roles() {
 }
 
 #[test]
+fn test_accessibility_list_item_marker_style() {
+    let url = "data:text/html,<!DOCTYPE html><ul><li id='item' style='list-style-type:square'>Item</li></ul>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_marker = |tree: &accesskit_consumer::Tree, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let item = find_first_matching_node(root, |node| node.role() == Role::ListItem)
+            .expect("List item should be exposed");
+        assert_eq!(item.data().list_style(), expected);
+    };
+    assert_marker(&tree, Some(accesskit::ListStyle::Square));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('item').style.listStyleType='decimal';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_marker(&tree, Some(accesskit::ListStyle::Numeric));
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
