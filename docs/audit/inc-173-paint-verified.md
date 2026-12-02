@@ -12,16 +12,22 @@ T:t60p2
 
 - **t60**: the full 6-second poll loop completed — event loop stayed alive throughout
 - **p2**: both paint entries (`first-paint` + `first-contentful-paint`) present in the performance entry buffer, readable through the standard API
+- **release binary confirmed same-day**: title-only probe `T:DONE-t40-paint2` — entries present on release as well
 
 Paint timing is empirically verified end-to-end: generation, queueing, buffering, retrieval.
 
-## Harness lesson refined (supersedes part of inc-171's lesson)
+## Harness lesson refined — the freeze is INTERMITTENT, not deterministic (corrected same-day)
 
-Earlier probes froze at ~2.3s (t23 of a 100ms poll loop) — but ONLY when the probe mutated nothing visible. A probe that writes textContent every tick runs to completion. The freeze is real in the harness and its mechanism is still unknown (candidates: servo event-loop sleep when no rendering activity occurs; timer scheduling interaction), but it is **not** feather's occlusion path — instrumented occlusion logging shows only `occluded=false` events ever fire on Xvfb, and the webview is never hidden. A wrong-mechanism `FEATHER_NO_THROTTLE` patch was built, tested, and reverted for this reason.
+Follow-up probe on the **release** binary: a title-only 40-tick poll loop (no visible mutations until after the loop) completed fully — `T:DONE-t40-paint2` — with both paint entries present. So paint timing is verified on release as well, and title-only probes do NOT deterministically freeze. The earlier t23 freeze reproduces only sometimes; its trigger and mechanism remain unknown.
 
-Probe-design rule going forward: **probes must mutate visible DOM content in their measurement loops** — title-only mutations freeze. This also explains why heavy-app sweeps (continuous activity) were never affected while static probe pages were.
+What IS established:
 
-Whether the freeze affects real usage is an open question: real pages with passive timer-only activity (e.g. a page polling an API every 30s with no visual change) might hit the same freeze. That is now the top open correctness question in this area — entry point: why does the event loop stop processing timer tasks in the absence of rendering activity, given script threads run on their own threads.
+- The freeze is **not** feather's occlusion path — instrumented logging shows only `occluded=false` events ever fire on Xvfb; the webview is never hidden. A wrong-mechanism `FEATHER_NO_THROTTLE` patch was built, tested, and reverted.
+- The freeze is **not** servo's timer scheduler — the script thread uses deadline-based `select` (messaging.rs `recv`), which fires independent of other activity.
+- When the loop runs, paint entries are present on both debug AND release binaries.
+- Symptom when it occurs: timer chain stops mid-sequence around ~2s post-load. Intermittent.
+
+Whether the intermittent freeze affects real usage is an open question — passive timer-only pages are the at-risk class. Probe-design guidance until root-caused: treat any single frozen probe as inconclusive; repeat runs before reading a freeze as signal, and prefer probes that complete within ~1.5s or include visible mutations.
 
 ## Final PerformanceObserver surface verdict
 
