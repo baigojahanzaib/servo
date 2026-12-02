@@ -21,7 +21,7 @@ degrades major-site UX visibly, **P2** niche/modern-feature absence,
 |---|---|---|---|
 | localStorage/sessionStorage (`Storage`) | IMPLEMENTED | P0 | WebIDL + used across all swept sites |
 | IndexedDB (full IDB* family) | PARTIAL | **P0** | all 11 IDB interfaces present; transaction/versionchange surface exists — but durability/corruption edge cases and some cursor/index paths incomplete; sites using heavy IDB (notion-class) untested |
-| CacheStorage/Cache | PARTIAL | P1 | interface present; primarily matters with service workers |
+| CacheStorage/Cache | IMPLEMENTED | P1 | full cache API verified incl. offline cold-boot serving (inc-69/inc-72) |
 | CookieStore | IMPLEMENTED | P3 | present |
 | StorageManager (estimate/persist) | PARTIAL | P2 | interface present, quota accounting approximate |
 | FileSystemHandle family (showOpenFilePicker etc) | **ABSENT** | P2 | no WebIDL — File System Access API missing entirely |
@@ -32,7 +32,7 @@ degrades major-site UX visibly, **P2** niche/modern-feature absence,
 |---|---|---|---|
 | Dedicated workers | IMPLEMENTED | P0 | full Worker/DedicatedWorkerGlobalScope; used by youtube/twitch |
 | Shared workers | PARTIAL | P2 | SharedWorker IDL present; rare on real sites |
-| Service workers | PARTIAL | **P1** | full SW interface family (ServiceWorker/Container/Registration/GlobalScope) present — registration/messaging infrastructure exists but offline-fetch interception coverage incomplete; sites with SW-first loading (twitter/pinterest shells) can hit empty-cache states |
+| Service workers | IMPLEMENTED-core | **P1** | registration/interception/respondWith/byte-fidelity/full CacheStorage/persistence/lifecycle all verified; offline-first PWA verified server-dead (inc-69). Residual: clients API + controllee-claiming gap (pages not controlled after activation) — the SW arc's substantive items are closed |
 | Worklets (paint/audio) | PARTIAL | P3 | PaintWorkletGlobalScope/TestWorklet present; AudioWorklet absent |
 | WebAssembly | IMPLEMENTED | P0 | SpiderMonkey provides core wasm; threads/SIMD/exception-handling feature-gated |
 | WebTransport | **ABSENT** | P3 | no WebIDL |
@@ -49,9 +49,9 @@ degrades major-site UX visibly, **P2** niche/modern-feature absence,
 | MediaRecorder | **ABSENT** | P2 | no WebIDL |
 | WebRTC (RTCPeerConnection family) | **STUBBED** | **P1** | full interface family present but no real transport stack — no video calls (meet/zoom/discord impossible) |
 | MediaDevices/getUserMedia | PARTIAL | P2 | MediaDevices/MediaDeviceInfo present; camera/mic capture unverified on Linux lane |
-| MediaSession | PARTIAL | P3 | metadata surface present |
+| MediaSession | IMPLEMENTED-linux | P3 | metadata surface present + shell MPRIS bridge verified end-to-end (feather#700) — Linux media keys work |
 | Audio (WebAudio full graph) | IMPLEMENTED | P1 | full AudioNode family present |
-| Autoplay policy | PARTIAL | P1 | attribute-autoplay implemented; js-play works when invoked, but site-js autoplay trigger chains fail on github/twitch (defect 7, untriaged) |
+| Autoplay policy | IMPLEMENTED | P1 | defect 7 CLOSED/exonerated — github/twitch non-autoplay was viewport geometry (intersectionRatio gate unreachable in small test windows), not an engine gap; video autoplays with correct geometry, no engine change |
 
 ## 4. Graphics
 
@@ -70,14 +70,14 @@ degrades major-site UX visibly, **P2** niche/modern-feature absence,
 | Notifications | PARTIAL | P2 | interface present; delivery path unverified |
 | Clipboard | IMPLEMENTED | P1 | interface present; read/write works in shell |
 | Geolocation | IMPLEMENTED | P2 | shell-new has geolocate.rs |
-| Fullscreen | PARTIAL | P1 | no dedicated interface but fullscreenelement machinery exists — youtube fullscreen button untested |
+| Fullscreen | IMPLEMENTED | P1 | verified end-to-end (servo#368): spec-correct TypeError rejection without gesture (inc-75 — TypeError is spec-mandated, not a defect), resolve+exit with real click |
 | Pointer lock | **ABSENT** | P2 | no WebIDL — breaks gaming/3D sites |
-| WakeLock | PARTIAL | P3 | interface present |
+| WakeLock | IMPLEMENTED-spec-visible | P3 | promise resolves with live sentinel after feather shell auto-grant fix (inc-74); engine-side was correct all along |
 | WebShare | **ABSENT** | P3 | no WebIDL |
 | BatteryManager | **ABSENT** | P3 | no WebIDL |
 | Vibration | **ABSENT** | P3 | mobile-only, no WebIDL |
 | PushManager | **ABSENT** | P2 | no push infrastructure |
-| USB/HID/Serial/NFC | **ABSENT** | P3 | no WebIDL (Bluetooth family present!) |
+| USB/HID/Serial/NFC | INTENTIONAL-SHELL | P3 | presence-only shells by design (inc-76) — anti-fraud sign-in compatibility, #251; genuine hardware access unsupported (no backend). NFC absent |
 | Gamepad | IMPLEMENTED | P3 | full interface family |
 | WebXR | PARTIAL | P3 | XR interfaces + FakeXR test infrastructure present |
 | Sensors (accelerometer etc) | **ABSENT** | P3 | no WebIDL |
@@ -133,9 +133,9 @@ Broad CSS2.1+CSS3 base is IMPLEMENTED (15+ major sites render correctly).
 3. **P1: EME/DRM absence** — netflix/prime-class impossible. Upstream-scale (CDM integration).
 4. **P1: WebRTC stub** — no video calling. Upstream-scale.
 5. **P1: compositor-driven animations** — animation-heavy pages cost main-thread; structural absence in servo.
-6. **P1: service worker completion** — SW-first sites hit cache-edge states.
-7. **P1: autoplay trigger chain** (defect 7) — hero/background video doesn't auto-start on github/twitch. Lane-scale dig, entry points banked in scoreboard.
-8. **P1: accessibility tree completeness** — unverified, matters for the product story.
+6. ~~**P1: service worker completion**~~ — SUBSTANTIVELY DONE: offline-first verified server-dead (inc-69); residual is the clients-API/controllee-claiming gap (multi-session structural).
+7. ~~**P1: autoplay trigger chain** (defect 7)~~ — CLOSED/exonerated: viewport geometry, not an engine defect.
+8. **P1: accessibility tree completeness** — Linux end-to-end bridge shipped (feather#689 AT-SPI, merged): feather is screen-reader-visible; node coverage/role completeness vs Chrome still the open verification question.
 9. **P2: File System Access, WebCodecs, MediaRecorder, pointer lock, WebAuthn bridge, push, Navigation API, bg-clip:text glyph path.**
 10. **P3: everything else in the tables above.**
 
