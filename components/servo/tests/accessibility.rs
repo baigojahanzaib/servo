@@ -2032,6 +2032,29 @@ fn test_accessibility_aria_invalid() {
 }
 
 #[test]
+fn test_accessibility_aria_control_states() {
+    let url = "data:text/html,<!DOCTYPE html><input id='text' aria-label='Text' aria-required='true' aria-readonly='true' aria-placeholder='ARIA hint'>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let input = find_first_matching_node(root, |node| node.role() == Role::TextInput)
+        .expect("Input should be exposed");
+    assert!(input.data().is_required());
+    assert!(input.data().is_read_only());
+    assert_eq!(input.data().placeholder(), Some("ARIA hint"));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('text').setAttribute('aria-disabled','true');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let input = find_first_matching_node(root, |node| node.role() == Role::TextInput)
+        .expect("Input should be exposed");
+    assert!(input.data().is_disabled());
+}
+
+#[test]
 fn test_accessibility_text_direction() {
     let url = "data:text/html,<!DOCTYPE html>               <div>Left to right</div><div style='direction:rtl'>Right to left</div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
