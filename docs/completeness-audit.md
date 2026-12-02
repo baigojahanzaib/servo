@@ -31,10 +31,10 @@ degrades major-site UX visibly, **P2** niche/modern-feature absence,
 | API | verdict | impact | evidence |
 |---|---|---|---|
 | Dedicated workers | IMPLEMENTED | P0 | full Worker/DedicatedWorkerGlobalScope; used by youtube/twitch |
-| Shared workers | PARTIAL | P2 | SharedWorker IDL present; rare on real sites |
+| Shared workers | PARTIAL-broken | P2 | implementation substantial (~1574 lines) but echo roundtrip never completes (inc-157, verified-negative vs Chrome); wiring defect in connect pipeline, dig entry point documented; rare on real sites |
 | Service workers | IMPLEMENTED-core | **P1** | registration/interception/respondWith/byte-fidelity/full CacheStorage/persistence/lifecycle all verified; offline-first PWA verified server-dead (inc-69). Residual: clients API + controllee-claiming gap (pages not controlled after activation) — the SW arc's substantive items are closed |
 | Worklets (paint/audio) | PARTIAL | P3 | PaintWorkletGlobalScope/TestWorklet present; AudioWorklet absent |
-| WebAssembly | IMPLEMENTED | P0 | SpiderMonkey provides core wasm; threads/SIMD/exception-handling feature-gated |
+| WebAssembly | IMPLEMENTED-verified | P0 | all 13 canonical wasm-feature-detect vectors pass identically to Chrome — SIMD/memory64/tailCall/relaxedSimd/exceptions included (inc-156); only inverse deviation is ungated SharedArrayBuffer (inc-155) |
 | WebTransport | **ABSENT** | P3 | no WebIDL |
 
 ## 3. Media
@@ -67,7 +67,7 @@ degrades major-site UX visibly, **P2** niche/modern-feature absence,
 
 | API | verdict | impact | evidence |
 |---|---|---|---|
-| Notifications | PARTIAL | P2 | interface present; delivery path unverified |
+| Notifications | PARTIAL | P2 | constructor works; `requestPermission()` promise never settles (inc-157 verified-negative) — permission roundtrip unwired, shell-cooperative fix |
 | Clipboard | IMPLEMENTED | P1 | interface present; read/write works in shell |
 | Geolocation | IMPLEMENTED | P2 | shell-new has geolocate.rs |
 | Fullscreen | IMPLEMENTED | P1 | verified end-to-end (servo#368): spec-correct TypeError rejection without gesture (inc-75 — TypeError is spec-mandated, not a defect), resolve+exit with real click |
@@ -146,12 +146,12 @@ Hard `unimplemented!()`/`todo!()` sites in script/dom (crash-on-hit, not silent 
 
 | site | verdict detail |
 |---|---|
-| cssrule.rs ×10 | `StyleCssRule::CounterStyle`, `Document`, `FontPaletteValues` (+others) — hitting these CSS rule types in CSSOM panics the script thread: `@counter-style`/`@document`/`@font-palette-values` rules ABSENT-with-crash |
+| cssrule.rs ×10 | CORRECTED (inc-158/159): no crash — `@counter-style`/`@font-palette-values` parse fine and are silently DROPPED from CSSOM (cssRules iteration shows them absent, no panic). Silent-absence, not crash-class |
 | indexeddb/key.rs | multiEntry index keys unsupported — IDB PARTIAL confirmed concretely |
 | servoparser/mod.rs | XML tokenizer plaintext state — XHTML edge |
 | webxr/xrlayer.rs, xrreferencespace.rs | XR niche paths |
 
-Correction to §6: `@counter-style`/`@font-palette-values` are ABSENT (crash-class), not merely unverified.
+Correction to §6 SUPERSEDED (inc-158/159): the crash claim is stale — both at-rules parse and survive CSSOM iteration without any panic; they are silently absent from cssRules (dropped), which is spec-noncompliant but harmless. Off the crash-watch list.
 
 ## Appendix B — corrections (increment 3)
 
@@ -239,8 +239,8 @@ Total: 24 crash-path markers across just 5 files. Hitting any of these panics th
 | Shadow DOM | IMPLEMENTED | `attach_shadow` in element.rs:699 + ShadowRoot IDL — verified working implicitly across sweep (site UI components render) |
 | Custom elements | PARTIAL | CustomElementRegistry present with spec-mandated validation; ElementInternals carries the highest unimplemented-marker count (11) — form-associated custom elements incomplete |
 | dynamic import() | IMPLEMENTED | 7 refs in script module machinery — post-#259 modules execute |
-| popover | PARTIAL | htmlelement refs present; anchor-positioning integration unverified |
-| contenteditable/execCommand | PARTIAL | dedicated execcommand/contenteditable module exists — editing fidelity untested in session (critical for docs/notion-class apps, P1 verification candidate) |
+| popover | IMPLEMENTED-verified | `showPopover`/`hidePopover`/`:popover-open` all functional (inc-155); anchor-positioning itself confirmed ABSENT (moderate impact — kits fall back to JS positioning) |
+| contenteditable/execCommand | IMPLEMENTED-verified-core | core editing at Chrome parity — selection/bold/insertText produce identical DOM (inc-154); native undo/redo stack absent (architectural, low impact — real editors use own undo models); cosmetic font-wrapper divergence |
 
 **Pattern across increments 4-6**: servo's DOM/HTML/forms breadth is high — the failure modes are concentrated in (a) entirely absent interface families (WebCodecs/EME/FSAccess/etc), (b) a small set of CSSOM crash paths, (c) deep-feature fidelity within otherwise-implemented areas (editing, custom-element internals, accessibility tree). This inverts the naive expectation: feather is closer to completeness on the classic-web surface than on the modern-app surface.
 
@@ -253,7 +253,7 @@ Total: 24 crash-path markers across just 5 files. Hitting any of these panics th
 | Performance API | PARTIAL | Performance/mark/measure/navigation/resource/paint present; **longtask added in fork (#258)**; layout-shift/event-timing/first-input/LCP absent (engine-deep) |
 | ARIA mixin | IMPLEMENTED (surface) | ARIAMixin present — attribute reflection works; full a11y-tree exposure completeness unverified (P1 verify candidate) |
 | Serial API | PARTIAL | `Serial` interface exists but no `SerialPort` — unusable |
-| wasm SIMD/threads/exceptions | unverified | no pref evidence found in quick scan — SpiderMonkey supports all three, but servo pref-gating needs verification |
+| wasm SIMD/threads/exceptions | VERIFIED-parity | all three pass canonical detection identically to Chrome (inc-156) |
 
 
 ## Appendix J — empirical verification results (increment 11)
@@ -265,7 +265,7 @@ Harnesses: /tmp/restylebench/idbtest.html, swtest.html over localhost http. Debu
 | IndexedDB basic ops | IMPLEMENTED-core | upgrade/write/count/read all pass | IMPLEMENTED (confirmed) |
 | **IndexedDB index queries** | (untested) | CORRECTED (increment 12): not a hang — the entire IDBIndex query surface (get/getKey/getAll/getAllKeys/getAllRecords/count) is **commented out in the WebIDL**; only openCursor/openKeyCursor exist. The test threw TypeError immediately (getAll undefined). ObjectStore has the full surface | **PARTIAL-severe — index direct lookups impossible; only cursor iteration. P0 for app-class sites. Bounded fix: sqlite backend get_all machinery exists (engines/sqlite.rs:178) — the plumbing is absent, not the capability. Lane-scale implementation candidate** |
 | Service worker registration | PARTIAL | `navigator.serviceWorker.register()` resolves, correct scope | IMPLEMENTED (registration) |
-| **Service worker activation** | PARTIAL | **stalls in `installing` state forever — never reaches `active` despite skipWaiting(); fetch interception never engages** | **PARTIAL-confirmed — SW-first sites can't use offline/cache strategies; the registration surface is a facade over a stalled lifecycle** |
+| **Service worker activation** | IMPLEMENTED-verified | **STALE — SUPERSEDED (inc-152): activation completes, `ready` resolves, offline capstone passes end-to-end (servo#530)** | activation verified working |
 
 Two new concrete lane-scale dig targets surfaced: (1) IDB index query hang — likely backend query path or event completion, (2) SW install→activate stall — lifecycle state machine. Both are bounded engine investigations with reliable 10-second repro harnesses.
 
