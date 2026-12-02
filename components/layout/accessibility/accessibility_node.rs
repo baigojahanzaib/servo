@@ -1754,11 +1754,22 @@ fn role_from_role_attribute(dom_element: &ServoLayoutElement<'_>) -> Option<Role
 }
 
 fn element_supports_click_activation(dom_element: &ServoLayoutElement<'_>) -> bool {
+    let aria_disabled = dom_element
+        .attribute_as_str(&ns!(), &local_name!("aria-disabled"))
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"));
+    if matches!(
+        role_from_role_attribute(dom_element),
+        Some(Role::Button | Role::CheckBox | Role::RadioButton | Role::Switch)
+    ) {
+        return !aria_disabled;
+    }
+
     let local_name = dom_element.local_name().to_ascii_lowercase();
     if local_name == local_name!("button") {
         return dom_element
             .attribute(&ns!(), &local_name!("disabled"))
-            .is_none();
+            .is_none() &&
+            !aria_disabled;
     }
     local_name == local_name!("a") &&
         dom_element
