@@ -10,7 +10,7 @@ use accesskit::{Action, Affine, NodeId, Orientation, Role, TextPosition, TextSel
 use app_units::Au;
 use bitflags::bitflags;
 use euclid::Rect;
-use icu_segmenter::GraphemeClusterSegmenter;
+use icu_segmenter::{GraphemeClusterSegmenter, WordSegmenter};
 use layout_api::{
     ARIA_ROLE_TO_ACCESSKIT_ROLE, AccessibilityDamage, BoxAreaType, LayoutElement, LayoutNode,
     LayoutNodeType, SUPPORTED_ARIA_ROLES,
@@ -516,10 +516,10 @@ impl AccessibilityNode {
             {
                 trace!("node text content = {rendered_text:?}");
                 local_damage.insert(self.set_value(rendered_text.as_str()));
-                local_damage.insert(self.set_character_lengths_for_text(rendered_text.as_str()));
+                local_damage.insert(self.set_text_segmentation_for_text(rendered_text.as_str()));
                 local_damage.insert(self.clear_hidden());
             } else {
-                local_damage.insert(self.set_character_lengths_for_text(""));
+                local_damage.insert(self.set_text_segmentation_for_text(""));
                 local_damage.insert(self.set_hidden());
             };
 
@@ -1031,26 +1031,46 @@ impl AccessibilityNode {
         self.accesskit_node.value()
     }
 
-    fn set_character_lengths_for_text(&mut self, text: &str) -> LocalAccessibilityDamage {
-        let mut lengths = Vec::new();
-        let mut previous_boundary = 0;
-        for boundary in GraphemeClusterSegmenter::new()
+    fn set_text_segmentation_for_text(&mut self, text: &str) -> LocalAccessibilityDamage {
+        let grapheme_boundaries: Vec<usize> = GraphemeClusterSegmenter::new()
             .segment_str(text)
-            .skip(1)
-        {
-            let mut length = boundary - previous_boundary;
+            .collect();
+        let mut lengths = Vec::new();
+        for boundaries in grapheme_boundaries.windows(2) {
+            let mut length = boundaries[1] - boundaries[0];
             while length > usize::from(u8::MAX) {
                 lengths.push(u8::MAX);
                 length -= usize::from(u8::MAX);
             }
             lengths.push(length as u8);
-            previous_boundary = boundary;
         }
 
-        if self.accesskit_node.character_lengths() == lengths {
+        let grapheme_index = |byte_offset| {
+            grapheme_boundaries
+                .iter()
+                .filter(|boundary| **boundary != 0 && **boundary <= byte_offset)
+                .count()
+        };
+        let word_starts: Vec<u8> = WordSegmenter::new_auto(Default::default())
+            .segment_str(text)
+            .filter(|boundary| *boundary != 0 && *boundary < text.len())
+            .filter(|boundary| {
+                !text[*boundary..]
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_whitespace)
+            })
+            .map(grapheme_index)
+            .filter_map(|index| u8::try_from(index).ok())
+            .collect();
+
+        if self.accesskit_node.character_lengths() == lengths &&
+            self.accesskit_node.word_starts() == word_starts
+        {
             return LocalAccessibilityDamage::empty();
         }
         self.accesskit_node.set_character_lengths(lengths);
+        self.accesskit_node.set_word_starts(word_starts);
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::StateChanged
     }
