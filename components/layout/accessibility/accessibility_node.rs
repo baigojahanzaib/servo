@@ -480,6 +480,7 @@ impl AccessibilityNode {
             local_damage.insert(self.update_sort_direction_from_dom_element(&dom_element));
             local_damage.insert(self.update_index_text_from_dom_element(&dom_element));
             local_damage.insert(self.update_aria_state_properties_from_dom_element(&dom_element));
+            local_damage.insert(self.update_modal_from_dom_element(&dom_element));
             local_damage.insert(self.update_description_from_dom_element(&dom_element));
             local_damage.insert(self.update_form_control_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_image_properties_from_dom_element(&dom_element));
@@ -1412,13 +1413,25 @@ impl AccessibilityNode {
             accesskit::Node::set_live_atomic,
             accesskit::Node::clear_live_atomic,
         ));
-        local_damage.insert(self.set_or_clear_flag(
-            aria_bool(&local_name!("aria-modal")),
+        local_damage
+    }
+
+    /// Update modal state from `aria-modal` or the live modal state of a native `<dialog>`.
+    /// This is invoked both for attribute damage and layout/state damage because native
+    /// dialog modality changes do not necessarily mutate attributes.
+    fn update_modal_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        let aria_modal = dom_element
+            .attribute_as_str(&ns!(), &local_name!("aria-modal"))
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"));
+        self.set_or_clear_flag(
+            Some(aria_modal || dom_element.accessibility_is_modal_dialog()),
             self.accesskit_node.is_modal(),
             accesskit::Node::set_modal,
             accesskit::Node::clear_modal,
-        ));
-        local_damage
+        )
     }
 
     /// Update accessible descriptions from `aria-describedby` references or direct
@@ -1661,6 +1674,7 @@ impl AccessibilityNode {
                 accesskit::Node::set_clips_children,
                 accesskit::Node::clear_clips_children,
             ));
+            local_damage.insert(self.update_modal_from_dom_element(&dom_element));
         } else if dom_node.is_text_node() {
             let rendered_text = dom_node.layout_data().and_then(|layout_data| {
                 layout_data.rendered_text(RangeAny::new(None, None))
