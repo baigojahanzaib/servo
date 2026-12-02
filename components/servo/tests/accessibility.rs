@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use accesskit::Role::{self, GenericContainer};
 use accesskit::{
-    Action, ActionData, ActionRequest, Affine, Invalid, NodeId, Orientation, Rect, TextPosition,
+    Action, ActionData, ActionRequest, Affine, Invalid, Live, NodeId, Orientation, Rect, TextPosition,
     TextAlign, TextDecorationStyle, TextDirection, TextSelection, Toggled, TreeId, TreeUpdate,
 };
 use accesskit_consumer::{FilterResult, TreeChangeHandler, common_filter};
@@ -1311,6 +1311,107 @@ fn test_accessibility_clickable_roles_and_actions() {
 }
 
 #[test]
+fn test_accessibility_selection_roles() {
+    let url = "data:text/html,<!DOCTYPE html><div role='tablist'><div id='tab' role='tab' aria-label='First' aria-selected='false'>One</div></div><div role='listbox'><div role='option' aria-label='Choice' aria-selected='true'>Choice text</div></div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_selected = |tree: &accesskit_consumer::Tree, role, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let control = find_first_matching_node(root, |node| node.role() == role)
+            .expect("Selection role should be exposed");
+        assert_eq!(control.data().is_selected(), expected);
+        assert!(control.data().supports_action(Action::Click));
+    };
+    assert_selected(&tree, Role::Tab, Some(false));
+    assert_selected(&tree, Role::ListBoxOption, Some(true));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('tab').setAttribute('aria-selected','true');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_selected(&tree, Role::Tab, Some(true));
+}
+
+#[test]
+fn test_accessibility_aria_live() {
+    let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite'>Ready</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_live = |tree: &accesskit_consumer::Tree, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let status = find_first_matching_node(root, |node| node.role() == Role::Status)
+            .expect("Status should be exposed");
+        assert_eq!(status.data().live(), expected);
+    };
+    assert_live(&tree, Some(Live::Polite));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('status').setAttribute('aria-live','assertive');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_live(&tree, Some(Live::Assertive));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('status').removeAttribute('aria-live');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_live(&tree, None);
+}
+
+#[test]
+fn test_accessibility_checkbox_indeterminate() {
+    let url = "data:text/html,<!DOCTYPE html><input id='check' type='checkbox' aria-label='Check'>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_toggled = |tree: &accesskit_consumer::Tree, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let checkbox = find_first_matching_node(root, |node| node.role() == Role::CheckBox)
+            .expect("Checkbox should be exposed");
+        assert_eq!(checkbox.data().toggled(), expected);
+    };
+    assert_toggled(&tree, Some(Toggled::False));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('check').indeterminate=true;",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_toggled(&tree, Some(Toggled::Mixed));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('check').indeterminate=false;",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_toggled(&tree, Some(Toggled::False));
+}
+
+#[test]
+fn test_accessibility_interactive_aria_roles() {
+    let url = "data:text/html,<!DOCTYPE html><div role='button' aria-label='Press'>button text</div><div role='checkbox' aria-label='Check' aria-checked='mixed'>checkbox text</div><div role='radio' aria-label='Choose'>radio text</div><div role='switch' aria-label='Power' aria-checked='true'>switch text</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+
+    for (role, label, toggled) in [
+        (Role::Button, "Press", None),
+        (Role::CheckBox, "Check", Some(Toggled::Mixed)),
+        (Role::RadioButton, "Choose", None),
+        (Role::Switch, "Power", Some(Toggled::True)),
+    ] {
+        let control = find_first_matching_node(root.clone(), |node| node.role() == role)
+            .expect("Interactive ARIA role should be exposed");
+        assert_eq!(control.label().as_deref(), Some(label));
+        assert_eq!(control.data().toggled(), toggled);
+        assert!(control.data().supports_action(Action::Click));
+    }
+}
+
+#[test]
 fn test_accessibility_link_href_mutation_updates_click_action() {
     let url = "data:text/html,<!DOCTYPE html><a id='link'>Example link</a>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
@@ -2073,6 +2174,86 @@ fn test_accessibility_aria_description() {
     let button = find_first_matching_node(root, |node| node.role() == Role::Button)
         .expect("Button should be exposed");
     assert_eq!(button.data().description(), Some("Updated details"));
+}
+
+#[test]
+fn test_accessibility_generic_aria_names() {
+    let url = "data:text/html,<!DOCTYPE html><button id='control' aria-label='Save document'>Visible text</button>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_control_label = |tree: &accesskit_consumer::Tree, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let control = find_first_matching_node(root, |node| node.role() == Role::Button)
+        .expect("Control should be exposed");
+        assert_eq!(control.label().as_deref(), Some(expected));
+    };
+    assert_control_label(&tree, "Save document");
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('control').removeAttribute('aria-label');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_control_label(&tree, "Visible text");
+}
+
+#[test]
+fn test_accessibility_aria_toggle_states() {
+    let url = "data:text/html,<!DOCTYPE html><button id='button' aria-expanded='true' aria-pressed='mixed'>Toggle</button>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_states = |tree: &accesskit_consumer::Tree, expanded, toggled| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let button = find_first_matching_node(root, |node| node.role() == Role::Button)
+            .expect("Button should be exposed");
+        assert_eq!(button.data().is_expanded(), expanded);
+        assert_eq!(button.data().toggled(), toggled);
+    };
+    assert_states(&tree, Some(true), Some(Toggled::Mixed));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('button').setAttribute('aria-expanded','false');document.getElementById('button').setAttribute('aria-pressed','true');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_states(&tree, Some(false), Some(Toggled::True));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('button').removeAttribute('aria-expanded');document.getElementById('button').removeAttribute('aria-pressed');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_states(&tree, None, None);
+}
+
+#[test]
+fn test_accessibility_aria_describedby() {
+    let url = "data:text/html,<!DOCTYPE html><button id='button' aria-describedby='first second' aria-description='fallback'>Go</button><span id='first'>First <b>details</b></span><span id='second'> Second line </span>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_description = |tree: &accesskit_consumer::Tree, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let button = find_first_matching_node(root, |node| node.role() == Role::Button)
+            .expect("Button should be exposed");
+        assert_eq!(button.data().description(), Some(expected));
+    };
+    assert_description(&tree, "First details Second line");
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('first').textContent='Updated details';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_description(&tree, "Updated details Second line");
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('button').removeAttribute('aria-describedby');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_description(&tree, "fallback");
 }
 
 #[test]

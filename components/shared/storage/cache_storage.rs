@@ -93,6 +93,12 @@ pub enum CacheStorageThreadMessage {
         proxy: StorageProxyMap,
         origin: ImmutableOrigin,
     },
+    /// <https://w3c.github.io/ServiceWorker/#cache-storage-keys>
+    /// Enumerate the cache names of the origin (CacheStorage.keys()).
+    KeysCaches {
+        callback: GenericCallback<CacheStorageThreadResponse>,
+        origin: ImmutableOrigin,
+    },
     /// <https://w3c.github.io/ServiceWorker/#cache-put>
     PutEntry {
         cache_name: String,
@@ -133,6 +139,7 @@ pub enum CacheStorageThreadResponse {
     },
     KeysResult(Result<Vec<String>, String>),
     DeleteCacheResult(Result<bool, String>),
+    KeysCachesResult(Result<Vec<String>, String>),
     PutEntryResult(Result<(), String>),
     MatchEntryResult(Result<Option<CachedResponse>, String>),
     DeleteEntryResult(Result<bool, String>),

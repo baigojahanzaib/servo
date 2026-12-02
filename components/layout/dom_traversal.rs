@@ -175,6 +175,16 @@ fn traverse_element<'dom>(
     context: &LayoutContext,
     handler: &mut impl TraversalHandler<'dom>,
 ) {
+    // Elements inserted by script after the restyle traversal completed have
+    // no style data yet — restyle will catch them on the next pass. Without
+    // computed style an element cannot generate boxes, so skipping it here is
+    // correct (equivalent to one transient frame of `display: none`) and
+    // strictly better than panicking in `style()`.
+    if let Some(layout_element) = element.as_element() {
+        if layout_element.style_data().is_none() {
+            return;
+        }
+    }
     let style = element.style(&context.style_context);
     let info = NodeAndStyleInfo::new(element, style);
 

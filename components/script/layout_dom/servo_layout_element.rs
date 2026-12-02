@@ -95,21 +95,28 @@ fn collect_layout_label_elements<'dom>(
     }
 }
 
-fn aria_labelledby_name_for_layout<'dom>(
+fn aria_referenced_text_for_layout<'dom>(
     element: LayoutDom<'dom, Element>,
+    attribute_name: &LocalName,
 ) -> Option<String> {
-    let labelledby = element.get_attr_val_for_layout(&ns!(), &local_name!("aria-labelledby"))?;
+    let references = element.get_attr_val_for_layout(&ns!(), attribute_name)?;
     let root = document_root_for_layout(element.upcast::<Node>());
     let mut parts = Vec::new();
-    for id in labelledby.split_whitespace() {
-        if let Some(label_element) = find_layout_element_by_id(root, id) {
-            let text = normalized_layout_text_content(label_element.upcast::<Node>());
+    for id in references.split_whitespace() {
+        if let Some(referenced_element) = find_layout_element_by_id(root, id) {
+            let text = normalized_layout_text_content(referenced_element.upcast::<Node>());
             if !text.is_empty() {
                 parts.push(text);
             }
         }
     }
     (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+fn aria_labelledby_name_for_layout<'dom>(
+    element: LayoutDom<'dom, Element>,
+) -> Option<String> {
+    aria_referenced_text_for_layout(element, &local_name!("aria-labelledby"))
 }
 
 fn associated_label_name_for_layout<'dom>(
@@ -233,6 +240,15 @@ impl<'dom> ServoLayoutElement<'dom> {
         aria_name_for_layout(self.element)
     }
 
+    /// The accessible description for this element. Referenced `aria-describedby`
+    /// text wins over direct `aria-description` text, matching accessible-description
+    /// precedence, and missing references fall through to the direct attribute.
+    pub fn accessibility_description(&self) -> Option<String> {
+        aria_referenced_text_for_layout(self.element, &local_name!("aria-describedby")).or_else(|| {
+            normalized_nonempty_attribute_for_layout(self.element, &local_name!("aria-description"))
+        })
+    }
+
     /// The resolved target URL for a hyperlink element, if it has a valid `href`.
     pub fn accessibility_url(&self) -> Option<String> {
         if self.element.local_name() != &local_name!("a") &&
@@ -282,6 +298,13 @@ impl<'dom> ServoLayoutElement<'dom> {
         self.element
             .downcast::<HTMLInputElement>()
             .map(|input| input.checkedness_for_layout())
+    }
+
+    /// The current indeterminateness of an input control, if this element is one.
+    pub fn accessibility_indeterminateness(&self) -> Option<bool> {
+        self.element
+            .downcast::<HTMLInputElement>()
+            .map(|input| input.indeterminateness_for_layout())
     }
 
     /// The current numeric value of an input control, if this element is one.

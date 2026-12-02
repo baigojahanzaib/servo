@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::fmt::Debug;
 use std::sync::LazyLock;
 
-use accesskit::{Action, Affine, Invalid, NodeId, Orientation, Role, TextPosition, TextSelection, Toggled};
+use accesskit::{Action, Affine, Invalid, Live, NodeId, Orientation, Role, TextPosition, TextSelection, Toggled};
 use app_units::Au;
 use bitflags::bitflags;
 use euclid::Rect;
@@ -124,6 +124,9 @@ pub(super) struct AccessibilityNode {
     /// The current text-control selection for this element, if any. This is resolved
     /// against this node's text-run descendants after they have been updated.
     text_control_selection: Option<RangeAny<Utf32CodeUnits>>,
+    /// Whether this element uses an explicit or host-language attribute-backed
+    /// accessible name instead of name-from-content.
+    uses_explicit_or_attribute_name: bool,
     /// Any dirty state for the current update.
     dirty_state: DirtyState,
 }
@@ -142,6 +145,7 @@ impl AccessibilityNode {
             opaque_node: None,
             scroll_offset: None,
             text_control_selection: None,
+            uses_explicit_or_attribute_name: false,
             dirty_state: DirtyState::empty(),
         }
     }
@@ -383,17 +387,47 @@ impl AccessibilityNode {
         self.update_action_support(Action::Click, clickable);
 
         if let Some(dom_element) = dom_node.as_element() {
+            local_damage.insert(self.update_accessibility_name_from_dom_element(&dom_element));
             local_damage.insert(self.update_orientation_from_dom_element(&dom_element));
             local_damage.insert(self.update_link_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_language_from_dom_element(&dom_element));
             local_damage.insert(self.update_role_description_from_dom_element(&dom_element));
             local_damage.insert(self.update_invalid_from_dom_element(&dom_element));
+            local_damage.insert(self.update_aria_state_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_description_from_dom_element(&dom_element));
             local_damage.insert(self.update_form_control_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_image_properties_from_dom_element(&dom_element));
         }
 
         local_damage
+    }
+
+    /// Update explicit ARIA accessible names. Elements with host-language
+    /// attribute-backed naming (form controls and images) are marked here but
+    /// serialized by their specialized property updates below.
+    fn update_accessibility_name_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        let explicit_name = dom_element.accessibility_aria_name();
+        let local_name = dom_element.local_name().to_ascii_lowercase();
+        let host_uses_attribute_name = matches!(
+            local_name,
+            local_name!("input") | local_name!("textarea") | local_name!("select") |
+                local_name!("img")
+        );
+        let uses_explicit_or_attribute_name =
+            host_uses_attribute_name || explicit_name.is_some();
+        let had_explicit_or_attribute_name = self.uses_explicit_or_attribute_name;
+        self.uses_explicit_or_attribute_name = uses_explicit_or_attribute_name;
+
+        if let Some(name) = explicit_name {
+            return self.set_or_clear_label(Some(name.as_str()));
+        }
+        if had_explicit_or_attribute_name && !uses_explicit_or_attribute_name {
+            return self.clear_label();
+        }
+        LocalAccessibilityDamage::empty()
     }
 
     /// Update orientation from explicit ARIA state and role-specific defaults.
@@ -512,15 +546,72 @@ impl AccessibilityNode {
         LocalAccessibilityDamage::StateChanged
     }
 
-    /// Update accessible descriptions from direct `aria-description` text.
+    /// Update expanded and toggle states from explicit ARIA attributes. Native
+    /// checkbox/radio checkedness is applied later by the form-control update and
+    /// takes precedence over the ARIA fallback serialized here.
+    fn update_aria_state_properties_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        let aria_bool = |name: &LocalName| {
+            dom_element.attribute_as_str(&ns!(), name).and_then(|value| {
+                if value.trim().eq_ignore_ascii_case("true") {
+                    Some(true)
+                } else if value.trim().eq_ignore_ascii_case("false") {
+                    Some(false)
+                } else {
+                    None
+                }
+            })
+        };
+        let toggled = [local_name!("aria-checked"), local_name!("aria-pressed")]
+            .iter()
+            .find_map(|name| {
+                dom_element.attribute_as_str(&ns!(), name).and_then(|value| {
+                    if value.trim().eq_ignore_ascii_case("true") {
+                        Some(Toggled::True)
+                    } else if value.trim().eq_ignore_ascii_case("mixed") {
+                        Some(Toggled::Mixed)
+                    } else if value.trim().eq_ignore_ascii_case("false") {
+                        Some(Toggled::False)
+                    } else {
+                        None
+                    }
+                })
+            });
+        let live = dom_element
+            .attribute_as_str(&ns!(), &local_name!("aria-live"))
+            .and_then(|value| {
+                if value.trim().eq_ignore_ascii_case("off") {
+                    Some(Live::Off)
+                } else if value.trim().eq_ignore_ascii_case("assertive") {
+                    Some(Live::Assertive)
+                } else if value.trim().eq_ignore_ascii_case("polite") {
+                    Some(Live::Polite)
+                } else {
+                    None
+                }
+            });
+        let mut local_damage = LocalAccessibilityDamage::empty();
+        local_damage.insert(
+            self.set_or_clear_expanded(aria_bool(&local_name!("aria-expanded"))),
+        );
+        local_damage.insert(self.set_or_clear_toggled(toggled));
+        local_damage.insert(
+            self.set_or_clear_selected(aria_bool(&local_name!("aria-selected"))),
+        );
+        local_damage.insert(self.set_or_clear_live(live));
+        local_damage
+    }
+
+    /// Update accessible descriptions from `aria-describedby` references or direct
+    /// `aria-description` text.
     fn update_description_from_dom_element(
         &mut self,
         dom_element: &ServoLayoutElement<'_>,
     ) -> LocalAccessibilityDamage {
-        let description = dom_element
-            .attribute_as_str(&ns!(), &local_name!("aria-description"))
-            .map(str::trim)
-            .filter(|description| !description.is_empty());
+        let description = dom_element.accessibility_description();
+        let description = description.as_deref();
         if self.accesskit_node.description() == description {
             return LocalAccessibilityDamage::empty();
         }
@@ -587,11 +678,14 @@ impl AccessibilityNode {
         }
 
         if matches!(self.role(), Role::CheckBox | Role::RadioButton) {
-            local_damage.insert(
-                self.set_toggled_state(dom_element.accessibility_checkedness().unwrap_or(false)),
-            );
-        } else {
-            local_damage.insert(self.clear_toggled_state());
+            let indeterminate = self.role() == Role::CheckBox &&
+                dom_element.accessibility_indeterminateness().unwrap_or(false);
+            let toggled = if indeterminate {
+                Toggled::Mixed
+            } else {
+                Toggled::from(dom_element.accessibility_checkedness().unwrap_or(false))
+            };
+            local_damage.insert(self.set_or_clear_toggled(Some(toggled)));
         }
 
         let aria_true = |name: &LocalName| {
@@ -992,13 +1086,13 @@ impl AccessibilityNode {
 
         update.counters.nodes_updated_from_tree += 1;
 
-        let uses_explicit_or_attribute_name = matches!(
-            self.html_tag(),
-            Some("input" | "textarea" | "select" | "img")
-        );
         let subtree_or_role_changed = local_damage.contains(LocalAccessibilityDamage::SubtreeChanged) ||
             local_damage.contains(LocalAccessibilityDamage::RoleChanged);
-        if !uses_explicit_or_attribute_name && subtree_or_role_changed {
+        let name_source_or_subtree_changed =
+            local_damage.contains(LocalAccessibilityDamage::SubtreeChanged) ||
+            local_damage.contains(LocalAccessibilityDamage::RoleChanged) ||
+            local_damage.contains(LocalAccessibilityDamage::TextChanged);
+        if !self.uses_explicit_or_attribute_name && name_source_or_subtree_changed {
             if let Some(text) = self.label_from_descendants() {
                 new_damage.insert(self.set_label(text.as_str()));
             } else {
@@ -1296,6 +1390,54 @@ impl AccessibilityNode {
         }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::TextChanged
+    }
+
+    fn set_or_clear_selected(&mut self, selected: Option<bool>) -> LocalAccessibilityDamage {
+        if self.accesskit_node.is_selected() == selected {
+            return LocalAccessibilityDamage::empty();
+        }
+        match selected {
+            Some(selected) => self.accesskit_node.set_selected(selected),
+            None => self.accesskit_node.clear_selected(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    fn set_or_clear_live(&mut self, live: Option<Live>) -> LocalAccessibilityDamage {
+        if self.accesskit_node.live() == live {
+            return LocalAccessibilityDamage::empty();
+        }
+        match live {
+            Some(live) => self.accesskit_node.set_live(live),
+            None => self.accesskit_node.clear_live(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    fn set_or_clear_expanded(&mut self, expanded: Option<bool>) -> LocalAccessibilityDamage {
+        if self.accesskit_node.is_expanded() == expanded {
+            return LocalAccessibilityDamage::empty();
+        }
+        match expanded {
+            Some(expanded) => self.accesskit_node.set_expanded(expanded),
+            None => self.accesskit_node.clear_expanded(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    fn set_or_clear_toggled(&mut self, toggled: Option<Toggled>) -> LocalAccessibilityDamage {
+        if self.accesskit_node.toggled() == toggled {
+            return LocalAccessibilityDamage::empty();
+        }
+        match toggled {
+            Some(toggled) => self.accesskit_node.set_toggled(toggled),
+            None => self.accesskit_node.clear_toggled(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
     }
 
     fn set_toggled_state(&mut self, checked: bool) -> LocalAccessibilityDamage {
@@ -1658,11 +1800,22 @@ fn role_from_role_attribute(dom_element: &ServoLayoutElement<'_>) -> Option<Role
 }
 
 fn element_supports_click_activation(dom_element: &ServoLayoutElement<'_>) -> bool {
+    let aria_disabled = dom_element
+        .attribute_as_str(&ns!(), &local_name!("aria-disabled"))
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"));
+    if matches!(
+        role_from_role_attribute(dom_element),
+        Some(Role::Button | Role::CheckBox | Role::RadioButton | Role::Switch | Role::Tab | Role::ListBoxOption)
+    ) {
+        return !aria_disabled;
+    }
+
     let local_name = dom_element.local_name().to_ascii_lowercase();
     if local_name == local_name!("button") {
         return dom_element
             .attribute(&ns!(), &local_name!("disabled"))
-            .is_none();
+            .is_none() &&
+            !aria_disabled;
     }
     local_name == local_name!("a") &&
         dom_element
