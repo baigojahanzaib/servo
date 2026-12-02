@@ -2509,6 +2509,28 @@ fn test_accessibility_set_text_selection_action() {
 }
 
 #[test]
+fn test_accessibility_color_input_value() {
+    let url = "data:text/html,<!DOCTYPE html><input id='color' type='color' value='%23ff0000' aria-label='Color'>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_color = |tree: &accesskit_consumer::Tree, red, green, blue| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let input = find_first_matching_node(root, |node| node.role() == Role::ColorWell)
+            .expect("Color input should be exposed");
+        let color = input.data().color_value().expect("Color value should be exposed");
+        assert_eq!((color.red, color.green, color.blue, color.alpha), (red, green, blue, 255));
+    };
+    assert_color(&tree, 255, 0, 0);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('color').value='#00ff00';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_color(&tree, 0, 255, 0);
+}
+
+#[test]
 fn test_accessibility_form_control_placeholder_title_names() {
     let url = "data:text/html,<!DOCTYPE html>               <input id='placeholder' placeholder='  Your   name  '>               <input id='title' title='Title name'>               <input id='label' placeholder='Placeholder name' aria-label='ARIA name'>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
