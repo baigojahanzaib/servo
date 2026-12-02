@@ -12,6 +12,7 @@ use embedder_traits::{EmbedderControlRequest, InputMethodRequest, InputMethodTyp
 use html5ever::{LocalName, Prefix, local_name, ns};
 use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
+use layout_api::AccessibilityDamage;
 use script_bindings::cell::DomRefCell;
 use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethods;
 use script_bindings::domstring::TracedDOMString;
@@ -77,6 +78,10 @@ impl LayoutDom<'_, HTMLTextAreaElement> {
         let element = self.unsafe_get();
         let text_input = element.text_input.borrow();
         text_input.selection_for_layout
+    }
+
+    pub(crate) fn value_for_layout(self) -> String {
+        self.unsafe_get().text_input.borrow().get_content().into()
     }
 
     pub(crate) fn get_cols(self) -> u32 {
@@ -356,6 +361,8 @@ impl TextControlElement for HTMLTextAreaElement {
         self.text_input_widget
             .borrow()
             .update_placeholder_contents(cx, self);
+        self.upcast::<Node>()
+            .add_pending_accessibility_damage(cx.no_gc(), AccessibilityDamage::Node);
         self.maybe_update_shared_selection();
     }
 

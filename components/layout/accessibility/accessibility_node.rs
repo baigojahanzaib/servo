@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::fmt::Debug;
 use std::sync::LazyLock;
 
-use accesskit::{Action, Affine, NodeId, Role};
+use accesskit::{Action, Affine, NodeId, Role, Toggled};
 use app_units::Au;
 use bitflags::bitflags;
 use euclid::Rect;
@@ -332,6 +332,66 @@ impl AccessibilityNode {
             self.dirty_state |= DirtyState::Updated;
         }
 
+        if let Some(dom_element) = dom_node.as_element() {
+            local_damage.insert(self.update_form_control_properties_from_dom_element(&dom_element));
+        }
+
+        local_damage
+    }
+
+    /// Update form-control state from layout-safe DOM state. Attribute-backed
+    /// properties are read here; live text and checkedness come from script's
+    /// layout-safe control state rather than the static attributes.
+    fn update_form_control_properties_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        let local_name = dom_element.local_name().to_ascii_lowercase();
+        if !matches!(
+            local_name,
+            local_name!("input") | local_name!("textarea") | local_name!("select")
+        ) {
+            return LocalAccessibilityDamage::empty();
+        }
+
+        let mut local_damage = LocalAccessibilityDamage::empty();
+        local_damage.insert(self.set_or_clear_label(
+            dom_element
+                .attribute_as_str(&ns!(), &local_name!("aria-label"))
+                .filter(|label| !label.is_empty()),
+        ));
+        local_damage.insert(self.set_or_clear_placeholder(
+            dom_element
+                .attribute_as_str(&ns!(), &local_name!("placeholder"))
+                .filter(|placeholder| !placeholder.is_empty()),
+        ));
+        local_damage.insert(self.set_or_clear_value(
+            dom_element.accessibility_text_value().as_deref(),
+        ));
+
+        if matches!(self.role(), Role::CheckBox | Role::RadioButton) {
+            local_damage.insert(
+                self.set_toggled_state(dom_element.accessibility_checkedness().unwrap_or(false)),
+            );
+        } else {
+            local_damage.insert(self.clear_toggled_state());
+        }
+
+        local_damage.insert(self.set_or_clear_disabled(
+            dom_element
+                .attribute(&ns!(), &local_name!("disabled"))
+                .is_some(),
+        ));
+        local_damage.insert(self.set_or_clear_required(
+            dom_element
+                .attribute(&ns!(), &local_name!("required"))
+                .is_some(),
+        ));
+        local_damage.insert(self.set_or_clear_read_only(
+            dom_element
+                .attribute(&ns!(), &local_name!("readonly"))
+                .is_some(),
+        ));
         local_damage
     }
 
@@ -434,8 +494,13 @@ impl AccessibilityNode {
 
         update.counters.nodes_updated_from_tree += 1;
 
-        if local_damage.contains(LocalAccessibilityDamage::SubtreeChanged) ||
-            local_damage.contains(LocalAccessibilityDamage::RoleChanged)
+        let is_form_control = matches!(
+            self.html_tag(),
+            Some("input" | "textarea" | "select")
+        );
+        if !is_form_control &&
+            (local_damage.contains(LocalAccessibilityDamage::SubtreeChanged) ||
+                local_damage.contains(LocalAccessibilityDamage::RoleChanged))
         {
             if let Some(text) = self.label_from_descendants() {
                 new_damage.insert(self.set_label(text.as_str()));
@@ -601,6 +666,84 @@ impl AccessibilityNode {
         LocalAccessibilityDamage::TextChanged
     }
 
+    fn set_or_clear_label(&mut self, label: Option<&str>) -> LocalAccessibilityDamage {
+        match label {
+            Some(label) => self.set_label(label),
+            None => self.clear_label(),
+        }
+    }
+
+    fn set_or_clear_placeholder(&mut self, placeholder: Option<&str>) -> LocalAccessibilityDamage {
+        if placeholder == self.accesskit_node.placeholder() {
+            return LocalAccessibilityDamage::empty();
+        }
+        if let Some(placeholder) = placeholder {
+            self.accesskit_node.set_placeholder(placeholder);
+        } else {
+            self.accesskit_node.clear_placeholder();
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::TextChanged
+    }
+
+    fn set_toggled_state(&mut self, checked: bool) -> LocalAccessibilityDamage {
+        let toggled = Toggled::from(checked);
+        if self.accesskit_node.toggled() == Some(toggled) {
+            return LocalAccessibilityDamage::empty();
+        }
+        self.accesskit_node.set_toggled(toggled);
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    fn clear_toggled_state(&mut self) -> LocalAccessibilityDamage {
+        if self.accesskit_node.toggled().is_none() {
+            return LocalAccessibilityDamage::empty();
+        }
+        self.accesskit_node.clear_toggled();
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    fn set_or_clear_disabled(&mut self, disabled: bool) -> LocalAccessibilityDamage {
+        if disabled == self.accesskit_node.is_disabled() {
+            return LocalAccessibilityDamage::empty();
+        }
+        if disabled {
+            self.accesskit_node.set_disabled();
+        } else {
+            self.accesskit_node.clear_disabled();
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    fn set_or_clear_required(&mut self, required: bool) -> LocalAccessibilityDamage {
+        if required == self.accesskit_node.is_required() {
+            return LocalAccessibilityDamage::empty();
+        }
+        if required {
+            self.accesskit_node.set_required();
+        } else {
+            self.accesskit_node.clear_required();
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    fn set_or_clear_read_only(&mut self, read_only: bool) -> LocalAccessibilityDamage {
+        if read_only == self.accesskit_node.is_read_only() {
+            return LocalAccessibilityDamage::empty();
+        }
+        if read_only {
+            self.accesskit_node.set_read_only();
+        } else {
+            self.accesskit_node.clear_read_only();
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
     fn html_tag(&self) -> Option<&str> {
         self.accesskit_node.html_tag()
     }
@@ -624,6 +767,22 @@ impl AccessibilityNode {
         self.accesskit_node.set_value(value);
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::TextChanged
+    }
+
+    fn clear_value(&mut self) -> LocalAccessibilityDamage {
+        if self.accesskit_node.value().is_none() {
+            return LocalAccessibilityDamage::empty();
+        }
+        self.accesskit_node.clear_value();
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::TextChanged
+    }
+
+    fn set_or_clear_value(&mut self, value: Option<&str>) -> LocalAccessibilityDamage {
+        match value {
+            Some(value) => self.set_value(value),
+            None => self.clear_value(),
+        }
     }
 
     fn is_hidden(&self) -> bool {
@@ -893,6 +1052,8 @@ bitflags! {
         const TextChanged = 1 << 2;
         /// This node's visibility changed.
         const VisibilityChanged = 1 << 3;
+        /// This node's control state changed.
+        const StateChanged = 1 << 4;
     }
 }
 
