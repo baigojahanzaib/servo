@@ -165,8 +165,26 @@ fn aria_name_for_layout(element: LayoutDom<'_, Element>) -> Option<String> {
     None
 }
 
+fn normalized_nonempty_attribute_for_layout<'dom>(
+    element: LayoutDom<'dom, Element>,
+    name: &LocalName,
+) -> Option<String> {
+    let value = element.get_attr_val_for_layout(&ns!(), name)?;
+    let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!value.is_empty()).then_some(value)
+}
+
 fn accessibility_name_for_layout(element: LayoutDom<'_, Element>) -> Option<String> {
-    aria_name_for_layout(element).or_else(|| associated_label_name_for_layout(element))
+    aria_name_for_layout(element)
+        .or_else(|| associated_label_name_for_layout(element))
+        .or_else(|| {
+            let is_text_control = element.local_name() == &local_name!("input") ||
+                element.local_name() == &local_name!("textarea");
+            is_text_control
+                .then(|| normalized_nonempty_attribute_for_layout(element, &local_name!("placeholder")))
+                .flatten()
+        })
+        .or_else(|| normalized_nonempty_attribute_for_layout(element, &local_name!("title")))
 }
 
 impl fmt::Debug for LayoutDom<'_, Element> {

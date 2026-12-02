@@ -1749,6 +1749,30 @@ fn test_accessibility_set_text_selection_action() {
 }
 
 #[test]
+fn test_accessibility_form_control_placeholder_title_names() {
+    let url = "data:text/html,<!DOCTYPE html>               <input id='placeholder' placeholder='  Your   name  '>               <input id='title' title='Title name'>               <input id='label' placeholder='Placeholder name' aria-label='ARIA name'>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_name = |tree: &accesskit_consumer::Tree, index: usize, expected: &str| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let inputs: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+            node.role() == Role::TextInput
+        });
+        assert_eq!(inputs[index].label(), Some(expected.to_owned()));
+    };
+    assert_name(&tree, 0, "Your name");
+    assert_name(&tree, 1, "Title name");
+    assert_name(&tree, 2, "ARIA name");
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('placeholder').setAttribute('placeholder', 'New name');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_name(&tree, 0, "New name");
+}
+
+#[test]
 fn test_accessibility_empty_input_caret() {
     let url = "data:text/html,<!DOCTYPE html><input id='text' aria-label='Text' placeholder='hint'>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
