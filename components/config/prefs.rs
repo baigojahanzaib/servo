@@ -669,7 +669,7 @@ impl Preferences {
             js_wasm_enabled: true,
             js_wasm_ion_enabled: true,
             container_timing_enabled: false,
-            largest_contentful_paint_enabled: false,
+            largest_contentful_paint_enabled: true,
             layout_animations_test_enabled: false,
             layout_css_appearance_enabled: false,
             layout_css_aspect_ratio_enabled: false,
