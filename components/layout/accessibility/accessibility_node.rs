@@ -139,6 +139,7 @@ pub(super) struct AccessibilityNode {
     /// This node's scroll offset, if it is a scroll container which has scrolled. This is used to
     /// translate this node's children.
     scroll_offset: Option<LayoutVector2D>,
+    scroll_range: Option<(LayoutVector2D, LayoutVector2D)>,
     /// The current text-control selection for this element, if any. This is resolved
     /// against this node's text-run descendants after they have been updated.
     text_control_selection: Option<RangeAny<Utf32CodeUnits>>,
@@ -179,6 +180,7 @@ impl AccessibilityNode {
             child_nodes: vec![],
             opaque_node: None,
             scroll_offset: None,
+            scroll_range: None,
             text_control_selection: None,
             dom_id: None,
             aria_controls_ids: Vec::new(),
@@ -262,7 +264,7 @@ impl AccessibilityNode {
 
         if children_changed && let Some(scroll_offset) = self.scroll_offset {
             // If this node may have new, or newly-visible, children, update their scroll offsets.
-            self.set_scroll_offset(scroll_offset, update);
+            self.set_scroll_offset(scroll_offset, self.scroll_range, update);
         }
 
         local_damage.insert(self.update_node_local(local_damage, update));
@@ -2139,9 +2141,11 @@ impl AccessibilityNode {
     pub(super) fn set_scroll_offset(
         &mut self,
         offset: LayoutVector2D,
+        scroll_range: Option<(LayoutVector2D, LayoutVector2D)>,
         update: &mut AccessibilityUpdate,
     ) {
         self.scroll_offset = Some(offset);
+        self.scroll_range = scroll_range;
         let scroll_x = offset.x.to_f64().unwrap_or(0.0);
         let scroll_y = offset.y.to_f64().unwrap_or(0.0);
         let mut scroll_state_changed = false;
@@ -2152,6 +2156,28 @@ impl AccessibilityNode {
         if self.accesskit_node.scroll_y() != Some(scroll_y) {
             self.accesskit_node.set_scroll_y(scroll_y);
             scroll_state_changed = true;
+        }
+        if let Some((minimum, maximum)) = scroll_range {
+            let scroll_x_min = minimum.x.to_f64().unwrap_or(0.0);
+            let scroll_y_min = minimum.y.to_f64().unwrap_or(0.0);
+            let scroll_x_max = maximum.x.to_f64().unwrap_or(0.0);
+            let scroll_y_max = maximum.y.to_f64().unwrap_or(0.0);
+            if self.accesskit_node.scroll_x_min() != Some(scroll_x_min) {
+                self.accesskit_node.set_scroll_x_min(scroll_x_min);
+                scroll_state_changed = true;
+            }
+            if self.accesskit_node.scroll_y_min() != Some(scroll_y_min) {
+                self.accesskit_node.set_scroll_y_min(scroll_y_min);
+                scroll_state_changed = true;
+            }
+            if self.accesskit_node.scroll_x_max() != Some(scroll_x_max) {
+                self.accesskit_node.set_scroll_x_max(scroll_x_max);
+                scroll_state_changed = true;
+            }
+            if self.accesskit_node.scroll_y_max() != Some(scroll_y_max) {
+                self.accesskit_node.set_scroll_y_max(scroll_y_max);
+                scroll_state_changed = true;
+            }
         }
         if scroll_state_changed {
             self.dirty_state |= DirtyState::Updated;

@@ -96,7 +96,9 @@ pub struct AccessibilityTree {
     root_node: Option<ArcRefCell<AccessibilityNode>>,
     /// If any nodes were scrolled since the last update, they are tracked here so that the next
     /// update can update the tree accordingly.
-    pending_scroll_updates: FxHashMap<ExternalScrollId, LayoutVector2D>,
+    pending_scroll_updates:
+        FxHashMap<ExternalScrollId, (LayoutVector2D, Option<(LayoutVector2D, LayoutVector2D)>)>,
+    scroll_ranges: FxHashMap<ExternalScrollId, (LayoutVector2D, LayoutVector2D)>,
     /// Sent to the embedder alongside each [`accesskit::TreeUpdate`], so that the embedder can
     /// drop updates from documents which have been navigated away from.
     embedder_epoch: Epoch,
@@ -177,6 +179,7 @@ impl AccessibilityTree {
             tree_id,
             root_node: None,
             pending_scroll_updates: FxHashMap::default(),
+            scroll_ranges: FxHashMap::default(),
             embedder_epoch,
             pending_actions: vec![],
             debug: opts::get().debug.clone(),
@@ -217,7 +220,11 @@ impl AccessibilityTree {
         &mut self,
         scroll_states: FxHashMap<ExternalScrollId, LayoutVector2D>,
     ) {
-        self.pending_scroll_updates.extend(scroll_states);
+        self.pending_scroll_updates.extend(
+            scroll_states
+                .into_iter()
+                .map(|(id, offset)| (id, (offset, self.scroll_ranges.get(&id).copied()))),
+        );
     }
 
     /// Add the given scroll update to [`Self::pending_scroll_updates`].
@@ -227,8 +234,9 @@ impl AccessibilityTree {
         external_scroll_id: ExternalScrollId,
         offset: LayoutVector2D,
     ) {
+        let range = self.scroll_ranges.get(&external_scroll_id).copied();
         self.pending_scroll_updates
-            .insert(external_scroll_id, offset);
+            .insert(external_scroll_id, (offset, range));
     }
 
     /// Get the node corresponding to the root DOM node, and set it as this tree's root. If the root
@@ -246,8 +254,10 @@ impl AccessibilityTree {
             update.clear_damage();
             update.insert_damage(root_id, AccessibilityDamage::all());
             update.insert_dom_node(root_id, *root_dom_node);
-            self.populate_pending_scroll_updates_from_scroll_tree(context);
         }
+        // Scroll ranges can change whenever layout runs, even when the root node is not new.
+        // Serialization is comparison-based, so unchanged scrollers do not produce extra updates.
+        self.populate_pending_scroll_updates_from_scroll_tree(context);
 
         update.accesskit_tree = Some(accesskit::Tree::new(root_id));
 
@@ -516,18 +526,26 @@ impl AccessibilityTree {
     /// information.
     fn populate_pending_scroll_updates_from_scroll_tree(&mut self, context: &AccessibilityContext) {
         let scroll_tree = &context.stacking_context_tree.paint_info.scroll_tree;
-        let scroll_updates = scroll_tree
+        let scroll_updates: FxHashMap<_, _> = scroll_tree
             .nodes
             .iter()
             .filter_map(|node| match node.info {
                 SpatialTreeNodeInfo::Scroll(ref info) => {
                     let offset = info.offset;
-                    Some((info.external_id, offset))
+                    let range = info.scroll_range();
+                    Some((info.external_id, (offset, range)))
                 },
                 _ => None,
             })
             .collect();
-        self.pending_scroll_updates = scroll_updates;
+        self.scroll_ranges = scroll_updates
+            .iter()
+            .map(|(id, (_, range))| (*id, *range))
+            .collect();
+        self.pending_scroll_updates = scroll_updates
+            .into_iter()
+            .map(|(id, (offset, range))| (id, (offset, Some(range))))
+            .collect();
     }
 
     /// For each entry in [`Self::pending_scroll_updates`], set the scroll offset on the
@@ -538,24 +556,24 @@ impl AccessibilityTree {
     /// any newly-added nodes.
     fn handle_pending_scroll_updates(&mut self, update: &mut AccessibilityUpdate) {
         let pending_scroll_updates = std::mem::take(&mut self.pending_scroll_updates);
-        for (opaque, offset) in
+        for (opaque, offset, range) in
             pending_scroll_updates
                 .into_iter()
-                .filter_map(|(scroll_id, translate)| {
+                .filter_map(|(scroll_id, (translate, range))| {
                     if scroll_id.is_root() {
                         let root_node_opaque =
                             self.root_node.as_ref()?.clone().borrow().opaque_node()?;
-                        return Some((root_node_opaque, translate));
+                        return Some((root_node_opaque, translate, range));
                     }
                     let node_id = node_id_from_scroll_id(scroll_id.0 as usize);
                     let opaque = OpaqueNode(node_id);
-                    Some((opaque, translate))
+                    Some((opaque, translate, range))
                 })
         {
             let Some(node) = self.node_for_opaque(opaque) else {
                 continue;
             };
-            node.borrow_mut().set_scroll_offset(offset, update);
+            node.borrow_mut().set_scroll_offset(offset, range, update);
         }
     }
 
