@@ -1257,6 +1257,14 @@ impl AccessibilityNode {
                 .and_then(|value| value.trim().parse::<usize>().ok())
                 .filter(|value| *value > 0)
         };
+        let positive_native_cell_integer = |name: &LocalName| {
+            matches!(
+                dom_element.local_name(),
+                &local_name!("td") | &local_name!("th")
+            )
+            .then(|| positive_integer(name))
+            .flatten()
+        };
         let mut local_damage = LocalAccessibilityDamage::empty();
         local_damage.insert(self.set_or_clear_usize_property(
             positive_integer(&local_name!("aria-rowindex")).map(|value| value - 1),
@@ -1271,13 +1279,15 @@ impl AccessibilityNode {
             accesskit::Node::clear_column_index,
         ));
         local_damage.insert(self.set_or_clear_usize_property(
-            positive_integer(&local_name!("aria-rowspan")),
+            positive_integer(&local_name!("aria-rowspan"))
+                .or_else(|| positive_native_cell_integer(&local_name!("rowspan"))),
             self.accesskit_node.row_span(),
             accesskit::Node::set_row_span,
             accesskit::Node::clear_row_span,
         ));
         local_damage.insert(self.set_or_clear_usize_property(
-            positive_integer(&local_name!("aria-colspan")),
+            positive_integer(&local_name!("aria-colspan"))
+                .or_else(|| positive_native_cell_integer(&local_name!("colspan"))),
             self.accesskit_node.column_span(),
             accesskit::Node::set_column_span,
             accesskit::Node::clear_column_span,
