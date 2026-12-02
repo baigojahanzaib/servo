@@ -131,6 +131,7 @@ use crate::dom::performance::performanceentry::EntryType;
 use crate::dom::promise::RootedPromise;
 use crate::dom::readablestream::{CrossRealmTransformReadable, ReadableStream};
 use crate::dom::serviceworker::ServiceWorker;
+use crate::dom::serviceworkercontainer::ServiceWorkerContainer;
 use crate::dom::serviceworkerglobalscope::ServiceWorkerGlobalScope;
 use crate::dom::serviceworkerregistration::ServiceWorkerRegistration;
 use crate::dom::sharedworkerglobalscope::SharedWorkerGlobalScope;
@@ -204,6 +205,11 @@ pub(crate) struct GlobalScope {
 
     /// <https://w3c.github.io/ServiceWorker/#environment-settings-object-service-worker-object-map>
     worker_map: DomRefCell<HashMapTracedValues<ServiceWorkerId, Dom<ServiceWorker>, FxBuildHasher>>,
+
+    /// The [`ServiceWorkerContainer`] for this global, once created through
+    /// `navigator.serviceWorker`. Used to resolve the container's `ready`
+    /// promise when a worker activation propagates into this global.
+    service_worker_container: MutNullableDom<ServiceWorkerContainer>,
 
     /// Timers (milliseconds) used by the Console API.
     console_timers: DomRefCell<HashMap<TracedDOMString, Instant>>,
@@ -459,6 +465,7 @@ impl GlobalScope {
             registration_map: DomRefCell::new(HashMapTracedValues::new_fx()),
             indexeddb: Default::default(),
             worker_map: DomRefCell::new(HashMapTracedValues::new_fx()),
+            service_worker_container: Default::default(),
             console_timers: DomRefCell::new(Default::default()),
             #[cfg(feature = "devtools")]
             devtools_chan,
@@ -691,6 +698,15 @@ impl GlobalScope {
                             registration.clear_installing();
                         }
                         registration.set_active(&worker);
+                        // <https://w3c.github.io/ServiceWorker/#service-worker-container-ready-attribute>
+                        // The ready promise resolves once a registration has an
+                        // active worker; activation can complete well after the
+                        // register() job resolved, so it must be re-checked here.
+                        if matches!(state, ServiceWorkerState::Activated) {
+                            if let Some(container) = self.service_worker_container.get() {
+                                container.maybe_resolve_ready(cx, registration, true);
+                            }
+                        }
                     },
                     _ => {},
                 }
@@ -698,6 +714,10 @@ impl GlobalScope {
         }
 
         self.send_service_worker_state_update_done(worker_id);
+    }
+
+    pub(crate) fn set_service_worker_container(&self, container: &ServiceWorkerContainer) {
+        self.service_worker_container.set(Some(container));
     }
 
     /// <https://w3c.github.io/ServiceWorker/#get-the-service-worker-object>
