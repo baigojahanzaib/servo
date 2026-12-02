@@ -149,6 +149,7 @@ pub(super) struct AccessibilityNode {
     aria_labelledby_ids: Vec<String>,
     aria_active_descendant_id: Option<String>,
     aria_errormessage_id: Option<String>,
+    in_page_link_fragment: Option<String>,
     /// The positive `aria-setsize` value declared by this element, if any.
     /// AccessKit stores the corresponding size on the containing set instead.
     aria_set_size: Option<usize>,
@@ -184,6 +185,7 @@ impl AccessibilityNode {
             aria_labelledby_ids: Vec::new(),
             aria_active_descendant_id: None,
             aria_errormessage_id: None,
+            in_page_link_fragment: None,
             aria_set_size: None,
             radio_group_key: None,
             uses_explicit_or_attribute_name: false,
@@ -508,6 +510,18 @@ impl AccessibilityNode {
         self.aria_errormessage_id = single_aria_idref(
             dom_element.attribute_as_str(&ns!(), &local_name!("aria-errormessage")),
         );
+        let local_name = dom_element.local_name().to_ascii_lowercase();
+        let is_link = matches!(local_name, local_name!("a") | local_name!("area")) ||
+            role_from_role_attribute(dom_element) == Some(Role::Link);
+        self.in_page_link_fragment = if is_link {
+            dom_element
+                .attribute_as_str(&ns!(), &local_name!("href"))
+                .and_then(|href| href.strip_prefix('#'))
+                .filter(|fragment| !fragment.is_empty())
+                .map(str::to_owned)
+        } else {
+            None
+        };
         local_damage
     }
 
@@ -624,6 +638,18 @@ impl AccessibilityNode {
                 self.accesskit_node.clear_labelled_by();
             } else {
                 self.accesskit_node.set_labelled_by(labelled_by);
+            }
+            changed = true;
+        }
+
+        let in_page_target = self
+            .in_page_link_fragment
+            .as_deref()
+            .and_then(|id| resolve_id(id));
+        if self.accesskit_node.in_page_link_target() != in_page_target {
+            match in_page_target {
+                Some(id) => self.accesskit_node.set_in_page_link_target(id),
+                None => self.accesskit_node.clear_in_page_link_target(),
             }
             changed = true;
         }

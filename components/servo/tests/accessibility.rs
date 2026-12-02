@@ -1475,6 +1475,33 @@ fn test_accessibility_accesskey() {
 }
 
 #[test]
+fn test_accessibility_in_page_link_target() {
+    let url = "data:text/html,<!DOCTYPE html><a id='jump' href='%23target'>Jump</a><h2 id='target'>Target</h2>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_target = |tree: &accesskit_consumer::Tree, expect_target: bool| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let link = find_first_matching_node(root, |node| node.role() == Role::Link)
+            .expect("Link should be exposed");
+        let target = find_first_matching_node(root, |node| node.role() == Role::Heading)
+            .expect("Heading should be exposed");
+        assert_eq!(
+            link.data().in_page_link_target(),
+            expect_target.then(|| target.locate().0)
+        );
+    };
+    assert_target(&tree, true);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('jump').setAttribute('href','#missing');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_target(&tree, false);
+}
+
+#[test]
+
 fn test_accessibility_aria_autocomplete() {
     let url = "data:text/html,<!DOCTYPE html><input id='box' aria-autocomplete='both'>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
