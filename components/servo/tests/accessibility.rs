@@ -1460,13 +1460,19 @@ fn test_accessibility_label_text_mutation_updates_control_name() {
 #[test]
 fn test_accessibility_image_alt_name_and_mutation() {
     let url = "data:text/html,<!DOCTYPE html>\
-               <img id='image' src='missing.png' width='32' height='32' alt='Original image'>";
+               <img id='image' src='missing.png' width='32' height='32' alt='Original image'>\
+               <span id='image-name'>ARIA image</span><img src='missing.png' width='32' height='32' aria-labelledby='image-name' alt='Ignored image'>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
     {
         let root = assert_tree_structure_and_get_root_web_area(&tree);
-        let image = find_first_matching_node(root, |node| node.role() == Role::Image)
+        let image = find_first_matching_node(root.clone(), |node| node.role() == Role::Image)
             .expect("Tree should include the image");
         assert_eq!(image.label(), Some("Original image".to_owned()));
+        let aria_image = find_first_matching_node(root, |node| {
+            node.role() == Role::Image && node.label() == Some("ARIA image".to_owned())
+        })
+        .expect("Tree should include the ARIA-labelled image");
+        assert_eq!(aria_image.role(), Role::Image);
     }
 
     let _ = evaluate_javascript(

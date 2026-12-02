@@ -151,7 +151,7 @@ fn associated_label_name_for_layout<'dom>(
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
-fn accessibility_name_for_layout(element: LayoutDom<'_, Element>) -> Option<String> {
+fn aria_name_for_layout(element: LayoutDom<'_, Element>) -> Option<String> {
     if let Some(name) = aria_labelledby_name_for_layout(element) {
         return Some(name);
     }
@@ -161,7 +161,11 @@ fn accessibility_name_for_layout(element: LayoutDom<'_, Element>) -> Option<Stri
             return Some(name);
         }
     }
-    associated_label_name_for_layout(element)
+    None
+}
+
+fn accessibility_name_for_layout(element: LayoutDom<'_, Element>) -> Option<String> {
+    aria_name_for_layout(element).or_else(|| associated_label_name_for_layout(element))
 }
 
 impl fmt::Debug for LayoutDom<'_, Element> {
@@ -203,6 +207,11 @@ impl<'dom> ServoLayoutElement<'dom> {
     /// rule, but covers `aria-labelledby`, `aria-label`, and associated label elements.
     pub fn accessibility_name(&self) -> Option<String> {
         accessibility_name_for_layout(self.element)
+    }
+
+    /// The ARIA-only accessible name for this element, without host-language label fallback.
+    pub fn accessibility_aria_name(&self) -> Option<String> {
+        aria_name_for_layout(self.element)
     }
 
     /// The current text-control value, using the layout-safe text input state rather
