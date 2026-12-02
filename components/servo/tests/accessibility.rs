@@ -1311,6 +1311,26 @@ fn test_accessibility_clickable_roles_and_actions() {
 }
 
 #[test]
+fn test_accessibility_interactive_aria_roles() {
+    let url = "data:text/html,<!DOCTYPE html><div role='button' aria-label='Press'>button text</div><div role='checkbox' aria-label='Check' aria-checked='mixed'>checkbox text</div><div role='radio' aria-label='Choose'>radio text</div><div role='switch' aria-label='Power' aria-checked='true'>switch text</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+
+    for (role, label, toggled) in [
+        (Role::Button, "Press", None),
+        (Role::CheckBox, "Check", Some(Toggled::Mixed)),
+        (Role::RadioButton, "Choose", None),
+        (Role::Switch, "Power", Some(Toggled::True)),
+    ] {
+        let control = find_first_matching_node(root.clone(), |node| node.role() == role)
+            .expect("Interactive ARIA role should be exposed");
+        assert_eq!(control.label().as_deref(), Some(label));
+        assert_eq!(control.data().toggled(), toggled);
+        assert!(control.data().supports_action(Action::Click));
+    }
+}
+
+#[test]
 fn test_accessibility_link_href_mutation_updates_click_action() {
     let url = "data:text/html,<!DOCTYPE html><a id='link'>Example link</a>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
