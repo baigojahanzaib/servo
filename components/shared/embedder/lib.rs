@@ -597,6 +597,8 @@ pub enum EmbedderMsg {
     StopGamepadHapticEffect(WebViewId, usize, GenericCallback<bool>),
     /// Request to display a notification.
     ShowNotification(Option<WebViewId>, Notification),
+    /// Request to close a previously displayed notification.
+    CloseNotification(Option<WebViewId>, String),
     /// Let the embedder process a DOM Console API message.
     /// <https://developer.mozilla.org/en-US/docs/Web/API/Console_API>
     ShowConsoleApiMessage(Option<WebViewId>, ConsoleLogLevel, String),
@@ -881,6 +883,8 @@ pub enum LoadStatus {
 /// when the [Notification API](<https://notifications.spec.whatwg.org/#notifications>) is called.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Notification {
+    /// Opaque engine-generated identifier stable for the lifetime of this notification.
+    pub id: String,
     /// Title of the notification.
     pub title: String,
     /// Body string of the notification.

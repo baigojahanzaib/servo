@@ -39,6 +39,9 @@ pub trait ServoDelegate {
     /// Request to display a notification.
     fn show_notification(&self, _notification: Notification) {}
 
+    /// Request to close a previously displayed notification.
+    fn close_notification(&self, _notification_id: &str) {}
+
     /// A console message was logged by content not associated with a specific
     /// [`WebView`](crate::WebView).
     ///
