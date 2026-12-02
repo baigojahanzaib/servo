@@ -5,14 +5,20 @@
 use std::cell::Cell;
 
 use dom_struct::dom_struct;
+use js::realm::CurrentRealm;
 use script_bindings::reflector::reflect_dom_object;
+use servo_constellation_traits::ScriptToConstellationMessage;
 
+use crate::conversions::Convert;
 use crate::dom::bindings::codegen::Bindings::WakeLockBinding::{
     WakeLockSentinelMethods, WakeLockType,
 };
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
+use crate::dom::bindings::inheritance::Castable;
+use crate::dom::bindings::reflector::DomGlobal;
+use crate::dom::promise::{Promise, RootedPromise};
 
 /// <https://w3c.github.io/screen-wake-lock/#the-wakelocksentinel-interface>
 #[dom_struct]
@@ -50,4 +56,27 @@ impl WakeLockSentinelMethods<crate::DomTypeHolder> for WakeLockSentinel {
     fn Type(&self) -> WakeLockType {
         self.type_
     }
+
+    /// <https://w3c.github.io/screen-wake-lock/#dom-wakelocksentinel-release>
+    fn Release(&self, cx: &mut CurrentRealm) -> RootedPromise {
+        let promise = Promise::new_in_realm(cx);
+        // Releasing an already-released sentinel must not re-send the message:
+        // a duplicate ReleaseWakeLock could drop a *later* acquisition of the
+        // same lock type in the constellation's bookkeeping.
+        if !self.released.get() {
+            self.released.set(true);
+            self.global()
+                .as_window()
+                .send_to_constellation(ScriptToConstellationMessage::ReleaseWakeLock(
+                    self.type_.convert(),
+                ));
+            self.upcast::<EventTarget>()
+                .fire_event(cx, atom!("release"));
+        }
+        promise.resolve_native(cx, &());
+        promise
+    }
+
+    // <https://w3c.github.io/screen-wake-lock/#dom-wakelocksentinel-onrelease>
+    event_handler!(release, GetOnrelease, SetOnrelease);
 }
