@@ -849,9 +849,7 @@ impl AccessibilityNode {
             }
         }
 
-        let overline = decoration_line
-            .intersects(TextDecorationLine::OVERLINE)
-            .then(|| accesskit_text_decoration(decoration_style, decoration_color));
+        let overline = propagated_decoration(TextDecorationLine::OVERLINE);
         if self.accesskit_node.overline() != overline {
             match overline {
                 Some(overline) => self.accesskit_node.set_overline(overline),
