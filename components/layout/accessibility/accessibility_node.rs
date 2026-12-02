@@ -2939,6 +2939,20 @@ fn role_from_dom_node(dom_node: &ServoLayoutNode<'_>) -> Role {
                     Role::ColumnHeader
                 };
             }
+            if local_name == local_name!("header") {
+                return if dom_element.accessibility_is_in_sectioning_content() {
+                    Role::SectionHeader
+                } else {
+                    Role::Banner
+                };
+            }
+            if local_name == local_name!("footer") {
+                return if dom_element.accessibility_is_in_sectioning_content() {
+                    Role::SectionFooter
+                } else {
+                    Role::ContentInfo
+                };
+            }
             if local_name == local_name!("img") &&
                 dom_element
                     .attribute_as_str(&ns!(), &local_name!("alt"))
