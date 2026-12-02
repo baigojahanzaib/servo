@@ -655,16 +655,40 @@ fn test_accessibility_text_run_bounds() {
         Rect::new(0.0, 0.0, 300.0, 40.0),
     );
 
-    // TODO(accessibility): Text nodes have no layout box of their own, so no bounds are computed
-    // for them yet. They should eventually get the union of the rectangles of their own
-    // `Fragment::Text` fragments. This assertion demonstrates the current behaviour; flip it once
-    // text run bounds are implemented. See #47164.
-    let text_run = find_first_matching_node(heading, |node| node.role() == Role::TextRun)
-        .expect("Heading should contain a TextRun");
+    let text_run = find_first_matching_node(heading, |node| {
+        matches!(node.role(), Role::TextRun | Role::Label)
+    })
+    .expect("Heading should contain static text");
+    let bounds = text_run
+        .raw_bounds()
+        .expect("Static text should expose bounds");
     assert!(
-        text_run.raw_bounds().is_none(),
-        "TextRun bounds are not implemented yet, but got {:?}",
-        text_run.raw_bounds()
+        bounds.x0 >= 0.0 && bounds.y0 >= 0.0 && bounds.x1 > bounds.x0 &&
+            bounds.y1 > bounds.y0 && bounds.x1 <= 300.0 && bounds.y1 <= 40.0,
+        "Static text bounds {bounds:?} should be nonempty and inside the heading"
+    );
+}
+
+#[test]
+fn test_accessibility_wrapped_text_run_bounds_union() {
+    let url = "data:text/html,<!DOCTYPE html>               <div style='position:absolute;left:0;top:0;margin:0;width:50px;               font:20px/20px serif'>mm mm mm mm mm mm mm mm</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let text_run = find_first_matching_node(root, |node| {
+        matches!(node.role(), Role::TextRun | Role::Label)
+    })
+    .expect("Document should contain static text");
+    let bounds = text_run
+        .raw_bounds()
+        .expect("Wrapped static text should expose bounds");
+    assert!(
+        bounds.y1 - bounds.y0 >= 40.0,
+        "Wrapped text bounds {bounds:?} should span multiple line fragments"
+    );
+    assert!(
+        bounds.x1 - bounds.x0 <= 50.1,
+        "Wrapped text bounds {bounds:?} should stay inside the container width"
     );
 }
 

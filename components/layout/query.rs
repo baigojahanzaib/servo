@@ -56,7 +56,7 @@ use crate::display_list::{ClosestFragmentSearch, StackingContextTree, au_rect_to
 use crate::dom::NodeExt;
 use crate::flow::inline::text_transform::TextTransformationIterator;
 use crate::fragment_tree::{
-    BoxFragment, Fragment, FragmentFlags, FragmentTree, SpecificLayoutInfo,
+    BoxFragment, Fragment, FragmentFlags, FragmentTree, SpecificLayoutInfo, Tag,
 };
 use crate::geom::{AuOrAuto, LengthPercentageOrAuto, PhysicalRect, PhysicalSides};
 use crate::layout_impl::LayoutThread;
@@ -98,6 +98,31 @@ pub(crate) fn process_box_area_request(
     area: BoxAreaType,
     inclusion: BoxAreaInclusion,
 ) -> Option<Rect<Au, CSSPixel>> {
+    // Text nodes do not own box fragments. Their text fragments are stored in the
+    // fragment tree of their inline formatting context, so find them by node tag.
+    if node.is_text_node() {
+        let tag = Tag::from(node);
+        let fragment_tree = layout_thread.fragment_tree.borrow();
+        let fragment_tree = fragment_tree.as_ref()?;
+        let mut unioned_rect: Option<PhysicalRect<Au>> = None;
+        fragment_tree.find(|fragment, _, parent_content_rect| {
+            if let Fragment::Text(text_fragment) = fragment &&
+                text_fragment.base.tag == Some(tag)
+            {
+                let rect = text_fragment
+                    .base
+                    .rect()
+                    .translate(parent_content_rect.origin.to_vector());
+                unioned_rect = Some(match unioned_rect {
+                    Some(unioned_rect) => unioned_rect.union(&rect),
+                    None => rect,
+                });
+            }
+            None::<()>
+        });
+        return unioned_rect;
+    }
+
     // Borrow fragments to avoid cloning on this hot path for accessibility and
     // `getBoundingClientRect()`.
     node.with_fragments(|fragments| {
