@@ -24,8 +24,9 @@ use servo_base::text::{AssumeUnder4GB, RangeAny, Utf32CodeUnits};
 use servo_config::pref;
 use style::dom::{NodeInfo, OpaqueNode};
 use style::values::computed::TextDecorationLine;
+use style::values::computed::font::SingleFontFamily;
 use style::values::specified::text::{TextAlignKeyword, TextDecorationStyle};
-use style_traits::CSSPixel;
+use style_traits::{CSSPixel, ToCss};
 use web_atoms::{LocalName, local_name, ns};
 use webrender_api::units::LayoutVector2D;
 
@@ -800,6 +801,18 @@ impl AccessibilityNode {
             }
             self.dirty_state |= DirtyState::Updated;
             local_damage.insert(LocalAccessibilityDamage::StateChanged);
+        }
+
+        if let Some(family) = font.font_family.families.iter().next() {
+            let family = match family {
+                SingleFontFamily::FamilyName(name) => name.name.to_string(),
+                SingleFontFamily::Generic(generic) => generic.to_css_string(),
+            };
+            if self.accesskit_node.font_family() != Some(family.as_str()) {
+                self.accesskit_node.set_font_family(family);
+                self.dirty_state |= DirtyState::Updated;
+                local_damage.insert(LocalAccessibilityDamage::StateChanged);
+            }
         }
 
         let text_direction = if style.writing_mode.is_vertical() {
