@@ -152,6 +152,8 @@ pub static SUPPORTED_ARIA_ROLES: LazyLock<FxHashSet<Atom>> = LazyLock::new(|| {
         Atom::from("term"),
         Atom::from("textbox"),
         Atom::from("time"),
+        Atom::from("terminal"),
+        Atom::from("toolbar"),
         Atom::from("timer"),
         Atom::from("treegrid"),
         Atom::from("tree"),
@@ -285,7 +287,9 @@ pub static ARIA_ROLE_TO_ACCESSKIT_ROLE: LazyLock<FxHashMap<Atom, Role>> = LazyLo
         // (Atom::from("superscript"), Role::Superscript), // no corresponding accesskit role.
         (Atom::from("term"), Role::Term),
         (Atom::from("textbox"), Role::TextInput),
+        (Atom::from("terminal"), Role::Terminal),
         (Atom::from("time"), Role::Time),
+        (Atom::from("toolbar"), Role::Toolbar),
         (Atom::from("timer"), Role::Timer),
         (Atom::from("treegrid"), Role::TreeGrid),
         (Atom::from("tree"), Role::Tree),

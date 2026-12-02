@@ -2265,6 +2265,24 @@ fn test_accessibility_graphics_roles() {
 }
 
 #[test]
+fn test_accessibility_toolbar_terminal_and_ruby_annotation() {
+    let url = "data:text/html,<!DOCTYPE html>        <div role='toolbar' aria-label='tools'></div>        <div role='terminal' aria-label='terminal'></div>        <ruby>base<rt>annotation</rt></ruby>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    for (role, label) in [
+        (Role::Toolbar, Some("tools")),
+        (Role::Terminal, Some("terminal")),
+        (Role::RubyAnnotation, None),
+    ] {
+        let node = find_first_matching_node(root, |node| node.role() == role)
+            .expect("semantic role should be exposed");
+        if let Some(label) = label {
+            assert_eq!(node.label(), Some(label.to_owned()));
+        }
+    }
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
