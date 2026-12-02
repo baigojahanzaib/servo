@@ -5564,7 +5564,7 @@ impl VirtualMethods for Element {
         if attr.namespace() == &ns!() &&
             matches!(
                 attr.local_name(),
-                &local_name!("class") | &local_name!("style")
+                &local_name!("class") | &local_name!("style") | &local_name!("aria-hidden")
             )
         {
             self.upcast::<Node>()

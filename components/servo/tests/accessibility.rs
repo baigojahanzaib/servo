@@ -1311,6 +1311,55 @@ fn test_accessibility_clickable_roles_and_actions() {
 }
 
 #[test]
+fn test_accessibility_aria_hidden() {
+    let url = "data:text/html,<!DOCTYPE html><div id='region' aria-hidden='true'><button>Hidden</button></div><button>Visible</button>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_region_hidden = |tree: &accesskit_consumer::Tree, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let region = find_first_matching_node(root, |node| {
+            node.data().html_tag() == Some("div")
+        })
+        .expect("Region should be exposed");
+        assert_eq!(region.is_hidden(), expected);
+    };
+    assert_region_hidden(&tree, true);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('region').removeAttribute('aria-hidden');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_region_hidden(&tree, false);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('region').setAttribute('aria-hidden','true');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_region_hidden(&tree, true);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.querySelector('#region button').textContent='Updated';",
+    );
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('region').removeAttribute('aria-hidden');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_region_hidden(&tree, false);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let updated = find_first_matching_node(root, |node| {
+        node.role() == Role::Button && node.label().as_deref() == Some("Updated")
+    });
+    assert!(updated.is_some(), "Hidden-subtree text should refresh when unhidden");
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
