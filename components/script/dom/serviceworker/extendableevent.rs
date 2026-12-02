@@ -81,7 +81,7 @@ impl ExtendableEvent {
     /// promise objects, leaving dangling pointers behind.
     pub(crate) fn borrow_extended_promises(
         &self,
-    ) -> std::cell::Ref<'_, Vec<js::jsapi::Heap<js::jsval::JSVal>>> {
+    ) -> std::cell::Ref<'_, Vec<Box<js::jsapi::Heap<js::jsval::JSVal>>>> {
         self.extended_promises.borrow()
     }
 }
