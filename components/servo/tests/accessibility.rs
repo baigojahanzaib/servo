@@ -2231,6 +2231,24 @@ fn test_accessibility_native_text_semantic_roles() {
 }
 
 #[test]
+fn test_accessibility_dpub_roles() {
+    let url = "data:text/html,<!DOCTYPE html>        <div role='doc-abstract' aria-label='abstract'></div>        <div role='doc-bibliography' aria-label='bibliography'></div>        <div role='doc-pagebreak' aria-label='pagebreak'></div>        <div role='doc-pullquote' aria-label='pullquote'></div>        <div role='doc-toc' aria-label='contents'></div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    for (role, label) in [
+        (Role::DocAbstract, "abstract"),
+        (Role::DocBibliography, "bibliography"),
+        (Role::DocPageBreak, "pagebreak"),
+        (Role::DocPullquote, "pullquote"),
+        (Role::DocToc, "contents"),
+    ] {
+        let node = find_first_matching_node(root, |node| node.role() == role)
+            .expect("DPUB role should be exposed");
+        assert_eq!(node.label(), Some(label.to_owned()));
+    }
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
