@@ -60,3 +60,18 @@ The panic path was pinned by line-number analysis: the panic fired at the `eleme
 Fix: both traversals now skip elements with no style data (+17/-0). Spec-aligned: an element without computed style cannot generate boxes or carry damage — skipping is equivalent to one transient frame of display:none and strictly better than crashing. Verification on release binary: pre-fix 2/3 stress-test crashes, post-fix **4/4 stress runs render the homepage fully**; ebay/wikipedia regressions clean.
 
 The full arc closed in one window: discovery during verification sweep → race characterization → load-sensitive repro recipe → mechanism pin → fix → verify.
+
+
+## Completeness audit (round 6 — panic surface closed)
+
+Audit of every `style()`/`element_data` caller in components/layout after the fix:
+- traversal.rs:58 (recalc) — safe: initializes style data before mutating.
+- traversal.rs:209 (damage rebuild) — **guarded by this fix**.
+- dom_traversal.rs:178 (box construction) — **guarded by this fix**.
+- dom_traversal.rs:51 (pseudo resolution) — safe transitively: pseudos share the parent element's style data, and parents are now guarded.
+- dom.rs:98/919/1074 (repair paths) — safe: operate only on nodes with existing boxes, which require prior styling; style data is never removed once initialized.
+- query.rs:327/1581 (getComputedStyle etc) — already guarded upstream: explicit `style_data().is_none()` check with a dedicated unstyled-node path.
+- flow/root.rs — safe: the root element is always styled (recalc starts there).
+- accessibility_node.rs:556 — already guarded.
+
+**Conclusion: the two guards close the complete panic surface.** The only paths that can encounter never-styled elements are the two flat-tree traversals, both now guarded. No further hardening needed for this crash class.
