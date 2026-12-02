@@ -15,7 +15,8 @@ use bitflags::bitflags;
 use crossbeam_channel::Sender;
 use dpi::PhysicalSize;
 use embedder_traits::{
-    EventLoopWaker, InputEventAndId, InputEventId, InputEventResult, PipelineRect,
+    EventLoopWaker, HorizontalWheelInputState, InputEventAndId, InputEventId, InputEventResult,
+    PipelineRect,
     ScreenshotCaptureError, ScreenshotReadiness, Scroll, ShutdownState, ViewportDetails,
     WebViewPoint, WebViewRect,
 };
@@ -914,6 +915,18 @@ impl Paint {
         }
         self.painter_mut(webview_id.into())
             .notify_input_event(webview_id, event)
+    }
+
+    pub fn horizontal_wheel_input_state(
+        &self,
+        webview_id: WebViewId,
+        point: WebViewPoint,
+    ) -> Option<HorizontalWheelInputState> {
+        if self.shutdown_state() != ShutdownState::NotShuttingDown {
+            return None;
+        }
+        self.maybe_painter(webview_id.into())
+            .and_then(|painter| painter.horizontal_wheel_input_state(webview_id, point))
     }
 
     pub fn notify_scroll_event(&self, webview_id: WebViewId, scroll: Scroll, point: WebViewPoint) {

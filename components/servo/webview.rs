@@ -12,8 +12,9 @@ use accesskit::{
 };
 use dpi::PhysicalSize;
 use embedder_traits::{
-    ContextMenuAction, ContextMenuItem, Cursor, EmbedderControlId, EmbedderControlRequest, Image,
-    InputEvent, InputEventAndId, InputEventId, JSValue, JavaScriptEvaluationError, LoadStatus,
+    ContextMenuAction, ContextMenuItem, Cursor, EmbedderControlId, EmbedderControlRequest,
+    HorizontalWheelInputState, Image, InputEvent, InputEventAndId, InputEventId, JSValue,
+    JavaScriptEvaluationError, LoadStatus,
     MediaSessionActionType, NewWebViewDetails, ScreenGeometry, ScreenshotCaptureError,
     ScreenshotReadiness, Scroll, Theme, TraversalId, UrlRequest, ViewportDetails, WebViewPoint,
     WebViewRect,
@@ -630,6 +631,18 @@ impl WebView {
             .constellation_proxy()
             .send(EmbedderToConstellationMessage::TraverseHistory(request));
         traversal_id
+    }
+
+    /// Report horizontal wheel input state at `point`: whether scrolling is
+    /// currently possible in each horizontal scroll-offset direction and
+    /// whether hit-tested content has a non-passive wheel listener.
+    pub fn horizontal_wheel_input_state(
+        &self,
+        point: WebViewPoint,
+    ) -> Option<HorizontalWheelInputState> {
+        self.servo()
+            .paint()
+            .horizontal_wheel_input_state(self.id(), point)
     }
 
     /// Ask the [`WebView`] to scroll the scrollable area under `point` to the
