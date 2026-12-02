@@ -2076,6 +2076,36 @@ fn test_accessibility_aria_description() {
 }
 
 #[test]
+fn test_accessibility_aria_toggle_states() {
+    let url = "data:text/html,<!DOCTYPE html><button id='button' aria-expanded='true' aria-pressed='mixed'>Toggle</button>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_states = |tree: &accesskit_consumer::Tree, expanded, toggled| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let button = find_first_matching_node(root, |node| node.role() == Role::Button)
+            .expect("Button should be exposed");
+        assert_eq!(button.data().is_expanded(), expanded);
+        assert_eq!(button.data().toggled(), toggled);
+    };
+    assert_states(&tree, Some(true), Some(Toggled::Mixed));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('button').setAttribute('aria-expanded','false');document.getElementById('button').setAttribute('aria-pressed','true');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_states(&tree, Some(false), Some(Toggled::True));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('button').removeAttribute('aria-expanded');document.getElementById('button').removeAttribute('aria-pressed');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_states(&tree, None, None);
+}
+
+#[test]
 fn test_accessibility_aria_describedby() {
     let url = "data:text/html,<!DOCTYPE html><button id='button' aria-describedby='first second' aria-description='fallback'>Go</button><span id='first'>First <b>details</b></span><span id='second'> Second line </span>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);

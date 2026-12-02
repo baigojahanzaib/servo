@@ -388,6 +388,7 @@ impl AccessibilityNode {
             local_damage.insert(self.update_language_from_dom_element(&dom_element));
             local_damage.insert(self.update_role_description_from_dom_element(&dom_element));
             local_damage.insert(self.update_invalid_from_dom_element(&dom_element));
+            local_damage.insert(self.update_aria_state_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_description_from_dom_element(&dom_element));
             local_damage.insert(self.update_form_control_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_image_properties_from_dom_element(&dom_element));
@@ -512,6 +513,47 @@ impl AccessibilityNode {
         LocalAccessibilityDamage::StateChanged
     }
 
+    /// Update expanded and toggle states from explicit ARIA attributes. Native
+    /// checkbox/radio checkedness is applied later by the form-control update and
+    /// takes precedence over the ARIA fallback serialized here.
+    fn update_aria_state_properties_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        let aria_bool = |name: &LocalName| {
+            dom_element.attribute_as_str(&ns!(), name).and_then(|value| {
+                if value.trim().eq_ignore_ascii_case("true") {
+                    Some(true)
+                } else if value.trim().eq_ignore_ascii_case("false") {
+                    Some(false)
+                } else {
+                    None
+                }
+            })
+        };
+        let toggled = [local_name!("aria-checked"), local_name!("aria-pressed")]
+            .iter()
+            .find_map(|name| {
+                dom_element.attribute_as_str(&ns!(), name).and_then(|value| {
+                    if value.trim().eq_ignore_ascii_case("true") {
+                        Some(Toggled::True)
+                    } else if value.trim().eq_ignore_ascii_case("mixed") {
+                        Some(Toggled::Mixed)
+                    } else if value.trim().eq_ignore_ascii_case("false") {
+                        Some(Toggled::False)
+                    } else {
+                        None
+                    }
+                })
+            });
+        let mut local_damage = LocalAccessibilityDamage::empty();
+        local_damage.insert(
+            self.set_or_clear_expanded(aria_bool(&local_name!("aria-expanded"))),
+        );
+        local_damage.insert(self.set_or_clear_toggled(toggled));
+        local_damage
+    }
+
     /// Update accessible descriptions from `aria-describedby` references or direct
     /// `aria-description` text.
     fn update_description_from_dom_element(
@@ -589,8 +631,6 @@ impl AccessibilityNode {
             local_damage.insert(
                 self.set_toggled_state(dom_element.accessibility_checkedness().unwrap_or(false)),
             );
-        } else {
-            local_damage.insert(self.clear_toggled_state());
         }
 
         let aria_true = |name: &LocalName| {
@@ -1295,6 +1335,30 @@ impl AccessibilityNode {
         }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::TextChanged
+    }
+
+    fn set_or_clear_expanded(&mut self, expanded: Option<bool>) -> LocalAccessibilityDamage {
+        if self.accesskit_node.is_expanded() == expanded {
+            return LocalAccessibilityDamage::empty();
+        }
+        match expanded {
+            Some(expanded) => self.accesskit_node.set_expanded(expanded),
+            None => self.accesskit_node.clear_expanded(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    fn set_or_clear_toggled(&mut self, toggled: Option<Toggled>) -> LocalAccessibilityDamage {
+        if self.accesskit_node.toggled() == toggled {
+            return LocalAccessibilityDamage::empty();
+        }
+        match toggled {
+            Some(toggled) => self.accesskit_node.set_toggled(toggled),
+            None => self.accesskit_node.clear_toggled(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
     }
 
     fn set_toggled_state(&mut self, checked: bool) -> LocalAccessibilityDamage {
