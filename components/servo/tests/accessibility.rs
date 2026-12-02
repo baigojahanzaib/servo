@@ -3513,6 +3513,44 @@ fn test_accessibility_aria_radio_groups() {
 }
 
 #[test]
+fn test_accessibility_expand_collapse_actions() {
+    let url = "data:text/html,<!DOCTYPE html><button id='expander' aria-expanded='false' aria-label='Expander' onclick=\"this.setAttribute('aria-expanded','true')\">Options</button><button aria-expanded='false' aria-disabled='true' aria-label='Disabled expander'>Disabled</button>";
+    let (servo_test, delegate, _webview, mut tree) = build_webview_and_tree(url);
+    let assert_actions = |tree: &accesskit_consumer::Tree, expanded, expand, collapse| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let control = find_first_matching_node(root.clone(), |node| {
+            node.label() == Some("Expander".to_owned())
+        })
+        .expect("Expander should be exposed");
+        assert_eq!(control.data().is_expanded(), expanded);
+        assert_eq!(control.data().supports_action(Action::Expand), expand);
+        assert_eq!(control.data().supports_action(Action::Collapse), collapse);
+        let disabled = find_first_matching_node(root, |node| {
+            node.label() == Some("Disabled expander".to_owned())
+        })
+        .expect("Disabled expander should be exposed");
+        assert!(!disabled.data().supports_action(Action::Expand));
+        assert!(!disabled.data().supports_action(Action::Collapse));
+    };
+    assert_actions(&tree, Some(false), true, false);
+
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let control = find_first_matching_node(root, |node| {
+        node.label() == Some("Expander".to_owned())
+    })
+    .expect("Expander should be exposed");
+    let (target_node, target_tree) = control.locate();
+    servo_test.servo.forward_accessibility_action(ActionRequest {
+        action: Action::Expand,
+        target_tree,
+        target_node,
+        data: None,
+    });
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 2);
+    assert_actions(&tree, Some(true), false, true);
+}
+
+#[test]
 fn test_accessibility_click_link() {
     let url = "data:text/html,<!DOCTYPE html>\
                <a id='link' href='data:text/html,just%20a%20text%20node'>this is a link</a>";
