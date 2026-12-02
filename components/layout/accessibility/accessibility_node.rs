@@ -52,6 +52,20 @@ fn au_rect_to_accesskit_rect(rect: Rect<Au, CSSPixel>) -> accesskit::Rect {
     )
 }
 
+fn accesskit_simple_color(value: &str) -> Option<accesskit::Color> {
+    let hex = value.strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    let channel = |range: std::ops::Range<usize>| u8::from_str_radix(hex.get(range)?, 16).ok();
+    Some(accesskit::Color {
+        red: channel(0..2)?,
+        green: channel(2..4)?,
+        blue: channel(4..6)?,
+        alpha: 255,
+    })
+}
+
 fn accesskit_color(color: style::color::AbsoluteColor) -> accesskit::Color {
     let color = color.into_srgb_legacy();
     let components = *color.raw_components();
@@ -1474,6 +1488,17 @@ impl AccessibilityNode {
             dom_element.accessibility_value()
         };
         local_damage.insert(self.set_or_clear_value(value.as_deref()));
+        let color_value = (self.role() == Role::ColorWell)
+            .then(|| value.as_deref().and_then(accesskit_simple_color))
+            .flatten();
+        if self.accesskit_node.color_value() != color_value {
+            match color_value {
+                Some(color) => self.accesskit_node.set_color_value(color),
+                None => self.accesskit_node.clear_color_value(),
+            }
+            self.dirty_state |= DirtyState::Updated;
+            local_damage.insert(LocalAccessibilityDamage::StateChanged);
+        }
         let numeric_step = is_numeric_control
             .then(|| dom_element.accessibility_numeric_step())
             .flatten();
