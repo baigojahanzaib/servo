@@ -900,6 +900,7 @@ impl WebViewRenderer {
             let Some(pipeline_details) = self.pipelines.get(&hit_test_result.pipeline_id) else {
                 continue;
             };
+            has_non_passive_wheel_listener |= pipeline_details.has_document_non_passive_wheel;
             if let Some(pipeline_result) = pipeline_details
                 .scroll_tree
                 .horizontal_scrollability_for(
