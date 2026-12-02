@@ -138,6 +138,13 @@ pub(crate) struct HTMLImageElement {
     line_number: u64,
     image_request: Cell<ImageRequestPhase>,
     generation: Cell<u32>,
+    /// Lazy-load state: 0 = unevaluated, 1 = deferred (resumption steps
+    /// set — waiting for near-viewport intersection), 2 = resumed (fetch
+    /// proceeds regardless of the loading attribute). The tri-state is
+    /// load-bearing: a resumed element still has loading="lazy", so a
+    /// boolean cannot distinguish resumed-never-deferred and the sync
+    /// steps would re-defer forever.
+    lazy_load_state: Cell<u8>,
 }
 
 impl HTMLImageElement {
@@ -854,6 +861,21 @@ impl HTMLImageElement {
 
     /// <https://html.spec.whatwg.org/multipage/#update-the-image-data>
     fn update_the_image_data_sync_steps(&self, cx: &mut JSContext) {
+        // Lazy-load deferral is evaluated here — microtask time — rather than
+        // in update_the_image_data: parser-created elements mutate attributes
+        // one at a time, so a `src` mutation can fire before `loading` exists
+        // on the element. By the time the queued microtask runs, every
+        // attribute of the tag is settled and the will-lazy-load check sees
+        // the real state regardless of attribute order.
+        if self.lazy_load_state.get() == 0 && self.will_lazy_load_element_steps() {
+            self.lazy_load_state.set(1);
+            self.owner_document()
+                .start_intersection_observing_a_lazy_loading_element(
+                    cx,
+                    self.upcast::<Element>(),
+                );
+            return;
+        }
         {
             static UTIDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let n = UTIDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -953,9 +975,32 @@ impl HTMLImageElement {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#update-the-image-data>
+    /// <https://html.spec.whatwg.org/multipage/#will-lazy-load-element-steps>
+    fn will_lazy_load_element_steps(&self) -> bool {
+        // Step 1. If scripting is disabled for element, then return false.
+        if !self.owner_document().scripting_enabled() {
+            return false;
+        }
+        // Step 2. If element's lazy loading attribute is in the Lazy state, then return true.
+        // Step 3. Return false.
+        self.Loading() == "lazy"
+    }
+
+    pub(crate) fn has_lazy_load_resumption_steps(&self) -> bool {
+        self.lazy_load_state.get() == 1
+    }
+
+    /// Resume a deferred image load: clear the resumption steps and re-run
+    /// the update algorithm, which now proceeds to the fetch.
+    pub(crate) fn resume_lazy_load(&self, cx: &mut JSContext) {
+        self.lazy_load_state.set(2);
+        self.update_the_image_data(cx);
+    }
+
     pub(crate) fn update_the_image_data(&self, cx: &mut JSContext) {
         // Cancel any outstanding tasks that were queued before.
         self.generation.set(self.generation.get() + 1);
+
 
         // Step 1. If the element's node document is not fully active, then:
         if !self.owner_document().is_fully_active() {
@@ -1427,6 +1472,7 @@ impl HTMLImageElement {
             last_selected_source: DomRefCell::new(None),
             image_decode_promises: DomRefCell::new(vec![]),
             line_number: creator.return_line_number(),
+            lazy_load_state: Cell::new(0),
         }
     }
 
