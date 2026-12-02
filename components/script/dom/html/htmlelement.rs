@@ -575,6 +575,7 @@ impl HTMLElement {
 
         // Step 20. Set element's popover visibility state to showing.
         element.set_popover_visibility_state_showing(cx.no_gc(), true);
+        element.set_open_state(cx.no_gc(), true);
 
         // Step 21. Set element's popover trigger to source.
         self.set_popover_trigger(cx.no_gc(), source);
@@ -830,6 +831,7 @@ impl HTMLElement {
 
         // Step 16. Set element's popover visibility state to hidden.
         element.set_popover_visibility_state_showing(cx.no_gc(), false);
+        element.set_open_state(cx.no_gc(), false);
 
         // Step 17. If element is document's hint stack parent, or document's showing hint popover
         // list is empty, then set document's hint stack parent to null.
