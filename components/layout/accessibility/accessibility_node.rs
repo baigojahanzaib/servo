@@ -403,10 +403,13 @@ impl AccessibilityNode {
             return LocalAccessibilityDamage::empty();
         }
         let label = dom_element
-            .attribute_as_str(&ns!(), &local_name!("aria-label"))
-            .filter(|label| !label.is_empty())
-            .or_else(|| dom_element.attribute_as_str(&ns!(), &local_name!("alt")));
-        self.set_or_clear_label(label)
+            .accessibility_aria_name()
+            .or_else(|| {
+                dom_element
+                    .attribute_as_str(&ns!(), &local_name!("alt"))
+                    .map(str::to_owned)
+            });
+        self.set_or_clear_label(label.as_deref())
     }
 
     /// Update this node's bounds from the current layout geometry.
