@@ -399,6 +399,7 @@ impl AccessibilityNode {
             local_damage.insert(self.update_has_popup_from_dom_element(&dom_element));
             local_damage.insert(self.update_keyboard_shortcut_from_dom_element(&dom_element));
             local_damage.insert(self.update_autocomplete_from_dom_element(&dom_element));
+            local_damage.insert(self.update_multiselectable_from_dom_element(&dom_element));
             local_damage.insert(self.update_aria_state_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_description_from_dom_element(&dom_element));
             local_damage.insert(self.update_form_control_properties_from_dom_element(&dom_element));
@@ -723,6 +724,22 @@ impl AccessibilityNode {
             Some(autocomplete) => self.accesskit_node.set_auto_complete(autocomplete),
             None => self.accesskit_node.clear_auto_complete(),
         }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    /// Update multi-selectability from `aria-multiselectable`.
+    fn update_multiselectable_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        let enabled = dom_element
+            .attribute_as_str(&ns!(), &local_name!("aria-multiselectable"))
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"));
+        if self.accesskit_node.is_multiselectable() == enabled {
+            return LocalAccessibilityDamage::empty();
+        }
+        if enabled { self.accesskit_node.set_multiselectable(); } else { self.accesskit_node.clear_multiselectable(); }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::StateChanged
     }
