@@ -99,7 +99,7 @@ impl StackingContextTreeClipStore {
             ShapeBox::MarginBox => *fragment_builder.margin_rect(),
         };
         if let ClipPath::Shape(shape, _) = clip_path {
-            match **shape {
+            match &**shape {
                 BasicShape::Circle(_) | BasicShape::Ellipse(_) | BasicShape::Rect(_) => self
                     .add_for_basic_shape(
                         shape,
