@@ -205,6 +205,13 @@ pub(crate) fn compute_damage_and_rebuild_box_tree_below_dirty_root<'dom>(
         return damage_from_parent;
     };
 
+    // Elements inserted by script after the restyle traversal completed have no
+    // style data yet — restyle will catch them on the next pass. They cannot carry
+    // damage or generate boxes, so propagation must skip them rather than panic.
+    if element.style_data().is_none() {
+        return damage_from_parent;
+    }
+
     let (element_damage, is_display_none) = {
         let mut element_data = element.element_data_mut();
         (
