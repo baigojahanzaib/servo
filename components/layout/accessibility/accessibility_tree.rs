@@ -23,7 +23,7 @@ use style::dom::OpaqueNode;
 use webrender_api::ExternalScrollId;
 use webrender_api::units::LayoutVector2D;
 
-use super::accessibility_node::{AccessibilityNode, DirtyState};
+use super::accessibility_node::{AccessibilityNode, DirtyState, RadioGroupKey};
 use crate::ArcRefCell;
 use crate::accessibility::{AccessibilityContext, AccessibilityDamageMap};
 
@@ -370,12 +370,48 @@ impl AccessibilityTree {
             }
         }
 
+        let mut radio_groups: FxHashMap<(RadioGroupKey, Option<NodeId>), Vec<NodeId>> =
+            FxHashMap::default();
+        for node_id in &ordered_live_node_ids {
+            let Some(node) = self.nodes.get(node_id) else {
+                continue;
+            };
+            let key = {
+                let node = node.borrow();
+                (node.role() == Role::RadioButton)
+                    .then(|| node.radio_group_key().cloned())
+                    .flatten()
+            };
+            let Some(key) = key else {
+                continue;
+            };
+            // A missing or empty name puts a radio button in a singleton group.
+            let singleton = key.0.is_none().then_some(*node_id);
+            radio_groups
+                .entry((key, singleton))
+                .or_default()
+                .push(*node_id);
+        }
+
         for node_id in ordered_live_node_ids {
             let Some(node) = self.nodes.get(&node_id) else {
                 continue;
             };
             let mut node = node.borrow_mut();
             if node.update_size_of_set(set_sizes.get(&node_id).copied()) {
+                update.add(&mut node);
+            }
+            let radio_group_members = if node.role() == Role::RadioButton {
+                node.radio_group_key()
+                    .and_then(|key| {
+                        let singleton = key.0.is_none().then_some(node_id);
+                        radio_groups.get(&(key.clone(), singleton)).cloned()
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            if node.update_radio_group(radio_group_members) {
                 update.add(&mut node);
             }
         }

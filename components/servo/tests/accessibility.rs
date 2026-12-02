@@ -2937,6 +2937,72 @@ fn test_accessibility_select_option_value_sources() {
 }
 
 #[test]
+fn test_accessibility_native_radio_groups() {
+    let url = concat!(
+        "data:text/html,<!DOCTYPE html>",
+        "<form>",
+        "<input id='a1' type='radio' name='choice' aria-label='A one'>",
+        "<input id='a2' type='radio' name='choice' aria-label='A two'>",
+        "<input id='b1' type='radio' name='other' aria-label='B one'>",
+        "</form>",
+        "<input id='outside' type='radio' name='choice' aria-label='Outside'>",
+        "<input id='anonymous' type='radio' aria-label='Anonymous'>"
+    );
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+
+    {
+        let root = assert_tree_structure_and_get_root_web_area(&tree);
+        let radio = |label: &str| {
+            find_first_matching_node(root.clone(), |node| {
+                node.role() == Role::RadioButton && node.label() == Some(label.to_owned())
+            })
+            .expect("Fixture radio should be exposed")
+        };
+        let (a1, a2, b1, outside, anonymous) = (
+            radio("A one"),
+            radio("A two"),
+            radio("B one"),
+            radio("Outside"),
+            radio("Anonymous"),
+        );
+        assert_eq!(
+            a1.data().radio_group(),
+            &[a1.locate().0, a2.locate().0]
+        );
+        assert_eq!(
+            a2.data().radio_group(),
+            &[a1.locate().0, a2.locate().0]
+        );
+        assert_eq!(b1.data().radio_group(), &[b1.locate().0]);
+        assert_eq!(outside.data().radio_group(), &[outside.locate().0]);
+        assert_eq!(anonymous.data().radio_group(), &[anonymous.locate().0]);
+    }
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('a2').name = 'other';",
+    );
+    let root = apply_single_update(&servo_test, delegate, &mut tree);
+    let radio = |label: &str| {
+        find_first_matching_node(root.clone(), |node| {
+            node.role() == Role::RadioButton && node.label() == Some(label.to_owned())
+        })
+        .expect("Fixture radio should still be exposed")
+    };
+    let (a1, a2, b1) = (radio("A one"), radio("A two"), radio("B one"));
+    assert_eq!(a1.data().radio_group(), &[a1.locate().0]);
+    assert_eq!(
+        a2.data().radio_group(),
+        &[a2.locate().0, b1.locate().0]
+    );
+    assert_eq!(
+        b1.data().radio_group(),
+        &[a2.locate().0, b1.locate().0]
+    );
+}
+
+#[test]
 fn test_accessibility_click_link() {
     let url = "data:text/html,<!DOCTYPE html>\
                <a id='link' href='data:text/html,just%20a%20text%20node'>this is a link</a>";

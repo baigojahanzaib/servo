@@ -30,6 +30,7 @@ use script_bindings::traits::DomEventTrait;
 use servo_base::generic_channel::GenericSender;
 use servo_base::text::{RangeAny, Utf16CodeUnits, Utf32CodeUnits};
 use style::attr::{AttrValue, LengthOrPercentageOrAuto};
+use style::dom::OpaqueNode;
 use style::str::split_commas;
 use stylo_atoms::Atom;
 use stylo_dom::ElementState;
@@ -50,7 +51,7 @@ use crate::dom::bindings::codegen::Bindings::NodeBinding::{GetRootNodeOptions, N
 use crate::dom::bindings::error::{Error, ErrorResult};
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::refcounted::Trusted;
-use crate::dom::bindings::root::{Dom, DomRoot, LayoutDom, MutNullableDom};
+use crate::dom::bindings::root::{Dom, DomRoot, LayoutDom, MutNullableDom, ToLayout};
 use crate::dom::bindings::str::{DOMString, USVString};
 use crate::dom::bindings::utils::to_frozen_array;
 use crate::dom::document::Document;
@@ -1135,6 +1136,20 @@ impl<'dom> LayoutDom<'dom, HTMLInputElement> {
 
     pub(crate) fn checkedness_for_layout(self) -> bool {
         self.unsafe_get().checkedness.get()
+    }
+
+    pub(crate) fn is_radio_for_layout(self) -> bool {
+        matches!(*self.unsafe_get().input_type(), InputType::Radio(_))
+    }
+
+    #[expect(unsafe_code)]
+    pub(crate) fn form_owner_opaque_for_layout(self) -> Option<OpaqueNode> {
+        unsafe {
+            self.unsafe_get()
+                .form_owner
+                .as_ref_unsafe()
+                .map(|owner| owner.to_layout().upcast::<Node>().opaque())
+        }
     }
 
     pub(crate) fn indeterminateness_for_layout(self) -> bool {

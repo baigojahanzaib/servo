@@ -114,6 +114,8 @@ fn single_aria_idref(value: Option<&str>) -> Option<String> {
         .then(|| value.to_owned())
 }
 
+pub(super) type RadioGroupKey = (Option<String>, Option<OpaqueNode>, OpaqueNode);
+
 pub(super) struct AccessibilityNode {
     /// The unique ID for the node. This is used both as a key in [`AccessibilityTree`]'s cache of
     /// nodes, and as an identifier in [`accesskit`] datastructures: [`accesskit::Node`]s,
@@ -149,6 +151,8 @@ pub(super) struct AccessibilityNode {
     /// The positive `aria-setsize` value declared by this element, if any.
     /// AccessKit stores the corresponding size on the containing set instead.
     aria_set_size: Option<usize>,
+    /// Native radio-button grouping identity, resolved tree-wide into AccessKit node IDs.
+    radio_group_key: Option<RadioGroupKey>,
     /// Whether this element uses an explicit or host-language attribute-backed
     /// accessible name instead of name-from-content.
     uses_explicit_or_attribute_name: bool,
@@ -179,6 +183,7 @@ impl AccessibilityNode {
             aria_active_descendant_id: None,
             aria_errormessage_id: None,
             aria_set_size: None,
+            radio_group_key: None,
             uses_explicit_or_attribute_name: false,
             dirty_state: DirtyState::empty(),
         }
@@ -505,6 +510,23 @@ impl AccessibilityNode {
 
     pub(super) fn aria_set_size(&self) -> Option<usize> {
         self.aria_set_size
+    }
+
+    pub(super) fn radio_group_key(&self) -> Option<&RadioGroupKey> {
+        self.radio_group_key.as_ref()
+    }
+
+    pub(super) fn update_radio_group(&mut self, members: Vec<NodeId>) -> bool {
+        if self.accesskit_node.radio_group() == members.as_slice() {
+            return false;
+        }
+        if members.is_empty() {
+            self.accesskit_node.clear_radio_group();
+        } else {
+            self.accesskit_node.set_radio_group(members);
+        }
+        self.dirty_state |= DirtyState::Updated;
+        true
     }
 
     pub(super) fn update_size_of_set(&mut self, size: Option<usize>) -> bool {
@@ -1329,6 +1351,11 @@ impl AccessibilityNode {
             self.text_control_selection = text_control_selection;
             local_damage.insert(LocalAccessibilityDamage::StateChanged);
         }
+        self.radio_group_key = if self.role() == Role::RadioButton {
+            dom_element.accessibility_radio_group_key()
+        } else {
+            None
+        };
         local_damage
     }
 
