@@ -263,7 +263,7 @@ Harnesses: /tmp/restylebench/idbtest.html, swtest.html over localhost http. Debu
 | API | prior verdict | empirical result | upgraded verdict |
 |---|---|---|---|
 | IndexedDB basic ops | IMPLEMENTED-core | upgrade/write/count/read all pass | IMPLEMENTED (confirmed) |
-| **IndexedDB index queries** | (untested) | CORRECTED (increment 12): not a hang — the entire IDBIndex query surface (get/getKey/getAll/getAllKeys/getAllRecords/count) is **commented out in the WebIDL**; only openCursor/openKeyCursor exist. The test threw TypeError immediately (getAll undefined). ObjectStore has the full surface | **PARTIAL-severe — index direct lookups impossible; only cursor iteration. P0 for app-class sites. Bounded fix: sqlite backend get_all machinery exists (engines/sqlite.rs:178) — the plumbing is absent, not the capability. Lane-scale implementation candidate** |
+| IndexedDB index queries | IMPLEMENTED-verified | **STALE — SUPERSEDED (inc-177): the inc-12 verdict aged out upstream. get/getKey/getAll/getAllKeys/count all implemented and verified live (`get:2|getKey:2|getAll:2|count:2` for a two-match index probe). Only the newest getAllRecords batch API absent** | IMPLEMENTED |
 | Service worker registration | PARTIAL | `navigator.serviceWorker.register()` resolves, correct scope | IMPLEMENTED (registration) |
 | **Service worker activation** | IMPLEMENTED-verified | **STALE — SUPERSEDED (inc-152): activation completes, `ready` resolves, offline capstone passes end-to-end (servo#530)** | activation verified working |
 
