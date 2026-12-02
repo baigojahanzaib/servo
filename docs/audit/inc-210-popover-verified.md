@@ -16,11 +16,11 @@ functionally usable today. Empirical (display :0, debug build):
   (probe: `sync:open=false, raf:open=false`). Stylo-side pseudo support missing
   or not wired to popover state. Sites using `.x:open {}` styling hooks break
   silently. Small isolated stylo increment.
-- Light-dismiss (click-outside-closes) untested in this pass.
+- **Light-dismiss works**: click-outside closes the popover (`toggle:closed` verified with real clicks).
 - Anchor positioning is a separate feature track entirely.
 
 ## Impact assessment
-popover-based menus/dialogs/tooltips work if sites style visibility by their own
-state tracking or the toggle event — many do. The :open gap hits CSS-only
+popover-based menus/dialogs/tooltips are functionally whole — invokers, top-layer,
+toggle events, light-dismiss all verified working. The :open gap hits CSS-only
 consumers. Not a blocker for the popover-using long tail; upgrade the row to
 IMPLEMENTED-core when the table next folds.
