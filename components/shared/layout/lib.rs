@@ -1070,10 +1070,23 @@ impl AnimatingImages {
         }
     }
 
-    pub fn remove(&mut self, node: OpaqueNode) {
-        if self.node_to_state_map.remove(&node).is_some() {
+    pub fn remove(&mut self, node: OpaqueNode) -> Option<Arc<RasterImage>> {
+        let removed = self.node_to_state_map.remove(&node);
+        if removed.is_some() {
             self.dirty = true;
         }
+        removed.map(|state| state.image)
+    }
+
+    /// Remove an animation consumer and return its image key if no remaining
+    /// consumer references the same image.
+    pub fn remove_and_unreferenced_image_key(&mut self, node: OpaqueNode) -> Option<ImageKey> {
+        let image_key = self.remove(node).and_then(|image| image.id)?;
+        let still_referenced = self
+            .node_to_state_map
+            .values()
+            .any(|state| state.image.id == Some(image_key));
+        (!still_referenced).then_some(image_key)
     }
 
     /// Clear the dirty bit on this [`AnimatingImages`] and return the previous value.

@@ -5786,7 +5786,10 @@ impl Document {
     }
 
     pub(crate) fn cancel_animations_for_node(&self, node: &Node) {
-        self.animation_manager.cancel_animations_for_node(node);
+        if let Some(image_key) = self.animation_manager.cancel_animations_for_node(node) {
+            self.image_cache
+                .release_unreferenced_animated_image(image_key);
+        }
     }
 
     /// Clear style and layout data on this [`Node`] and all descendants. This is used to clean
