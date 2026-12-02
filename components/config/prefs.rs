@@ -180,6 +180,10 @@ pub struct Preferences {
     pub devtools_network_response_body_limit: i64,
     // feature: WebGPU | #24706 | Web/API/WebGPU_API
     pub dom_webgpu_enabled: bool,
+    // feature: WebUSB | #45302 | Web/API/WebUSB_API
+    pub dom_webusb_enabled: bool,
+    // feature: WebSerial | #45303 | Web/API/Web_Serial_API
+    pub dom_webserial_enabled: bool,
     /// List of comma-separated backends to be used by wgpu.
     pub dom_webgpu_wgpu_backend: String,
     // feature: Adopted Stylesheet | #38132 | Web/API/Document/adoptedStyleSheets
@@ -224,6 +228,8 @@ pub struct Preferences {
     pub dom_fullscreen_test: bool,
     // feature: Gamepad API | #10977 | Web/API/Gamepad_API
     pub dom_gamepad_enabled: bool,
+    // feature: WebHID | #45570 | Web/API/WebHID_API
+    pub dom_hid_enabled: bool,
     // feature: Geolocation API | #38903 | Web/API/Geolocation_API
     pub dom_geolocation_enabled: bool,
     /// Make the built-in geolocation backend report a fixed position instead of reporting that
@@ -550,6 +556,7 @@ impl Preferences {
             dom_fontface_enabled: false,
             dom_fullscreen_test: false,
             dom_gamepad_enabled: true,
+            dom_hid_enabled: false,
             dom_geolocation_enabled: false,
             dom_geolocation_test_position_enabled: false,
             dom_geolocation_test_accuracy: 0.0,
@@ -597,6 +604,8 @@ impl Preferences {
             dom_web_animations_enabled: true,
             dom_webgl2_enabled: false,
             dom_webgpu_enabled: false,
+            dom_webusb_enabled: false,
+            dom_webserial_enabled: false,
             dom_webgpu_wgpu_backend: String::new(),
             dom_mediacapabilities_enabled: true,
             dom_weblocks_enabled: true,
