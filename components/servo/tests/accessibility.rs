@@ -1485,6 +1485,21 @@ fn test_accessibility_aria_multiselectable() {
 }
 
 #[test]
+fn test_accessibility_aria_valuetext() {
+    let url = "data:text/html,<!DOCTYPE html><input id='range' type='range' aria-valuetext='Medium'>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_value = |tree: &accesskit_consumer::Tree, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let slider = find_first_matching_node(root, |node| node.role() == Role::Slider).expect("Slider should exist");
+        assert_eq!(slider.value().as_deref(), expected);
+    };
+    assert_value(&tree, Some("Medium"));
+    let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('range').setAttribute('aria-valuetext','High');");
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_value(&tree, Some("High"));
+}
+
+#[test]
 fn test_accessibility_region_flags() {
     let url = "data:text/html,<!DOCTYPE html><div id='status' role='status' aria-live='polite' aria-busy='true' aria-atomic='true'>Ready</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
