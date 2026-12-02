@@ -2076,6 +2076,27 @@ fn test_accessibility_aria_description() {
 }
 
 #[test]
+fn test_accessibility_generic_aria_names() {
+    let url = "data:text/html,<!DOCTYPE html><button id='control' aria-label='Save document'>Visible text</button>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_control_label = |tree: &accesskit_consumer::Tree, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let control = find_first_matching_node(root, |node| node.role() == Role::Button)
+        .expect("Control should be exposed");
+        assert_eq!(control.label().as_deref(), Some(expected));
+    };
+    assert_control_label(&tree, "Save document");
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('control').removeAttribute('aria-label');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_control_label(&tree, "Visible text");
+}
+
+#[test]
 fn test_accessibility_aria_toggle_states() {
     let url = "data:text/html,<!DOCTYPE html><button id='button' aria-expanded='true' aria-pressed='mixed'>Toggle</button>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
