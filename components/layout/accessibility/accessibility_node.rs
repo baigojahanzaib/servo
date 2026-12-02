@@ -23,6 +23,7 @@ use servo_base::print_tree::PrintTree;
 use servo_base::text::{AssumeUnder4GB, RangeAny, Utf32CodeUnits};
 use servo_config::pref;
 use style::counter_style::CounterStyle;
+use style::computed_values::overflow_x::T as ComputedOverflow;
 use style::dom::{NodeInfo, OpaqueNode};
 use style::values::computed::{BaselineShift, Image, TextDecorationLine};
 
@@ -1626,6 +1627,15 @@ impl AccessibilityNode {
             } else {
                 local_damage.insert(self.clear_hidden());
             }
+            let box_style = style.get_box();
+            let clips_children = box_style.overflow_x != ComputedOverflow::Visible ||
+                box_style.overflow_y != ComputedOverflow::Visible;
+            local_damage.insert(self.set_or_clear_flag(
+                Some(clips_children),
+                self.accesskit_node.clips_children(),
+                accesskit::Node::set_clips_children,
+                accesskit::Node::clear_clips_children,
+            ));
         } else if dom_node.is_text_node() {
             let rendered_text = dom_node.layout_data().and_then(|layout_data| {
                 layout_data.rendered_text(RangeAny::new(None, None))
