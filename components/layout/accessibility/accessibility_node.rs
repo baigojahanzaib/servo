@@ -672,7 +672,8 @@ impl AccessibilityNode {
             return local_damage;
         }
         let data = element.element_data();
-        let font = data.styles.primary().clone_font();
+        let style = data.styles.primary();
+        let font = style.clone_font();
         let font_size = font.font_size.computed_size().px();
         if self.accesskit_node.font_size() != Some(font_size) {
             self.accesskit_node.set_font_size(font_size);
@@ -685,6 +686,21 @@ impl AccessibilityNode {
             self.dirty_state |= DirtyState::Updated;
             local_damage.insert(LocalAccessibilityDamage::StateChanged);
         }
+        let color = style.get_color().into_srgb_legacy();
+        let components = *color.raw_components();
+        let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let foreground_color = accesskit::Color {
+            red: channel(components[0]),
+            green: channel(components[1]),
+            blue: channel(components[2]),
+            alpha: channel(components[3]),
+        };
+        if self.accesskit_node.foreground_color() != Some(foreground_color) {
+            self.accesskit_node.set_foreground_color(foreground_color);
+            self.dirty_state |= DirtyState::Updated;
+            local_damage.insert(LocalAccessibilityDamage::StateChanged);
+        }
+
         let italic = font.font_style != style::font_face::FontStyle::NORMAL;
         if italic != self.accesskit_node.is_italic() {
             if italic {
