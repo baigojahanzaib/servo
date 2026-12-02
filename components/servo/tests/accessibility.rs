@@ -1865,9 +1865,9 @@ fn test_accessibility_role_description() {
 
 #[test]
 fn test_accessibility_font_attributes() {
-    let url = "data:text/html,<!DOCTYPE html>               <span id='text' style='font-size:20px;font-weight:700;font-style:italic'>Styled</span>";
+    let url = "data:text/html,<!DOCTYPE html>               <span id='text' style='font-size:20px;font-weight:700;font-style:italic;color:rgb(255,0,0)'>Styled</span>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
-    let assert_attributes = |tree: &accesskit_consumer::Tree, size, italic| {
+    let assert_attributes = |tree: &accesskit_consumer::Tree, size, italic, color_channels| {
         let root = assert_tree_structure_and_get_root_web_area(tree);
         let text = find_first_matching_node(root, |node| {
             matches!(node.role(), Role::TextRun | Role::Label)
@@ -1876,16 +1876,18 @@ fn test_accessibility_font_attributes() {
         assert_eq!(text.data().font_size(), Some(size));
         assert_eq!(text.data().font_weight(), Some(700.0));
         assert_eq!(text.data().is_italic(), italic);
+        let color = text.data().foreground_color().expect("Text color should be exposed");
+        assert_eq!((color.red, color.green, color.blue, color.alpha), color_channels);
     };
-    assert_attributes(&tree, 20.0, true);
+    assert_attributes(&tree, 20.0, true, (255, 0, 0, 255));
 
     let _ = evaluate_javascript(
         &servo_test,
         webview,
-        "document.getElementById('text').style.fontSize='24px';document.getElementById('text').style.fontStyle='normal';",
+        "document.getElementById('text').style.fontSize='24px';document.getElementById('text').style.fontStyle='normal';document.getElementById('text').style.color='rgb(0,0,255)';",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
-    assert_attributes(&tree, 24.0, false);
+    assert_attributes(&tree, 24.0, false, (0, 0, 255, 255));
 }
 
 #[test]
