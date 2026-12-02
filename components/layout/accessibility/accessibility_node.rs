@@ -1191,53 +1191,79 @@ impl AccessibilityNode {
         dom_element: &ServoLayoutElement<'_>,
     ) -> LocalAccessibilityDamage {
         let local_name = dom_element.local_name().to_ascii_lowercase();
-        if !matches!(
+        let is_native_form_control = matches!(
             local_name,
             local_name!("input") | local_name!("textarea") | local_name!("select")
-        ) {
+        );
+        let is_range_control = matches!(
+            self.role(),
+            Role::Slider | Role::SpinButton | Role::ScrollBar | Role::ProgressIndicator | Role::Meter
+        );
+        if !is_native_form_control && !is_range_control {
             return LocalAccessibilityDamage::empty();
         }
 
         let mut local_damage = LocalAccessibilityDamage::empty();
-        let accessible_name = dom_element.accessibility_name();
-        local_damage.insert(self.set_or_clear_label(accessible_name.as_deref()));
-        local_damage.insert(self.set_or_clear_placeholder(
-            dom_element
-                .attribute_as_str(&ns!(), &local_name!("placeholder"))
-                .filter(|placeholder| !placeholder.is_empty())
-                .or_else(|| {
-                    dom_element
-                        .attribute_as_str(&ns!(), &local_name!("aria-placeholder"))
-                        .filter(|placeholder| !placeholder.is_empty())
-                }),
-        ));
+        if is_native_form_control {
+            let accessible_name = dom_element.accessibility_name();
+            local_damage.insert(self.set_or_clear_label(accessible_name.as_deref()));
+            local_damage.insert(self.set_or_clear_placeholder(
+                dom_element
+                    .attribute_as_str(&ns!(), &local_name!("placeholder"))
+                    .filter(|placeholder| !placeholder.is_empty())
+                    .or_else(|| {
+                        dom_element
+                            .attribute_as_str(&ns!(), &local_name!("aria-placeholder"))
+                            .filter(|placeholder| !placeholder.is_empty())
+                    }),
+            ));
+        }
         let is_numeric_control = matches!(self.role(), Role::Slider | Role::SpinButton);
-        let aria_value_text = is_numeric_control
+        let aria_value_text = is_range_control
             .then(|| {
                 dom_element
                     .attribute_as_str(&ns!(), &local_name!("aria-valuetext"))
                     .filter(|value| !value.is_empty())
             })
             .flatten();
-        let value = aria_value_text.map(str::to_owned).or_else(|| {
-            (!is_numeric_control)
-                .then(|| dom_element.accessibility_value())
-                .flatten()
-        });
+        let value = if is_range_control {
+            aria_value_text.map(str::to_owned)
+        } else {
+            dom_element.accessibility_value()
+        };
         local_damage.insert(self.set_or_clear_value(value.as_deref()));
         let numeric_step = is_numeric_control
             .then(|| dom_element.accessibility_numeric_step())
             .flatten();
-        if is_numeric_control {
-            local_damage.insert(
-                self.set_or_clear_numeric_value(dom_element.accessibility_numeric_value()),
-            );
-            local_damage.insert(
-                self.set_or_clear_min_numeric_value(dom_element.accessibility_numeric_minimum()),
-            );
-            local_damage.insert(
-                self.set_or_clear_max_numeric_value(dom_element.accessibility_numeric_maximum()),
-            );
+        if is_range_control {
+            let aria_number = |name: &LocalName| {
+                dom_element
+                    .attribute_as_str(&ns!(), name)
+                    .and_then(|value| value.trim().parse::<f64>().ok())
+                    .filter(|value| value.is_finite())
+            };
+            let default_minimum = matches!(
+                self.role(),
+                Role::ScrollBar | Role::ProgressIndicator | Role::Meter
+            ).then_some(0.0);
+            let default_maximum = matches!(
+                self.role(),
+                Role::ScrollBar | Role::ProgressIndicator | Role::Meter
+            ).then_some(100.0);
+            local_damage.insert(self.set_or_clear_numeric_value(
+                aria_number(&local_name!("aria-valuenow"))
+                    .or_else(|| dom_element.accessibility_numeric_value()),
+            ));
+            local_damage.insert(self.set_or_clear_min_numeric_value(
+                aria_number(&local_name!("aria-valuemin"))
+                    .or_else(|| dom_element.accessibility_numeric_minimum())
+                    .or(default_minimum),
+            ));
+            local_damage.insert(self.set_or_clear_max_numeric_value(
+                aria_number(&local_name!("aria-valuemax"))
+                    .or_else(|| dom_element.accessibility_numeric_maximum())
+                    .or(default_maximum),
+            ));
             local_damage.insert(self.set_or_clear_numeric_value_step(numeric_step));
         } else {
             local_damage.insert(self.set_or_clear_numeric_value(None));
@@ -2613,6 +2639,8 @@ static HTML_ELEMENT_ROLE_MAPPINGS: LazyLock<FxHashMap<LocalName, Role>> = LazyLo
         (local_name!("h6"), Role::Heading),
         (local_name!("header"), Role::Banner),
         (local_name!("hr"), Role::Splitter),
+        (local_name!("meter"), Role::Meter),
+        (local_name!("progress"), Role::ProgressIndicator),
         (local_name!("img"), Role::Image),
         (local_name!("li"), Role::ListItem),
         (local_name!("main"), Role::Main),

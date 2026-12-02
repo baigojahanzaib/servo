@@ -1574,6 +1574,40 @@ fn test_accessibility_grid_roles_sort_and_posinset() {
 }
 
 #[test]
+fn test_accessibility_range_widget_values() {
+    let url = "data:text/html,<!DOCTYPE html><div id='slider' role='slider' aria-valuenow='25' aria-valuemin='10' aria-valuemax='90' aria-valuetext='25 percent'>Volume</div><div role='scrollbar' aria-valuenow='30'></div><progress value='0.25'></progress><meter min='0.2' max='0.8' value='0.5'></meter>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let slider = find_first_matching_node(root, |node| node.role() == Role::Slider)
+        .expect("Slider should be exposed");
+    assert_eq!(slider.data().numeric_value(), Some(25.0));
+    assert_eq!(slider.data().min_numeric_value(), Some(10.0));
+    assert_eq!(slider.data().max_numeric_value(), Some(90.0));
+    assert_eq!(slider.data().value(), Some("25 percent"));
+    let scrollbar = find_first_matching_node(root, |node| node.role() == Role::ScrollBar)
+        .expect("Scrollbar should be exposed");
+    assert_eq!(scrollbar.data().numeric_value(), Some(30.0));
+    assert_eq!(scrollbar.data().min_numeric_value(), Some(0.0));
+    assert_eq!(scrollbar.data().max_numeric_value(), Some(100.0));
+    let progress = find_first_matching_node(root, |node| node.role() == Role::ProgressIndicator)
+        .expect("Progress should be exposed");
+    assert_eq!(progress.data().numeric_value(), Some(0.25));
+    assert_eq!(progress.data().max_numeric_value(), Some(1.0));
+    let meter = find_first_matching_node(root, |node| node.role() == Role::Meter)
+        .expect("Meter should be exposed");
+    assert_eq!(meter.data().numeric_value(), Some(0.5));
+    assert_eq!(meter.data().min_numeric_value(), Some(0.2));
+    assert_eq!(meter.data().max_numeric_value(), Some(0.8));
+
+    let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('slider').setAttribute('aria-valuenow','40');");
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let slider = find_first_matching_node(root, |node| node.role() == Role::Slider)
+        .expect("Slider should remain exposed");
+    assert_eq!(slider.data().numeric_value(), Some(40.0));
+}
+
+#[test]
 fn test_accessibility_widget_names_from_contents() {
     let url = "data:text/html,<!DOCTYPE html><div role='menu'><div id='item' role='menuitem'><span>Save</span></div></div><div role='tree'><div role='treeitem'>Folder</div></div><table><tr><td>Alpha</td></tr></table>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);

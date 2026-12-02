@@ -181,6 +181,12 @@ fn normalized_nonempty_attribute_for_layout<'dom>(
     (!value.is_empty()).then_some(value)
 }
 
+fn numeric_attribute_for_layout(element: LayoutDom<'_, Element>, name: &LocalName) -> Option<f64> {
+    element
+        .get_attr_val_for_layout(&ns!(), name)
+        .and_then(script_bindings::domstring::parse_floating_point_number)
+}
+
 fn accessibility_name_for_layout(element: LayoutDom<'_, Element>) -> Option<String> {
     aria_name_for_layout(element)
         .or_else(|| associated_label_name_for_layout(element))
@@ -378,23 +384,61 @@ impl<'dom> ServoLayoutElement<'dom> {
 
     /// The current numeric value of an input control, if this element is one.
     pub fn accessibility_numeric_value(&self) -> Option<f64> {
-        self.element
-            .downcast::<HTMLInputElement>()
-            .and_then(|input| input.numeric_value_for_layout())
+        if let Some(input) = self.element.downcast::<HTMLInputElement>() {
+            return input.numeric_value_for_layout();
+        }
+        match self.element.local_name() {
+            &local_name!("progress") => {
+                let value = numeric_attribute_for_layout(self.element, &local_name!("value"))?;
+                let max = self.accessibility_numeric_maximum().unwrap_or(1.0);
+                Some(value.max(0.0).min(max))
+            },
+            &local_name!("meter") => {
+                let min = self.accessibility_numeric_minimum().unwrap_or(0.0);
+                let max = self.accessibility_numeric_maximum().unwrap_or(1.0).max(min);
+                let value = numeric_attribute_for_layout(self.element, &local_name!("value"))
+                    .unwrap_or(0.0);
+                Some(value.clamp(min, max))
+            },
+            _ => None,
+        }
     }
 
-    /// The numeric minimum of an input control, if this element is one.
+    /// The numeric minimum of an input, meter, or progress control, if this element is one.
     pub fn accessibility_numeric_minimum(&self) -> Option<f64> {
-        self.element
-            .downcast::<HTMLInputElement>()
-            .and_then(|input| input.numeric_minimum_for_layout())
+        if let Some(input) = self.element.downcast::<HTMLInputElement>() {
+            return input.numeric_minimum_for_layout();
+        }
+        match self.element.local_name() {
+            &local_name!("progress") => Some(0.0),
+            &local_name!("meter") => Some(
+                numeric_attribute_for_layout(self.element, &local_name!("min")).unwrap_or(0.0),
+            ),
+            _ => None,
+        }
     }
 
-    /// The numeric maximum of an input control, if this element is one.
+    /// The numeric maximum of an input, meter, or progress control, if this element is one.
     pub fn accessibility_numeric_maximum(&self) -> Option<f64> {
-        self.element
-            .downcast::<HTMLInputElement>()
-            .and_then(|input| input.numeric_maximum_for_layout())
+        if let Some(input) = self.element.downcast::<HTMLInputElement>() {
+            return input.numeric_maximum_for_layout();
+        }
+        match self.element.local_name() {
+            &local_name!("progress") => Some(
+                numeric_attribute_for_layout(self.element, &local_name!("max"))
+                    .filter(|max| *max > 0.0)
+                    .unwrap_or(1.0),
+            ),
+            &local_name!("meter") => {
+                let min = self.accessibility_numeric_minimum().unwrap_or(0.0);
+                Some(
+                    numeric_attribute_for_layout(self.element, &local_name!("max"))
+                        .unwrap_or(1.0)
+                        .max(min),
+                )
+            },
+            _ => None,
+        }
     }
 
     /// The numeric step of an input control, if this element is one.
