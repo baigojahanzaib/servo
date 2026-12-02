@@ -12,7 +12,8 @@ use std::rc::Rc;
 
 use accesskit::Role::{self, GenericContainer};
 use accesskit::{
-    Action, ActionRequest, Affine, NodeId, Orientation, Rect, Toggled, TreeId, TreeUpdate,
+    Action, ActionData, ActionRequest, Affine, NodeId, Orientation, Rect, TextPosition,
+    TextSelection, Toggled, TreeId, TreeUpdate,
 };
 use accesskit_consumer::{FilterResult, TreeChangeHandler, common_filter};
 use euclid::Scale;
@@ -1697,6 +1698,54 @@ fn test_accessibility_numeric_and_nontext_input_values() {
         .expect("Tree should still include the range input");
     assert_eq!(range.numeric_value(), Some(75.0));
     assert_eq!(range.numeric_value_step(), Some(10.0));
+}
+
+#[test]
+fn test_accessibility_set_text_selection_action() {
+    let url = "data:text/html,<!DOCTYPE html><input id='text' aria-label='Text' value='e&%23769;&%23129408;'>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('text').focus();",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+
+    let (target_node, target_tree, text_run_node) = {
+        let root = assert_tree_structure_and_get_root_web_area(&tree);
+        let input = find_first_matching_node(root.clone(), |node| node.role() == Role::TextInput)
+            .expect("Input should be exposed as a text input");
+        assert!(input.data().supports_action(Action::SetTextSelection));
+        let text_run = find_first_matching_node(root, |node| node.role() == Role::TextRun)
+            .expect("Input should expose its text run");
+        let (target_node, target_tree) = input.locate();
+        (target_node, target_tree, text_run.locate().0)
+    };
+
+    let position = |character_index| TextPosition {
+        node: text_run_node,
+        character_index,
+    };
+    servo_test.servo.forward_accessibility_action(ActionRequest {
+        action: Action::SetTextSelection,
+        target_tree,
+        target_node,
+        data: Some(ActionData::SetTextSelection(TextSelection {
+            anchor: position(2),
+            focus: position(1),
+        })),
+    });
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+
+    assert_eq!(
+        evaluate_javascript(
+            &servo_test,
+            webview,
+            "const input = document.getElementById('text'); [input.selectionStart, input.selectionEnd, input.selectionDirection].join(',')",
+        ),
+        Ok(JSValue::String("2,4,backward".to_owned())),
+        "Grapheme positions 1 and 2 are UTF-16 offsets 2 and 4"
+    );
 }
 
 #[test]

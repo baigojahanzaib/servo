@@ -52,6 +52,14 @@ pub(crate) trait TextControlElement {
     fn handle_text_content_changed(&self, cx: &mut JSContext);
     fn handle_key_reaction(&self, cx: &mut JSContext, action: KeyReaction);
 
+    fn set_accessibility_text_selection(&self, anchor: usize, focus: usize) {
+        {
+            let mut text_input = self.text_input_mut();
+            text_input.set_selection_grapheme_positions(anchor, focus);
+        }
+        self.maybe_update_shared_selection();
+    }
+
     fn insert_content(&self, cx: &mut JSContext, text_content: &str) {
         self.text_input_mut().insert(text_content);
         self.handle_text_content_changed(cx);
