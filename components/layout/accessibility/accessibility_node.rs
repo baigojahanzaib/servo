@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::fmt::Debug;
 use std::sync::LazyLock;
 
-use accesskit::{Action, Affine, AriaCurrent, HasPopup, Invalid, Live, NodeId, Orientation, Role, TextPosition, TextSelection, Toggled};
+use accesskit::{Action, Affine, AriaCurrent, AutoComplete, HasPopup, Invalid, Live, NodeId, Orientation, Role, TextPosition, TextSelection, Toggled};
 use app_units::Au;
 use bitflags::bitflags;
 use euclid::Rect;
@@ -398,6 +398,7 @@ impl AccessibilityNode {
             local_damage.insert(self.update_aria_current_from_dom_element(&dom_element));
             local_damage.insert(self.update_has_popup_from_dom_element(&dom_element));
             local_damage.insert(self.update_keyboard_shortcut_from_dom_element(&dom_element));
+            local_damage.insert(self.update_autocomplete_from_dom_element(&dom_element));
             local_damage.insert(self.update_aria_state_properties_from_dom_element(&dom_element));
             local_damage.insert(self.update_description_from_dom_element(&dom_element));
             local_damage.insert(self.update_form_control_properties_from_dom_element(&dom_element));
@@ -691,6 +692,36 @@ impl AccessibilityNode {
         match shortcut {
             Some(shortcut) => self.accesskit_node.set_keyboard_shortcut(shortcut.to_owned()),
             None => self.accesskit_node.clear_keyboard_shortcut(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    /// Update text-entry autocomplete behavior from `aria-autocomplete`.
+    fn update_autocomplete_from_dom_element(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+    ) -> LocalAccessibilityDamage {
+        let autocomplete = dom_element
+            .attribute_as_str(&ns!(), &local_name!("aria-autocomplete"))
+            .map(str::trim)
+            .and_then(|value| {
+                if value.eq_ignore_ascii_case("inline") {
+                    Some(AutoComplete::Inline)
+                } else if value.eq_ignore_ascii_case("list") {
+                    Some(AutoComplete::List)
+                } else if value.eq_ignore_ascii_case("both") {
+                    Some(AutoComplete::Both)
+                } else {
+                    None
+                }
+            });
+        if self.accesskit_node.auto_complete() == autocomplete {
+            return LocalAccessibilityDamage::empty();
+        }
+        match autocomplete {
+            Some(autocomplete) => self.accesskit_node.set_auto_complete(autocomplete),
+            None => self.accesskit_node.clear_auto_complete(),
         }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::StateChanged

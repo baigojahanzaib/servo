@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use accesskit::Role::{self, GenericContainer};
 use accesskit::{
-    Action, ActionData, ActionRequest, Affine, AriaCurrent, HasPopup, Invalid, Live, NodeId, Orientation, Rect, TextPosition,
+    Action, ActionData, ActionRequest, Affine, AriaCurrent, AutoComplete, HasPopup, Invalid, Live, NodeId, Orientation, Rect, TextPosition,
     TextAlign, TextDecorationStyle, TextDirection, TextSelection, Toggled, TreeId, TreeUpdate,
 };
 use accesskit_consumer::{FilterResult, TreeChangeHandler, common_filter};
@@ -1451,6 +1451,22 @@ fn test_accessibility_aria_keyshortcuts() {
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
     assert_shortcut(&tree, Some("Meta+S"));
+}
+
+#[test]
+fn test_accessibility_aria_autocomplete() {
+    let url = "data:text/html,<!DOCTYPE html><input id='box' aria-autocomplete='both'>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_autocomplete = |tree: &accesskit_consumer::Tree, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let input = find_first_matching_node(root, |node| node.role() == Role::TextInput)
+            .expect("Input should be exposed");
+        assert_eq!(input.data().auto_complete(), expected);
+    };
+    assert_autocomplete(&tree, Some(AutoComplete::Both));
+    let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('box').setAttribute('aria-autocomplete','list');");
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_autocomplete(&tree, Some(AutoComplete::List));
 }
 
 #[test]
