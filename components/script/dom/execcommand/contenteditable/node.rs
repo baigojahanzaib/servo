@@ -2265,8 +2265,12 @@ impl Node {
                 let Some(parent) = end_node.GetParentNode() &&
                 parent.same_editing_host(&end_node)
             {
-                if preserve_inline_boundaries && length > 0 && end_node.is::<Element>() && end_node.is_inline_node(cx) {
-                    inline_boundary_after_whitespace = true;
+                if preserve_inline_boundaries && end_node.is::<Element>() && end_node.is_inline_node(cx) {
+                    if length > 0 {
+                        inline_boundary_after_whitespace = true;
+                    } else {
+                        inline_boundary_before_whitespace = true;
+                    }
                 }
                 end_offset = 1 + end_node.index();
                 end_node = parent;

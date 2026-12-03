@@ -185,11 +185,11 @@ impl Selection {
 
         // Step 2. Canonicalize whitespace at the active range's start.
         let (start_container, start_offset) = self.start_boundary(cx);
-        start_container.canonicalize_whitespace(cx, start_offset, true);
+        start_container.canonicalize_whitespace_preserving_inline_boundaries(cx, start_offset, true);
 
         // Step 3. Canonicalize whitespace at the active range's end.
         let (end_container, end_offset) = self.end_boundary(cx);
-        end_container.canonicalize_whitespace(cx, end_offset, true);
+        end_container.canonicalize_whitespace_preserving_inline_boundaries(cx, end_offset, true);
 
         let first_content_is_image = self
             .expect_active_range(cx)
@@ -339,7 +339,7 @@ impl Selection {
                 unreachable!("Must always be able to delete");
             }
             // Step 21.2. Canonicalize whitespace at (start node, start offset), with fix collapsed space false.
-            start_node.canonicalize_whitespace(cx, start_offset, false);
+            start_node.canonicalize_whitespace_preserving_inline_boundaries(cx, start_offset, false);
             // Step 21.3. If direction is "forward", call collapseToStart() on the context object's selection.
             if direction == SelectionDeleteDirection::Forward {
                 let _ = self.CollapseToStart(cx);
@@ -491,11 +491,11 @@ impl Selection {
 
         // Step 27. Canonicalize whitespace at the active range's start, with fix collapsed space false.
         let (start_container, start_offset) = self.start_boundary(cx);
-        start_container.canonicalize_whitespace(cx, start_offset, false);
+        start_container.canonicalize_whitespace_preserving_inline_boundaries(cx, start_offset, false);
 
         // Step 28. Canonicalize whitespace at the active range's end, with fix collapsed space false.
         let (end_container, end_offset) = self.end_boundary(cx);
-        end_container.canonicalize_whitespace(cx, end_offset, false);
+        end_container.canonicalize_whitespace_preserving_inline_boundaries(cx, end_offset, false);
 
         // Step 29
         //
