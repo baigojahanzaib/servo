@@ -14,10 +14,13 @@ Deleting all text in a nested inline editing host currently leaves a real `<br>`
 
 Expected empty host; Servo serializes `<span contenteditable=""><br></span>`. See `inc-273-nested-editing-host-placeholder.md` for the exact reproduction.
 
-## Hypothesis under test
+## Hypothesis and manual validation
 
 `delete_the_selection` step 25 appends a collapsed block prop directly to any editable parent or editing host when its block has no visible children. For an inline parent/host this puts a block placeholder inside an inline wrapper rather than in the block that needs it. The experimental fix skips that insertion when the direct parent is inline.
 
 ## Validation required
 
-Run the nested-host manual probe plus full delete/forwarddelete WPT. This is a semantic experiment, not yet an accepted diagnosis.
+Run the nested-host manual probe plus full delete/forwarddelete WPT. Manual exact-release validation confirms the hypothesis behaviorally: after the change the probe serializes `<span contenteditable="true"></span>` rather than `<span contenteditable="true"><br></span>`. Full WPT validation is in progress.
+
+
+The exact control flow is still noteworthy: the same-text deletion step appears superficially unrelated to step 25, yet guarding the step-25 insertion eliminates the observed `<br>`. Treat step 25 as the measured insertion site and avoid a broader claim until full WPT results are available.
