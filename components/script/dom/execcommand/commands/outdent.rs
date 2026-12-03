@@ -286,9 +286,7 @@ pub(crate) fn execute_outdent_command(
             .last()
             .is_some_and(|last: &DomRootNode| last.is_ancestor_of(&node)) &&
             node.is_editable(cx) &&
-            (!node
-                .traverse_preorder(ShadowIncluding::No)
-                .any(|node| node.is_editable(cx)) ||
+            (!node.has_editable_descendant(cx) ||
                 node.is::<HTMLOListElement>() ||
                 node.is::<HTMLUListElement>() ||
                 (node.is::<HTMLLIElement>() &&

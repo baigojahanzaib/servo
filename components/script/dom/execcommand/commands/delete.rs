@@ -8,11 +8,13 @@ use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethod
 use script_bindings::inheritance::Castable;
 
 use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
+use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::document::Document;
 use crate::dom::element::Element;
 use crate::dom::execcommand::contenteditable::node::{
     node_matches_local_name, record_the_values, restore_the_values, split_the_parent,
 };
+use crate::dom::execcommand::commands::outdent::outdent;
 use crate::dom::execcommand::contenteditable::selection::SelectionDeleteDirection;
 use crate::dom::html::htmlanchorelement::HTMLAnchorElement;
 use crate::dom::html::htmlbrelement::HTMLBRElement;
@@ -20,6 +22,7 @@ use crate::dom::html::htmlhrelement::HTMLHRElement;
 use crate::dom::html::htmlimageelement::HTMLImageElement;
 use crate::dom::html::htmllielement::HTMLLIElement;
 use crate::dom::html::htmltableelement::HTMLTableElement;
+use crate::dom::iterators::ShadowIncluding;
 use crate::dom::selection::Selection;
 use crate::dom::text::Text;
 
@@ -235,7 +238,49 @@ pub(crate) fn execute_delete_command(
     }
 
     // Step 10. If offset is zero, and node has an editable inclusive ancestor in the same editing host that's an indentation element:
-    // TODO
+    if offset == 0 &&
+        node.inclusive_ancestors(ShadowIncluding::No).any(|ancestor| {
+            ancestor.is_editable(cx) &&
+                ancestor.same_editing_host(&node) &&
+                ancestor
+                    .downcast::<Element>()
+                    .is_some_and(|element| element.is_indentation_element())
+        })
+    {
+        // Step 10.1. Block-extend the range whose start and end are both (node, 0),
+        // and let new range be the result.
+        let collapsed_range = document.CreateRange(cx);
+        let _ = collapsed_range.SetStart(cx.no_gc(), &node, 0);
+        let _ = collapsed_range.SetEnd(cx.no_gc(), &node, 0);
+        let new_range = collapsed_range.block_extend(cx, document);
+
+        // Step 10.2. Let node list be a list of nodes, initially empty.
+        rooted_vec!(let mut node_list);
+
+        // Step 10.3. For each node current node contained in new range, append current node
+        // to node list if the last member of node list (if any) is not an ancestor of current node,
+        // and current node is editable but has no editable descendants.
+        let mut contained_nodes = new_range.contained_nodes_rooted();
+        while let Some(current_node) = contained_nodes.next(cx.no_gc()) {
+            type DomRootNode = crate::dom::bindings::root::DomRoot<crate::dom::node::Node>;
+            if !node_list
+                .last()
+                .is_some_and(|last: &DomRootNode| last.is_ancestor_of(&current_node)) &&
+                current_node.is_editable(cx) &&
+                !current_node.has_editable_descendant(cx)
+            {
+                node_list.push(current_node);
+            }
+        }
+
+        // Step 10.4. Outdent each node in node list.
+        for node in node_list.iter() {
+            outdent(cx, document, node);
+        }
+
+        // Step 10.5. Return true.
+        return true;
+    }
 
     // Step 11. If the child of start node with index start offset is a table, return true.
     if start_node

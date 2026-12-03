@@ -2661,6 +2661,14 @@ impl Node {
         }
     }
 
+    pub(crate) fn has_editable_descendant(&self, cx: &mut JSContext) -> bool {
+        self.children().any(|child| {
+            child
+                .traverse_preorder(ShadowIncluding::No)
+                .any(|descendant| descendant.is_editable(cx))
+        })
+    }
+
     /// <https://w3c.github.io/editing/docs/execCommand/#collapsed-line-break>
     pub(crate) fn is_collapsed_line_break(&self, cx: &mut JSContext) -> bool {
         // > A collapsed line break is a br that begins a line box which has nothing else in it,
