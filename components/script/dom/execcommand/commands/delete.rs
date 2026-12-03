@@ -107,7 +107,8 @@ pub(crate) fn execute_delete_command(
                 // set node to that child, then set offset to the length of node.
                 if !(child.is_block_node(cx) ||
                     child.is::<HTMLBRElement>() ||
-                    child.is::<HTMLImageElement>())
+                    child.is::<HTMLImageElement>() ||
+                    child.is_atomic_replaced_editing_element())
                 {
                     node = child;
                     offset = node.len();
@@ -121,15 +122,17 @@ pub(crate) fn execute_delete_command(
 
     // Step 5. If node is a Text node and offset is not zero, or if node is
     // a block node that has a child with index offset − 1 and that child is a br or hr or img:
+    let node_is_block = node.is_block_node(cx);
     if (node.is::<Text>() && offset != 0) ||
         (offset > 0 &&
-            node.is_block_node(cx) &&
             node.children_unrooted(cx.no_gc())
                 .nth(offset as usize - 1)
                 .is_some_and(|child| {
-                    child.is::<HTMLBRElement>() ||
-                        child.is::<HTMLHRElement>() ||
-                        child.is::<HTMLImageElement>()
+                    child.is_atomic_replaced_editing_element() ||
+                        (node_is_block &&
+                            (child.is::<HTMLBRElement>() ||
+                                child.is::<HTMLHRElement>() ||
+                                child.is::<HTMLImageElement>()))
                 }))
     {
         // Step 5.1. Call collapse(node, offset) on the context object's selection.

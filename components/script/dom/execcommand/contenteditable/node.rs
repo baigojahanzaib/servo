@@ -1664,6 +1664,31 @@ impl Node {
             .is_some_and(|editing_host| other.editing_host_of() == Some(editing_host))
     }
 
+    /// Whether deletion should treat this element as one replaced embedded object
+    /// rather than descend into fallback text. Data-less object elements render
+    /// their fallback content, so they are deliberately excluded.
+    pub(crate) fn is_atomic_replaced_editing_element(&self) -> bool {
+        let Some(element) = self.downcast::<Element>() else {
+            return false;
+        };
+        if matches!(
+            *element.local_name(),
+            local_name!("iframe") |
+                local_name!("embed") |
+                local_name!("canvas") |
+                local_name!("meter") |
+                local_name!("progress") |
+                local_name!("video")
+        ) {
+            return true;
+        }
+        if matches!(*element.local_name(), local_name!("audio")) {
+            return element.has_attribute(&local_name!("controls"));
+        }
+        matches!(*element.local_name(), local_name!("object")) &&
+            element.has_attribute(&local_name!("data"))
+    }
+
     /// <https://w3c.github.io/editing/docs/execCommand/#block-node>
     pub(crate) fn is_block_node(&self, cx: &mut JSContext) -> bool {
         // > A block node is either an Element whose "display" property does not have resolved value "inline" or "inline-block" or "inline-table" or "none",
