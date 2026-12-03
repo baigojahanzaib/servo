@@ -437,16 +437,33 @@ pub(crate) fn split_the_parent<'a>(cx: &mut JSContext, node_list: &'a [&'a Node]
         .children()
         .next()
         .is_some_and(|first_child| node_list.contains(&first_child.deref()));
-    let follows_line_break =
-        first_child_is_in_node_list && original_parent.follows_a_line_break(cx);
+    // Flex and grid items are blockified for layout, but extracting one item's
+    // contents must not serialize the item boundary as a placeholder break inside
+    // the container.
+    let original_parent_is_flex_or_grid = original_parent
+        .downcast::<Element>()
+        .is_some_and(|element| element.is_flex_or_grid_container(cx));
+    let original_parent_is_flex_or_grid_item = original_parent
+        .GetParentNode()
+        .is_some_and(|parent| {
+            parent
+                .downcast::<Element>()
+                .is_some_and(|element| element.is_flex_or_grid_container(cx))
+        });
+    let suppress_flex_item_break =
+        original_parent_is_flex_or_grid || original_parent_is_flex_or_grid_item;
+    let follows_line_break = first_child_is_in_node_list &&
+        !suppress_flex_item_break &&
+        original_parent.follows_a_line_break(cx);
     // Step 5. If the last child of original parent is in node list, and original parent precedes a line break,
     // set precedes line break to true. Otherwise, set precedes line break to false.
     let last_child_is_in_node_list = original_parent
         .children()
         .last()
         .is_some_and(|last_child| node_list.contains(&last_child.deref()));
-    let precedes_line_break =
-        last_child_is_in_node_list && original_parent.precedes_a_line_break(cx);
+    let precedes_line_break = last_child_is_in_node_list &&
+        !suppress_flex_item_break &&
+        original_parent.precedes_a_line_break(cx);
     // Step 6. If the first child of original parent is not in node list, but its last child is:
     if !first_child_is_in_node_list && last_child_is_in_node_list {
         // Step 6.1. For each node in node list, in reverse order,

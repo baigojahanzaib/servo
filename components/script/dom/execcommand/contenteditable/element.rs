@@ -8,7 +8,7 @@ use script_bindings::inheritance::Castable;
 use style::attr::AttrValue;
 use style::properties::{LonghandId, PropertyDeclaration, PropertyDeclarationId, ShorthandId};
 use style::values::specified::TextDecorationLine;
-use style::values::specified::box_::DisplayOutside;
+use style::values::specified::box_::{DisplayInside, DisplayOutside};
 
 use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 use crate::dom::bindings::inheritance::{ElementTypeId, HTMLElementTypeId, NodeTypeId};
@@ -26,6 +26,16 @@ impl Element {
     pub(crate) fn resolved_display_value(&self, cx: &mut JSContext) -> Option<DisplayOutside> {
         self.style(cx)
             .map(|style| style.get_box().display.outside())
+    }
+
+
+    pub(crate) fn is_flex_or_grid_container(&self, cx: &mut JSContext) -> bool {
+        self.style(cx).is_some_and(|style| {
+            matches!(
+                style.get_box().display.inside(),
+                DisplayInside::Flex | DisplayInside::Grid | DisplayInside::GridLanes
+            )
+        })
     }
 
     /// <https://w3c.github.io/editing/docs/execCommand/#specified-command-value>

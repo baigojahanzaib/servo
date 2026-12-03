@@ -149,7 +149,14 @@ pub(crate) fn execute_delete_command(
     }
 
     // Step 6. If node is an inline node, return true.
-    if node.is_inline_node(cx) {
+    // Inline-level flex and grid containers still contain blockified items, so their
+    // interior editing boundaries need the block-boundary logic below rather than
+    // the inline-node early return.
+    if node.is_inline_node(cx) &&
+        !node
+            .downcast::<Element>()
+            .is_some_and(|element| element.is_flex_or_grid_container(cx))
+    {
         return true;
     }
 
