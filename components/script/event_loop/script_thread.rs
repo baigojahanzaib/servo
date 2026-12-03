@@ -2252,6 +2252,11 @@ impl ScriptThread {
                 // reuse; without this a closed tab's JS heap stays resident.
                 JS_SetGCParameter(cx, JSGCParamKey::JSGC_MIN_EMPTY_CHUNK_COUNT, 0);
                 JS_GC(cx, GCReason::API);
+                // Typed-array backing stores and other malloc-backed garbage
+                // are freed into jemalloc arenas rather than JS chunks. Return
+                // those pages immediately as well, otherwise pressure-driven
+                // GC leaves process RSS nearly unchanged.
+                servo_allocator::purge_arenas();
             },
             ScriptThreadMessage::SetNetworkOnlineState(online) => {
                 self.handle_set_network_online_state(online);
