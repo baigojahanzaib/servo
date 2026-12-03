@@ -12,9 +12,10 @@ use crate::dom::bindings::codegen::Bindings::RangeBinding::RangeMethods;
 use crate::dom::bindings::root::{DomRoot, UnrootedDom};
 use crate::dom::document::Document;
 use crate::dom::execcommand::basecommand::{
-    BoolOrOptionalString, CommandName, RecordedStateOfCommand,
+    BoolOrOptionalString, CommandName, RecordedStateOfCommand, non_anchor_forecolor_value,
 };
 use crate::dom::execcommand::commands::fontsize::legacy_font_size_for;
+use crate::dom::html::htmlanchorelement::HTMLAnchorElement;
 use crate::dom::html::htmlimageelement::HTMLImageElement;
 use crate::dom::html::htmllielement::HTMLLIElement;
 use crate::dom::iterators::{ShadowIncluding, TreeIterator};
@@ -415,7 +416,20 @@ impl Range {
                             // and queryCommandValue(command) returns something not equivalent to override,
                             // take the action for command, with value equal to override.
                             command
-                                if command.current_value(cx, context_object) != optional_string =>
+                                if {
+                                    let current_value = if command == CommandName::ForeColor &&
+                                        node.inclusive_ancestors(ShadowIncluding::No)
+                                            .any(|ancestor| ancestor.is::<HTMLAnchorElement>())
+                                    {
+                                        non_anchor_forecolor_value(node)
+                                    } else {
+                                        command.current_value(cx, context_object)
+                                    };
+                                    !command.are_equivalent_values(
+                                        current_value.as_ref(),
+                                        optional_string.as_ref(),
+                                    )
+                                } =>
                             {
                                 command.execute(
                                     cx,

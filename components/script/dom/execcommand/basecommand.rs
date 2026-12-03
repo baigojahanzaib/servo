@@ -78,6 +78,31 @@ impl From<DefaultSingleLineContainerName> for DOMString {
     }
 }
 
+/// Return the nearest author-specified foreground color contributed by a
+/// non-anchor ancestor. Link presentation is user-agent styling rather than
+/// formatting provenance, so it must not force replacement text to acquire an
+/// explicit font color.
+pub(crate) fn non_anchor_forecolor_value(node: &Node) -> Option<DOMString> {
+    for ancestor in node.inclusive_ancestors(ShadowIncluding::No) {
+        if ancestor.is::<HTMLAnchorElement>() {
+            continue;
+        }
+        let Some(element) = ancestor.downcast::<Element>() else {
+            continue;
+        };
+        if let Some(font) = element.downcast::<HTMLFontElement>() {
+            let color = font.Color();
+            if !color.is_empty() {
+                return Some(color);
+            }
+        }
+        if let Some(color) = CssPropertyName::Color.value_set_for_style(element) {
+            return Some(color);
+        }
+    }
+    None
+}
+
 pub(crate) enum BoolOrOptionalString {
     Bool(bool),
     OptionalString(Option<DOMString>),
@@ -173,26 +198,7 @@ impl RecordedStateOfCommand {
             // Do not turn it into an explicit font color when the link is
             // removed. If non-link formatting contributes a color, record
             // that color instead so it can survive removal of the link.
-            value = None;
-            for ancestor in node.inclusive_ancestors(ShadowIncluding::No) {
-                if ancestor.is::<HTMLAnchorElement>() {
-                    continue;
-                }
-                let Some(element) = ancestor.downcast::<Element>() else {
-                    continue;
-                };
-                if let Some(font) = element.downcast::<HTMLFontElement>() {
-                    let color = font.Color();
-                    if !color.is_empty() {
-                        value = Some(color);
-                        break;
-                    }
-                }
-                if let Some(color) = CssPropertyName::Color.value_set_for_style(element) {
-                    value = Some(color);
-                    break;
-                }
-            }
+            value = non_anchor_forecolor_value(node);
         }
         Self {
             command,
