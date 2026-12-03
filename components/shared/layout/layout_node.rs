@@ -197,6 +197,12 @@ pub trait LayoutNode<'dom>: Copy + Debug + NodeInfo + Send + Sync {
     /// strut height during layout to ensure that empty `<input>` fields render properly.
     fn text_node_needs_caret_placeholder(&self) -> bool;
 
+    /// For a text node, whether caret placeholders should make otherwise empty
+    /// lines contentful. This is necessary for text controls, whose internal
+    /// layout depends on caret placeholders, but not for editable document
+    /// content, where placeholders are only a rendering aid.
+    fn text_node_caret_placeholder_affects_layout(&self) -> bool;
+
     /// If this is an image element, returns its URL. If this is not an image element, fails.
     fn image_url(&self) -> Option<ServoUrl>;
 

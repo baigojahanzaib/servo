@@ -461,6 +461,8 @@ impl InlineFormattingContextBuilder {
         }
 
         let needs_caret_placeholder = info.node.text_node_needs_caret_placeholder();
+        let caret_placeholder_affects_layout =
+            info.node.text_node_caret_placeholder_affects_layout();
         self.is_empty &= !needs_caret_placeholder;
         if new_text.is_empty() && !needs_caret_placeholder {
             return;
@@ -494,6 +496,7 @@ impl InlineFormattingContextBuilder {
                 original_offset: original_size_before,
                 selection: AtomicRefCell::new(selection),
                 needs_caret_placeholder,
+                caret_placeholder_affects_layout,
                 paints_caret: info.node.text_node_paints_caret().into(),
                 offset_map: self.offset_map.clone(),
             }

@@ -927,11 +927,16 @@ impl HTMLBRElement {
         let node = self.upcast::<Node>();
         // > An extraneous line break is a br that has no visual effect, in that removing it from the DOM would not change layout,
         // except that a br that is the sole child of an li is not extraneous.
-        if node
-            .GetParentNode()
-            .filter(|parent| parent.is::<HTMLLIElement>())
-            .is_some_and(|li| li.children_count() == 1)
-        {
+        //
+        // Servo also preserves a br that is the sole child of any editable
+        // block. Such breaks are editing placeholders even when external
+        // layout constraints (for example flex stretch) make their contribution
+        // invisible in the final used height.
+        if node.GetParentNode().is_some_and(|parent| {
+            parent.children_count() == 1 &&
+                (parent.is::<HTMLLIElement>() ||
+                    (parent.is_editable(cx) && parent.is_block_node(cx)))
+        }) {
             return false;
         }
         // Measure whether hiding the break changes the nearest non-inline
@@ -974,32 +979,6 @@ impl HTMLBRElement {
             .unwrap_or_default();
         let br_style = br_style_attr.map(|attr| attr.value().clone());
 
-        // Servo uses layout caret placeholders inside editable content. Those
-        // placeholders are an editing implementation detail, but they affect
-        // the height being measured here (notably after a trailing break).
-        // Temporarily disable the editing host so the measurement reflects
-        // the document layout that the editing specification assumes.
-        let contenteditable_name = local_name!("contenteditable");
-        let editing_host_element = node
-            .editing_host_of()
-            .and_then(|host| host.downcast::<HTMLElement>().map(DomRoot::from_ref));
-        let editing_host_state = editing_host_element.as_ref().map(|host| {
-            let host_element = host.upcast::<Element>();
-            let attr = host_element.get_attribute_with_namespace(
-                cx,
-                &ns!(),
-                &contenteditable_name,
-            );
-            let original_value = attr.map(|attr| attr.value().clone());
-            let probe_value = host_element.parse_attribute(
-                &ns!(),
-                &contenteditable_name,
-                "false".into(),
-            );
-            host_element.set_attribute(cx, &contenteditable_name, probe_value);
-            (host_element, original_value)
-        });
-
         let reference_probe_style = reference_element_as_element.parse_attribute(
             &ns!(),
             &style_name,
@@ -1016,13 +995,6 @@ impl HTMLBRElement {
                 reference_element_as_element.set_attribute(cx, &style_name, style);
             } else {
                 reference_element_as_element.remove_attribute(cx, &ns!(), &style_name);
-            }
-            if let Some((host_element, original_value)) = editing_host_state {
-                if let Some(value) = original_value {
-                    host_element.set_attribute(cx, &contenteditable_name, value);
-                } else {
-                    host_element.remove_attribute(cx, &ns!(), &contenteditable_name);
-                }
             }
             return false;
         }
@@ -1044,13 +1016,6 @@ impl HTMLBRElement {
             br_element_as_element.set_attribute(cx, &style_name, style);
         } else {
             br_element_as_element.remove_attribute(cx, &ns!(), &style_name);
-        }
-        if let Some((host_element, original_value)) = editing_host_state {
-            if let Some(value) = original_value {
-                host_element.set_attribute(cx, &contenteditable_name, value);
-            } else {
-                host_element.remove_attribute(cx, &ns!(), &contenteditable_name);
-            }
         }
 
         final_height == original_height

@@ -2617,9 +2617,17 @@ impl VirtualMethods for HTMLElement {
             // render its caret or not.
             (&local_name!("contenteditable"), ..) => {
                 // Caret placeholder boxes are part of the layout tree and
-                // depend on whether this element is editable, so changing
-                // editability requires box reconstruction.
-                self.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other);
+                // depend on whether each descendant is editable, so changing
+                // editability requires box reconstruction throughout the
+                // subtree. Dirtying only this element is not enough: damage
+                // propagation intentionally stops at independent formatting
+                // contexts such as table cells.
+                let node = self.upcast::<Node>();
+                for descendant in node.traverse_preorder(ShadowIncluding::No) {
+                    if descendant.is::<Element>() {
+                        descendant.dirty(cx.no_gc(), NodeDamage::Other);
+                    }
+                }
                 if let Some(selection) = self.owner_document().selection() &&
                     self.upcast::<Node>()
                         .get_flag(NodeFlags::OVERLAPS_DOCUMENT_SELECTION)
