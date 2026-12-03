@@ -39,8 +39,9 @@ use js::jsapi::JSObject;
 use js::realm::CurrentRealm;
 use js::rust::{HandleObject, HandleValue};
 use layout_api::{
-    ContainerTimingRecord, LCPCandidate, PendingRestyle, ReflowGoal, ReflowPhasesRun,
-    ReflowStatistics, RestyleReason, ScrollContainerQueryFlags, TrustedNodeAddress,
+    AccessibilityDamage, ContainerTimingRecord, LCPCandidate, PendingRestyle, ReflowGoal,
+    ReflowPhasesRun, ReflowStatistics, RestyleReason, ScrollContainerQueryFlags,
+    TrustedNodeAddress,
 };
 use malloc_size_of::MallocSizeOfOps;
 use metrics::{InteractiveFlag, InteractiveWindow, ProgressiveWebMetrics};
@@ -1853,6 +1854,10 @@ impl Document {
 
     /// Handles any updates when the document's title has changed.
     pub(crate) fn title_changed(&self) {
+        if let Some(body) = self.GetBody() {
+            body.upcast::<Node>()
+                .add_pending_accessibility_damage_for_rooted_node(AccessibilityDamage::Node);
+        }
         if self.browsing_context().is_some() {
             self.send_title_to_embedder();
             let title = String::from(self.Title());
