@@ -18,6 +18,7 @@ use crate::dom::execcommand::commands::outdent::outdent;
 use crate::dom::execcommand::contenteditable::selection::SelectionDeleteDirection;
 use crate::dom::html::htmlanchorelement::HTMLAnchorElement;
 use crate::dom::html::htmlbrelement::HTMLBRElement;
+use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::html::htmlhrelement::HTMLHRElement;
 use crate::dom::html::htmlimageelement::HTMLImageElement;
 use crate::dom::html::htmllielement::HTMLLIElement;
@@ -25,6 +26,52 @@ use crate::dom::html::htmltableelement::HTMLTableElement;
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::selection::Selection;
 use crate::dom::text::Text;
+
+fn remove_trailing_noneditable_island(
+    cx: &mut js::context::JSContext,
+    node: &crate::dom::node::Node,
+    editing_host: Option<&crate::dom::node::Node>,
+) -> bool {
+    let is_island = node.is::<HTMLElement>() &&
+        !node.is_editing_host() &&
+        !node.is_editable(cx) &&
+        editing_host.is_some_and(|host| host.is_inclusive_ancestor_of(node));
+    if is_island {
+        let mut parent = node.GetParentNode();
+        node.remove_self(cx);
+        while let Some(empty_parent) = parent {
+            if empty_parent.is_editing_host() ||
+                !empty_parent.is_editable(cx) ||
+                empty_parent.children_count() != 0
+            {
+                break;
+            }
+            let next_parent = empty_parent.GetParentNode();
+            empty_parent.remove_self(cx);
+            parent = next_parent;
+        }
+        return true;
+    }
+    if !node.is_editable(cx) ||
+        !node.downcast::<Element>().is_some_and(|element| {
+            matches!(
+                *element.local_name(),
+                local_name!("ul") | local_name!("ol")
+            )
+        })
+    {
+        return false;
+    }
+    let mut index = node.children_count();
+    while index > 0 {
+        index -= 1;
+        let Some(child) = node.children().nth(index as usize) else {
+            continue;
+        };
+        return remove_trailing_noneditable_island(cx, &child, editing_host);
+    }
+    false
+}
 
 /// <https://w3c.github.io/editing/docs/execCommand/#the-delete-command>
 pub(crate) fn execute_delete_command(
@@ -35,6 +82,7 @@ pub(crate) fn execute_delete_command(
     let active_range = selection
         .active_range(cx)
         .expect("Must always have an active range");
+    let editing_host = active_range.start_container().editing_host_of();
     // Step 1. If the active range is not collapsed, delete the selection and return true.
     if !active_range.collapsed() {
         selection.delete_the_selection(
@@ -97,6 +145,18 @@ pub(crate) fn execute_delete_command(
                 .nth(offset as usize - 1)
                 .map(|node| node.as_rooted());
             if let Some(child) = child {
+                // Direct inline non-editable islands are atomic backward deletion targets.
+                if child.is::<HTMLElement>() &&
+                    !child.is_editing_host() &&
+                    !child.is_editable(cx) &&
+                    child.is_inline_node(cx) &&
+                    editing_host
+                        .as_ref()
+                        .is_some_and(|host| host.is_inclusive_ancestor_of(&child))
+                {
+                    child.remove_self(cx);
+                    return true;
+                }
                 // Step 4.4. Otherwise, if node has a child with index offset − 1 and that child is an editable a,
                 // remove that child from node, preserving its descendants. Then return true.
                 if child.is_editable(cx) && child.is::<HTMLAnchorElement>() {
@@ -209,6 +269,8 @@ pub(crate) fn execute_delete_command(
     let mut start_node = node.clone();
     let mut start_offset = offset;
 
+    let caret_in_nested_block = node.is_block_node(cx) && !node.is_editing_host();
+
     // Step 9. Repeat the following steps:
     loop {
         // Step 9.1. If start offset is zero,
@@ -235,13 +297,22 @@ pub(crate) fn execute_delete_command(
             .children_unrooted(cx.no_gc())
             .nth(start_offset as usize - 1)
             .map(|node| node.as_rooted());
-        if let Some(child) = child &&
-            child.is_editable(cx) &&
-            child.is_invisible(cx)
-        {
-            child.remove_self(cx);
-            start_offset -= 1;
-            continue;
+        if let Some(child) = child {
+            if child.is_editable(cx) && child.is_invisible(cx) {
+                child.remove_self(cx);
+                start_offset -= 1;
+                continue;
+            }
+            if remove_trailing_noneditable_island(
+                cx,
+                &child,
+                editing_host.as_ref().map(|host| &**host),
+            ) {
+                if caret_in_nested_block {
+                    return execute_delete_command(cx, document, selection);
+                }
+                return true;
+            }
         }
         // Step 9.3. Otherwise, break from this loop.
         break;
