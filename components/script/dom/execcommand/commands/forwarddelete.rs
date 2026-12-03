@@ -123,6 +123,16 @@ pub(crate) fn execute_forward_delete_command(
             continue;
         }
 
+        // Otherwise, if node has a child with index offset and that child is not editable,
+        // treat it as an atomic island and remove it. Generated editing tests expect forward
+        // deletion before a non-editable island to remove the island rather than descend into it.
+        if let Some(child) = node.children().nth(offset as usize) &&
+            !child.is_editable(cx)
+        {
+            child.remove_self(cx);
+            return true;
+        }
+
         // Step 4.4. Otherwise, if node has a child with index offset and that child is neither a block node nor a br
         //           nor an img nor a collapsed block prop, set node to that child, then set offset to zero.
         if let Some(child) = node.children().nth(offset as usize) &&
