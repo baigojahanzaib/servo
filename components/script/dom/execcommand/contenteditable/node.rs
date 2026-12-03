@@ -1741,6 +1741,74 @@ impl Node {
                 .is_some_and(|rect| rect.size.height.0 == 0)
     }
 
+    /// Whether this block consists solely of a line-break placeholder.
+    pub(crate) fn is_empty_current_block_container(&self, cx: &mut JSContext) -> bool {
+        self.is::<Element>() &&
+            !self.is_editing_host() &&
+            self.is_block_node(cx) &&
+            self.children_count() == 1 &&
+            self.GetFirstChild()
+                .is_some_and(|child| child.is::<HTMLBRElement>())
+    }
+
+    /// Whether editable content precedes this node within the editing host,
+    /// measured by siblings along the ancestor chain rather than ancestors themselves.
+    pub(crate) fn has_preceding_content_in_editing_host(&self, editing_host: &Node) -> bool {
+        for ancestor in self.inclusive_ancestors(ShadowIncluding::No) {
+            if *ancestor == *editing_host {
+                break;
+            }
+            if ancestor.GetPreviousSibling().is_some() {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether editable content follows this node within the editing host,
+    /// measured by siblings along the ancestor chain rather than ancestors themselves.
+    pub(crate) fn has_following_content_in_editing_host(&self, editing_host: &Node) -> bool {
+        for ancestor in self.inclusive_ancestors(ShadowIncluding::No) {
+            if *ancestor == *editing_host {
+                break;
+            }
+            if ancestor.GetNextSibling().is_some() {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Remove an empty caret block and any editable block ancestors that become
+    /// empty as a result, stopping before the editing host. This is used only
+    /// after deletion scans establish that there is no editable deletion target.
+    pub(crate) fn remove_empty_current_block_chain(
+        &self,
+        cx: &mut JSContext,
+        editing_host: Option<&Node>,
+    ) -> bool {
+        if !self.is_empty_current_block_container(cx) ||
+            !editing_host.is_some_and(|host| host.is_inclusive_ancestor_of(self))
+        {
+            return false;
+        }
+        let mut parent = self.GetParentNode();
+        self.remove_self(cx);
+        while let Some(empty_parent) = parent {
+            if empty_parent.is_editing_host() ||
+                !empty_parent.is_editable(cx) ||
+                !empty_parent.is_block_node(cx) ||
+                empty_parent.children_count() != 0
+            {
+                break;
+            }
+            let next_parent = empty_parent.GetParentNode();
+            empty_parent.remove_self(cx);
+            parent = next_parent;
+        }
+        true
+    }
+
     /// <https://w3c.github.io/editing/docs/execCommand/#visible>
     pub(crate) fn is_visible(&self, cx: &mut JSContext) -> bool {
         for parent in self.inclusive_ancestors(ShadowIncluding::No) {

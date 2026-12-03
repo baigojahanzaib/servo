@@ -752,7 +752,7 @@ impl CommandName {
         )
     }
 
-    pub(crate) fn is_enabled(&self, cx: &JSContext, range: &Range, editing_host: &Node) -> bool {
+    pub(crate) fn is_enabled(&self, cx: &mut JSContext, range: &Range, editing_host: &Node) -> bool {
         match self {
             // The delete command is not enabled in the situation that the cursor is inside the
             // editing host at the start, where a backspace would do nothing. However, if the
@@ -766,6 +766,9 @@ impl CommandName {
                     return true;
                 }
                 let start_container = range.start_container();
+                if start_container.is_empty_current_block_container(cx) {
+                    return true;
+                }
                 if *start_container == *editing_host {
                     return range.start_offset() != 0;
                 }
