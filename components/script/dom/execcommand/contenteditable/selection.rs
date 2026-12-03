@@ -26,6 +26,8 @@ use crate::dom::html::htmlanchorelement::HTMLAnchorElement;
 use crate::dom::html::htmlbrelement::HTMLBRElement;
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::html::htmlimageelement::HTMLImageElement;
+use crate::dom::html::htmlolistelement::HTMLOListElement;
+use crate::dom::html::htmlulistelement::HTMLUListElement;
 use crate::dom::html::htmltablecellelement::HTMLTableCellElement;
 use crate::dom::html::htmltablerowelement::HTMLTableRowElement;
 use crate::dom::iterators::ShadowIncluding;
@@ -795,12 +797,60 @@ impl Selection {
         // This step does not exist in the spec
 
         // Step 36. Let ancestor be start block.
-        // TODO
+        let mut ancestor = start_block.clone();
 
         // Step 37. While ancestor has an inclusive ancestor ol in the same editing host whose nextSibling is
         // also an ol in the same editing host, or an inclusive ancestor ul in the same editing host whose nextSibling
         // is also a ul in the same editing host:
-        // TODO
+        fn adjacent_matching_list(
+            node: &Node,
+            next_sibling: &Node,
+        ) -> bool {
+            ((node.is::<HTMLOListElement>() && next_sibling.is::<HTMLOListElement>()) ||
+                (node.is::<HTMLUListElement>() && next_sibling.is::<HTMLUListElement>())) &&
+                node.same_editing_host(next_sibling)
+        }
+        loop {
+            let has_adjacent_list_ancestor = ancestor
+                .inclusive_ancestors(ShadowIncluding::No)
+                .any(|list_ancestor| {
+                    list_ancestor.GetNextSibling().is_some_and(|next_sibling| {
+                        adjacent_matching_list(&list_ancestor, &next_sibling)
+                    })
+                });
+            if !has_adjacent_list_ancestor {
+                break;
+            }
+
+            // Step 37.1. While ancestor and its nextSibling are not both ol elements
+            // in the same editing host, and are also not both ul elements in the same
+            // editing host, set ancestor to its parent.
+            loop {
+                let is_adjacent_matching_list = ancestor
+                    .GetNextSibling()
+                    .is_some_and(|next_sibling| adjacent_matching_list(&ancestor, &next_sibling));
+                if is_adjacent_matching_list {
+                    break;
+                }
+                ancestor = ancestor
+                    .GetParentNode()
+                    .expect("Must always have an adjacent matching list ancestor");
+            }
+
+            // Step 37.2. While ancestor's nextSibling has children, append its firstChild
+            // as the last child of ancestor, preserving ranges.
+            let next_sibling = ancestor
+                .GetNextSibling()
+                .expect("Already checked for an adjacent matching list");
+            while let Some(first_child) = next_sibling.GetFirstChild() {
+                move_preserving_ranges(cx, &first_child, |cx| {
+                    ancestor.AppendChild(cx, &first_child)
+                });
+            }
+
+            // Step 37.3. Remove ancestor's nextSibling from its parent.
+            next_sibling.remove_self(cx);
+        }
 
         // Step 38. Restore the values from values.
         restore_the_values(cx, values);
