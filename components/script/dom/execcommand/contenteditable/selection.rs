@@ -457,7 +457,8 @@ impl Selection {
             if parent
                 .block_node_of(cx)
                 .is_some_and(|block_node| block_node.children().all(|child| child.is_invisible(cx))) &&
-                parent.is_editable_or_editing_host()
+                parent.is_editable_or_editing_host() &&
+                !parent.is_inline_node(cx)
             {
                 let br = context_object.create_element(cx, "br");
                 if parent.AppendChild(cx, br.upcast()).is_err() {
