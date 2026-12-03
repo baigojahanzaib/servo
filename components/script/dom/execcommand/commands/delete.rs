@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use html5ever::local_name;
+use script_bindings::codegen::GenericBindings::RangeBinding::RangeMethods;
 use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethods;
 use script_bindings::inheritance::Castable;
 
@@ -297,11 +298,105 @@ pub(crate) fn execute_delete_command(
 
     // Step 14. If the child of start node with index start offset is an li or dt or dd, and
     // that child's firstChild is an inline node, and start offset is not zero:
-    // TODO
+    let item = start_node
+        .children_unrooted(cx.no_gc())
+        .nth(start_offset as usize)
+        .map(|node| node.as_rooted());
+    if start_offset != 0 &&
+        let Some(item) = item &&
+        node_matches_local_name!(
+            item,
+            local_name!("li") | local_name!("dt") | local_name!("dd")
+        ) &&
+        item.GetFirstChild()
+            .is_some_and(|first_child| first_child.is_inline_node(cx))
+    {
+        // Step 14.1. Let previous item be the child of start node with index
+        // start offset minus one.
+        let previous_item = start_node
+            .children_unrooted(cx.no_gc())
+            .nth(start_offset as usize - 1)
+            .map(|node| node.as_rooted())
+            .expect("Already checked start offset is nonzero");
+        // Step 14.2. If previous item's lastChild is an inline node other than a br,
+        // append a br to previous item.
+        if previous_item
+            .children()
+            .last()
+            .is_some_and(|last_child| {
+                last_child.is_inline_node(cx) && !last_child.is::<HTMLBRElement>()
+            })
+        {
+            let br = document.create_element(cx, "br");
+            if previous_item.AppendChild(cx, br.upcast()).is_err() {
+                unreachable!("Must always be able to append");
+            }
+        }
+        // Step 14.3. If previous item's lastChild is an inline node,
+        // append a br to previous item.
+        if previous_item
+            .children()
+            .last()
+            .is_some_and(|last_child| last_child.is_inline_node(cx))
+        {
+            let br = document.create_element(cx, "br");
+            if previous_item.AppendChild(cx, br.upcast()).is_err() {
+                unreachable!("Must always be able to append");
+            }
+        }
+    }
 
     // Step 15. If start node's child with index start offset is an li or dt or dd, and
     // that child's previousSibling is also an li or dt or dd:
-    // TODO
+    let item = start_node
+        .children_unrooted(cx.no_gc())
+        .nth(start_offset as usize)
+        .map(|node| node.as_rooted());
+    if let Some(item) = item &&
+        node_matches_local_name!(
+            item,
+            local_name!("li") | local_name!("dt") | local_name!("dd")
+        ) &&
+        item.GetPreviousSibling().is_some_and(|previous| {
+            node_matches_local_name!(
+                previous,
+                local_name!("li") | local_name!("dt") | local_name!("dd")
+            )
+        })
+    {
+        // Step 15.1. Call cloneRange() on the active range, and let original
+        // range be the result.
+        let original_range = active_range.CloneRange(cx);
+        // Step 15.2. Set start node to its child with index start offset − 1.
+        start_node = start_node
+            .children_unrooted(cx.no_gc())
+            .nth(start_offset as usize - 1)
+            .map(|node| node.as_rooted())
+            .expect("Adjacent list items always have a previous item");
+        // Step 15.3. Set start offset to start node's length.
+        start_offset = start_node.len();
+        // Step 15.4. Set node to start node's nextSibling.
+        node = start_node
+            .GetNextSibling()
+            .expect("Adjacent list items always have a next item");
+        // Step 15.5. Call collapse(start node, start offset) on the context object's selection.
+        let _ = selection.Collapse(cx, Some(&start_node), start_offset);
+        // Step 15.6. Call extend(node, 0) on the context object's selection.
+        let _ = selection.Extend(cx, &node, 0);
+        // Step 15.7. Delete the selection.
+        selection.delete_the_selection(
+            cx,
+            document,
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        );
+        // Step 15.8. Restore the original range.
+        selection.RemoveAllRanges(cx.no_gc());
+        selection.AddRange(cx.no_gc(), &original_range);
+        // Step 15.9. Return true.
+        return true;
+    }
 
     // Step 16. While start node has a child with index start offset minus one:
     loop {
