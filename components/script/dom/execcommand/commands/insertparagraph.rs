@@ -121,18 +121,13 @@ pub(crate) fn execute_insert_paragraph_command(
         let new_range = selection.expect_active_range(cx).block_extend(cx, document);
         // Step 11.4. Append to node list the first node in tree order that is contained in new range and is an allowed child of "p", if any.
         let mut node_list = if let Some(eligible_node) = new_range
-            .contained_children(cx.no_gc())
-            .ok()
-            .and_then(|contained_children| {
-                contained_children
-                    .contained_children
-                    .into_iter()
-                    .find(|node| {
-                        is_allowed_child(
-                            NodeOrString::from_node(node, cx.no_gc()),
-                            NodeOrString::String("p".to_owned()),
-                        )
-                    })
+            .contained_nodes(cx.no_gc())
+            .map(|node| node.as_rooted())
+            .find(|node| {
+                is_allowed_child(
+                    NodeOrString::from_node(node, cx.no_gc()),
+                    NodeOrString::String("p".to_owned()),
+                )
             }) {
             VecDeque::from([eligible_node])
         } else {
