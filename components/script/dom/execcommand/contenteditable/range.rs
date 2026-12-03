@@ -362,14 +362,15 @@ impl Range {
                             CommandName::FontSize => {
                                 let value_override =
                                     context_object.value_override(&CommandName::FontSize);
-                                if value_override != optional_string ||
+                                let effective_value = node.effective_command_value(
+                                    cx,
+                                    &CommandName::FontSize,
+                                );
+                                if (value_override.is_some() &&
+                                    value_override != optional_string) ||
                                     (value_override.is_none() &&
                                         !CommandName::FontSize.are_loosely_equivalent_values(
-                                            node.effective_command_value(
-                                                cx,
-                                                &CommandName::FontSize,
-                                            )
-                                            .as_ref(),
+                                            effective_value.as_ref(),
                                             optional_string.as_ref(),
                                         ))
                                 {
