@@ -2616,6 +2616,10 @@ impl VirtualMethods for HTMLElement {
             // Adding or removing a "contenteditable" attribute might make a 0-size selection
             // render its caret or not.
             (&local_name!("contenteditable"), ..) => {
+                // Caret placeholder boxes are part of the layout tree and
+                // depend on whether this element is editable, so changing
+                // editability requires box reconstruction.
+                self.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other);
                 if let Some(selection) = self.owner_document().selection() &&
                     self.upcast::<Node>()
                         .get_flag(NodeFlags::OVERLAPS_DOCUMENT_SELECTION)
