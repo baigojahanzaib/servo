@@ -3,11 +3,15 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use js::context::JSContext;
+use servo_base::text::{AssumeUnder4GB, Utf16CodeUnits};
+use unicode_segmentation::UnicodeSegmentation;
 use script_bindings::codegen::GenericBindings::NodeBinding::NodeMethods;
 use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethods;
 use script_bindings::inheritance::Castable;
 
+use crate::dom::bindings::codegen::Bindings::CharacterDataBinding::CharacterDataMethods;
 use crate::dom::bindings::root::DomRoot;
+use crate::dom::characterdata::CharacterData;
 use crate::dom::document::Document;
 use crate::dom::html::htmlbrelement::HTMLBRElement;
 use crate::dom::html::htmlhrelement::HTMLHRElement;
@@ -138,13 +142,26 @@ pub(crate) fn execute_forward_delete_command(
 
     // Step 5. If node is a Text node and offset is not node's length:
     if node.is::<Text>() && offset != node.len() {
-        // Step 5.1. Let end offset be offset plus one.
-        let end_offset = offset + 1;
-
-        // Step 5.2. While end offset is not node's length and the end offsetth code unit of node's data has
-        //           general category M when interpreted as a Unicode code point, add one to end offset.
-        // TODO: Do the whole thing about diacritics here.
-        //       Also figure out if the spec note on this is right and we should defer to "grapheme cluster boundaries, using UAX#29 or something".
+        // Steps 5.1-5.2. Delete the grapheme cluster that starts at offset.
+        // The spec phrases this as one code unit plus following general-category-M
+        // code points, with a note preferring UAX#29 grapheme cluster boundaries.
+        let end_offset = {
+            let text_node = node
+                .downcast::<Text>()
+                .expect("Already checked node is a text node");
+            let text = text_node.upcast::<CharacterData>().Data();
+            let text = text.str();
+            let text = text.as_ref();
+            let utf8_offset = Utf16CodeUnits(offset)
+                .to_utf8_code_units_in(AssumeUnder4GB, text)
+                .0 as usize;
+            let end_utf8_offset = text
+                .grapheme_indices(true)
+                .map(|(index, grapheme)| index + grapheme.len())
+                .find(|end| *end > utf8_offset)
+                .unwrap_or(text.len());
+            Utf16CodeUnits::length_of(AssumeUnder4GB, &text[..end_utf8_offset]).0
+        };
 
         // Step 5.3. Call collapse(node, offset) on the context object's selection.
         if selection.Collapse(cx, Some(&node), offset).is_err() {
