@@ -88,6 +88,17 @@ mod platform {
                 0,
             );
         }
+
+        // Rust's global jemalloc does not service allocations made directly by
+        // C++ dependencies such as SpiderMonkey. On macOS those allocations use
+        // system malloc zones, which need their own pressure-relief pass.
+        #[cfg(target_vendor = "apple")]
+        unsafe {
+            unsafe extern "C" {
+                fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
+            }
+            malloc_zone_pressure_relief(ptr::null_mut(), 0);
+        }
     }
 
     /// Live bytes allocated in the jemalloc heap (stats.allocated). Refreshes
