@@ -290,16 +290,19 @@ impl Range {
                 cx,
                 CommandName::FontName,
                 &document,
+                &node,
             ),
             RecordedStateOfCommand::for_command_node_with_value(
                 cx,
                 CommandName::ForeColor,
                 &document,
+                &node,
             ),
             RecordedStateOfCommand::for_command_node_with_value(
                 cx,
                 CommandName::HiliteColor,
                 &document,
+                &node,
             ),
             // Step 7. Add ("fontSize", node's effective command value for "fontSize") to overrides.
             RecordedStateOfCommand::for_command_node(cx, CommandName::FontSize, &node),
