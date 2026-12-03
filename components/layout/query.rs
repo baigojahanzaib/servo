@@ -72,14 +72,12 @@ pub(crate) struct TextCharacterGeometry {
     pub(crate) widths: Vec<f32>,
 }
 
-fn character_geometry_for_text_fragment(
-    fragment: &TextFragment,
-    rendered_text: &str,
-) -> Option<TextCharacterGeometry> {
-    let character_count = rendered_text.chars().count();
+fn character_geometry_for_text_fragment(fragment: &TextFragment) -> Option<TextCharacterGeometry> {
+    let start = usize::from(fragment.character_range_in_dom_node.start);
+    let end = usize::from(fragment.character_range_in_dom_node.end);
+    let character_count = end.checked_sub(start)?;
     if fragment.is_empty_for_text_cursor ||
-        usize::from(fragment.character_range_in_dom_node.start) != 0 ||
-        usize::from(fragment.character_range_in_dom_node.end) != character_count ||
+        character_count == 0 ||
         fragment.style().writing_mode.is_vertical() ||
         !fragment.style().writing_mode.is_bidi_ltr()
     {
@@ -116,10 +114,9 @@ fn character_geometry_for_text_fragment(
 }
 
 /// Query scalar per-character geometry for a text node. This intentionally
-/// handles only text which is represented by one horizontal left-to-right
-/// fragment with one glyph per Unicode scalar value. More complex text leaves
-/// these optional AccessKit properties unset instead of exposing incorrect
-/// geometry.
+/// handles only horizontal left-to-right text with one glyph per Unicode scalar
+/// value. More complex text leaves these optional AccessKit properties unset
+/// instead of exposing incorrect geometry.
 pub(crate) fn process_text_character_geometry_request(
     layout_thread: &LayoutThread,
     node: ServoLayoutNode<'_>,
@@ -128,31 +125,96 @@ pub(crate) fn process_text_character_geometry_request(
     if !node.is_text_node() || rendered_text.is_empty() {
         return None;
     }
+    let character_count = rendered_text.chars().count();
     if icu_segmenter::GraphemeClusterSegmenter::new()
         .segment_str(rendered_text)
         .count() -
-        1 != rendered_text.chars().count()
+        1 != character_count
     {
         return None;
+    }
+
+    struct FragmentGeometry {
+        start: usize,
+        end: usize,
+        rect: PhysicalRect<Au>,
+        geometry: TextCharacterGeometry,
     }
 
     let tag = Tag::from(node);
     let fragment_tree = layout_thread.fragment_tree.borrow();
     let fragment_tree = fragment_tree.as_ref()?;
-    let mut fragment_count = 0;
-    let mut geometry = None;
-    fragment_tree.find(|fragment, _, _| {
+    let mut fragments = Vec::new();
+    let mut unsupported_fragment = false;
+    fragment_tree.find(|fragment, _, parent_content_rect| {
         if let Fragment::Text(text_fragment) = fragment &&
             text_fragment.base.tag == Some(tag)
         {
-            fragment_count += 1;
-            if fragment_count == 1 {
-                geometry = character_geometry_for_text_fragment(text_fragment, rendered_text);
+            let start = usize::from(text_fragment.character_range_in_dom_node.start);
+            let end = usize::from(text_fragment.character_range_in_dom_node.end);
+            if start == end {
+                return None::<()>;
             }
+            let Some(geometry) = character_geometry_for_text_fragment(text_fragment) else {
+                unsupported_fragment = true;
+                return None::<()>;
+            };
+            fragments.push(FragmentGeometry {
+                start,
+                end,
+                rect: text_fragment
+                    .base
+                    .rect()
+                    .translate(parent_content_rect.origin.to_vector()),
+                geometry,
+            });
         }
         None::<()>
     });
-    (fragment_count == 1).then_some(geometry).flatten()
+    if unsupported_fragment || fragments.is_empty() {
+        return None;
+    }
+
+    fragments.sort_by_key(|fragment| fragment.start);
+    let mut expected_start = 0;
+    for fragment in &fragments {
+        if fragment.start != expected_start || fragment.end > character_count {
+            return None;
+        }
+        expected_start = fragment.end;
+    }
+    if expected_start != character_count {
+        return None;
+    }
+
+    // Scalar positions cannot represent line wrapping. Only expose geometry for
+    // fragments whose vertical extents overlap as parts of one line.
+    let mut max_block_start = fragments[0].rect.origin.y;
+    let mut min_block_end = fragments[0].rect.max_y();
+    for fragment in &fragments[1..] {
+        max_block_start = max_block_start.max(fragment.rect.origin.y);
+        min_block_end = min_block_end.min(fragment.rect.max_y());
+    }
+    if max_block_start >= min_block_end {
+        return None;
+    }
+
+    let inline_origin = fragments
+        .iter()
+        .map(|fragment| fragment.rect.origin.x)
+        .min()
+        .unwrap_or_else(Au::zero);
+    let mut positions = vec![0.0; character_count];
+    let mut widths = vec![0.0; character_count];
+    for fragment in fragments {
+        let fragment_offset = (fragment.rect.origin.x - inline_origin).to_f32_px();
+        for index in 0..fragment.geometry.positions.len() {
+            positions[fragment.start + index] =
+                fragment_offset + fragment.geometry.positions[index];
+            widths[fragment.start + index] = fragment.geometry.widths[index];
+        }
+    }
+    Some(TextCharacterGeometry { positions, widths })
 }
 
 /// Calculate the cumulative transform from the root scroll node for `fragments`.

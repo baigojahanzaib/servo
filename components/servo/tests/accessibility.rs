@@ -3451,10 +3451,10 @@ fn test_accessibility_text_direction() {
 
 #[test]
 fn test_accessibility_text_character_geometry() {
-    let url = "data:text/html,<!DOCTYPE html>               <div style='position:absolute;left:0;top:0;font:16px/20px serif'>abcd</div>";
+    let url = "data:text/html,<!DOCTYPE html>               <div style='position:absolute;left:0;top:0;font:16px/20px serif'>abcd efgh</div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
     let root = assert_tree_structure_and_get_root_web_area(&tree);
-    let text = find_first_matching_node(root, |node| node.value() == Some("abcd".to_owned()))
+    let text = find_first_matching_node(root, |node| node.value() == Some("abcd efgh".to_owned()))
         .expect("Static text should be exposed");
     let lengths = text.data().character_lengths();
     let positions = text
