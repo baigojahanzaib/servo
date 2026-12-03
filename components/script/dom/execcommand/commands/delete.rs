@@ -308,8 +308,7 @@ pub(crate) fn execute_delete_command(
     let mut start_offset = offset;
     let mut removed_empty_blocks = Vec::new();
     let mut scan_hit_editing_host_boundary = false;
-
-    let caret_in_nested_block = node.is_block_node(cx) && !node.is_editing_host();
+    let mut removed_noneditable_island_during_scan = false;
 
     // Step 9. Repeat the following steps:
     loop {
@@ -365,10 +364,14 @@ pub(crate) fn execute_delete_command(
                 &child,
                 editing_host.as_ref().map(|host| &**host),
             ) {
-                if caret_in_nested_block {
-                    return execute_delete_command(cx, document, selection);
+                removed_noneditable_island_during_scan = true;
+                if child.GetParentNode().as_deref() != Some(&*start_node) {
+                    if node == start_node && offset >= start_offset {
+                        offset -= 1;
+                    }
+                    start_offset -= 1;
                 }
-                return true;
+                continue;
             }
         }
         // Step 9.3. Otherwise, break from this loop.
@@ -515,30 +518,35 @@ pub(crate) fn execute_delete_command(
             .nth(start_offset as usize - 1)
             .map(|node| node.as_rooted())
             .expect("Already checked start offset is nonzero");
-        // Step 14.2. If previous item's lastChild is an inline node other than a br,
-        // append a br to previous item.
-        if previous_item
-            .children()
-            .last()
-            .is_some_and(|last_child| {
-                last_child.is_inline_node(cx) && !last_child.is::<HTMLBRElement>()
-            })
-        {
-            let br = document.create_element(cx, "br");
-            if previous_item.AppendChild(cx, br.upcast()).is_err() {
-                unreachable!("Must always be able to append");
+        // Removing a non-editable island consumes the intervening block separation
+        // itself. Treat the merge as one deletion operation rather than inserting
+        // the temporary line breaks used for ordinary adjacent list-item deletion.
+        if !removed_noneditable_island_during_scan {
+            // Step 14.2. If previous item's lastChild is an inline node other than a br,
+            // append a br to previous item.
+            if previous_item
+                .children()
+                .last()
+                .is_some_and(|last_child| {
+                    last_child.is_inline_node(cx) && !last_child.is::<HTMLBRElement>()
+                })
+            {
+                let br = document.create_element(cx, "br");
+                if previous_item.AppendChild(cx, br.upcast()).is_err() {
+                    unreachable!("Must always be able to append");
+                }
             }
-        }
-        // Step 14.3. If previous item's lastChild is an inline node,
-        // append a br to previous item.
-        if previous_item
-            .children()
-            .last()
-            .is_some_and(|last_child| last_child.is_inline_node(cx))
-        {
-            let br = document.create_element(cx, "br");
-            if previous_item.AppendChild(cx, br.upcast()).is_err() {
-                unreachable!("Must always be able to append");
+            // Step 14.3. If previous item's lastChild is an inline node,
+            // append a br to previous item.
+            if previous_item
+                .children()
+                .last()
+                .is_some_and(|last_child| last_child.is_inline_node(cx))
+            {
+                let br = document.create_element(cx, "br");
+                if previous_item.AppendChild(cx, br.upcast()).is_err() {
+                    unreachable!("Must always be able to append");
+                }
             }
         }
     }
