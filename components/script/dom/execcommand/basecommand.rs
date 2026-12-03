@@ -45,6 +45,7 @@ use crate::dom::execcommand::commands::subscript::execute_subscript_command;
 use crate::dom::execcommand::commands::superscript::execute_superscript_command;
 use crate::dom::execcommand::commands::underline::execute_underline_command;
 use crate::dom::execcommand::commands::unlink::execute_unlink_command;
+use crate::dom::execcommand::contenteditable::node::ExtraneousLineBreakCacheGuard;
 use crate::dom::html::htmlanchorelement::HTMLAnchorElement;
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::html::htmlfontelement::HTMLFontElement;
@@ -823,6 +824,8 @@ impl CommandName {
         selection: &Selection,
         value: DOMString,
     ) -> bool {
+        let _extraneous_line_break_cache_guard = ExtraneousLineBreakCacheGuard::new();
+
         // https://w3c.github.io/editing/docs/execCommand/#preserves-overrides
         // > If a command preserves overrides, then before taking its action,
         // > the user agent must record current overrides.

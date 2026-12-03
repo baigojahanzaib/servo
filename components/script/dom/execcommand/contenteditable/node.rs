@@ -2,8 +2,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ops::Deref;
 
 use cssparser::color::OPAQUE;
@@ -37,6 +38,9 @@ use crate::dom::html::htmllielement::HTMLLIElement;
 use crate::dom::html::htmlolistelement::HTMLOListElement;
 use crate::dom::html::htmlulistelement::HTMLUListElement;
 use crate::dom::iterators::ShadowIncluding;
+use crate::dom::node::editing_measurement_mutations::{
+    SuppressionGuard as EditingMeasurementMutationGuard, generation as editing_mutation_generation,
+};
 use crate::dom::node::{Node, NodeTraits};
 use crate::dom::text::Text;
 
@@ -921,6 +925,42 @@ pub(crate) fn restore_the_values(cx: &mut JSContext, values: Vec<RecordedValueAn
     }
 }
 
+thread_local! {
+    static EXTRANEOUS_LINE_BREAK_CACHE_DEPTH: Cell<usize> = const { Cell::new(0) };
+    static EXTRANEOUS_LINE_BREAK_CACHE: RefCell<HashMap<usize, (u64, bool)>> =
+        RefCell::new(HashMap::new());
+}
+
+/// Limits extraneous-break measurement caching to one synchronous editing
+/// command. Viewport or other non-DOM layout inputs cannot change while that
+/// command is running, while real DOM mutations are detected through the
+/// mutation generation stored in each entry.
+pub(crate) struct ExtraneousLineBreakCacheGuard;
+
+impl ExtraneousLineBreakCacheGuard {
+    pub(crate) fn new() -> Self {
+        EXTRANEOUS_LINE_BREAK_CACHE_DEPTH.with(|depth| {
+            if depth.get() == 0 {
+                EXTRANEOUS_LINE_BREAK_CACHE.with(|cache| cache.borrow_mut().clear());
+            }
+            depth.set(depth.get() + 1);
+        });
+        Self
+    }
+}
+
+impl Drop for ExtraneousLineBreakCacheGuard {
+    fn drop(&mut self) {
+        EXTRANEOUS_LINE_BREAK_CACHE_DEPTH.with(|depth| {
+            let new_depth = depth.get().saturating_sub(1);
+            depth.set(new_depth);
+            if new_depth == 0 {
+                EXTRANEOUS_LINE_BREAK_CACHE.with(|cache| cache.borrow_mut().clear());
+            }
+        });
+    }
+}
+
 impl HTMLBRElement {
     /// <https://w3c.github.io/editing/docs/execCommand/#extraneous-line-break>
     fn is_extraneous_line_break(&self, cx: &mut JSContext) -> bool {
@@ -978,7 +1018,24 @@ impl HTMLBRElement {
             .map(|attr| attr.value().to_string())
             .unwrap_or_default();
         let br_style = br_style_attr.map(|attr| attr.value().clone());
+        let cache_key = node.to_opaque().id();
+        let cache_active = EXTRANEOUS_LINE_BREAK_CACHE_DEPTH.with(|depth| depth.get() != 0);
+        if cache_active {
+            let cached = EXTRANEOUS_LINE_BREAK_CACHE.with(|cache| {
+                cache.borrow().get(&cache_key).and_then(|(version, result)| {
+                    (*version == editing_mutation_generation()).then_some(*result)
+                })
+            });
+            if let Some(result) = cached {
+                return result;
+            }
+        }
 
+        // Normalize the reference height while measuring: fixed-height boxes
+        // otherwise hide height changes in their used offset height. Servo's
+        // scrollHeight does not currently shrink correctly for some block
+        // margin configurations, so it is not a reliable replacement.
+        let _measurement_mutation_guard = EditingMeasurementMutationGuard::new();
         let reference_probe_style = reference_element_as_element.parse_attribute(
             &ns!(),
             &style_name,
@@ -1018,7 +1075,20 @@ impl HTMLBRElement {
             br_element_as_element.remove_attribute(cx, &ns!(), &style_name);
         }
 
-        final_height == original_height
+        let result = final_height == original_height;
+        if cache_active {
+            EXTRANEOUS_LINE_BREAK_CACHE.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                if cache.len() >= 4096 {
+                    cache.clear();
+                }
+                cache.insert(
+                    cache_key,
+                    (editing_mutation_generation(), result),
+                );
+            });
+        }
+        result
     }
 }
 

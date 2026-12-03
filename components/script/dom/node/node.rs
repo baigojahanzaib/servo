@@ -133,6 +133,45 @@ use crate::event_loop::document_loader::DocumentLoader;
 use crate::event_loop::script_thread::ScriptThread;
 use crate::layout_dom::{ServoDangerousStyleElement, ServoDangerousStyleNode};
 
+/// Tracks real DOM mutations separately from temporary layout-measurement
+/// transactions. Editing visibility measurement mutates and then restores
+/// style attributes; those transactions must not invalidate other measurement
+/// cache entries, while every real DOM mutation must.
+pub(crate) mod editing_measurement_mutations {
+    use std::cell::Cell;
+
+    thread_local! {
+        static SUPPRESSION_DEPTH: Cell<usize> = const { Cell::new(0) };
+        static GENERATION: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(crate) struct SuppressionGuard;
+
+    impl SuppressionGuard {
+        pub(crate) fn new() -> Self {
+            SUPPRESSION_DEPTH.with(|depth| depth.set(depth.get() + 1));
+            Self
+        }
+    }
+
+    impl Drop for SuppressionGuard {
+        fn drop(&mut self) {
+            SUPPRESSION_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+        }
+    }
+
+    pub(crate) fn note_rev_version() {
+        if SUPPRESSION_DEPTH.with(|depth| depth.get() != 0) {
+            return;
+        }
+        GENERATION.with(|generation| generation.set(generation.get() + 1));
+    }
+
+    pub(crate) fn generation() -> u64 {
+        GENERATION.with(|generation| generation.get())
+    }
+}
+
 /// Tracks how many nodes the current script thread has created and freed, so the
 /// script thread can collect garbage when DOM churn alone would never trigger it.
 ///
@@ -1142,6 +1181,7 @@ impl Node {
     }
 
     pub(crate) fn rev_version(&self, no_gc: &NoGC) {
+        editing_measurement_mutations::note_rev_version();
         // The new version counter is 1 plus the max of the node's current version counter,
         // its descendants version, and the document's version. Normally, this will just be
         // the document's version, but we do have to deal with the case where the node has moved
