@@ -290,12 +290,20 @@ pub(crate) fn execute_insert_text_command(
     // Step 16. Canonicalize whitespace at the active range's start, with fix collapsed space false.
     active_range
         .start_container()
-        .canonicalize_whitespace(cx, active_range.start_offset(), false);
+        .canonicalize_whitespace_preserving_inline_boundaries(
+            cx,
+            active_range.start_offset(),
+            false,
+        );
 
     // Step 17. Canonicalize whitespace at the active range's end, with fix collapsed space false.
     active_range
         .end_container()
-        .canonicalize_whitespace(cx, active_range.end_offset(), false);
+        .canonicalize_whitespace_preserving_inline_boundaries(
+            cx,
+            active_range.end_offset(),
+            false,
+        );
 
     // Step 18. If value is a space character, autolink the active range's start.
     if value == " " {

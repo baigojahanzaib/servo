@@ -2007,6 +2007,25 @@ impl Node {
         offset: u32,
         fix_collapsed_space: bool,
     ) {
+        self.canonicalize_whitespace_impl(cx, offset, fix_collapsed_space, false);
+    }
+
+    pub(crate) fn canonicalize_whitespace_preserving_inline_boundaries(
+        &self,
+        cx: &mut JSContext,
+        offset: u32,
+        fix_collapsed_space: bool,
+    ) {
+        self.canonicalize_whitespace_impl(cx, offset, fix_collapsed_space, true);
+    }
+
+    fn canonicalize_whitespace_impl(
+        &self,
+        cx: &mut JSContext,
+        offset: u32,
+        fix_collapsed_space: bool,
+        preserve_inline_boundaries: bool,
+    ) {
         // Step 1. If node is neither editable nor an editing host, abort these steps.
         if !self.is_editable_or_editing_host() {
             return;
@@ -2015,6 +2034,7 @@ impl Node {
         let mut start_node = DomRoot::from_ref(self);
         let mut start_offset = offset;
         // Step 3. Repeat the following steps:
+        let mut inline_boundary_before_whitespace = false;
         loop {
             // Step 3.1. If start node has a child in the same editing host with index start offset minus one,
             // set start node to that child, then set start offset to start node's length.
@@ -2037,6 +2057,9 @@ impl Node {
                 let Some(parent) = start_node.GetParentNode() &&
                 parent.same_editing_host(&start_node)
             {
+                if preserve_inline_boundaries && start_node.is::<Element>() && start_node.is_inline_node(cx) {
+                    inline_boundary_before_whitespace = true;
+                }
                 start_offset = start_node.index();
                 start_node = parent;
                 continue;
@@ -2068,6 +2091,7 @@ impl Node {
         // Step 6. Let collapse spaces be true if start offset is zero and start node follows a line break, otherwise false.
         let mut collapse_spaces = start_offset == 0 && start_node.follows_a_line_break(cx);
         // Step 7. Repeat the following steps:
+        let mut inline_boundary_after_whitespace = false;
         loop {
             // Step 7.1. If end node has a child in the same editing host with index end offset,
             // set end node to that child, then set end offset to zero.
@@ -2087,6 +2111,9 @@ impl Node {
                 let Some(parent) = end_node.GetParentNode() &&
                 parent.same_editing_host(&end_node)
             {
+                if preserve_inline_boundaries && length > 0 && end_node.is::<Element>() && end_node.is_inline_node(cx) {
+                    inline_boundary_after_whitespace = true;
+                }
                 end_offset = 1 + end_node.index();
                 end_node = parent;
                 continue;
@@ -2199,8 +2226,10 @@ impl Node {
         // non-breaking end is true if end offset is end node's length and end node precedes a line break, and false otherwise.
         let replacement_whitespace = Node::canonical_space_sequence(
             length,
-            start_offset == 0 && start_node.follows_a_line_break(cx),
-            end_offset == end_node.len() && end_node.precedes_a_line_break(cx),
+            inline_boundary_before_whitespace ||
+                (start_offset == 0 && start_node.follows_a_line_break(cx)),
+            inline_boundary_after_whitespace ||
+                (end_offset == end_node.len() && end_node.precedes_a_line_break(cx)),
         );
         let mut replacement_whitespace_chars = replacement_whitespace.chars();
         // Step 10. While (start node, start offset) is before (end node, end offset):
