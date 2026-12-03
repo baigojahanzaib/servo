@@ -210,10 +210,10 @@ impl Element {
     // <https://w3c.github.io/editing/docs/execCommand/#indentation-element>
     pub(crate) fn is_indentation_element(&self) -> bool {
         // > An indentation element is either a blockquote, or a div
-        if !matches!(
-            *self.local_name(),
-            local_name!("blockquote") | local_name!("div")
-        ) {
+        if *self.local_name() == local_name!("blockquote") {
+            return true;
+        }
+        if *self.local_name() != local_name!("div") {
             return false;
         }
 
