@@ -456,6 +456,9 @@ impl AccessibilityNode {
             .as_element()
             .is_some_and(|element| element_supports_click_activation(&element));
         self.update_action_support(Action::Click, clickable);
+        if self.role() == Role::RootWebArea {
+            self.update_action_support(Action::Focus, true);
+        }
 
         if let Some(dom_element) = dom_node.as_element() {
             local_damage.insert(self.update_relationship_sources_from_dom_element(&dom_element));

@@ -687,6 +687,27 @@ impl AccessibilityTree {
         self.focused_node_id
     }
 
+    fn default_focused_node_id(&self) -> NodeId {
+        let root = self
+            .root_node
+            .as_ref()
+            .expect("Root node must be set")
+            .clone();
+        let root_id = root.borrow().id();
+        if root.borrow().role() != Role::GenericContainer {
+            return root_id;
+        }
+        let mut pending: Vec<_> = root.borrow().children().cloned().collect();
+        while let Some(node) = pending.pop() {
+            let node_ref = node.borrow();
+            if node_ref.role() == Role::RootWebArea {
+                return node_ref.id();
+            }
+            pending.extend(node_ref.children().cloned());
+        }
+        root_id
+    }
+
     pub(super) fn get_or_create_node(
         &mut self,
         dom_node: &ServoLayoutNode<'_>,
@@ -1003,13 +1024,9 @@ impl<'update> AccessibilityUpdate<'update> {
 
             counters.nodes_in_tree_update = changed_nodes.len().try_into().unwrap_or_default();
 
-            let focus = tree.focused_node_id.unwrap_or(
-                tree.root_node
-                    .as_ref()
-                    .expect("Root node must be set")
-                    .borrow()
-                    .id(),
-            );
+            let focus = tree
+                .focused_node_id
+                .unwrap_or_else(|| tree.default_focused_node_id());
             tree_update = Some(accesskit::TreeUpdate {
                 // Filter out any nodes which were both changed and removed.
                 nodes: changed_nodes,
