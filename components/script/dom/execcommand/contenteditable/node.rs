@@ -1973,6 +1973,31 @@ impl Node {
         buffer
     }
 
+    fn preceded_by_collapsible_whitespace(&self, cx: &mut JSContext) -> bool {
+        let Some(editing_host) = self.editing_host_of() else {
+            return false;
+        };
+        for preceding in self.preceding_nodes(&editing_host) {
+            if self
+                .inclusive_ancestors(ShadowIncluding::No)
+                .any(|ancestor| ancestor == preceding)
+            {
+                continue;
+            }
+            if let Some(preceding_text) = preceding.downcast::<Text>() {
+                return preceding_text.is_whitespace_node(cx);
+            }
+            if preceding.is::<HTMLBRElement>() ||
+                preceding.is::<HTMLImageElement>() ||
+                preceding.is_block_node(cx) ||
+                preceding.is_visible(cx)
+            {
+                return false;
+            }
+        }
+        false
+    }
+
     /// <https://w3c.github.io/editing/docs/execCommand/#canonicalize-whitespace>
     pub(crate) fn canonicalize_whitespace(
         &self,
@@ -2005,7 +2030,8 @@ impl Node {
             // and start node's parent is in the same editing host, set start offset to start node's index,
             // then set start node to its parent.
             if start_offset == 0 &&
-                !start_node.follows_a_line_break(cx) &&
+                (!start_node.follows_a_line_break(cx) ||
+                    start_node.preceded_by_collapsible_whitespace(cx)) &&
                 let Some(parent) = start_node.GetParentNode() &&
                 parent.same_editing_host(&start_node)
             {
