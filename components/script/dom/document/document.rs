@@ -5766,7 +5766,7 @@ impl Document {
     pub(crate) fn maybe_mark_animating_nodes_as_dirty(&self, no_gc: &NoGC) {
         let current_timeline_value = self.current_animation_timeline_value();
         self.animation_manager
-            .mark_animating_nodes_as_dirty(no_gc, current_timeline_value);
+            .mark_animating_nodes_as_dirty(no_gc, current_timeline_value, &self.window);
     }
 
     pub(crate) fn current_animation_timeline_value(&self) -> f64 {

@@ -388,6 +388,8 @@ pub struct Preferences {
     // feature: Largest Contentful Paint | #42000 | Web/API/LargestContentfulPaint
     pub largest_contentful_paint_enabled: bool,
     pub layout_animations_test_enabled: bool,
+    /// Use WebRender dynamic properties for narrow transform-only animations.
+    pub layout_compositor_transform_animations_enabled: bool,
     pub layout_css_appearance_enabled: bool,
     /// Enable support for `aspect-ratio` on non-replaced boxes.
     pub layout_css_aspect_ratio_enabled: bool,
@@ -680,6 +682,7 @@ impl Preferences {
             container_timing_enabled: false,
             largest_contentful_paint_enabled: true,
             layout_animations_test_enabled: false,
+            layout_compositor_transform_animations_enabled: false,
             layout_css_appearance_enabled: false,
             layout_css_aspect_ratio_enabled: false,
             layout_css_backdrop_filter_enabled: false,

@@ -426,7 +426,7 @@ impl ComputedKeyframe {
         resolver: &mut StyleResolverForElement<E>,
         animating_properties: PropertyDeclarationIdSet,
         number_of_animating_properties: usize,
-    ) -> Box<[Self]>
+    ) -> (Box<[Self]>, bool)
     where
         E: TElement,
     {
@@ -448,6 +448,8 @@ impl ComputedKeyframe {
             vec![Default::default(); number_of_animating_properties];
 
         let mut computed_steps: Vec<Self> = Vec::with_capacity(intermediate_steps.len());
+        let mut uses_non_replace_composition =
+            !matches!(default_composition, AnimationComposition::Replace);
         let mut remaining_steps = intermediate_steps.into_iter();
         let mut step_index = 0;
         while let Some(step) = remaining_steps.next() {
@@ -458,6 +460,7 @@ impl ComputedKeyframe {
                 .clone()
                 .unwrap_or_else(|| default_timing_function.clone());
             let composition = step.composition.unwrap_or(default_composition);
+            uses_non_replace_composition |= !matches!(composition, AnimationComposition::Replace);
             let step_style = step.resolve_style(element, context, base_style, resolver);
 
             let values: Box<[_]> = {
@@ -553,7 +556,10 @@ impl ComputedKeyframe {
                 .all(|value| matches!(value, AnimationValueOrReference::AnimationValue(_)))
         }));
 
-        computed_steps.into_boxed_slice()
+        (
+            computed_steps.into_boxed_slice(),
+            uses_non_replace_composition,
+        )
     }
 }
 
@@ -597,6 +603,11 @@ pub struct Animation {
     /// The number of properties that are affected by this animation.
     pub number_of_animating_properties: usize,
 
+    /// Whether any keyframe uses a non-replace composite operation. These
+    /// operations are resolved into computed keyframes and cannot be replayed
+    /// correctly as isolated animated values.
+    pub uses_non_replace_composition: bool,
+
     /// Whether or not this animation is new and or has already been tracked
     /// by the script thread.
     pub is_new: bool,
@@ -609,6 +620,24 @@ pub struct Animation {
 }
 
 impl Animation {
+    /// Whether this animation is a single-property animation of the
+    /// longhand `transform` property.
+    pub fn is_transform_only(&self) -> bool {
+        self.number_of_animating_properties == 1 &&
+            !self.uses_non_replace_composition &&
+            self.properties_changed.iter().all(|property| {
+                matches!(
+                    property,
+                    PropertyDeclarationId::Longhand(LonghandId::Transform)
+                )
+            })
+    }
+
+    /// Whether this animation currently needs timeline ticks.
+    pub fn needs_ticks(&self) -> bool {
+        self.state.needs_to_be_ticked()
+    }
+
     /// Whether or not this animation is cancelled by changes from a new style.
     fn is_cancelled_in_new_style(&self, new_style: &Arc<ComputedValues>) -> bool {
         if self.is_script {
@@ -1336,6 +1365,28 @@ impl ElementAnimationSet {
             .any(|animation| animation.state != AnimationState::Canceled)
     }
 
+    /// Return the only currently ticking animation when the set is exactly
+    /// one transform-only animation and has no other ticking animation work.
+    pub fn sole_ticking_transform_animation(&self) -> Option<&Animation> {
+        if self.animations.len() != 1 ||
+            !self.script_inputs.is_empty() ||
+            self.transitions
+                .iter()
+                .any(|transition| transition.state.needs_to_be_ticked())
+        {
+            return None;
+        }
+        let mut animations = self
+            .animations
+            .iter()
+            .filter(|animation| animation.state.needs_to_be_ticked());
+        let animation = animations.next()?;
+        if animations.next().is_some() || animation.is_script || !animation.is_transform_only() {
+            return None;
+        }
+        Some(animation)
+    }
+
     /// If this `ElementAnimationSet` has any any active transitions.
     pub fn has_active_transition(&self) -> bool {
         self.transitions
@@ -1423,17 +1474,18 @@ impl ElementAnimationSet {
                 vendor_prefix: None,
             };
 
-            let computed_steps = ComputedKeyframe::generate_for_keyframes(
-                element,
-                &keyframe_animation,
-                context,
-                new_style,
-                input.timing_function.clone(),
-                AnimationComposition::Replace,
-                resolver,
-                animating_properties,
-                number_of_animating_properties,
-            );
+            let (computed_steps, uses_non_replace_composition) =
+                ComputedKeyframe::generate_for_keyframes(
+                    element,
+                    &keyframe_animation,
+                    context,
+                    new_style,
+                    input.timing_function.clone(),
+                    AnimationComposition::Replace,
+                    resolver,
+                    animating_properties,
+                    number_of_animating_properties,
+                );
 
             let initial_direction = match input.direction {
                 AnimationDirection::Normal | AnimationDirection::Alternate => {
@@ -1460,6 +1512,7 @@ impl ElementAnimationSet {
                 direction: input.direction,
                 current_direction: initial_direction,
                 number_of_animating_properties,
+                uses_non_replace_composition,
                 is_new: true,
                 is_script: true,
             };
@@ -2073,17 +2126,18 @@ pub fn maybe_start_animations<E>(
             }
         }
 
-        let computed_steps = ComputedKeyframe::generate_for_keyframes(
-            element,
-            &keyframe_animation,
-            context,
-            new_style,
-            style.animation_timing_function_mod(i),
-            style.animation_composition_mod(i),
-            resolver,
-            animating_properties,
-            number_of_animating_properties,
-        );
+        let (computed_steps, uses_non_replace_composition) =
+            ComputedKeyframe::generate_for_keyframes(
+                element,
+                &keyframe_animation,
+                context,
+                new_style,
+                style.animation_timing_function_mod(i),
+                style.animation_composition_mod(i),
+                resolver,
+                animating_properties,
+                number_of_animating_properties,
+            );
 
         let mut new_animation = Animation {
             name: name.clone(),
@@ -2098,6 +2152,7 @@ pub fn maybe_start_animations<E>(
             direction: animation_direction,
             current_direction: initial_direction,
             number_of_animating_properties,
+            uses_non_replace_composition,
             is_new: true,
             is_script: false,
         };

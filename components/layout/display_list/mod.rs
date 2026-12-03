@@ -450,11 +450,16 @@ impl DisplayListBuilder<'_> {
 
             mapping.push(match &node.info {
                 SpatialTreeNodeInfo::ReferenceFrame(info) => {
+                    let transform = *info.transform.to_transform();
+                    let property_binding = match info.transform_animation_binding {
+                        Some(key) => PropertyBinding::Binding(key, transform),
+                        None => PropertyBinding::Value(transform),
+                    };
                     let spatial_id = self.wr().push_reference_frame(
                         info.origin,
                         *parent_spatial_node_id,
                         info.transform_style,
-                        PropertyBinding::Value(*info.transform.to_transform()),
+                        property_binding,
                         info.kind,
                     );
                     self.wr().pop_reference_frame();

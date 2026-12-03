@@ -3088,6 +3088,10 @@ impl Window {
                 .handle_new_iframe_sizes_after_layout(cx, self, iframe_sizes);
         }
 
+        document
+            .animation_manager()
+            .set_transform_animation_bindings(reflow_result.transform_animation_bindings);
+
         document.update_animations_post_reflow();
 
         // Resolved-style cache epoch: bump only when this reflow could have

@@ -15,6 +15,7 @@ use embedder_traits::{AnimationState as AnimationsPresentState, UntrustedNodeAdd
 use js::context::NoGC;
 use layout_api::AnimatingImages;
 use libc::c_void;
+use paint_api::display_list::TransformAnimationBinding;
 use paint_api::{ImageUpdate, SerializableImageData};
 use parking_lot::RwLock;
 use pixels::animated_image_upload_window_start;
@@ -30,14 +31,17 @@ use style::animation::{
     Animation, AnimationSetKey, AnimationState, DocumentAnimationSet, ElementAnimationSet,
     KeyframesIterationState, ScriptAnimationInput, Transition,
 };
+use style::dom::OpaqueNode;
+use style::properties::animated_properties::AnimationValue;
 use style::properties::longhands::animation_direction::computed_value::single_value::T as AnimationDirection;
 use style::properties::longhands::animation_fill_mode::computed_value::single_value::T as AnimationFillMode;
-use style::shared_lock::Locked;
-use style::values::computed::TimingFunction;
-use style::dom::OpaqueNode;
+use style::properties::{LonghandId, OwnedPropertyDeclarationId};
 use style::selector_parser::PseudoElement;
+use style::shared_lock::Locked;
+use style::values::computed::{CSSPixelLength, TimingFunction};
 use stylo_atoms::Atom;
 use timers::TimerId;
+use webrender_api::units::LayoutTransform;
 
 use crate::dom::NodeFlags;
 use crate::dom::animationevent::AnimationEvent;
@@ -74,6 +78,11 @@ pub(crate) struct AnimationManager {
 
     /// A map of nodes with in-progress CSS transitions or pending events.
     rooted_animation_nodes: DomRefCell<FxHashMap<NoTrace<OpaqueNode>, Dom<Node>>>,
+
+    /// Layout-emitted dynamic transform bindings for narrow transform-only
+    /// animations, keyed by the originating opaque DOM node.
+    #[no_trace]
+    transform_animation_bindings: DomRefCell<FxHashMap<OpaqueNode, TransformAnimationBinding>>,
 
     /// A map of nodes with in-progress image animations. This is kept outside
     /// of [`Self::animating_images`] as that data structure is shared with layout.
@@ -117,6 +126,7 @@ impl AnimationManager {
             animating_images: Default::default(),
             has_running_animations: Cell::new(false),
             rooted_animation_nodes: Default::default(),
+            transform_animation_bindings: Default::default(),
             rooted_image_nodes: Default::default(),
             pending_events: Default::default(),
             script_animations: Default::default(),
@@ -176,6 +186,7 @@ impl AnimationManager {
         &self,
         no_gc: &NoGC,
         current_timeline_value: f64,
+        window: &Window,
     ) -> bool {
         if current_timeline_value <= self.timeline_value_at_last_dirty.get() {
             return false;
@@ -197,12 +208,81 @@ impl AnimationManager {
             if !set.needs_animation_ticks() && !set.dirty {
                 continue;
             }
-            if let Some(node) = rooted_nodes.get(&NoTrace(key.node)) {
+            let Some(node) = rooted_nodes.get(&NoTrace(key.node)) else {
+                continue;
+            };
+
+            let mut handled_by_compositor_binding = false;
+            if key.pseudo_element.is_none()
+                && set.sole_ticking_transform_animation().is_some()
+                && let Some(binding) = self.transform_animation_bindings.borrow().get(&key.node)
+            {
+                if let Some((property_key, transform)) =
+                    Self::sample_transform_animation(set, current_timeline_value, binding)
+                {
+                    window.paint_api().update_transform_animation(
+                        window.webview_id(),
+                        window.pipeline_id(),
+                        property_key,
+                        transform,
+                    );
+                    handled_by_compositor_binding = true;
+                }
+            }
+
+            if !handled_by_compositor_binding {
                 node.dirty(no_gc, NodeDamage::Style);
             }
         }
 
         true
+    }
+
+    fn sample_transform_animation(
+        set: &ElementAnimationSet,
+        now: f64,
+        binding: &TransformAnimationBinding,
+    ) -> Option<(
+        webrender_api::PropertyBindingKey<LayoutTransform>,
+        LayoutTransform,
+    )> {
+        let values = set.get_value_map_for_active_animations(now)?;
+        let value = values.get(&OwnedPropertyDeclarationId::Longhand(LonghandId::Transform))?;
+        let AnimationValue::Transform(transform) = value else {
+            return None;
+        };
+        let reference_box = euclid::default::Rect::new(
+            euclid::default::Point2D::new(CSSPixelLength::new(0.0), CSSPixelLength::new(0.0)),
+            euclid::default::Size2D::new(
+                CSSPixelLength::new(binding.border_size.width),
+                CSSPixelLength::new(binding.border_size.height),
+            ),
+        );
+        let (matrix, _) = transform
+            .to_transform_3d_matrix(Some(&reference_box))
+            .ok()?;
+        let transform = LayoutTransform::from_untyped(&matrix);
+        let x = binding.transform_origin.x;
+        let y = binding.transform_origin.y;
+        let pre_translation = LayoutTransform::translation(x, y, 0.0);
+        let post_translation = LayoutTransform::translation(-x, -y, 0.0);
+        Some((
+            binding.key,
+            post_translation.then(&transform).then(&pre_translation),
+        ))
+    }
+
+    pub(crate) fn set_transform_animation_bindings(
+        &self,
+        bindings: Option<Vec<TransformAnimationBinding>>,
+    ) {
+        let Some(bindings) = bindings else {
+            return;
+        };
+        *self.transform_animation_bindings.borrow_mut() = bindings
+            .into_iter()
+            .map(|binding| (binding.node, binding))
+            .collect();
     }
 
     pub(crate) fn update_for_new_timeline_value(&self, window: &Window, now: f64) {
