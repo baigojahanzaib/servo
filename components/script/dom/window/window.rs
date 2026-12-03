@@ -27,7 +27,8 @@ use dom_struct::dom_struct;
 use embedder_traits::user_contents::UserScript;
 use embedder_traits::{
     AlertResponse, ConfirmResponse, EmbedderMsg, LoadStatus, PromptResponse, ScreenshotReadiness,
-    ScriptToEmbedderChan, SimpleDialogRequest, Theme, UntrustedNodeAddress, ViewportDetails,
+    EditingAction, ScriptToEmbedderChan, SimpleDialogRequest, Theme, UntrustedNodeAddress,
+    ViewportDetails,
 };
 use euclid::{Point2D, Rect, Scale, Size2D, Vector2D};
 use fonts::{CspViolationHandler, FontContext, NetworkTimingHandler, WebFontSetDifference};
@@ -4339,6 +4340,32 @@ impl Window {
             match action_request.action {
                 Action::Click | Action::Expand | Action::Collapse => {
                     target.fire_synthetic_pointer_event_not_trusted(cx, atom!("click"));
+                },
+                Action::Focus => {
+                    target.run_the_focusing_steps(cx, None, FocusTrigger::Script);
+                },
+                Action::SetValue | Action::ReplaceSelectedText => {
+                    if let Some(ActionData::Value(text)) = action_request.data {
+                        let text_control = target
+                            .downcast::<HTMLInputElement>()
+                            .map(|input| input as &dyn TextControlElement)
+                            .or_else(|| {
+                                target
+                                    .downcast::<HTMLTextAreaElement>()
+                                    .map(|textarea| textarea as &dyn TextControlElement)
+                            });
+                        if let Some(text_control) = text_control &&
+                            !text_control.is_read_only_or_disabled()
+                        {
+                            if action_request.action == Action::SetValue {
+                                text_control.select_all();
+                            }
+                            text_control.perform_editing_action(
+                                cx,
+                                EditingAction::InsertText(text.to_string()),
+                            );
+                        }
+                    }
                 },
                 Action::SetTextSelection => {
                     if let Some(ActionData::SetTextSelection(selection)) = action_request.data {
