@@ -27,11 +27,11 @@ use crate::dom::html::htmlbrelement::HTMLBRElement;
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::html::htmlimageelement::HTMLImageElement;
 use crate::dom::html::htmlolistelement::HTMLOListElement;
-use crate::dom::html::htmlulistelement::HTMLUListElement;
 use crate::dom::html::htmltablecellelement::HTMLTableCellElement;
 use crate::dom::html::htmltablerowelement::HTMLTableRowElement;
-use crate::dom::iterators::ShadowIncluding;
 use crate::dom::html::htmltablesectionelement::HTMLTableSectionElement;
+use crate::dom::html::htmlulistelement::HTMLUListElement;
+use crate::dom::iterators::ShadowIncluding;
 use crate::dom::node::Node;
 use crate::dom::selection::Selection;
 use crate::dom::text::Text;
@@ -802,10 +802,7 @@ impl Selection {
         // Step 37. While ancestor has an inclusive ancestor ol in the same editing host whose nextSibling is
         // also an ol in the same editing host, or an inclusive ancestor ul in the same editing host whose nextSibling
         // is also a ul in the same editing host:
-        fn adjacent_matching_list(
-            node: &Node,
-            next_sibling: &Node,
-        ) -> bool {
+        fn adjacent_matching_list(node: &Node, next_sibling: &Node) -> bool {
             ((node.is::<HTMLOListElement>() && next_sibling.is::<HTMLOListElement>()) ||
                 (node.is::<HTMLUListElement>() && next_sibling.is::<HTMLUListElement>())) &&
                 node.same_editing_host(next_sibling)
