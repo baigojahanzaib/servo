@@ -101,8 +101,13 @@ foo<a href=http://www.google.com><u>[bar</u></a>baz]                       PASS
 foo<u><a href=http://www.google.com>[bar</a></u>baz]                       PASS
 ```
 
-Twenty-nine exact expected-FAIL metadata entries whose compare-innerHTML
-subtests passed in this real-WPT run were removed. Several are unrelated stale
+A second instrumented range `?1700-2300` also produced 601 subtest results and
+no panic; every one of the 38 expected-FAIL compare-innerHTML entries observed
+in that range passed, including the cross-start nested font/link, underline,
+font-size, font-face, font-color, background, and simple inline-format cases.
+
+Across both ranges, 67 exact expected-FAIL metadata entries whose
+compare-innerHTML subtests passed in real WPT evidence were removed. Several are unrelated stale
 editing entries rather than direct font/link cases; they are metadata
 corrections only. The temporary WPT instrumentation file was not committed.
 
@@ -115,8 +120,8 @@ corrections only. The temporary WPT instrumentation file was not committed.
   from user-agent link presentation.
 * Font-size loose equivalence currently uses the default no-quirks base font
   size rather than the containing document's quirks state.
-* Cross-start nested font/link cases and other editing failures that were not
-  observed passing in the instrumented range remain expected failures.
+* Editing failures that were not observed passing in the two instrumented
+  ranges remain expected failures.
 * Whitespace canonicalization, full-selection formatting, mixed nesting, IME,
   clipboard rich-data fidelity, undo/redo, and cross-block editing remain open
   audit areas.
