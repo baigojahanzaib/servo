@@ -1914,6 +1914,9 @@ impl InlineFormattingContextLayout<'_> {
         let Some(font) = inline_container_state.default_font.clone() else {
             return;
         };
+        let affects_layout = caret_placeholder
+            .run_data
+            .caret_placeholder_affects_layout;
 
         self.push_line_item_to_unbreakable_segment(LineItem::TextRun(
             self.current_inline_box_identifier(),
@@ -1940,7 +1943,9 @@ impl InlineFormattingContextLayout<'_> {
             SegmentContentFlags::empty(),
         );
 
-        self.current_line_segment.has_content = true;
+        if affects_layout {
+            self.current_line_segment.has_content = true;
+        }
         self.commit_current_segment_to_line();
     }
 

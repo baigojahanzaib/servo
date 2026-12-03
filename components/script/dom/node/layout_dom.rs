@@ -329,6 +329,15 @@ impl<'dom> LayoutDom<'dom, Node> {
         })
     }
 
+    /// Whether a caret placeholder for this text node should make an otherwise
+    /// empty line contentful. Text controls rely on this for their internal
+    /// layout, while caret placeholders in editable document content are only
+    /// a rendering aid and must not affect document layout.
+    pub(crate) fn text_node_caret_placeholder_affects_layout(&self) -> bool {
+        self.parent_node_ref()
+            .is_some_and(|parent| parent.is_text_container_of_single_line_input())
+    }
+
     pub(crate) fn replaced_is_selected(&self) -> bool {
         let unsafe_self = self.unsafe_get();
         if !unsafe_self.get_flag(NodeFlags::OVERLAPS_DOCUMENT_SELECTION) ||

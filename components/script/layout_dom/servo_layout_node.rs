@@ -287,6 +287,10 @@ impl<'dom> LayoutNode<'dom> for ServoLayoutNode<'dom> {
         self.node.text_node_needs_caret_placeholder()
     }
 
+    fn text_node_caret_placeholder_affects_layout(&self) -> bool {
+        self.node.text_node_caret_placeholder_affects_layout()
+    }
+
     fn replaced_is_selected(&self) -> bool {
         self.node.replaced_is_selected()
     }

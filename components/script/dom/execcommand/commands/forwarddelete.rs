@@ -7,13 +7,53 @@ use script_bindings::codegen::GenericBindings::NodeBinding::NodeMethods;
 use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethods;
 use script_bindings::inheritance::Castable;
 
+use crate::dom::bindings::root::DomRoot;
 use crate::dom::document::Document;
 use crate::dom::html::htmlbrelement::HTMLBRElement;
 use crate::dom::html::htmlhrelement::HTMLHRElement;
 use crate::dom::html::htmlimageelement::HTMLImageElement;
 use crate::dom::html::htmltableelement::HTMLTableElement;
+use crate::dom::node::Node;
 use crate::dom::selection::Selection;
 use crate::dom::text::Text;
+
+struct RemovedInvisibleNode {
+    node: DomRoot<Node>,
+    parent: DomRoot<Node>,
+    next_sibling: Option<DomRoot<Node>>,
+}
+
+fn remove_invisible_node_recording(
+    cx: &mut JSContext,
+    node: &Node,
+    removed: &mut Vec<RemovedInvisibleNode>,
+) {
+    let Some(parent) = node.GetParentNode() else {
+        return;
+    };
+    let next_sibling = node.GetNextSibling();
+    removed.push(RemovedInvisibleNode {
+        node: DomRoot::from_ref(node),
+        parent,
+        next_sibling,
+    });
+    node.remove_self(cx);
+}
+
+fn restore_removed_invisible_nodes(cx: &mut JSContext, removed: &[RemovedInvisibleNode]) {
+    for removed_node in removed.iter().rev() {
+        let reference = removed_node.next_sibling.as_ref().filter(|next| {
+            next.GetParentNode().as_deref() == Some(&*removed_node.parent)
+        });
+        if removed_node
+            .parent
+            .InsertBefore(cx, &removed_node.node, reference.map(|node| &**node))
+            .is_err()
+        {
+            let _ = removed_node.parent.AppendChild(cx, &removed_node.node);
+        }
+    }
+}
 
 /// <https://w3c.github.io/editing/docs/execCommand/#the-forwarddelete-command>
 pub(crate) fn execute_forward_delete_command(
@@ -44,6 +84,7 @@ pub(crate) fn execute_forward_delete_command(
     // Step 3. Let node and offset be the active range's start node and offset.
     let mut node = active_range.start_container();
     let mut offset = active_range.start_offset();
+    let mut removed_invisible_nodes = Vec::new();
 
     // Step 4. Repeat the following steps:
     loop {
@@ -54,7 +95,7 @@ pub(crate) fn execute_forward_delete_command(
             sibling.is_editable(cx) &&
             sibling.is_invisible(cx)
         {
-            sibling.remove_self(cx);
+            remove_invisible_node_recording(cx, &sibling, &mut removed_invisible_nodes);
             continue;
         }
 
@@ -64,7 +105,7 @@ pub(crate) fn execute_forward_delete_command(
             child.is_editable(cx) &&
             child.is_invisible(cx)
         {
-            child.remove_self(cx);
+            remove_invisible_node_recording(cx, &child, &mut removed_invisible_nodes);
             continue;
         }
 
@@ -130,6 +171,7 @@ pub(crate) fn execute_forward_delete_command(
 
     // Step 6. If node is an inline node, return true.
     if node.is_inline_node(cx) {
+        restore_removed_invisible_nodes(cx, &removed_invisible_nodes);
         return true;
     }
 
@@ -194,7 +236,7 @@ pub(crate) fn execute_forward_delete_command(
             child.is_editable(cx) &&
             child.is_invisible(cx)
         {
-            child.remove_self(cx);
+            remove_invisible_node_recording(cx, &child, &mut removed_invisible_nodes);
             continue;
         }
 
@@ -207,6 +249,7 @@ pub(crate) fn execute_forward_delete_command(
         let Some(child) = end_node.children().nth((end_offset - 1) as usize) &&
         child.is::<HTMLTableElement>()
     {
+        restore_removed_invisible_nodes(cx, &removed_invisible_nodes);
         return true;
     }
 
@@ -265,7 +308,7 @@ pub(crate) fn execute_forward_delete_command(
     while let Some(child) = end_node.children().nth(end_offset as usize) {
         // Step 14.1. If end node's child with index end offset is editable and invisible, remove it from end node.
         if child.is_editable(cx) && child.is_invisible(cx) {
-            child.remove_self(cx);
+            remove_invisible_node_recording(cx, &child, &mut removed_invisible_nodes);
             continue;
         }
 
@@ -284,6 +327,14 @@ pub(crate) fn execute_forward_delete_command(
         unreachable!("Must always be able to extend the selection");
     }
 
+    // Invisible nodes removed while looking for a visible deletion target are
+    // part of that deletion. If the scan did not find anything visible to
+    // delete, restore them so a forward-delete no-op leaves the document
+    // unchanged. Step 11 means the scan walked past a table without finding a
+    // visible target, so it restores the removals. Step 12 selects the table as
+    // a visible target, so it intentionally keeps them.
+    let deletion_is_collapsed = node == end_node && offset == end_offset;
+
     // Step 17. Delete the selection.
     selection.delete_the_selection(
         cx,
@@ -292,6 +343,9 @@ pub(crate) fn execute_forward_delete_command(
         Default::default(),
         Default::default(),
     );
+    if deletion_is_collapsed {
+        restore_removed_invisible_nodes(cx, &removed_invisible_nodes);
+    }
 
     // This isn't in the spec, but it probably should be.
     true
