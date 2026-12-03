@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::ops::Deref;
 
 use cssparser::color::OPAQUE;
-use html5ever::local_name;
+use html5ever::{local_name, ns};
 use js::context::{JSContext, NoGC};
 use script_bindings::codegen::GenericBindings::RangeBinding::RangeMethods;
 use script_bindings::inheritance::Castable;
@@ -19,6 +19,7 @@ use crate::dom::abstractrange::bp_position;
 use crate::dom::bindings::codegen::Bindings::CharacterDataBinding::CharacterDataMethods;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLAnchorElementBinding::HTMLAnchorElementMethods;
+use crate::dom::bindings::codegen::Bindings::HTMLElementBinding::HTMLElementMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 use crate::dom::bindings::error::Fallible;
 use crate::dom::bindings::inheritance::NodeTypeId;
@@ -933,8 +934,126 @@ impl HTMLBRElement {
         {
             return false;
         }
-        // TODO: Figure out what this actually makes it have no visual effect
-        !node.is_block_node(cx)
+        // Measure whether hiding the break changes the nearest non-inline
+        // ancestor's height. This is intentionally the same pragmatic test
+        // as the editing reference implementation: line-break visibility is
+        // a layout property, not something that can be inferred from the br
+        // element's own display type.
+        let Some(parent) = node.GetParentNode() else {
+            return false;
+        };
+        let mut reference = parent;
+        while reference
+            .downcast::<Element>()
+            .and_then(|element| element.resolved_display_value(cx))
+            .is_some_and(|display| display == DisplayOutside::Inline)
+        {
+            let Some(parent) = reference.GetParentNode() else {
+                break;
+            };
+            reference = parent;
+        }
+        let Some(reference_element) = reference.downcast::<HTMLElement>() else {
+            return false;
+        };
+        let reference_element_as_element = reference_element.upcast::<Element>();
+        let br_element = self.upcast::<HTMLElement>();
+        let br_element_as_element = br_element.upcast::<Element>();
+        let style_name = local_name!("style");
+        let reference_style_attr = reference_element_as_element
+            .get_attribute_with_namespace(cx, &ns!(), &style_name);
+        let reference_style_source = reference_style_attr
+            .as_ref()
+            .map(|attr| attr.value().to_string())
+            .unwrap_or_default();
+        let reference_style = reference_style_attr.map(|attr| attr.value().clone());
+        let br_style_attr = br_element_as_element.get_attribute_with_namespace(cx, &ns!(), &style_name);
+        let br_style_source = br_style_attr
+            .as_ref()
+            .map(|attr| attr.value().to_string())
+            .unwrap_or_default();
+        let br_style = br_style_attr.map(|attr| attr.value().clone());
+
+        // Servo uses layout caret placeholders inside editable content. Those
+        // placeholders are an editing implementation detail, but they affect
+        // the height being measured here (notably after a trailing break).
+        // Temporarily disable the editing host so the measurement reflects
+        // the document layout that the editing specification assumes.
+        let contenteditable_name = local_name!("contenteditable");
+        let editing_host_element = node
+            .editing_host_of()
+            .and_then(|host| host.downcast::<HTMLElement>().map(DomRoot::from_ref));
+        let editing_host_state = editing_host_element.as_ref().map(|host| {
+            let host_element = host.upcast::<Element>();
+            let attr = host_element.get_attribute_with_namespace(
+                cx,
+                &ns!(),
+                &contenteditable_name,
+            );
+            let original_value = attr.map(|attr| attr.value().clone());
+            let probe_value = host_element.parse_attribute(
+                &ns!(),
+                &contenteditable_name,
+                "false".into(),
+            );
+            host_element.set_attribute(cx, &contenteditable_name, probe_value);
+            (host_element, original_value)
+        });
+
+        let reference_probe_style = reference_element_as_element.parse_attribute(
+            &ns!(),
+            &style_name,
+            format!(
+                "{};height:auto;max-height:none;min-height:0",
+                reference_style_source
+            )
+            .into(),
+        );
+        reference_element_as_element.set_attribute(cx, &style_name, reference_probe_style);
+        let original_height = reference_element.OffsetHeight(cx);
+        if original_height == 0 {
+            if let Some(style) = reference_style {
+                reference_element_as_element.set_attribute(cx, &style_name, style);
+            } else {
+                reference_element_as_element.remove_attribute(cx, &ns!(), &style_name);
+            }
+            if let Some((host_element, original_value)) = editing_host_state {
+                if let Some(value) = original_value {
+                    host_element.set_attribute(cx, &contenteditable_name, value);
+                } else {
+                    host_element.remove_attribute(cx, &ns!(), &contenteditable_name);
+                }
+            }
+            return false;
+        }
+
+        let br_probe_style = br_element_as_element.parse_attribute(
+            &ns!(),
+            &style_name,
+            format!("{};display:none", br_style_source).into(),
+        );
+        br_element_as_element.set_attribute(cx, &style_name, br_probe_style);
+        let final_height = reference_element.OffsetHeight(cx);
+
+        if let Some(style) = reference_style {
+            reference_element_as_element.set_attribute(cx, &style_name, style);
+        } else {
+            reference_element_as_element.remove_attribute(cx, &ns!(), &style_name);
+        }
+        if let Some(style) = br_style {
+            br_element_as_element.set_attribute(cx, &style_name, style);
+        } else {
+            br_element_as_element.remove_attribute(cx, &ns!(), &style_name);
+        }
+        if let Some((host_element, original_value)) = editing_host_state {
+            if let Some(value) = original_value {
+                host_element.set_attribute(cx, &contenteditable_name, value);
+            } else {
+                host_element.remove_attribute(cx, &ns!(), &contenteditable_name);
+            }
+        }
+
+        final_height == original_height
     }
 }
 
