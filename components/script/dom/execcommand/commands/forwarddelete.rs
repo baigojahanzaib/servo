@@ -210,6 +210,18 @@ pub(crate) fn execute_forward_delete_command(
         return true;
     }
 
+    // A line break directly in the editing host is itself the deletion target,
+    // even when it is a collapsed block prop because it precedes a block. Removing
+    // it must not merge or unwrap the blocks around it.
+    if node.is_editing_host() &&
+        let Some(child) = node.children().nth(offset as usize) &&
+        child.is::<HTMLBRElement>() &&
+        child.GetNextSibling().is_some()
+    {
+        child.remove_self(cx);
+        return true;
+    }
+
     // Step 7. If node has a child with index offset and that child is a br or hr or img, but is not a collapsed block prop:
     if let Some(child) = node.children().nth(offset as usize) &&
         (child.is::<HTMLBRElement>() ||
