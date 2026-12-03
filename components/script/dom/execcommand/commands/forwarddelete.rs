@@ -15,6 +15,7 @@ use crate::dom::characterdata::CharacterData;
 use crate::dom::document::Document;
 use crate::dom::element::Element;
 use crate::dom::html::htmlbrelement::HTMLBRElement;
+use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::html::htmlhrelement::HTMLHRElement;
 use crate::dom::html::htmlimageelement::HTMLImageElement;
 use crate::dom::html::htmltableelement::HTMLTableElement;
@@ -70,6 +71,7 @@ pub(crate) fn execute_forward_delete_command(
     let active_range = selection
         .active_range(cx)
         .expect("Must always have an active range");
+    let editing_host = active_range.start_container().editing_host_of();
     if !active_range.collapsed() {
         selection.delete_the_selection(
             cx,
@@ -353,6 +355,32 @@ pub(crate) fn execute_forward_delete_command(
 
     // Step 14. While end node has a child with index end offset:
     while let Some(child) = end_node.children().nth(end_offset as usize) {
+        // Non-editable block islands are atomic for forward deletion. Remove the
+        // island and keep scanning at the same index so following editable content
+        // can participate in the boundary merge.
+        if child.is::<HTMLElement>() &&
+            !child.is_editing_host() &&
+            !child.is_editable(cx) &&
+            editing_host
+                .as_ref()
+                .is_some_and(|host| host.is_inclusive_ancestor_of(&child))
+        {
+            let mut parent = child.GetParentNode();
+            child.remove_self(cx);
+            while let Some(empty_parent) = parent {
+                if empty_parent.is_editing_host() ||
+                    !empty_parent.is_editable(cx) ||
+                    empty_parent.children_count() != 0
+                {
+                    break;
+                }
+                let next_parent = empty_parent.GetParentNode();
+                empty_parent.remove_self(cx);
+                parent = next_parent;
+            }
+            return execute_forward_delete_command(cx, document, selection);
+        }
+
         // Step 14.1. If end node's child with index end offset is editable and invisible, remove it from end node.
         if child.is_editable(cx) && child.is_invisible(cx) {
             remove_invisible_node_recording(cx, &child, &mut removed_invisible_nodes);
