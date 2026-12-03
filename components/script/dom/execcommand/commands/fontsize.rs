@@ -13,7 +13,7 @@ use style::values::specified::FontSize;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::str::DOMString;
 use crate::dom::document::Document;
-use crate::dom::execcommand::basecommand::CommandName;
+use crate::dom::execcommand::basecommand::{CommandName, query_position_node_for_command_value};
 use crate::dom::selection::Selection;
 
 /// <https://w3c.github.io/editing/docs/execCommand/#legacy-font-size-for>
@@ -133,7 +133,7 @@ pub(crate) fn value_for_fontsize_command(
     // in either case interpreted as a number of pixels.
     let command_value = active_range
         .first_formattable_contained_node(cx)
-        .unwrap_or_else(|| active_range.start_container())
+        .unwrap_or_else(|| query_position_node_for_command_value(cx, &active_range))
         .effective_command_value(cx, &CommandName::FontSize)?;
     // Step 3. Return the legacy font size for pixel size.
     maybe_normalize_pixels(&command_value, document)
