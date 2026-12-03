@@ -20,10 +20,16 @@ Analogous end-block, flex, and grid cases fail the same way.
 
 #719 correctly prevented a real block placeholder from being added inside nested inline editing hosts, but it skipped the placeholder for every inline parent. Inline formatting elements such as `<b>` need the temporary collapsed block prop as a carrier while block merging and formatting restoration run; without it the original empty wrapper is abandoned and a second formatting wrapper is created.
 
-## Fix under test
+## Fix
 
 Refine the guard: skip the direct placeholder only when the parent is both inline and an editing host. Ordinary editable inline formatting elements retain the prior placeholder behavior.
 
-## Validation required
+## Manual exact-release validation
 
-Nested inline editing-host probe must remain fixed; full insertText must eliminate the six regressions; delete/forwarddelete must retain the inc-274 fixes without regressions.
+```text
+insertText g: <div><b>g</b></div>
+insertText h: <div><b>gh</b></div>
+nested host:  <span contenteditable="true"></span>
+```
+
+The formatting wrapper is reused correctly while the nested inline editing host remains free of a phantom `<br>`. Full generated WPT validation is in progress.
