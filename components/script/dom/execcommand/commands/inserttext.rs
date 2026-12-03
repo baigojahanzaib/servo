@@ -205,6 +205,12 @@ pub(crate) fn execute_insert_text_command(
     node = active_range.start_container();
     offset = active_range.start_offset();
 
+    let inserts_before_collapsed_newline = node
+        .downcast::<Text>()
+        .is_some_and(|text| {
+            offset == 0 && text.data().as_str() == "\n" && node.is_collapsed_line_break(cx)
+        });
+
     // Step 13. If node is a Text node:
     if let Some(node_as_text) = node.downcast::<Text>() {
         // Step 13.1. Call insertData(offset, value) on node.
@@ -214,6 +220,15 @@ pub(crate) fn execute_insert_text_command(
             .is_err()
         {
             unreachable!("Must always be able to insert");
+        }
+
+        if inserts_before_collapsed_newline &&
+            node_as_text
+                .upcast::<CharacterData>()
+                .DeleteData(cx, offset + value.len_utf16().0, 1)
+                .is_err()
+        {
+            unreachable!("Must always be able to remove a collapsed newline placeholder");
         }
 
         // Step 13.2. Call collapse(node, offset) on the context object's selection.
