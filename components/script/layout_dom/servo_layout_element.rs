@@ -183,6 +183,25 @@ fn select_value_for_layout(element: LayoutDom<'_, Element>) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
+fn document_title_for_layout<'dom>(node: LayoutDom<'dom, Node>) -> Option<String> {
+    if let Some(element) = node.downcast::<Element>() &&
+        element.namespace() == &ns!(html) &&
+        element.local_name() == &local_name!("title")
+    {
+        let text = normalized_layout_text_content(element.upcast::<Node>());
+        return (!text.is_empty()).then_some(text);
+    }
+
+    let mut child = node.first_child_ref();
+    while let Some(current) = child {
+        if let Some(title) = document_title_for_layout(current) {
+            return Some(title);
+        }
+        child = current.next_sibling_ref();
+    }
+    None
+}
+
 fn aria_referenced_text_for_layout<'dom>(
     element: LayoutDom<'dom, Element>,
     attribute_name: &LocalName,
@@ -326,6 +345,15 @@ impl<'dom> ServoLayoutElement<'dom> {
     /// rule, but covers `aria-labelledby`, `aria-label`, and associated label elements.
     pub fn accessibility_name(&self) -> Option<String> {
         accessibility_name_for_layout(self.element)
+    }
+
+    /// The document title for a body element, used as the root web area's fallback
+    /// accessible name.
+    pub fn accessibility_document_title(&self) -> Option<String> {
+        if self.element.local_name() != &local_name!("body") {
+            return None;
+        }
+        document_title_for_layout(document_root_for_layout(self.element.upcast::<Node>()))
     }
 
     /// The displayed value of a `<select>` control, computed directly from its light-DOM options.

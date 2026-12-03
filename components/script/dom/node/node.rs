@@ -811,6 +811,26 @@ impl Node {
         )
     }
 
+    /// Add accessibility damage for a node already rooted through the document.
+    /// This variant is for document-level metadata dependencies where no `NoGC`
+    /// token is available; unlike the general mutation path it does not need to
+    /// propagate damage to label or ID-reference dependents.
+    pub(crate) fn add_pending_accessibility_damage_for_rooted_node(
+        &self,
+        damage: AccessibilityDamage,
+    ) {
+        let document = self.owner_doc();
+        if document.accessibility_active() {
+            document
+                .accessibility_data_mut()
+                .add_pending_accessibility_damage_for_node(self, damage);
+            document
+                .window()
+                .script_thread()
+                .set_needs_rendering_update();
+        }
+    }
+
     pub(crate) fn add_pending_accessibility_damage(
         &self,
         no_gc: &NoGC,

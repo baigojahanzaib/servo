@@ -236,6 +236,26 @@ fn test_accessibility_basic_name_from_contents() {
 }
 
 #[test]
+fn test_accessibility_root_web_area_uses_document_title() {
+    let url = "data:text/html,<!DOCTYPE html><title>Root Title</title><h1>Content</h1>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    assert_eq!(root.label().as_deref(), Some("Root Title"));
+}
+
+#[test]
+fn test_accessibility_document_title_mutation_updates_root_web_area() {
+    let url = "data:text/html,<!DOCTYPE html><title>Original Title</title><h1>Content</h1>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    assert_eq!(root.label().as_deref(), Some("Original Title"));
+
+    let _ = evaluate_javascript(&servo_test, webview, "document.title = 'Updated Root';");
+    let root = apply_single_update(&servo_test, delegate, &mut tree);
+    assert_eq!(root.label().as_deref(), Some("Updated Root"));
+}
+
+#[test]
 fn test_accessibility_name_from_contents_subtree() {
     let url = "data:text/html,<!DOCTYPE html>\
                <h1>Servo aims to empower <code>developers</code> with a <em>lightweight</em>, \

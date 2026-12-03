@@ -752,7 +752,7 @@ impl AccessibilityNode {
         let host_uses_attribute_name = matches!(
             local_name,
             local_name!("input") | local_name!("textarea") | local_name!("select") |
-                local_name!("img") | local_name!("iframe")
+                local_name!("img") | local_name!("iframe") | local_name!("body")
         );
         let uses_explicit_or_attribute_name =
             host_uses_attribute_name || explicit_name.is_some();
@@ -761,6 +761,12 @@ impl AccessibilityNode {
 
         if let Some(name) = explicit_name {
             return self.set_or_clear_label(Some(name.as_str()));
+        }
+        // Root web areas are named from the document title when they have no
+        // explicit accessible name, matching browser platform trees.
+        if local_name == local_name!("body") {
+            let title = dom_element.accessibility_document_title();
+            return self.set_or_clear_label(title.as_deref());
         }
         // HTML-AAM uses an iframe's `title` as its accessible name rather than merely
         // as tooltip metadata.
