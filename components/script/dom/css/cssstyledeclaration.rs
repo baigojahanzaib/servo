@@ -321,7 +321,7 @@ impl CSSStyleDeclaration {
                 let node = element.upcast::<Node>();
                 let addr = node.to_trusted_node_address();
                 node.owner_window()
-                    .resolved_style_query(addr, self.pseudo, property)
+                    .resolved_style_query(no_gc, addr, self.pseudo, property)
             },
             CSSStyleOwner::Null => DOMString::new(),
         }

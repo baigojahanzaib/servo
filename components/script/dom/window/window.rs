@@ -2913,6 +2913,12 @@ impl Window {
             selection.update_overlaps_document_selection_flags(cx.no_gc());
         }
 
+        if matches!(reflow_goal, ReflowGoal::LayoutQuery(_)) {
+            document
+                .animation_manager()
+                .dirty_transform_animation_nodes_for_query(cx.no_gc());
+        }
+
         let goal_class = match &reflow_goal {
             ReflowGoal::UpdateTheRendering => 0u8,
             ReflowGoal::LayoutQuery(_) => 1u8,
@@ -3493,11 +3499,15 @@ impl Window {
 
     pub(crate) fn resolved_style_query(
         &self,
+        no_gc: &NoGC,
         element: TrustedNodeAddress,
         pseudo: Option<PseudoElement>,
         property: PropertyId,
     ) -> DOMString {
         let document = self.Document();
+        document
+            .animation_manager()
+            .dirty_transform_animation_nodes_for_query(no_gc);
         let timeline = document.current_animation_timeline_value();
         let epoch = self.layout_epoch.get();
         let cache_key = if pseudo.is_none() {
