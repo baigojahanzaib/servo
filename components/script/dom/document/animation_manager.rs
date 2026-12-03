@@ -285,6 +285,18 @@ impl AnimationManager {
             .collect();
     }
 
+    /// Dirty nodes with dynamic transform bindings before a synchronous layout
+    /// query. The query must observe the animated value at the query time;
+    /// layout cannot derive that value from WebRender's dynamic scene state.
+    pub(crate) fn dirty_transform_animation_nodes_for_query(&self, no_gc: &NoGC) {
+        let rooted_nodes = self.rooted_animation_nodes.borrow();
+        for node in self.transform_animation_bindings.borrow().keys() {
+            if let Some(node) = rooted_nodes.get(&NoTrace(*node)) {
+                node.dirty(no_gc, NodeDamage::Style);
+            }
+        }
+    }
+
     pub(crate) fn update_for_new_timeline_value(&self, window: &Window, now: f64) {
         let pipeline_id = window.pipeline_id();
         let mut sets = self.sets.sets.write();
