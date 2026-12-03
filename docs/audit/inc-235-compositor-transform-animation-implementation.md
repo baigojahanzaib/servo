@@ -1,6 +1,6 @@
-# Increment 235: compositor transform animation implementation (in progress)
+# Increment 235: compositor transform animation implementation
 
-Status: implementation complete enough for measurement PR; compile validation passes and initial release-build validation is positive. Not yet merged.
+Status: merged in servo#679. Compile and exact-commit release validation passed; follow-on CPU/visual-cadence measurement is inc-236.
 
 ## Implemented direction
 
