@@ -1644,8 +1644,7 @@ impl AccessibilityNode {
         local_damage.insert(self.set_or_clear_read_only(read_only));
 
         let numeric_read_only = read_only && self.role() == Role::SpinButton;
-        let numeric_actions =
-            is_numeric_control && numeric_step.is_some() && !disabled && !numeric_read_only;
+        let numeric_actions = is_numeric_control && !disabled && !numeric_read_only;
         self.update_action_support(Action::Increment, numeric_actions);
         self.update_action_support(Action::Decrement, numeric_actions);
         let text_selection_actions = matches!(

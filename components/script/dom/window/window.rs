@@ -46,6 +46,7 @@ use js::rust::wrappers2::{JS_GC, JS_MaybeGC};
 use js::rust::{
     CustomAutoRooterGuard, HandleObject, HandleValue, MutableHandleObject, MutableHandleValue,
 };
+use keyboard_types::{Code, Key, KeyboardEvent as KeyboardTypesEvent, NamedKey};
 use layout_api::{
     AccessibilityActionRequest, AxesOverflow, BoxAreaType, CSSPixelRectVec, ContainerTimingRecord,
     FragmentType, HitTestFlags, LCPCandidate, Layout, LayoutImageDestination, PendingImage,
@@ -176,6 +177,7 @@ use crate::dom::html::htmlcollection::{CollectionFilter, HTMLCollection};
 use crate::dom::html::htmliframeelement::HTMLIFrameElement;
 use crate::dom::idbfactory::IDBFactory;
 use crate::dom::inputevent::HitTestResult;
+use crate::dom::keyboardevent::KeyboardEvent;
 use crate::dom::location::Location;
 use crate::dom::medialist::MediaList;
 use crate::dom::mediaquerylist::{MediaQueryList, MediaQueryListMatchState};
@@ -4399,6 +4401,37 @@ impl Window {
                                 cx,
                                 ValueChangeEvents::Input | ValueChangeEvents::Change,
                             );
+                        }
+                    } else if let Some(element) = target.downcast::<Element>() {
+                        // Custom ARIA sliders/spinbuttons are author-managed: the
+                        // platform action is expressed as the same arrow-key sequence
+                        // keyboard users receive, so the author's key handlers own the
+                        // value mutation rather than the engine guessing at ARIA state.
+                        let vertical = element
+                            .get_attribute_string_value(&LocalName::from("aria-orientation"))
+                            .is_some_and(|value| value.trim().eq_ignore_ascii_case("vertical"));
+                        let (key, code) = match (action_request.action, vertical) {
+                            (Action::Increment, false) => (NamedKey::ArrowRight, Code::ArrowRight),
+                            (Action::Increment, true) => (NamedKey::ArrowUp, Code::ArrowUp),
+                            (Action::Decrement, false) => (NamedKey::ArrowLeft, Code::ArrowLeft),
+                            (Action::Decrement, true) => (NamedKey::ArrowDown, Code::ArrowDown),
+                            _ => unreachable!(),
+                        };
+                        for down in [true, false] {
+                            let platform_event = if down {
+                                KeyboardTypesEvent::key_down(Key::Named(key), code)
+                            } else {
+                                KeyboardTypesEvent::key_up(Key::Named(key), code)
+                            };
+                            let event = KeyboardEvent::new_with_platform_keyboard_event(
+                                cx,
+                                self,
+                                Atom::from(platform_event.state.event_type()),
+                                &platform_event,
+                            );
+                            let event = event.upcast::<Event>();
+                            event.set_composed(true);
+                            event.fire(cx, target.upcast::<EventTarget>());
                         }
                     }
                 },
