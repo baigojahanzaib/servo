@@ -45,6 +45,7 @@ use crate::dom::execcommand::commands::subscript::execute_subscript_command;
 use crate::dom::execcommand::commands::superscript::execute_superscript_command;
 use crate::dom::execcommand::commands::underline::execute_underline_command;
 use crate::dom::execcommand::commands::unlink::execute_unlink_command;
+use crate::dom::html::htmlanchorelement::HTMLAnchorElement;
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::html::htmlfontelement::HTMLFontElement;
 use crate::dom::iterators::ShadowIncluding;
@@ -97,12 +98,21 @@ impl From<bool> for BoolOrOptionalString {
 pub(crate) struct RecordedStateOfCommand {
     pub(crate) command: CommandName,
     pub(crate) value: BoolOrOptionalString,
+    /// Whether this string was recorded from a value override produced by
+    /// editing-state restoration. Editing operations move the selection
+    /// internally, which clears the document override before the later
+    /// restoration step can inspect it.
+    pub(crate) from_restored_value_override: bool,
 }
 
 impl RecordedStateOfCommand {
     pub(crate) fn for_command_node(cx: &mut JSContext, command: CommandName, node: &Node) -> Self {
         let value = node.effective_command_value(cx, &command).into();
-        Self { command, value }
+        Self {
+            command,
+            value,
+            from_restored_value_override: false,
+        }
     }
 
     pub(crate) fn for_command_node_with_inline_activated_values(
@@ -110,7 +120,29 @@ impl RecordedStateOfCommand {
         command: CommandName,
         node: &Node,
     ) -> Self {
-        let effective_command_value = node.effective_command_value(cx, &command);
+        let mut effective_command_value = node.effective_command_value(cx, &command);
+        if command == CommandName::Underline &&
+            effective_command_value
+                .as_ref()
+                .is_some_and(|value| value.str().as_ref() == "underline")
+        {
+            // Links are underlined by the user-agent stylesheet, but deleting a
+            // link must not turn that presentation into an explicit underline
+            // on the replacement text. Preserve underline only when some
+            // non-anchor ancestor contributes it (for example a u element or
+            // author-specified text decoration).
+            let has_non_anchor_underline = node.inclusive_ancestors(ShadowIncluding::No).any(|node| {
+                !node.is::<HTMLAnchorElement>() &&
+                    node.downcast::<Element>()
+                        .and_then(|element| {
+                            CssPropertyName::TextDecorationLine.resolved_value_for_node(cx, element)
+                        })
+                        .is_some_and(|property| property.contains("underline"))
+            });
+            if !has_non_anchor_underline {
+                effective_command_value = None;
+            }
+        }
         let value = effective_command_value
             .is_some_and(|effective_command_value| {
                 command
@@ -118,7 +150,11 @@ impl RecordedStateOfCommand {
                     .contains(&effective_command_value.str().as_ref())
             })
             .into();
-        Self { command, value }
+        Self {
+            command,
+            value,
+            from_restored_value_override: false,
+        }
     }
 
     pub(crate) fn for_command_node_with_value(
@@ -127,18 +163,30 @@ impl RecordedStateOfCommand {
         document: &Document,
     ) -> Self {
         let value = command.current_value(cx, document).into();
-        Self { command, value }
+        Self {
+            command,
+            value,
+            from_restored_value_override: false,
+        }
     }
 
     fn for_command_state_override(command: CommandName, document: &Document) -> Option<Self> {
         let value = document.state_override(&command)?.into();
-        Some(Self { command, value })
+        Some(Self {
+            command,
+            value,
+            from_restored_value_override: false,
+        })
     }
 
     fn for_command_value_override(command: CommandName, document: &Document) -> Option<Self> {
         let value_override = document.value_override(&command)?;
         let value = Some(value_override).into();
-        Some(Self { command, value })
+        Some(Self {
+            command,
+            value,
+            from_restored_value_override: document.is_restored_value_override(&command),
+        })
     }
 }
 
@@ -231,7 +279,8 @@ impl CssPropertyName {
                         .inclusive_ancestors(ShadowIncluding::No)
                         .find_map(|ancestor| {
                             if let Some(ancestor_font) = ancestor.downcast::<HTMLFontElement>() {
-                                Some(ancestor_font.Size())
+                                let size = ancestor_font.Size();
+                                (!size.is_empty()).then_some(size)
                             } else {
                                 self.value_set_for_style(ancestor.downcast::<Element>()?)
                             }

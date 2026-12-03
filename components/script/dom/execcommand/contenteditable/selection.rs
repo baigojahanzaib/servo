@@ -22,10 +22,12 @@ use crate::dom::execcommand::contenteditable::node::{
     NodeOrString, is_allowed_child, move_preserving_ranges, record_the_values, restore_the_values,
     split_the_parent,
 };
+use crate::dom::html::htmlanchorelement::HTMLAnchorElement;
 use crate::dom::html::htmlbrelement::HTMLBRElement;
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::html::htmltablecellelement::HTMLTableCellElement;
 use crate::dom::html::htmltablerowelement::HTMLTableRowElement;
+use crate::dom::iterators::ShadowIncluding;
 use crate::dom::html::htmltablesectionelement::HTMLTableSectionElement;
 use crate::dom::node::Node;
 use crate::dom::selection::Selection;
@@ -404,8 +406,22 @@ impl Selection {
             // Step 25.4. If strip wrappers is true or parent is not an inclusive ancestor of start node,
             // while parent is an editable inline node with length 0, let grandparent be the parent of parent,
             // then remove parent from grandparent, then set parent to grandparent.
+            //
+            // Links are an exception even when wrappers are being preserved for
+            // insertText: if the deletion crosses out of a link, replacing its
+            // contents must not implicitly extend the link to the replacement.
+            // Strip the empty inline chain in that case; non-link formatting is
+            // restored afterwards through the recorded state and value overrides.
+            let crosses_out_of_link = parent
+                .inclusive_ancestors(ShadowIncluding::No)
+                .any(|ancestor| {
+                    ancestor.is::<HTMLAnchorElement>() &&
+                        ancestor.is_inclusive_ancestor_of(&start_node) &&
+                        !ancestor.is_inclusive_ancestor_of(&end_node)
+                });
             if strip_wrappers == SelectionDeletionStripWrappers::Strip ||
-                !parent.is_inclusive_ancestor_of(&start_node)
+                !parent.is_inclusive_ancestor_of(&start_node) ||
+                crosses_out_of_link
             {
                 let mut parent = parent;
                 loop {
