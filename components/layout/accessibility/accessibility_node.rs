@@ -1653,6 +1653,10 @@ impl AccessibilityNode {
             Role::TextInput | Role::MultilineTextInput | Role::PasswordInput
         ) && !disabled;
         self.update_action_support(Action::SetTextSelection, text_selection_actions);
+        let text_editing_actions = text_selection_actions && !read_only;
+        self.update_action_support(Action::Focus, text_selection_actions);
+        self.update_action_support(Action::SetValue, text_editing_actions);
+        self.update_action_support(Action::ReplaceSelectedText, text_editing_actions);
         let text_control_selection = dom_element.accessibility_text_selection();
         if self.text_control_selection != text_control_selection {
             self.text_control_selection = text_control_selection;
