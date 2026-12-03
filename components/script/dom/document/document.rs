@@ -810,6 +810,11 @@ pub(crate) struct Document {
     #[no_trace]
     value_override: DomRefCell<FxHashMap<CommandName, DOMString>>,
 
+    /// Value overrides produced by the editing state-restoration algorithm,
+    /// rather than explicitly by a formatting command.
+    #[no_trace]
+    restored_value_override: DomRefCell<FxHashSet<CommandName>>,
+
     /// <https://w3c.github.io/editing/docs/execCommand/#default-single-line-container-name>
     #[no_trace]
     default_single_line_container_name: Cell<DefaultSingleLineContainerName>,
@@ -4986,6 +4991,7 @@ impl Document {
             layout_animations_test_enabled: pref!(layout_animations_test_enabled),
             state_override: Default::default(),
             value_override: Default::default(),
+            restored_value_override: Default::default(),
             default_single_line_container_name: Default::default(),
             css_styling_flag: Default::default(),
             accessibility_data: Default::default(),
@@ -6345,6 +6351,31 @@ impl Document {
         } else {
             self.value_override.borrow_mut().remove(&command_name);
         }
+        self.restored_value_override
+            .borrow_mut()
+            .remove(&command_name);
+    }
+
+    pub(crate) fn set_restored_value_override(
+        &self,
+        command_name: CommandName,
+        value: Option<DOMString>,
+    ) {
+        if let Some(value) = value {
+            self.value_override.borrow_mut().insert(command_name, value);
+            self.restored_value_override.borrow_mut().insert(command_name);
+        } else {
+            self.value_override.borrow_mut().remove(&command_name);
+            self.restored_value_override
+                .borrow_mut()
+                .remove(&command_name);
+        }
+    }
+
+    pub(crate) fn is_restored_value_override(&self, command_name: &CommandName) -> bool {
+        self.restored_value_override
+            .borrow()
+            .contains(command_name)
     }
 
     /// <https://w3c.github.io/editing/docs/execCommand/#value-override>
@@ -6352,6 +6383,7 @@ impl Document {
     pub(crate) fn clear_command_overrides(&self) {
         self.state_override.borrow_mut().clear();
         self.value_override.borrow_mut().clear();
+        self.restored_value_override.borrow_mut().clear();
     }
 
     /// <https://w3c.github.io/editing/docs/execCommand/#default-single-line-container-name>

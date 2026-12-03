@@ -346,7 +346,16 @@ impl Range {
                             CommandName::CreateLink => {
                                 let value_override =
                                     context_object.value_override(&CommandName::CreateLink);
-                                if value_override != optional_string {
+                                let effective_value = node.effective_command_value(
+                                    cx,
+                                    &CommandName::CreateLink,
+                                );
+                                let value_override_differs = value_override.is_some() &&
+                                    value_override != optional_string;
+                                let missing_override_differs = value_override.is_none() &&
+                                    !override_state.from_restored_value_override &&
+                                    effective_value != optional_string;
+                                if value_override_differs || missing_override_differs {
                                     CommandName::CreateLink.execute(
                                         cx,
                                         context_object,
@@ -426,7 +435,8 @@ impl Range {
                     },
                     // Step 3.2. If override is a string, set the value override for command to override.
                     BoolOrOptionalString::OptionalString(optional_string) => {
-                        context_object.set_value_override(override_state.command, optional_string)
+                        context_object
+                            .set_restored_value_override(override_state.command, optional_string)
                     },
                 }
             }
