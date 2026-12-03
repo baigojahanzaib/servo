@@ -142,6 +142,23 @@ pub(crate) fn execute_delete_command(
     let mut node = active_range.start_container();
     let mut offset = active_range.start_offset();
 
+    let empty_current_block_candidate = node.clone();
+    let has_following_content_in_host = editing_host.as_ref().is_some_and(|host| {
+        empty_current_block_candidate.has_following_content_in_editing_host(host)
+    });
+    let has_preceding_content_in_host = editing_host.as_ref().is_some_and(|host| {
+        empty_current_block_candidate.has_preceding_content_in_editing_host(host)
+    });
+    if !has_following_content_in_host &&
+        !has_preceding_content_in_host &&
+        empty_current_block_candidate.remove_empty_current_block_chain(
+            cx,
+            editing_host.as_ref().map(|host| &**host),
+        )
+    {
+        return true;
+    }
+
     // Step 4. Repeat the following steps:
     loop {
         // Step 4.1. If offset is zero and node's previousSibling is an editable invisible node,

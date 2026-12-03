@@ -273,6 +273,9 @@ pub(crate) fn execute_forward_delete_command(
         end_offset += 1;
     }
 
+    let has_preceding_content_in_host = editing_host.as_ref().is_some_and(|host| {
+        node.has_preceding_content_in_editing_host(host)
+    });
     let mut scan_hit_editing_host_boundary = false;
     let mut scan_stopped_at_trailing_empty_block = false;
 
@@ -337,6 +340,14 @@ pub(crate) fn execute_forward_delete_command(
             .is_some_and(|host| !host.is_inclusive_ancestor_of(&end_node));
     if scan_left_editing_host {
         restore_removed_invisible_nodes(cx, &removed_invisible_nodes);
+        if !has_preceding_content_in_host &&
+            node.remove_empty_current_block_chain(
+                cx,
+                editing_host.as_ref().map(|host| &**host),
+            )
+        {
+            return true;
+        }
         if !removed_invisible_nodes.is_empty() {
             return true;
         }
