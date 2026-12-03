@@ -1166,11 +1166,16 @@ impl Node {
         let Some(new_value) = new_value else {
             return;
         };
+        // Inline formatting must not wrap elements that CSS has blockified,
+        // such as flex and grid items. Treat those like other non-inline
+        // containers so formatting is pushed down to their inline contents.
+        let is_inline_allowed_child = self.is_inline_node(cx) &&
+            is_allowed_child(
+                NodeOrString::from_node(self, cx.no_gc()),
+                NodeOrString::String("span".to_owned()),
+            );
         // Step 4. If node is an allowed child of "span":
-        if is_allowed_child(
-            NodeOrString::from_node(self, cx.no_gc()),
-            NodeOrString::String("span".to_owned()),
-        ) {
+        if is_inline_allowed_child {
             // Step 4.1. Reorder modifiable descendants of node's previousSibling.
             if let Some(previous) = self.GetPreviousSibling() {
                 previous.reorder_modifiable_descendants(cx, command, new_value);
@@ -1219,10 +1224,7 @@ impl Node {
             return;
         }
         // Step 7. If node is not an allowed child of "span":
-        if !is_allowed_child(
-            NodeOrString::from_node(self, cx.no_gc()),
-            NodeOrString::String("span".to_owned()),
-        ) {
+        if !is_inline_allowed_child {
             // Step 7.1. Let children be all children of node, omitting any that are Elements whose
             // specified command value for command is neither null nor equivalent to new value.
             let children = self
