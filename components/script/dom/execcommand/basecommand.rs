@@ -161,11 +161,42 @@ impl RecordedStateOfCommand {
         cx: &mut JSContext,
         command: CommandName,
         document: &Document,
+        node: &Node,
     ) -> Self {
-        let value = command.current_value(cx, document).into();
+        let mut value = command.current_value(cx, document);
+        if command == CommandName::ForeColor &&
+            node
+                .inclusive_ancestors(ShadowIncluding::No)
+                .any(|ancestor| ancestor.is::<HTMLAnchorElement>())
+        {
+            // Link color is user-agent presentation, like link underline.
+            // Do not turn it into an explicit font color when the link is
+            // removed. If non-link formatting contributes a color, record
+            // that color instead so it can survive removal of the link.
+            value = None;
+            for ancestor in node.inclusive_ancestors(ShadowIncluding::No) {
+                if ancestor.is::<HTMLAnchorElement>() {
+                    continue;
+                }
+                let Some(element) = ancestor.downcast::<Element>() else {
+                    continue;
+                };
+                if let Some(font) = element.downcast::<HTMLFontElement>() {
+                    let color = font.Color();
+                    if !color.is_empty() {
+                        value = Some(color);
+                        break;
+                    }
+                }
+                if let Some(color) = CssPropertyName::Color.value_set_for_style(element) {
+                    value = Some(color);
+                    break;
+                }
+            }
+        }
         Self {
             command,
-            value,
+            value: value.into(),
             from_restored_value_override: false,
         }
     }

@@ -410,30 +410,45 @@ impl Selection {
             // Links are an exception even when wrappers are being preserved for
             // insertText: if the deletion crosses out of a link, replacing its
             // contents must not implicitly extend the link to the replacement.
-            // Strip the empty inline chain in that case; non-link formatting is
-            // restored afterwards through the recorded state and value overrides.
-            let crosses_out_of_link = parent
+            // Remove a contentless crossed-out link while preserving its
+            // descendants, so non-link formatting inside or outside the link survives.
+            let crossed_link = parent
                 .inclusive_ancestors(ShadowIncluding::No)
-                .any(|ancestor| {
+                .find(|ancestor| {
                     ancestor.is::<HTMLAnchorElement>() &&
                         ancestor.is_inclusive_ancestor_of(&start_node) &&
                         !ancestor.is_inclusive_ancestor_of(&end_node)
                 });
             if strip_wrappers == SelectionDeletionStripWrappers::Strip ||
                 !parent.is_inclusive_ancestor_of(&start_node) ||
-                crosses_out_of_link
+                crossed_link.is_some()
             {
-                let mut parent = parent;
-                loop {
-                    if parent.is_editable(cx) && parent.is_inline_node(cx) && parent.is_empty() {
-                        let grand_parent =
-                            parent.GetParentNode().expect("Must always have a parent");
-                        assert!(parent.has_parent());
-                        parent.remove_self(cx);
-                        parent = grand_parent;
-                        continue;
+                let strip_link_chain_only = strip_wrappers ==
+                    SelectionDeletionStripWrappers::NoStrip &&
+                    parent.is_inclusive_ancestor_of(&start_node) &&
+                    crossed_link.is_some();
+                if strip_link_chain_only {
+                    if let Some(link) = crossed_link {
+                        let has_remaining_text = link
+                            .traverse_preorder(ShadowIncluding::No)
+                            .any(|node| node.is::<Text>() && node.len() != 0);
+                        if !has_remaining_text {
+                            link.remove_preserving_its_descendants(cx);
+                        }
                     }
-                    break;
+                } else {
+                    let mut parent = parent;
+                    loop {
+                        if parent.is_editable(cx) && parent.is_inline_node(cx) && parent.is_empty() {
+                            let grand_parent =
+                                parent.GetParentNode().expect("Must always have a parent");
+                            assert!(parent.has_parent());
+                            parent.remove_self(cx);
+                            parent = grand_parent;
+                            continue;
+                        }
+                        break;
+                    }
                 }
             }
         }

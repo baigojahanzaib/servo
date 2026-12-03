@@ -6,6 +6,7 @@ use app_units::Au;
 use js::context::JSContext;
 use servo_config::pref;
 use style::attr::parse_integer;
+use style::context::QuirksMode;
 use style::values::computed::CSSPixelLength;
 use style::values::specified::FontSize;
 
@@ -182,11 +183,51 @@ pub(crate) fn font_size_to_css_font(value: &u32) -> &str {
     }
 }
 
+fn font_size_pixels(value: &DOMString, base_size: CSSPixelLength) -> Option<f32> {
+    let value = value.str();
+    if let Some(px_value) = value.strip_suffix("px") {
+        return px_value.parse::<f32>().ok();
+    }
+    let html_size = match &*value {
+        "x-small" => 1,
+        "small" => 2,
+        "medium" => 3,
+        "large" => 4,
+        "x-large" => 5,
+        "xx-large" => 6,
+        "xxx-large" => 7,
+        // Servo represents legacy font sizes as their digits in several
+        // editing command values, so accept those forms as well as the CSS
+        // keywords named by the specification.
+        _ => match value.parse::<u8>() {
+            Ok(value @ 1..=7) => value,
+            _ => return None,
+        },
+    };
+    let FontSize::Keyword(keyword) = FontSize::from_html_size(html_size) else {
+        unreachable!("HTML font sizes always resolve to keywords");
+    };
+    Some(
+        keyword
+            .kw
+            .to_length_without_context(QuirksMode::NoQuirks, base_size)
+            .0
+            .px(),
+    )
+}
+
 /// Handles fontsize command part of
 /// <https://w3c.github.io/editing/docs/execCommand/#loosely-equivalent-values>
 pub(crate) fn font_size_loosely_equivalent(first: &DOMString, second: &DOMString) -> bool {
     // > one of the quantities is one of "x-small", "small", "medium", "large", "x-large", "xx-large", or "xxx-large";
     // > and the other quantity is the resolved value of "font-size" on a font element whose size attribute
     // > has the corresponding value set ("1" through "7" respectively).
-    css_font_to_font_size(&first.str()) == second || first == css_font_to_font_size(&second.str())
+    let base_size = CSSPixelLength::from(Au::from_f32_px(pref!(fonts_default_size) as f32));
+    match (
+        font_size_pixels(first, base_size),
+        font_size_pixels(second, base_size),
+    ) {
+        (Some(first), Some(second)) => (first - second).abs() < 0.01,
+        _ => false,
+    }
 }
