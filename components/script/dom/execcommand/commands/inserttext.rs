@@ -9,15 +9,67 @@ use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethod
 use script_bindings::inheritance::Castable;
 
 use crate::dom::Node;
+use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 use crate::dom::bindings::codegen::Bindings::RangeBinding::RangeMethods;
+use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::str::DOMString;
 use crate::dom::characterdata::CharacterData;
 use crate::dom::document::Document;
+use crate::dom::element::Element;
 use crate::dom::execcommand::basecommand::CommandName;
 use crate::dom::execcommand::commands::insertparagraph::execute_insert_paragraph_command;
 use crate::dom::execcommand::contenteditable::selection::SelectionDeletionStripWrappers;
+use crate::dom::html::htmlbrelement::HTMLBRElement;
 use crate::dom::selection::Selection;
 use crate::dom::text::Text;
+
+fn has_visible_rendering(cx: &mut JSContext, node: &Node) -> bool {
+    if node.is_visible(cx) {
+        return true;
+    }
+
+    // Empty inline elements can still be visible through padding, borders, or
+    // other box-affecting style. The editing definition of "visible" only
+    // looks at contents, so use the laid-out border box to recognize those
+    // visually non-empty inline boxes. In particular, an empty span has zero
+    // width while `<span style="padding:1px"></span>` does not.
+    if node.is::<Element>() &&
+        node.border_box(cx).is_some_and(|rect| {
+            rect.size.width.to_f64_px() > 0.0 && rect.size.height.to_f64_px() > 0.0
+        })
+    {
+        return true;
+    }
+
+    node.children().any(|child| has_visible_rendering(cx, &child))
+}
+
+fn following_inline_visibility_and_block(
+    cx: &mut JSContext,
+    node: &Node,
+) -> (bool, Option<DomRoot<Node>>) {
+    let mut next = node.GetNextSibling();
+    while let Some(sibling) = next {
+        if sibling.is_block_node(cx) {
+            return (false, Some(sibling));
+        }
+        if has_visible_rendering(cx, &sibling) {
+            return (true, None);
+        }
+        next = sibling.GetNextSibling();
+    }
+    (false, None)
+}
+
+fn first_insertion_point_in_block(cx: &mut JSContext, block: &Node) -> (DomRoot<Node>, u32) {
+    if let Some(text) = block
+        .traverse_preorder(crate::dom::iterators::ShadowIncluding::No)
+        .find(|node| node.is::<Text>() && node.is_editable(cx) && node.len() != 0)
+    {
+        return (text, 0);
+    }
+    (DomRoot::from_ref(block), 0)
+}
 
 /// <https://w3c.github.io/editing/docs/execCommand/#the-inserttext-command>
 pub(crate) fn execute_insert_text_command(
@@ -73,6 +125,50 @@ pub(crate) fn execute_insert_text_command(
     // Step 6. Let node and offset be the active range's start node and offset.
     let mut node = active_range.start_container();
     let mut offset = active_range.start_offset();
+
+    // A trailing collapsed br is a caret/placeholder line break rather than
+    // meaningful content. When typing immediately after it, insert at the
+    // position it was holding. If invisible inline nodes and then a block
+    // follow the break, the first insertable position belongs to that block;
+    // otherwise the placeholder break itself is removed. Visible inline boxes
+    // (even empty ones made visible by padding or borders) mean that the caret
+    // is already in a real second line, so leave the break alone.
+    if offset > 0 &&
+        !node.is::<Text>() &&
+        let Some(child) = node.children().nth((offset - 1) as usize) &&
+        child.is::<HTMLBRElement>() &&
+        child.is_editable(cx) &&
+        child.is_collapsed_line_break(cx)
+    {
+        let (followed_by_visible_inline, following_block) =
+            following_inline_visibility_and_block(cx, &child);
+        if !followed_by_visible_inline {
+            if let Some(block) = following_block {
+                let first_insertion_point = first_insertion_point_in_block(cx, &block);
+                node = first_insertion_point.0;
+                offset = first_insertion_point.1;
+            } else {
+                child.remove_self(cx);
+                offset -= 1;
+            }
+        }
+    }
+
+    // A collapsed br immediately after the insertion point is the placeholder
+    // at the end of a line. Typing before it supplies that line with content,
+    // so remove the now-extraneous placeholder.
+    if !node.is::<Text>() &&
+        let Some(child) = node.children().nth(offset as usize) &&
+        child.is::<HTMLBRElement>() &&
+        child.is_editable(cx) &&
+        child.is_collapsed_line_break(cx)
+    {
+        let (followed_by_visible_inline, following_block) =
+            following_inline_visibility_and_block(cx, &child);
+        if !followed_by_visible_inline && following_block.is_none() {
+            child.remove_self(cx);
+        }
+    }
 
     // Step 7. If node has a child whose index is offset − 1, and that child is a Text node, set node to that child, then set offset to node's length.
     if offset > 0 &&
