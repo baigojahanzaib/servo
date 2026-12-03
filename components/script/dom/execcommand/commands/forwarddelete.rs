@@ -94,6 +94,23 @@ pub(crate) fn execute_forward_delete_command(
     let mut offset = active_range.start_offset();
     let mut removed_invisible_nodes = Vec::new();
 
+    // An empty blockified flex/grid item is itself the deletion target. Removing
+    // the placeholder break in step 4 first would make the item invisible and let
+    // the scan merge following block content back into the flex/grid container.
+    let empty_flex_item_candidate = node.clone();
+    let empty_flex_item_has_preceding_content = editing_host.as_ref().is_some_and(|host| {
+        empty_flex_item_candidate.has_preceding_content_in_editing_host(host)
+    });
+    if !empty_flex_item_has_preceding_content &&
+        empty_flex_item_candidate.is_empty_flex_or_grid_item(cx) &&
+        empty_flex_item_candidate.remove_empty_current_block_chain(
+            cx,
+            editing_host.as_ref().map(|host| &**host),
+        )
+    {
+        return true;
+    }
+
     // Step 4. Repeat the following steps:
     loop {
         // Step 4.1. If offset is the length of node and node's nextSibling is an editable invisible node,
