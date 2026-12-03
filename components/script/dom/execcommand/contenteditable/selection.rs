@@ -402,26 +402,11 @@ impl Selection {
         // Step 25. For each node in node list:
         for node in node_list.iter() {
             // Step 25.1. Let parent be the parent of node.
-            let parent = node.GetParentNode().expect("Must always have a parent");
+            let mut parent = node.GetParentNode().expect("Must always have a parent");
             // Step 25.2. Remove node from parent.
             assert!(node.has_parent());
             node.remove_self(cx);
-            // Step 25.3. If the block node of parent has no visible children, and parent is editable or an editing host,
-            // call createElement("br") on the context object and append the result as the last child of parent.
-            if parent
-                .block_node_of(cx)
-                .is_some_and(|block_node| block_node.children().all(|child| child.is_invisible(cx))) &&
-                parent.is_editable_or_editing_host()
-            {
-                let br = context_object.create_element(cx, "br");
-                if parent.AppendChild(cx, br.upcast()).is_err() {
-                    unreachable!("Must always be able to append");
-                }
-            }
-            // Step 25.4. If strip wrappers is true or parent is not an inclusive ancestor of start node,
-            // while parent is an editable inline node with length 0, let grandparent be the parent of parent,
-            // then remove parent from grandparent, then set parent to grandparent.
-            //
+
             // Links are an exception even when wrappers are being preserved for
             // insertText: if the deletion crosses out of a link, replacing its
             // contents must not implicitly extend the link to the replacement.
@@ -434,35 +419,57 @@ impl Selection {
                         ancestor.is_inclusive_ancestor_of(&start_node) &&
                         !ancestor.is_inclusive_ancestor_of(&end_node)
                 });
-            if strip_wrappers == SelectionDeletionStripWrappers::Strip ||
-                !parent.is_inclusive_ancestor_of(&start_node) ||
-                crossed_link.is_some()
+            let strip_link_chain_only = strip_wrappers ==
+                SelectionDeletionStripWrappers::NoStrip &&
+                parent.is_inclusive_ancestor_of(&start_node) &&
+                crossed_link.is_some();
+
+            // Step 25.4. If strip wrappers is true or parent is not an inclusive ancestor of start node,
+            // while parent is an editable inline node with length 0, let grandparent be the parent of parent,
+            // then remove parent from grandparent, then set parent to grandparent.
+            //
+            // Strip empty wrappers before adding a collapsed block prop below.
+            // The placeholder break is not content whose formatting needs to be
+            // preserved, and adding it first would make the wrapper non-empty
+            // and prevent the required stripping.
+            if !strip_link_chain_only &&
+                (strip_wrappers == SelectionDeletionStripWrappers::Strip ||
+                    !parent.is_inclusive_ancestor_of(&start_node) ||
+                    crossed_link.is_some())
             {
-                let strip_link_chain_only = strip_wrappers ==
-                    SelectionDeletionStripWrappers::NoStrip &&
-                    parent.is_inclusive_ancestor_of(&start_node) &&
-                    crossed_link.is_some();
-                if strip_link_chain_only {
-                    if let Some(link) = crossed_link {
-                        let has_remaining_text = link
-                            .traverse_preorder(ShadowIncluding::No)
-                            .any(|node| node.is::<Text>() && node.len() != 0);
-                        if !has_remaining_text {
-                            link.remove_preserving_its_descendants(cx);
-                        }
+                loop {
+                    if parent.is_editable(cx) && parent.is_inline_node(cx) && parent.is_empty() {
+                        let grand_parent =
+                            parent.GetParentNode().expect("Must always have a parent");
+                        assert!(parent.has_parent());
+                        parent.remove_self(cx);
+                        parent = grand_parent;
+                        continue;
                     }
-                } else {
-                    let mut parent = parent;
-                    loop {
-                        if parent.is_editable(cx) && parent.is_inline_node(cx) && parent.is_empty() {
-                            let grand_parent =
-                                parent.GetParentNode().expect("Must always have a parent");
-                            assert!(parent.has_parent());
-                            parent.remove_self(cx);
-                            parent = grand_parent;
-                            continue;
-                        }
-                        break;
+                    break;
+                }
+            }
+
+            // Step 25.3. If the block node of parent has no visible children, and parent is editable or an editing host,
+            // call createElement("br") on the context object and append the result as the last child of parent.
+            if parent
+                .block_node_of(cx)
+                .is_some_and(|block_node| block_node.children().all(|child| child.is_invisible(cx))) &&
+                parent.is_editable_or_editing_host()
+            {
+                let br = context_object.create_element(cx, "br");
+                if parent.AppendChild(cx, br.upcast()).is_err() {
+                    unreachable!("Must always be able to append");
+                }
+            }
+
+            if strip_link_chain_only {
+                if let Some(link) = crossed_link {
+                    let has_remaining_text = link
+                        .traverse_preorder(ShadowIncluding::No)
+                        .any(|node| node.is::<Text>() && node.len() != 0);
+                    if !has_remaining_text {
+                        link.remove_preserving_its_descendants(cx);
                     }
                 }
             }
