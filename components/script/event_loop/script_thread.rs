@@ -3161,6 +3161,13 @@ impl ScriptThread {
                 window
                     .Document()
                     .update_visibility_state(cx, visibility_state);
+                if !throttled {
+                    // A document becoming visible may have restyle/layout or
+                    // accessibility state queued while hidden. Its visibility
+                    // transition itself must produce a rendering opportunity;
+                    // otherwise flags set while hidden are never flushed.
+                    self.set_needs_rendering_update();
+                }
                 return;
             },
             None => {
@@ -4322,11 +4329,16 @@ impl ScriptThread {
             }
             return;
         };
-
         document
             .window()
             .layout()
             .set_accessibility_active(active, epoch);
+        if active {
+            // Accessibility tree serialization happens during rendering
+            // updates. Reactivating a static document otherwise produces no
+            // tree at all until unrelated content damage occurs.
+            self.set_needs_rendering_update();
+        }
     }
 
     /// See the docs for [`ScriptThreadMessage::ForwardAccessibilityAction`].

@@ -5975,6 +5975,12 @@ impl Document {
             // animation manager's per-node state also pin decoded surfaces;
             // all of it is rebuilt on the next reflow.
             self.window.layout_mut().drop_cached_layout_trees();
+            // Dropping the cached layout trees also drops the information
+            // needed to reconstruct them without DOM damage. Keep a restyle
+            // pending while hidden so the first visible rendering update
+            // rebuilds layout from scratch.
+            self.add_restyle_reason(RestyleReason::DOMChanged);
+            self.dirty_all_nodes(cx.no_gc());
             self.animation_manager
                 .animating_images()
                 .write()
