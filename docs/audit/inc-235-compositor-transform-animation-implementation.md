@@ -36,7 +36,7 @@ Release-build Xvfb validation used `/home/ubuntu/wltest/validate_transformanim.p
 | pref off | `(271,279) -> (429,279) -> (191,279) -> (351,279)` | `338` stacking-context-tree rebuilds in the 10s scriptprof window; layoutphase total 24ms |
 | pref on | `(273,279) -> (431,279) -> (191,279) -> (351,279)` | no stacking-context rebuild line and no layoutphase line after initial layout |
 
-A finite 4s non-filling animation also visually returned to its starting position after finish and remained there at 5/7/9s. This is a positive lifecycle smoke test, but not yet detailed proof of exactly which fallback path performed the final reset.
+Final exact-commit release validation: px and percentage translateX fixtures both moved `(271/429/191/351)` approximately as expected with no stacking-context rebuild or layoutphase lines. The `animation-composition: accumulate` control moved while producing 327 stacking-context rebuilds and normal layoutphase work, proving non-replace composition conservatively falls back. No panics. A finite 4s animation visually reset after finish; lifecycle fallback remains smoke-tested rather than deeply instrumented.
 
 ## Key ownership revision
 
