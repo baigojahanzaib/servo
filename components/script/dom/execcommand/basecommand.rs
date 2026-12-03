@@ -15,6 +15,7 @@ use crate::dom::bindings::codegen::Bindings::CSSStyleDeclarationBinding::CSSStyl
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLElementBinding::HTMLElementMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLFontElementBinding::HTMLFontElementMethods;
+use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::str::DOMString;
 use crate::dom::document::Document;
 use crate::dom::element::Element;
@@ -119,6 +120,24 @@ impl From<bool> for BoolOrOptionalString {
     fn from(bool_: bool) -> Self {
         Self::Bool(bool_)
     }
+}
+
+
+pub(crate) fn query_position_node_for_command_value(
+    cx: &mut JSContext,
+    active_range: &Range,
+) -> DomRoot<Node> {
+    let start_node = active_range.start_container();
+    if !active_range.collapsed() || active_range.start_offset() == 0 {
+        return start_node;
+    }
+    let previous_child = start_node
+        .children_unrooted(cx.no_gc())
+        .nth(active_range.start_offset() as usize - 1)
+        .map(|node| node.as_rooted());
+    previous_child
+        .filter(|node| node.is_inline_node(cx))
+        .unwrap_or(start_node)
 }
 
 pub(crate) struct RecordedStateOfCommand {
@@ -567,9 +586,10 @@ impl CommandName {
                 let selection = document.GetSelection(cx)?;
                 let active_range = selection.active_range(cx)?;
 
+                let position_node = query_position_node_for_command_value(cx, &active_range);
                 active_range
                     .first_formattable_contained_node(cx)
-                    .unwrap_or_else(|| active_range.start_container())
+                    .unwrap_or(position_node)
                     .effective_command_value(cx, self)
                     .unwrap_or_default()
             },
