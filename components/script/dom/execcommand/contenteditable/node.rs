@@ -1729,6 +1729,18 @@ impl Node {
         }
     }
 
+    /// Whether this is a block container with no content. Empty blocks collapse
+    /// to zero height in ordinary editable flow, so deletion scans treat them like
+    /// invisible cleanup nodes rather than as merge destinations.
+    pub(crate) fn is_empty_block_container(&self, cx: &mut JSContext) -> bool {
+        self.is::<Element>() &&
+            !self.is_editing_host() &&
+            self.children_count() == 0 &&
+            self.is_block_node(cx) &&
+            self.border_box(cx)
+                .is_some_and(|rect| rect.size.height.0 == 0)
+    }
+
     /// <https://w3c.github.io/editing/docs/execCommand/#visible>
     pub(crate) fn is_visible(&self, cx: &mut JSContext) -> bool {
         for parent in self.inclusive_ancestors(ShadowIncluding::No) {

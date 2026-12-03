@@ -27,6 +27,44 @@ use crate::dom::iterators::ShadowIncluding;
 use crate::dom::selection::Selection;
 use crate::dom::text::Text;
 
+struct RemovedEmptyBlock {
+    node: crate::dom::bindings::root::DomRoot<crate::dom::node::Node>,
+    parent: crate::dom::bindings::root::DomRoot<crate::dom::node::Node>,
+    next_sibling: Option<crate::dom::bindings::root::DomRoot<crate::dom::node::Node>>,
+}
+
+fn remove_empty_block_recording(
+    cx: &mut js::context::JSContext,
+    node: &crate::dom::node::Node,
+    removed: &mut Vec<RemovedEmptyBlock>,
+) {
+    let Some(parent) = node.GetParentNode() else {
+        return;
+    };
+    let next_sibling = node.GetNextSibling();
+    removed.push(RemovedEmptyBlock {
+        node: crate::dom::bindings::root::DomRoot::from_ref(node),
+        parent,
+        next_sibling,
+    });
+    node.remove_self(cx);
+}
+
+fn restore_removed_empty_blocks(cx: &mut js::context::JSContext, removed: &[RemovedEmptyBlock]) {
+    for removed_block in removed.iter().rev() {
+        let reference = removed_block.next_sibling.as_ref().filter(|next| {
+            next.GetParentNode().as_deref() == Some(&*removed_block.parent)
+        });
+        if removed_block
+            .parent
+            .InsertBefore(cx, &removed_block.node, reference.map(|node| &**node))
+            .is_err()
+        {
+            let _ = removed_block.parent.AppendChild(cx, &removed_block.node);
+        }
+    }
+}
+
 fn remove_trailing_noneditable_island(
     cx: &mut js::context::JSContext,
     node: &crate::dom::node::Node,
@@ -268,6 +306,8 @@ pub(crate) fn execute_delete_command(
     // Step 8. Let start node equal node and let start offset equal offset.
     let mut start_node = node.clone();
     let mut start_offset = offset;
+    let mut removed_empty_blocks = Vec::new();
+    let mut scan_hit_editing_host_boundary = false;
 
     let caret_in_nested_block = node.is_block_node(cx) && !node.is_editing_host();
 
@@ -276,6 +316,13 @@ pub(crate) fn execute_delete_command(
         // Step 9.1. If start offset is zero,
         // set start offset to the index of start node and then set start node to its parent.
         if start_offset == 0 {
+            if editing_host
+                .as_ref()
+                .is_some_and(|host| **host == *start_node)
+            {
+                scan_hit_editing_host_boundary = true;
+                break;
+            }
             // NOTE: This is not in the spec, but required in case we are traversing out of
             // an editing host and end up at the root node. Since below we start deleting
             // backwards and stop at the editing host, it's fine to stop at the root node
@@ -303,6 +350,16 @@ pub(crate) fn execute_delete_command(
                 start_offset -= 1;
                 continue;
             }
+            if child.is_editable(cx) &&
+                child.is_empty_block_container(cx) &&
+                editing_host.as_ref().is_some_and(|host| {
+                    child.preceding_nodes(host).next().is_some()
+                })
+            {
+                remove_empty_block_recording(cx, &child, &mut removed_empty_blocks);
+                start_offset -= 1;
+                continue;
+            }
             if remove_trailing_noneditable_island(
                 cx,
                 &child,
@@ -316,6 +373,14 @@ pub(crate) fn execute_delete_command(
         }
         // Step 9.3. Otherwise, break from this loop.
         break;
+    }
+
+    let scan_left_editing_host = scan_hit_editing_host_boundary ||
+        editing_host
+            .as_ref()
+            .is_some_and(|host| !host.is_inclusive_ancestor_of(&start_node));
+    if scan_left_editing_host {
+        restore_removed_empty_blocks(cx, &removed_empty_blocks);
     }
 
     // Step 10. If offset is zero, and node has an editable inclusive ancestor in the same editing host that's an indentation element:
@@ -363,12 +428,17 @@ pub(crate) fn execute_delete_command(
         return true;
     }
 
+    if scan_left_editing_host {
+        return true;
+    }
+
     // Step 11. If the child of start node with index start offset is a table, return true.
     if start_node
         .children_unrooted(cx.no_gc())
         .nth(start_offset as usize)
         .is_some_and(|child| child.is::<HTMLTableElement>())
     {
+        restore_removed_empty_blocks(cx, &removed_empty_blocks);
         return true;
     }
 
@@ -386,6 +456,7 @@ pub(crate) fn execute_delete_command(
         let _ = selection.Extend(cx, &start_node, start_offset);
 
         // Step 12.3. Return true.
+        restore_removed_empty_blocks(cx, &removed_empty_blocks);
         return true;
     }
 
