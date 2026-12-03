@@ -15,6 +15,7 @@ use crate::dom::execcommand::basecommand::{
     BoolOrOptionalString, CommandName, RecordedStateOfCommand,
 };
 use crate::dom::execcommand::commands::fontsize::legacy_font_size_for;
+use crate::dom::html::htmlimageelement::HTMLImageElement;
 use crate::dom::html::htmllielement::HTMLLIElement;
 use crate::dom::iterators::{ShadowIncluding, TreeIterator};
 use crate::dom::node::Node;
@@ -245,6 +246,13 @@ impl Range {
             // Step 3. If node is null, return overrides.
             return vec![];
         };
+        // Inline formatting of a replaced image is not formatting of the
+        // surrounding text. When the image itself is the first selected
+        // formattable node, deleting it must not transfer that formatting to
+        // replacement text.
+        if node.is::<HTMLImageElement>() {
+            return vec![];
+        }
         // Step 8. Return overrides.
         let document = node.owner_doc();
         vec![

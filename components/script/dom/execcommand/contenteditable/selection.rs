@@ -25,6 +25,7 @@ use crate::dom::execcommand::contenteditable::node::{
 use crate::dom::html::htmlanchorelement::HTMLAnchorElement;
 use crate::dom::html::htmlbrelement::HTMLBRElement;
 use crate::dom::html::htmlelement::HTMLElement;
+use crate::dom::html::htmlimageelement::HTMLImageElement;
 use crate::dom::html::htmltablecellelement::HTMLTableCellElement;
 use crate::dom::html::htmltablerowelement::HTMLTableRowElement;
 use crate::dom::iterators::ShadowIncluding;
@@ -188,8 +189,22 @@ impl Selection {
         let (end_container, end_offset) = self.end_boundary(cx);
         end_container.canonicalize_whitespace(cx, end_offset, true);
 
+        let first_content_is_image = self
+            .expect_active_range(cx)
+            .first_formattable_contained_node(cx)
+            .is_some_and(|node| node.is::<HTMLImageElement>());
+
         // Step 4. Let (start node, start offset) be the last equivalent point for the active range's start.
-        let (mut start_node, mut start_offset) = self.start_boundary(cx).last_equivalent_point(cx);
+        //
+        // Replaced images do not propagate their inline formatting to
+        // replacement text. When one is the first selected formattable node,
+        // use the visually equivalent point outside inline wrappers instead.
+        let start_boundary = self.start_boundary(cx);
+        let (mut start_node, mut start_offset) = if first_content_is_image {
+            start_boundary.first_equivalent_point(cx)
+        } else {
+            start_boundary.last_equivalent_point(cx)
+        };
 
         // Step 5. Let (end node, end offset) be the first equivalent point for the active range's end.
         let (mut end_node, mut end_offset) = self.end_boundary(cx).first_equivalent_point(cx);
