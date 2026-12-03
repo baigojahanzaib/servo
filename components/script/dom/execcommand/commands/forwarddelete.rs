@@ -13,6 +13,7 @@ use crate::dom::bindings::codegen::Bindings::CharacterDataBinding::CharacterData
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::characterdata::CharacterData;
 use crate::dom::document::Document;
+use crate::dom::element::Element;
 use crate::dom::html::htmlbrelement::HTMLBRElement;
 use crate::dom::html::htmlhrelement::HTMLHRElement;
 use crate::dom::html::htmlimageelement::HTMLImageElement;
@@ -197,7 +198,14 @@ pub(crate) fn execute_forward_delete_command(
     }
 
     // Step 6. If node is an inline node, return true.
-    if node.is_inline_node(cx) {
+    // Inline-level flex and grid containers still contain blockified items, so their
+    // interior editing boundaries need the block-boundary logic below rather than
+    // the inline-node early return.
+    if node.is_inline_node(cx) &&
+        !node
+            .downcast::<Element>()
+            .is_some_and(|element| element.is_flex_or_grid_container(cx))
+    {
         restore_removed_invisible_nodes(cx, &removed_invisible_nodes);
         return true;
     }
