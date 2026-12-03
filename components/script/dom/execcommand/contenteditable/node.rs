@@ -1751,6 +1751,16 @@ impl Node {
                 .is_some_and(|child| child.is::<HTMLBRElement>())
     }
 
+    /// Whether this is an empty blockified item directly inside a flex or grid container.
+    pub(crate) fn is_empty_flex_or_grid_item(&self, cx: &mut JSContext) -> bool {
+        self.is_empty_current_block_container(cx) &&
+            self.GetParentNode().is_some_and(|parent| {
+                parent
+                    .downcast::<Element>()
+                    .is_some_and(|element| element.is_flex_or_grid_container(cx))
+            })
+    }
+
     /// Whether editable content precedes this node within the editing host,
     /// measured by siblings along the ancestor chain rather than ancestors themselves.
     pub(crate) fn has_preceding_content_in_editing_host(&self, editing_host: &Node) -> bool {
@@ -1795,9 +1805,12 @@ impl Node {
         let mut parent = self.GetParentNode();
         self.remove_self(cx);
         while let Some(empty_parent) = parent {
+            let empty_parent_is_flex_or_grid = empty_parent
+                .downcast::<Element>()
+                .is_some_and(|element| element.is_flex_or_grid_container(cx));
             if empty_parent.is_editing_host() ||
                 !empty_parent.is_editable(cx) ||
-                !empty_parent.is_block_node(cx) ||
+                (!empty_parent.is_block_node(cx) && !empty_parent_is_flex_or_grid) ||
                 empty_parent.children_count() != 0
             {
                 break;
