@@ -12,6 +12,7 @@ use embedder_traits::EventLoopWaker;
 use rustc_hash::FxHashMap;
 use servo_base::id::WebViewId;
 use servo_config::prefs;
+use webrender_api::units::LayoutTransform;
 use webrender_api::{ColorF, PropertyBindingKey, PropertyValue};
 
 use crate::refresh_driver::TimerRefreshDriver;
@@ -101,6 +102,19 @@ impl WebContentAnimator {
         true
     }
 
+    pub(crate) fn transform_values(
+        &self,
+        webview_renderers: &FxHashMap<WebViewId, WebViewRenderer>,
+    ) -> Vec<PropertyValue<LayoutTransform>> {
+        let mut transforms = Vec::new();
+        for renderer in webview_renderers.values() {
+            renderer.for_each_connected_pipeline(&mut |pipeline_details| {
+                transforms.extend(pipeline_details.animations.transform_values());
+            });
+        }
+        transforms
+    }
+
     pub(crate) fn values(
         &self,
         webview_renderers: &FxHashMap<WebViewId, WebViewRenderer>,
@@ -124,6 +138,10 @@ impl WebContentAnimator {
 #[derive(Default)]
 pub(crate) struct PipelineAnimations {
     caret: RefCell<Option<CaretAnimation>>,
+    /// Latest script-sampled values for transform-only animations, keyed by
+    /// binding uid within this pipeline's animation table.
+    transform_animations:
+        RefCell<FxHashMap<u32, (PropertyBindingKey<LayoutTransform>, LayoutTransform)>>,
 }
 
 impl PipelineAnimations {
@@ -141,6 +159,27 @@ impl PipelineAnimations {
         true
     }
 
+    pub(crate) fn update_transform_animation(
+        &self,
+        key: PropertyBindingKey<LayoutTransform>,
+        transform: LayoutTransform,
+    ) {
+        self.transform_animations
+            .borrow_mut()
+            .insert(key.id.uid, (key, transform));
+    }
+
+    pub(crate) fn transform_values(&self) -> Vec<PropertyValue<LayoutTransform>> {
+        self.transform_animations
+            .borrow()
+            .values()
+            .map(|(key, value)| PropertyValue {
+                key: *key,
+                value: *value,
+            })
+            .collect()
+    }
+
     pub(crate) fn values(&self, caret_visible: bool) -> Option<PropertyValue<ColorF>> {
         let maybe_caret = self.caret.borrow();
         Some(maybe_caret.as_ref()?.value(caret_visible))
@@ -151,6 +190,10 @@ impl PipelineAnimations {
         caret_property_binding: Option<(PropertyBindingKey<ColorF>, ColorF)>,
         web_content_animator: &WebContentAnimator,
     ) {
+        // A replacement display list owns the initial values of all transform
+        // bindings. Drop stale script samples until script publishes fresh ones.
+        self.transform_animations.borrow_mut().clear();
+
         let Some(caret_blink_time) = prefs::get().editing_caret_blink_time() else {
             return;
         };
@@ -167,7 +210,7 @@ impl PipelineAnimations {
                 })
             },
             None => None,
-        }
+        };
     }
 }
 

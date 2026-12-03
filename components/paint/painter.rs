@@ -48,7 +48,8 @@ use webrender::{
     ShaderPrecacheFlags, Transaction, UploadMethod,
 };
 use webrender_api::units::{
-    DevicePixel, DevicePoint, LayoutPoint, LayoutRect, LayoutSize, LayoutVector2D, WorldPoint,
+    DevicePixel, DevicePoint, LayoutPoint, LayoutRect, LayoutSize, LayoutTransform,
+    LayoutVector2D, WorldPoint,
 };
 use webrender_api::{
     self, BuiltDisplayList, BuiltDisplayListDescriptor, ColorF, DirtyRect, DisplayListPayload,
@@ -1209,7 +1210,7 @@ impl Painter {
     fn add_dynamic_properties_to_transaction(&self, transaction: &mut Transaction) {
         transaction.reset_dynamic_properties();
         let colors = self.web_content_animator.values(&self.webview_renderers);
-        let transforms: Vec<_> = self
+        let mut transforms: Vec<_> = self
             .webview_renderers
             .values()
             .filter_map(|webview_renderer| {
@@ -1222,6 +1223,10 @@ impl Painter {
                 })
             })
             .collect();
+        transforms.extend(
+            self.web_content_animator
+                .transform_values(&self.webview_renderers),
+        );
         transaction.append_dynamic_properties(DynamicProperties {
             transforms,
             floats: Vec::new(),
@@ -1577,6 +1582,27 @@ impl Painter {
             did_pinch_zoom,
             scroll_results,
         );
+    }
+
+    pub(crate) fn update_transform_animation(
+        &mut self,
+        webview_id: WebViewId,
+        pipeline_id: servo_base::id::PipelineId,
+        key: webrender_api::PropertyBindingKey<LayoutTransform>,
+        transform: LayoutTransform,
+    ) {
+        let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
+            return;
+        };
+        webview_renderer
+            .ensure_pipeline_details(pipeline_id)
+            .animations
+            .update_transform_animation(key, transform);
+
+        let mut transaction = Transaction::new();
+        self.add_dynamic_properties_to_transaction(&mut transaction);
+        self.generate_frame(&mut transaction, RenderReasons::empty());
+        self.send_transaction(transaction);
     }
 
     pub(crate) fn update_epoch(

@@ -40,12 +40,12 @@ use servo_base::generic_channel::{
     self, GenericCallback, GenericReceiver, GenericSender, GenericSharedMemory, SendError,
 };
 pub use webrender_api::ExternalImageSource;
-use webrender_api::units::{DevicePixel, LayoutVector2D, TexelRect};
+use webrender_api::units::{DevicePixel, LayoutTransform, LayoutVector2D, TexelRect};
 use webrender_api::{
     BuiltDisplayList, BuiltDisplayListDescriptor, ExternalImage, ExternalImageData,
     ExternalImageHandler, ExternalImageId, ExternalScrollId, FontInstanceFlags, FontInstanceKey,
     FontKey, ImageData, ImageDescriptor, ImageKey, NativeFontHandle,
-    PipelineId as WebRenderPipelineId,
+    PipelineId as WebRenderPipelineId, PropertyBindingKey,
 };
 
 use crate::viewport_description::ViewportDescription;
@@ -399,6 +399,14 @@ pub enum PaintMessage {
     /// The same as the above but it will be forwarded to the pipeline instead
     /// of send via a channel.
     GenerateImageKeysForPipeline(WebViewId, PipelineId),
+    /// Update a script-sampled transform animation dynamic property. This avoids
+    /// rebuilding layout and display lists for narrow transform-only animations.
+    UpdateTransformAnimation {
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        key: PropertyBindingKey<LayoutTransform>,
+        transform: LayoutTransform,
+    },
     /// Perform a resource update operation.
     UpdateImages(PainterId, SmallVec<[ImageUpdate; 1]>),
     /// Wakeup signal indicating one or more epoch-less image updates are staged
@@ -576,6 +584,23 @@ impl CrossProcessPaintApi {
             image_keys,
         )) {
             warn!("Error delaying frames for canvas image updates {error:?}");
+        }
+    }
+
+    pub fn update_transform_animation(
+        &self,
+        webview_id: WebViewId,
+        pipeline_id: PipelineId,
+        key: PropertyBindingKey<LayoutTransform>,
+        transform: LayoutTransform,
+    ) {
+        if let Err(error) = self.0.send(PaintMessage::UpdateTransformAnimation {
+            webview_id,
+            pipeline_id,
+            key,
+            transform,
+        }) {
+            warn!("Error updating transform animation for pipeline: {error:?}");
         }
     }
 

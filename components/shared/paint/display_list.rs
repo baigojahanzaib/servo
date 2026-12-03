@@ -19,8 +19,11 @@ use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::id::{ContainerTimingID, LCPCandidateID, ScrollTreeNodeId};
 use servo_base::print_tree::PrintTree;
 use servo_geometry::FastLayoutTransform;
+use style::dom::OpaqueNode;
 use style::values::specified::Overflow;
-use webrender_api::units::{LayoutPixel, LayoutPoint, LayoutRect, LayoutSize, LayoutVector2D};
+use webrender_api::units::{
+    LayoutPixel, LayoutPoint, LayoutRect, LayoutSize, LayoutTransform, LayoutVector2D,
+};
 use webrender_api::{
     ColorF, ExternalScrollId, PipelineId, PropertyBindingKey, ReferenceFrameKind, ScrollLocation,
     SpatialId, StickyOffsetBounds, TransformStyle,
@@ -213,6 +216,9 @@ impl StickyNodeInfo {
 
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
 pub struct ReferenceFrameNodeInfo {
+    /// When present, this transform is animated through a WebRender dynamic
+    /// property binding rather than baked as a static display-list value.
+    pub transform_animation_binding: Option<PropertyBindingKey<LayoutTransform>>,
     pub origin: LayoutPoint,
     /// Origin of this frame relative to the document for bounding box queries.
     pub frame_origin_for_query: LayoutPoint,
@@ -1058,6 +1064,18 @@ impl PaintTimingInfo {
     }
 }
 
+/// Metadata connecting a DOM node's transform animation to the dynamic
+/// WebRender binding emitted for its reference frame.
+#[derive(Clone, Copy, Debug, Deserialize, MallocSizeOf, Serialize)]
+pub struct TransformAnimationBinding {
+    pub node: OpaqueNode,
+    pub key: PropertyBindingKey<LayoutTransform>,
+    /// Border-box size used when resolving percentage transform components.
+    pub border_size: LayoutSize,
+    /// Resolved transform origin in border-box coordinates.
+    pub transform_origin: LayoutPoint,
+}
+
 /// A data structure which stores `Paint`-side information about
 /// display lists sent to `Paint`.
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
@@ -1116,6 +1134,9 @@ pub struct PaintDisplayListInfo {
     /// key and original color value so that the painter can animate the caret.
     pub caret_property_binding: Option<(PropertyBindingKey<ColorF>, ColorF)>,
 
+    /// Transform animations in this display list that use dynamic WebRender bindings.
+    pub transform_animation_bindings: Vec<TransformAnimationBinding>,
+
     /// Monotonic generation of element-level non-passive `wheel` listener state
     /// baked into this display list's WebRender hit-test tags.
     pub wheel_listener_generation: u64,
@@ -1140,6 +1161,7 @@ impl PaintDisplayListInfo {
                 frame_origin_for_query: Default::default(),
                 transform_style: TransformStyle::Flat,
                 transform: FastLayoutTransform::identity(),
+                transform_animation_binding: None,
                 kind: ReferenceFrameKind::default(),
             }),
         );
@@ -1174,6 +1196,7 @@ impl PaintDisplayListInfo {
             paint_timing_report: PaintTimingReport::default(),
             paint_timing_info: PaintTimingInfo::now(),
             caret_property_binding: Default::default(),
+            transform_animation_bindings: Vec::new(),
             wheel_listener_generation: 0,
         }
     }

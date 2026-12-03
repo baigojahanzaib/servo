@@ -51,7 +51,7 @@ use malloc_size_of_derive::MallocSizeOf;
 use net_traits::image_cache::{ImageCache, ImageCacheFactory, PendingImageId};
 use net_traits::request::InternalRequest;
 use paint_api::CrossProcessPaintApi;
-use paint_api::display_list::PaintTimingInfo;
+use paint_api::display_list::{PaintTimingInfo, TransformAnimationBinding};
 use parking_lot::RwLock;
 use pixels::{RasterImage, Repeat};
 use profile_traits::mem::Report;
@@ -702,6 +702,10 @@ pub struct ReflowResult {
     pub pending_accessibility_actions: Vec<AccessibilityActionRequest>,
     /// The containers whose painted area grew during this layout pass, if any.
     pub container_timing_records: Vec<ContainerTimingRecord>,
+    /// Transform-animation bindings in the newly emitted display list. `None`
+    /// means this reflow did not replace the display list, so script retains
+    /// the prior binding table.
+    pub transform_animation_bindings: Option<Vec<TransformAnimationBinding>>,
 }
 
 bitflags! {

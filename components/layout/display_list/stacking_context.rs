@@ -13,13 +13,16 @@ use malloc_size_of_derive::MallocSizeOf;
 use paint_api::display_list::{
     AxesScrollSensitivity, PaintDisplayListInfo, ReferenceFrameNodeInfo, ScrollType,
     ScrollableNodeInfo, SpatialTreeNodeInfo, StickyNodeInfo, TouchAction,
+    TransformAnimationBinding,
 };
 use servo_base::id::ScrollTreeNodeId;
+use rustc_hash::FxHashSet;
 use servo_base::print_tree::PrintTree;
 use servo_config::opts::{DiagnosticsLogging, DiagnosticsLoggingOption};
 use servo_geometry::MaxRect;
 use style::Zero;
 use style::color::AbsoluteColor;
+use style::dom::OpaqueNode;
 use style::computed_values::overflow_x::T as ComputedOverflow;
 use style::computed_values::position::T as ComputedPosition;
 use style::computed_values::text_decoration_style::T as TextDecorationStyle;
@@ -219,6 +222,14 @@ pub(crate) struct StackingContextTree {
     /// for things like `overflow`. More clips may be created later during WebRender
     /// display list construction, but they are never added here.
     pub clip_store: StackingContextTreeClipStore,
+
+    /// Nodes whose sole ticking animation is an eligible transform-only animation.
+    transform_animation_nodes: FxHashSet<OpaqueNode>,
+
+    /// Per-pipeline binding-slot allocator. Slots are packed with the pipeline
+    /// index into the high-uid range, keeping keys unique across same-namespace
+    /// pipelines while avoiding the pipeline-id-derived caret key.
+    next_transform_animation_binding_slot: u32,
 }
 
 impl StackingContextTree {
@@ -230,6 +241,7 @@ impl StackingContextTree {
         pipeline_id: wr::PipelineId,
         first_reflow: bool,
         debug: &DiagnosticsLogging,
+        transform_animation_nodes: FxHashSet<OpaqueNode>,
     ) -> Self {
         let scrollable_overflow = fragment_tree.scrollable_overflow();
         let scroll_area = scrollable_overflow.union(&fragment_tree.initial_containing_block);
@@ -291,6 +303,8 @@ impl StackingContextTree {
             root_stacking_context: StackingContext::root(root_scroll_node_id),
             paint_info,
             clip_store: Default::default(),
+            transform_animation_nodes,
+            next_transform_animation_binding_slot: 0,
         };
 
         let mut root_stacking_context = StackingContext::root(root_scroll_node_id);
@@ -315,6 +329,67 @@ impl StackingContextTree {
         stacking_context_tree
     }
 
+    fn transform_animation_binding_for_box(
+        &mut self,
+        fragment: &BoxFragment,
+    ) -> Option<wr::PropertyBindingKey<LayoutTransform>> {
+        let tag = fragment.base.tag?;
+        let style = fragment.style();
+        if !tag.pseudo_element_chain.is_empty() ||
+            !self.transform_animation_nodes.contains(&tag.node) ||
+            !matches!(style.get_rotate(), GenericRotate::None) ||
+            !matches!(style.get_scale(), GenericScale::None) ||
+            !matches!(style.get_translate(), GenericTranslate::None) ||
+            !matches!(style.get_box().perspective, Perspective::None) ||
+            style.get_box().transform_origin.depth.px() != 0.0 ||
+            !matches!(
+                style.used_transform_style(fragment.base.flags).to_webrender(),
+                wr::TransformStyle::Flat
+            )
+        {
+            return None;
+        }
+
+        let border_rect = fragment.border_rect();
+        let transform_origin = &style.get_box().transform_origin;
+        let transform_origin = LayoutPoint::new(
+            transform_origin
+                .horizontal
+                .to_used_value(border_rect.size.width)
+                .to_f32_px(),
+            transform_origin
+                .vertical
+                .to_used_value(border_rect.size.height)
+                .to_f32_px(),
+        );
+        let border_size = LayoutSize::new(
+            border_rect.size.width.to_f32_px(),
+            border_rect.size.height.to_f32_px(),
+        );
+
+        let slot = self.next_transform_animation_binding_slot;
+        if slot > 0xff {
+            return None;
+        }
+        let wr::PipelineId(namespace, pipeline_index) = self.paint_info.pipeline_id;
+        let encoded_index = pipeline_index.checked_mul(256)?.checked_add(slot)?;
+        if encoded_index >= 0x8000_0000 {
+            return None;
+        }
+        let uid = 0x8000_0000 | encoded_index;
+        self.next_transform_animation_binding_slot = slot.checked_add(1)?;
+        let key = wr::PropertyBindingKey::new(((namespace as u64) << 32) | uid as u64);
+        self.paint_info
+            .transform_animation_bindings
+            .push(TransformAnimationBinding {
+                node: tag.node,
+                key,
+                border_size,
+                transform_origin,
+            });
+        Some(key)
+    }
+
     fn push_reference_frame(
         &mut self,
         origin: LayoutPoint,
@@ -323,6 +398,7 @@ impl StackingContextTree {
         transform_style: wr::TransformStyle,
         transform: LayoutTransform,
         kind: wr::ReferenceFrameKind,
+        transform_animation_binding: Option<wr::PropertyBindingKey<LayoutTransform>>,
     ) -> ScrollTreeNodeId {
         self.paint_info.scroll_tree.add_scroll_tree_node(
             Some(parent_scroll_node_id),
@@ -331,6 +407,7 @@ impl StackingContextTree {
                 frame_origin_for_query,
                 transform_style,
                 transform: transform.into(),
+                transform_animation_binding,
                 kind,
             }),
         )
@@ -752,6 +829,11 @@ impl BoxFragment {
             )
             .origin
             .to_webrender();
+        let transform_animation_binding = match reference_frame_data.kind {
+            wr::ReferenceFrameKind::Transform { .. } =>
+                stacking_context_tree.transform_animation_binding_for_box(self),
+            _ => None,
+        };
         let new_spatial_id = stacking_context_tree.push_reference_frame(
             reference_frame_data.origin.to_webrender(),
             frame_origin_for_query,
@@ -761,6 +843,7 @@ impl BoxFragment {
             style.used_transform_style(self.base.flags).to_webrender(),
             reference_frame_data.transform,
             reference_frame_data.kind,
+            transform_animation_binding,
         );
 
         // WebRender reference frames establish a new coordinate system at their
@@ -1042,6 +1125,7 @@ impl BoxFragmentWithStyle<'_> {
             wr::ReferenceFrameKind::Perspective {
                 scrolling_relative_to,
             },
+            None,
         ))
     }
 

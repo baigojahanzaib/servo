@@ -563,6 +563,21 @@ impl Paint {
             PaintMessage::GenerateImageKeysForPipeline(webview_id, pipeline_id) => {
                 self.handle_generate_image_keys_for_pipeline(webview_id, pipeline_id);
             },
+            PaintMessage::UpdateTransformAnimation {
+                webview_id,
+                pipeline_id,
+                key,
+                transform,
+            } => {
+                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
+                    painter.update_transform_animation(
+                        webview_id,
+                        pipeline_id,
+                        key,
+                        transform,
+                    );
+                }
+            },
             PaintMessage::UpdateImages(painter_id, updates) => {
                 if let Some(mut painter) = self.maybe_painter_mut(painter_id) {
                     painter.update_images(updates);

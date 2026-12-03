@@ -44,6 +44,7 @@ mod from_constellation {
                 Self::SendDisplayList { .. } => target!("SendDisplayList"),
                 Self::GenerateFrame { .. } => target!("GenerateFrame"),
                 Self::GenerateImageKey(..) => target!("GenerateImageKey"),
+                Self::UpdateTransformAnimation { .. } => target!("UpdateTransformAnimation"),
                 Self::UpdateImages(..) => target!("UpdateImages"),
                 Self::FlushCoalescedImageUpdates(..) => target!("FlushCoalescedImageUpdates"),
                 Self::FlushDeferredDisplayLists(..) => target!("FlushDeferredDisplayLists"),

@@ -41,7 +41,7 @@ use profile_traits::time::{
     self as profile_time, TimerMetadata, TimerMetadataFrameType, TimerMetadataReflowType,
 };
 use profile_traits::{path, time_profile};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use script::HTML_INPUT_TYPE_SUBMIT_DEFAULT_VALUE;
 use script::layout_dom::{
     ServoDangerousStyleDocument, ServoDangerousStyleElement, ServoLayoutElement, ServoLayoutNode,
@@ -210,6 +210,11 @@ pub struct LayoutThread {
 
     /// The [`StackingContextTree`] cached from previous layouts.
     stacking_context_tree: RefCell<Option<StackingContextTree>>,
+
+    /// The animation eligibility input used for the most recent reflow-driven
+    /// stacking-context tree. Query-driven tree construction reuses this
+    /// conservative snapshot because it has no current animation input.
+    transform_animation_nodes: RefCell<FxHashSet<OpaqueNode>>,
 
     // A cache that maps image resources specified in CSS (e.g as the `url()` value
     // for `background-image` or `content` properties) to either the final resolved
@@ -782,7 +787,10 @@ impl Layout for LayoutThread {
             {
                 return;
             }
-            self.build_stacking_context_tree(viewport_details);
+            self.build_stacking_context_tree(
+                viewport_details,
+                self.transform_animation_nodes.borrow().clone(),
+            );
         })
     }
 
@@ -1012,6 +1020,7 @@ impl LayoutThread {
             box_tree: Default::default(),
             fragment_tree: Default::default(),
             stacking_context_tree: Default::default(),
+            transform_animation_nodes: Default::default(),
             paint_api: config.paint_api,
             stylist: Stylist::new(device, QuirksMode::NoQuirks),
             resolved_images_cache: Default::default(),
@@ -1532,6 +1541,16 @@ impl LayoutThread {
             .map(|handler| handler.largest_contentful_paint_candidate())
             .unwrap_or_default();
 
+        let transform_animation_bindings = reflow_phases_run
+            .contains(ReflowPhasesRun::BuiltDisplayList)
+            .then(|| {
+                self.stacking_context_tree
+                    .borrow()
+                    .as_ref()
+                    .map(|tree| tree.paint_info.transform_animation_bindings.clone())
+                    .unwrap_or_default()
+            });
+
         Some(ReflowResult {
             reflow_phases_run,
             pending_images,
@@ -1545,6 +1564,7 @@ impl LayoutThread {
             container_timing_records: std::mem::take(
                 &mut *self.pending_container_timing_records.borrow_mut(),
             ),
+            transform_animation_bindings,
         })
     }
 
@@ -1895,13 +1915,41 @@ impl LayoutThread {
             return false;
         }
 
-        self.build_stacking_context_tree(reflow_request.viewport_details)
+        let transform_animation_nodes = if pref!(layout_compositor_transform_animations_enabled) {
+            reflow_request
+                .animations
+                .sets
+                .read()
+                .iter()
+                .filter_map(|(key, animation_set)| {
+                    if key.pseudo_element.is_none() &&
+                        animation_set.sole_ticking_transform_animation().is_some()
+                    {
+                        Some(key.node)
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        } else {
+            FxHashSet::default()
+        };
+        *self.transform_animation_nodes.borrow_mut() = transform_animation_nodes.clone();
+        self.build_stacking_context_tree(
+            reflow_request.viewport_details,
+            transform_animation_nodes,
+        )
     }
 
     #[servo_tracing::instrument(name = "Stacking Context Tree Construction", skip_all)]
-    fn build_stacking_context_tree(&self, viewport_details: ViewportDetails) -> bool {
+    fn build_stacking_context_tree(
+        &self,
+        viewport_details: ViewportDetails,
+        transform_animation_nodes: FxHashSet<OpaqueNode>,
+    ) -> bool {
         let sct_build_start = std::time::Instant::now();
-        let result = self.build_stacking_context_tree_inner(viewport_details);
+        let result =
+            self.build_stacking_context_tree_inner(viewport_details, transform_animation_nodes);
         // Rebuild-cost telemetry for the rank-2 saturation measurement: count +
         // cumulative ms per 10s window, gated on SERVO_SCRIPTPROF. This is the
         // before/after instrument deciding whether geometry-query decoupling
@@ -1937,7 +1985,11 @@ impl LayoutThread {
         result
     }
 
-    fn build_stacking_context_tree_inner(&self, viewport_details: ViewportDetails) -> bool {
+    fn build_stacking_context_tree_inner(
+        &self,
+        viewport_details: ViewportDetails,
+        transform_animation_nodes: FxHashSet<OpaqueNode>,
+    ) -> bool {
         let Some(fragment_tree) = &*self.fragment_tree.borrow() else {
             return false;
         };
@@ -1959,6 +2011,7 @@ impl LayoutThread {
             self.id.into(),
             !self.have_ever_generated_display_list.get(),
             &self.debug,
+            transform_animation_nodes,
         );
 
         // When a new StackingContextTree is built, it contains a freshly built
