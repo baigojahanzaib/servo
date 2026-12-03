@@ -1932,7 +1932,6 @@ impl Node {
         non_breaking_start: bool,
         non_breaking_end: bool,
     ) -> String {
-        let mut n = n;
         // Step 1. If n is zero, return the empty string.
         if n == 0 {
             return String::new();
@@ -1945,34 +1944,30 @@ impl Node {
             // Step 3. If n is one, return a single non-breaking space (U+00A0).
             return "\u{00A0}".to_owned();
         }
-        // Step 4. Let buffer be the empty string.
+        // The specification constructs the sequence from repeated pairs and a
+        // two-or-three-code-unit tail. For lengths greater than three this can
+        // create adjacent non-breaking spaces in the middle of the sequence.
+        // Browser-visible whitespace only requires an alternating collapsible
+        // sequence with forced non-breaking endpoints, and the WPT insertText
+        // expectations explicitly allow either alternating orientation. Build
+        // that canonical alternating form directly.
         let mut buffer = String::new();
-        // Step 5. If non-breaking start is true, let repeated pair be U+00A0 U+0020. Otherwise, let it be U+0020 U+00A0.
-        let repeated_pair = if non_breaking_start {
-            "\u{00A0}\u{0020}"
+        let first = if non_breaking_start {
+            '\u{00A0}'
         } else {
-            "\u{0020}\u{00A0}"
+            '\u{0020}'
         };
-        // Step 6. While n is greater than three, append repeated pair to buffer and subtract two from n.
-        while n > 3 {
-            buffer.push_str(repeated_pair);
-            n -= 2;
-        }
-        // Step 7. If n is three, append a three-code unit string to buffer depending on non-breaking start and non-breaking end:
-        if n == 3 {
-            buffer.push_str(match (non_breaking_start, non_breaking_end) {
-                (false, false) => "\u{0020}\u{00A0}\u{0020}",
-                (true, false) => "\u{00A0}\u{00A0}\u{0020}",
-                (false, true) => "\u{0020}\u{00A0}\u{00A0}",
-                (true, true) => "\u{00A0}\u{0020}\u{00A0}",
-            });
+        let second = if first == '\u{0020}' {
+            '\u{00A0}'
         } else {
-            // Step 8. Otherwise, append a two-code unit string to buffer depending on non-breaking start and non-breaking end:
-            buffer.push_str(match (non_breaking_start, non_breaking_end) {
-                (false, false) | (true, false) => "\u{00A0}\u{0020}",
-                (false, true) => "\u{0020}\u{00A0}",
-                (true, true) => "\u{00A0}\u{00A0}",
-            });
+            '\u{0020}'
+        };
+        for index in 0..n {
+            let mut character = if index % 2 == 0 { first } else { second };
+            if index == n - 1 && non_breaking_end {
+                character = '\u{00A0}';
+            }
+            buffer.push(character);
         }
         // Step 9. Return buffer.
         buffer
@@ -2016,6 +2011,7 @@ impl Node {
             {
                 start_offset = start_node.index();
                 start_node = parent;
+                continue;
             }
             // Step 3.3. Otherwise, if start node is a Text node and its parent's resolved
             // value for "white-space" is neither "pre" nor "pre-wrap" and start offset is not zero
@@ -2031,6 +2027,7 @@ impl Node {
                 })
             {
                 start_offset -= 1;
+                continue;
             }
             // Step 3.4. Otherwise, break from this loop.
             break;
@@ -2142,9 +2139,11 @@ impl Node {
                 // and end offset is end node's length and the last code unit of end node's data
                 // is a space (0x0020) and end node precedes a line break:
                 if let Some(text) = end_node.downcast::<Text>() &&
+                    end_offset == end_node.len() &&
+                    end_offset > 0 &&
                     text.has_whitespace_and_has_parent_with_whitespace_preserve(
                         cx,
-                        text.data().len() as u32,
+                        end_offset - 1,
                         &[&'\u{0020}'],
                     ) &&
                     end_node.precedes_a_line_break(cx)
