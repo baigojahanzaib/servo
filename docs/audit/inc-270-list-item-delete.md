@@ -2,7 +2,7 @@
 
 ## Status
 
-Implementation in progress on `devin/inc-270-list-item-delete`, temporarily based on the inc-269 branch until that enablement fix merges.
+Implemented on `devin/inc-270-list-item-delete` after [servo#714](https://github.com/baigojahanzaib/servo/pull/714) merged the prerequisite boundary-enablement fix.
 
 ## Measured defect
 
@@ -22,3 +22,28 @@ The delete command has the relevant spec steps 14 and 15 marked TODO. Step 14 ap
 ## Fix under test
 
 Implement both missing steps for `li`, `dt`, and `dd`, using the editing spec's one-or-two-break rule and cloned-range restoration.
+
+## Exact-release validation
+
+Manual probes now match the WPT shapes:
+
+```text
+<li>foo</li><li>bar</li>               => <li>foo<br>bar</li>
+<li>foo<br></li><li>bar</li>           => <li>foo<br>bar</li>
+<li>foo<br><br></li><li>bar</li>       => <li>foo<br><br>bar</li>
+<li><p>foo</p></li><li>bar</li>        => <li><p>foo</p>bar</li>
+<li>foo</li><li><p>bar</p></li>        => <li>foo<p>bar</p></li>
+<li><p>foo</p></li><li><p>bar</p></li> => <li><p>foo</p><p>bar</p></li>
+<dt>foo</dt><dd>bar</dd>               => <dt>foo<br>bar</dt>
+```
+
+Full generated real-WPT `delete` comparison against the exact inc-269 baseline:
+
+```text
+before: 7842 assertions, 7705 passing / 137 failing
+after:  7842 assertions, 7716 passing / 126 failing
+fixed: 11
+new failures: 0
+```
+
+The fixed assertions are exactly the measured ordered-list and definition-list item-boundary compare-innerHTML cluster. Eleven stale WPT expectations were removed. Adjacent same-type lists separated by a deleted break still do not merge into one list; that is the separate missing delete-the-selection steps 36-37.

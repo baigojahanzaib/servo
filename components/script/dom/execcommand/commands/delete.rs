@@ -304,11 +304,15 @@ pub(crate) fn execute_delete_command(
         .map(|node| node.as_rooted());
     if start_offset != 0 &&
         let Some(item) = item &&
-        node_matches_local_name!(item, local_name!("li") | local_name!("dt") | local_name!("dd")) &&
+        node_matches_local_name!(
+            item,
+            local_name!("li") | local_name!("dt") | local_name!("dd")
+        ) &&
         item.GetFirstChild()
             .is_some_and(|first_child| first_child.is_inline_node(cx))
     {
-        // Step 14.1. Let previous item be the child of start node with index start offset minus one.
+        // Step 14.1. Let previous item be the child of start node with index
+        // start offset minus one.
         let previous_item = start_node
             .children_unrooted(cx.no_gc())
             .nth(start_offset as usize - 1)
@@ -328,7 +332,8 @@ pub(crate) fn execute_delete_command(
                 unreachable!("Must always be able to append");
             }
         }
-        // Step 14.3. If previous item's lastChild is an inline node, append a br to previous item.
+        // Step 14.3. If previous item's lastChild is an inline node,
+        // append a br to previous item.
         if previous_item
             .children()
             .last()
@@ -348,12 +353,19 @@ pub(crate) fn execute_delete_command(
         .nth(start_offset as usize)
         .map(|node| node.as_rooted());
     if let Some(item) = item &&
-        node_matches_local_name!(item, local_name!("li") | local_name!("dt") | local_name!("dd")) &&
+        node_matches_local_name!(
+            item,
+            local_name!("li") | local_name!("dt") | local_name!("dd")
+        ) &&
         item.GetPreviousSibling().is_some_and(|previous| {
-            node_matches_local_name!(previous, local_name!("li") | local_name!("dt") | local_name!("dd"))
+            node_matches_local_name!(
+                previous,
+                local_name!("li") | local_name!("dt") | local_name!("dd")
+            )
         })
     {
-        // Step 15.1. Call cloneRange() on the active range, and let original range be the result.
+        // Step 15.1. Call cloneRange() on the active range, and let original
+        // range be the result.
         let original_range = active_range.CloneRange(cx);
         // Step 15.2. Set start node to its child with index start offset − 1.
         start_node = start_node
