@@ -6,6 +6,7 @@ use cssparser::Parser;
 use js::context::JSContext;
 use style::color::AbsoluteColor;
 use style::stylesheets::CssRuleType;
+use style::values::computed::color::Color as ComputedColor;
 use style::values::specified::color::Color;
 use style_traits::ParsingMode;
 
@@ -15,9 +16,9 @@ use crate::dom::document::Document;
 use crate::dom::execcommand::basecommand::CommandName;
 use crate::dom::selection::Selection;
 
-fn is_valid_css_color(value: &DOMString) -> bool {
+pub(crate) fn parse_css_color(value: &DOMString) -> Option<AbsoluteColor> {
     if value.str().eq_ignore_ascii_case("currentcolor") {
-        return false;
+        return None;
     }
     let string = value.str();
     let mut parser = Parser::new(&string);
@@ -26,7 +27,16 @@ fn is_valid_css_color(value: &DOMString) -> bool {
         ParsingMode::DEFAULT,
         &ANONYMOUS_CONTENT_URL_DATA,
     );
-    Color::parse_and_compute(&context, &mut parser, None).is_ok()
+    Color::parse_and_compute(&context, &mut parser, None)
+        .ok()
+        .and_then(|color| match color {
+            ComputedColor::Absolute(color) => Some(color),
+            _ => None,
+        })
+}
+
+fn is_valid_css_color(value: &DOMString) -> bool {
+    parse_css_color(value).is_some()
 }
 
 /// <https://w3c.github.io/editing/docs/execCommand/#the-forecolor-command>

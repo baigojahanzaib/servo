@@ -5,6 +5,7 @@
 use cssparser::match_ignore_ascii_case;
 use js::context::JSContext;
 use script_bindings::inheritance::Castable;
+use style_traits::ToCss;
 
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLElementBinding::HTMLElementMethods;
@@ -18,6 +19,7 @@ use crate::dom::event::Event;
 use crate::dom::event::inputevent::{InputEvent, InputEventFlags};
 use crate::dom::execcommand::basecommand::CommandName;
 use crate::dom::execcommand::commands::fontsize::maybe_normalize_pixels;
+use crate::dom::execcommand::commands::forecolor::parse_css_color;
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::node::Node;
 use crate::dom::processinginstruction::ProcessingInstruction;
@@ -248,7 +250,7 @@ impl DocumentExecCommandSupport for Document {
             return DOMString::new();
         };
         // Step 3. If the value override for command is set, return it.
-        self.value_override(&command)
+        let value = self.value_override(&command)
             .map(|value_override| {
                 // Step 2. If command is "fontSize" and its value override is set,
                 // convert the value override to an integer number of pixels and return the legacy font size for the result.
@@ -259,7 +261,16 @@ impl DocumentExecCommandSupport for Document {
                 }
             })
             // Step 4. Return command's value.
-            .unwrap_or(value)
+            .unwrap_or(value);
+        if matches!(
+            command,
+            CommandName::BackColor | CommandName::ForeColor | CommandName::HiliteColor
+        ) {
+            if let Some(color) = parse_css_color(&value) {
+                return color.to_css_string().into();
+            }
+        }
+        value
     }
 
     /// <https://w3c.github.io/editing/docs/execCommand/#querycommandenabled()>
