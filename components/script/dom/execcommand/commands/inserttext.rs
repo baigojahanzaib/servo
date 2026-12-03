@@ -196,7 +196,7 @@ pub(crate) fn execute_insert_text_command(
     }
 
     // Step 11. Canonicalize whitespace at (node, offset).
-    node.canonicalize_whitespace(cx, offset, Default::default());
+    node.canonicalize_whitespace(cx, offset, true);
 
     // Step 12. Let (node, offset) be the active range's start.
     active_range = selection

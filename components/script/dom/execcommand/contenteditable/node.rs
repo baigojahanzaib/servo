@@ -2165,14 +2165,14 @@ impl Node {
                 // and end offset is end node's length and the last code unit of end node's data
                 // is a space (0x0020) and end node precedes a line break:
                 if let Some(text) = end_node.downcast::<Text>() &&
-                    end_offset == end_node.len() &&
                     end_offset > 0 &&
                     text.has_whitespace_and_has_parent_with_whitespace_preserve(
                         cx,
                         end_offset - 1,
                         &[&'\u{0020}'],
                     ) &&
-                    end_node.precedes_a_line_break(cx)
+                    ((end_offset == end_node.len() && end_node.precedes_a_line_break(cx)) ||
+                        text.has_preserved_newline_at(cx, end_offset))
                 {
                     // Step 8.3.1. Subtract one from end offset.
                     end_offset -= 1;

@@ -130,6 +130,22 @@ impl Text {
         false
     }
 
+    pub(crate) fn has_preserved_newline_at(&self, cx: &mut JSContext, offset: u32) -> bool {
+        let preserves_breaks = self
+            .upcast::<Node>()
+            .GetParentNode()
+            .and_then(|parent_node| {
+                parent_node
+                    .downcast::<Element>()
+                    .and_then(|element| element.style(cx))
+            })
+            .is_some_and(|style| {
+                style.get_inherited_text().white_space_collapse ==
+                    WhiteSpaceCollapse::PreserveBreaks
+            });
+        preserves_breaks && self.data().chars().nth(offset as usize) == Some('\n')
+    }
+
     /// Part of <https://w3c.github.io/editing/docs/execCommand/#canonicalize-whitespace>
     /// and deduplicated here, since we need to do this for both start and end nodes
     pub(crate) fn has_whitespace_and_has_parent_with_whitespace_preserve(
