@@ -19,6 +19,7 @@ use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::html::htmlhrelement::HTMLHRElement;
 use crate::dom::html::htmlimageelement::HTMLImageElement;
 use crate::dom::html::htmltableelement::HTMLTableElement;
+use crate::dom::iterators::ShadowIncluding;
 use crate::dom::node::Node;
 use crate::dom::selection::Selection;
 use crate::dom::text::Text;
@@ -272,10 +273,20 @@ pub(crate) fn execute_forward_delete_command(
         end_offset += 1;
     }
 
+    let mut scan_hit_editing_host_boundary = false;
+    let mut scan_stopped_at_trailing_empty_block = false;
+
     // Step 10. Repeat the following steps:
     loop {
         // Step 10.1. If end offset is the length of end node, set end offset to one plus the index of end node and then set end node to its parent.
         if end_offset == end_node.len() {
+            if editing_host
+                .as_ref()
+                .is_some_and(|host| **host == *end_node)
+            {
+                scan_hit_editing_host_boundary = true;
+                break;
+            }
             // The spec doesn't account for there not being a parent, but we need to just bail in case there is none,
             // because we can't exactly walk out of the tree.
             if let Some(parent) = end_node.GetParentNode() {
@@ -290,14 +301,45 @@ pub(crate) fn execute_forward_delete_command(
         // Step 10.2. Otherwise, if end node has an editable invisible child with index end offset, remove it from end node.
         if let Some(child) = end_node.children().nth(end_offset as usize) &&
             child.is_editable(cx) &&
-            child.is_invisible(cx)
+            (child.is_invisible(cx) ||
+                (child.is_empty_block_container(cx) &&
+                    editing_host.as_ref().is_some_and(|host| {
+                        child
+                            .following_nodes(host, ShadowIncluding::No)
+                            .next()
+                            .is_some()
+                    })))
         {
             remove_invisible_node_recording(cx, &child, &mut removed_invisible_nodes);
             continue;
         }
 
+        if let Some(child) = end_node.children().nth(end_offset as usize) &&
+            child.is_editable(cx) &&
+            child.is_empty_block_container(cx) &&
+            !node.is_editing_host()
+        {
+            scan_stopped_at_trailing_empty_block = true;
+        }
+
         // Step 10.3. Otherwise, break from this loop.
         break;
+    }
+
+    if scan_stopped_at_trailing_empty_block {
+        restore_removed_invisible_nodes(cx, &removed_invisible_nodes);
+        return true;
+    }
+
+    let scan_left_editing_host = scan_hit_editing_host_boundary ||
+        editing_host
+            .as_ref()
+            .is_some_and(|host| !host.is_inclusive_ancestor_of(&end_node));
+    if scan_left_editing_host {
+        restore_removed_invisible_nodes(cx, &removed_invisible_nodes);
+        if !removed_invisible_nodes.is_empty() {
+            return true;
+        }
     }
 
     // Step 11. If the child of end node with index end offset minus one is a table, return true.
@@ -389,7 +431,16 @@ pub(crate) fn execute_forward_delete_command(
         }
 
         // Step 14.1. If end node's child with index end offset is editable and invisible, remove it from end node.
-        if child.is_editable(cx) && child.is_invisible(cx) {
+        if child.is_editable(cx) &&
+            (child.is_invisible(cx) ||
+                (child.is_empty_block_container(cx) &&
+                    editing_host.as_ref().is_some_and(|host| {
+                        child
+                            .following_nodes(host, ShadowIncluding::No)
+                            .next()
+                            .is_some()
+                    })))
+        {
             remove_invisible_node_recording(cx, &child, &mut removed_invisible_nodes);
             continue;
         }
