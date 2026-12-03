@@ -32,4 +32,12 @@ insertText h: <div><b>gh</b></div>
 nested host:  <span contenteditable="true"></span>
 ```
 
-The formatting wrapper is reused correctly while the nested inline editing host remains free of a phantom `<br>`. Full generated WPT validation is in progress.
+The formatting wrapper is reused correctly while the nested inline editing host remains free of a phantom `<br>`. Full exact-release generated WPT validation:
+
+```text
+insertText:   3002/3009 -> 3008/3009 passing; all six regressions fixed, zero new failures
+delete:       7742/7842 -> 7742/7842 passing; exactly unchanged
+forwarddelete: 7400/7491 -> 7400/7491 passing; exactly unchanged
+```
+
+The only remaining insertText failure is the already-documented generated-harness `styleWithCSS` artifact. No WPT metadata needed changing: the six cases were temporary regressions, not stale expectations.
