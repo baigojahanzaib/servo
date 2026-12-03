@@ -703,6 +703,17 @@ impl Node {
         cx: &mut JSContext,
         event_type: Atom,
     ) {
+        self.fire_synthetic_pointer_event(cx, event_type, false);
+    }
+
+    /// Fire a pointer event for a user-initiated accessibility activation.
+    /// Unlike script-driven synthetic clicks, assistive-technology activation
+    /// is user input and must run activation behavior that requires trust.
+    pub(crate) fn fire_accessibility_pointer_event(&self, cx: &mut JSContext, event_type: Atom) {
+        self.fire_synthetic_pointer_event(cx, event_type, true);
+    }
+
+    fn fire_synthetic_pointer_event(&self, cx: &mut JSContext, event_type: Atom, trusted: bool) {
         // Spec says the choice of which global to create the pointer event
         // on is not well-defined,
         // and refers to heycam/webidl#135
@@ -744,8 +755,9 @@ impl Node {
         // Step 4. Set event's composed flag.
         pointer_event.upcast::<Event>().set_composed(true);
 
-        // Step 5. If the not trusted flag is set, initialize event's isTrusted attribute to false.
-        pointer_event.upcast::<Event>().set_trusted(false);
+        // Step 5. Script-driven synthetic clicks are untrusted. Accessibility
+        // activation passes trusted=true because it represents user input.
+        pointer_event.upcast::<Event>().set_trusted(trusted);
 
         // Step 6,8. TODO keyboard modifiers
 

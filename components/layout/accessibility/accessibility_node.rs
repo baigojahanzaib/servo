@@ -2849,7 +2849,10 @@ fn element_supports_click_activation(dom_element: &ServoLayoutElement<'_>) -> bo
     }
 
     let local_name = dom_element.local_name().to_ascii_lowercase();
-    if matches!(local_name, local_name!("button") | local_name!("input")) {
+    if matches!(
+        local_name,
+        local_name!("button") | local_name!("input") | local_name!("select")
+    ) {
         if local_name == local_name!("input") {
             let input_type = dom_element
                 .attribute_as_str(&ns!(), &local_name!("type"))

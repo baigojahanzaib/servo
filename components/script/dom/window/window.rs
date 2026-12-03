@@ -4341,7 +4341,7 @@ impl Window {
             let target = unsafe { from_untrusted_node_address(target_opaque.into()) };
             match action_request.action {
                 Action::Click | Action::Expand | Action::Collapse => {
-                    target.fire_synthetic_pointer_event_not_trusted(cx, atom!("click"));
+                    target.fire_accessibility_pointer_event(cx, atom!("click"));
                 },
                 Action::Focus => {
                     target.run_the_focusing_steps(cx, None, FocusTrigger::Script);
