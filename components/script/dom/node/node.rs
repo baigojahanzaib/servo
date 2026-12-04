@@ -863,10 +863,10 @@ impl Node {
             document
                 .accessibility_data_mut()
                 .add_pending_accessibility_damage_for_node(self, damage);
-            document
-                .window()
-                .script_thread()
-                .set_needs_rendering_update();
+            let script_thread = document.window().script_thread();
+            script_thread.set_needs_rendering_update();
+            script_thread
+                .schedule_update_the_rendering_timer_if_necessary(std::time::Duration::ZERO);
         }
     }
 
@@ -882,11 +882,13 @@ impl Node {
                 .add_pending_accessibility_damage_for_node(self, damage);
             // Rendering updates are otherwise scheduled only in response to timer or
             // renderer ticks. Accessibility-only mutations (such as adding `href`)
-            // produce neither, so wake the script thread's current event-loop turn.
-            document
-                .window()
-                .script_thread()
-                .set_needs_rendering_update();
+            // produce neither. Setting the flag alone is also insufficient when the
+            // mutation runs after the rendering step of the current event-loop turn:
+            // the timer channel is what wakes a subsequently parked script thread.
+            let script_thread = document.window().script_thread();
+            script_thread.set_needs_rendering_update();
+            script_thread
+                .schedule_update_the_rendering_timer_if_necessary(std::time::Duration::ZERO);
             self.add_associated_label_control_accessibility_damage(no_gc);
             self.add_aria_reference_dependent_accessibility_damage(no_gc);
         }
@@ -917,10 +919,10 @@ impl Node {
             document
                 .accessibility_data_mut()
                 .add_pending_accessibility_damage_for_node(self, damage);
-            document
-                .window()
-                .script_thread()
-                .set_needs_rendering_update();
+            let script_thread = document.window().script_thread();
+            script_thread.set_needs_rendering_update();
+            script_thread
+                .schedule_update_the_rendering_timer_if_necessary(std::time::Duration::ZERO);
         }
     }
 
