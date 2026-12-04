@@ -279,6 +279,21 @@ pub(crate) fn execute_delete_command(
             Default::default(),
             Default::default(),
         );
+        // A final preserved newline does not create a visible empty line by
+        // itself. If deleting the preceding visible character makes it the
+        // terminal content of a block, add the explicit line break that keeps
+        // the empty line selectable and visible.
+        if let Some(text) = node.downcast::<Text>() &&
+            text.terminal_preserved_newline_needs_break(cx) &&
+            node.GetNextSibling().is_none() &&
+            let Some(parent) = node.GetParentNode() &&
+            parent.is_block_node(cx)
+        {
+            let br = document.create_element(cx, "br");
+            if parent.AppendChild(cx, br.upcast()).is_err() {
+                unreachable!("Must always be able to append");
+            }
+        }
         // Step 5.4. Return true.
         return true;
     }

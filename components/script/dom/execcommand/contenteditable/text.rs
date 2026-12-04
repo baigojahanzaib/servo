@@ -198,6 +198,27 @@ impl Text {
         }
     }
 
+    /// Whether this text ends in exactly one preserved newline that needs an
+    /// explicit line break to keep the final empty line visible.
+    pub(crate) fn terminal_preserved_newline_needs_break(&self, cx: &mut JSContext) -> bool {
+        let preserves_breaks = self
+            .upcast::<Node>()
+            .GetParentNode()
+            .and_then(|parent_node| {
+                parent_node
+                    .downcast::<Element>()
+                    .and_then(|element| element.style(cx))
+            })
+            .is_some_and(|style| {
+                matches!(
+                    style.get_inherited_text().white_space_collapse,
+                    WhiteSpaceCollapse::Preserve | WhiteSpaceCollapse::PreserveBreaks
+                )
+            });
+        let data = self.data();
+        preserves_breaks && data.ends_with('\n') && !data.ends_with("\n\n")
+    }
+
     pub(crate) fn has_preserved_newline_at(&self, cx: &mut JSContext, offset: u32) -> bool {
         let preserves_breaks = self
             .upcast::<Node>()
