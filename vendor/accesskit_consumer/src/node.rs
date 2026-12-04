@@ -996,7 +996,35 @@ impl<'a> NodeRef<'a> {
         let data = &self.state.data;
         data.controls()
             .iter()
-            .map(move |control_id| state.node_by_id(id.with_same_tree(*control_id)).unwrap())
+            .filter_map(move |control_id| state.node_by_id(id.with_same_tree(*control_id)))
+    }
+
+    /// Returns the nodes that form this node's explicit reading-flow continuation.
+    pub fn flow_to(&self) -> impl DoubleEndedIterator<Item = NodeRef<'a>> + use<'a> {
+        let state = self.tree_state;
+        let id = self.id;
+        let data = &self.state.data;
+        data.flow_to()
+            .iter()
+            .filter_map(move |flow_id| state.node_by_id(id.with_same_tree(*flow_id)))
+    }
+
+    /// Returns all radio buttons in this radio button's group.
+    pub fn radio_group(&self) -> impl DoubleEndedIterator<Item = NodeRef<'a>> + use<'a> {
+        let state = self.tree_state;
+        let id = self.id;
+        let data = &self.state.data;
+        data.radio_group()
+            .iter()
+            .filter_map(move |radio_id| state.node_by_id(id.with_same_tree(*radio_id)))
+    }
+
+    /// Returns the target of this link when it points within the same document.
+    pub fn in_page_link_target(&self) -> Option<NodeRef<'a>> {
+        self.state
+            .data
+            .in_page_link_target()
+            .and_then(|id| self.tree_state.node_by_id(self.id.with_same_tree(id)))
     }
 
     pub fn active_descendant(&self) -> Option<NodeRef<'a>> {
@@ -2226,22 +2254,29 @@ mod tests {
         const INPUT_ID: NodeId = NodeId(1);
         const DETAILS_ID: NodeId = NodeId(2);
         const ERROR_ID: NodeId = NodeId(3);
+        const TARGET_ID: NodeId = NodeId(4);
+        const MISSING_ID: NodeId = NodeId(99);
 
         let update = TreeUpdate {
             nodes: vec![
                 (ROOT_ID, {
                     let mut node = Node::new(Role::Window);
-                    node.set_children(vec![INPUT_ID, DETAILS_ID, ERROR_ID]);
+                    node.set_children(vec![INPUT_ID, DETAILS_ID, ERROR_ID, TARGET_ID]);
                     node
                 }),
                 (INPUT_ID, {
                     let mut node = Node::new(Role::TextInput);
                     node.set_details(vec![DETAILS_ID]);
                     node.set_error_message(ERROR_ID);
+                    node.set_controls(vec![TARGET_ID, MISSING_ID]);
+                    node.set_flow_to(vec![TARGET_ID, MISSING_ID]);
+                    node.set_radio_group(vec![TARGET_ID, MISSING_ID]);
+                    node.set_in_page_link_target(TARGET_ID);
                     node
                 }),
                 (DETAILS_ID, Node::new(Role::DescriptionList)),
                 (ERROR_ID, Node::new(Role::Label)),
+                (TARGET_ID, Node::new(Role::Button)),
             ],
             tree: Some(TreeInfo::new(ROOT_ID)),
             tree_id: TreeId::ROOT,
@@ -2253,6 +2288,19 @@ mod tests {
             input.details().map(|node| node.id()).collect::<Vec<_>>(),
             vec![nid(DETAILS_ID)]
         );
+        assert_eq!(
+            input.controls().map(|node| node.id()).collect::<Vec<_>>(),
+            vec![nid(TARGET_ID)]
+        );
+        assert_eq!(
+            input.flow_to().map(|node| node.id()).collect::<Vec<_>>(),
+            vec![nid(TARGET_ID)]
+        );
+        assert_eq!(
+            input.radio_group().map(|node| node.id()).collect::<Vec<_>>(),
+            vec![nid(TARGET_ID)]
+        );
+        assert_eq!(input.in_page_link_target().unwrap().id(), nid(TARGET_ID));
         assert_eq!(input.error_message().unwrap().id(), nid(ERROR_ID));
     }
 }
