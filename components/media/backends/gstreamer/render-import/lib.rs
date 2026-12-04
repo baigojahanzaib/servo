@@ -246,9 +246,11 @@ impl RenderImport {
             },
         };
 
-        let enabled = std::env::var("SERVO_MEDIA_IMPORT")
-            .map(|v| v != "0")
-            .unwrap_or(true);
+        // HOTFIX-C: windows zero-copy import force-disabled — libGLESv2.dll
+        // crash on real NVIDIA hardware (build7 regression, deterministic
+        // in-driver access violation seconds after launch with video content).
+        // The CPU NV12 path is the proven fallback; import is cut at the root.
+        let enabled = false;
         if !enabled {
             eprintln!("[video-import] probe: egl-display: true | d3d11-plugin: {plugin_ok} | disabled-via-env — CPU path");
             return None;
