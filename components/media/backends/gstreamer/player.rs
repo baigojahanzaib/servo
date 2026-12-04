@@ -444,6 +444,11 @@ struct MseDrainState {
     started_at: Mutex<Option<std::time::Instant>>,
     video_dropped: AtomicU64,
     audio_dropped: AtomicU64,
+    /// Raw nanosecond PTS of the most recently accepted decoded sample.
+    /// Concatenated/overlapping MSE generations can emit the same timestamp
+    /// twice; exact duplicates are never distinct visible/audio frames.
+    last_video_pts_ns: AtomicU64,
+    last_audio_pts_ns: AtomicU64,
 }
 
 impl MseDrainState {
@@ -465,7 +470,25 @@ impl MseDrainState {
             started_at: Mutex::new(None),
             video_dropped: AtomicU64::new(0),
             audio_dropped: AtomicU64::new(0),
+            last_video_pts_ns: AtomicU64::new(u64::MAX),
+            last_audio_pts_ns: AtomicU64::new(u64::MAX),
         }
+    }
+
+    fn duplicate_or_record_video_pts(&self, pts_ns: u64) -> bool {
+        if self.last_video_pts_ns.load(Ordering::Relaxed) == pts_ns {
+            return true;
+        }
+        self.last_video_pts_ns.store(pts_ns, Ordering::Relaxed);
+        false
+    }
+
+    fn duplicate_or_record_audio_pts(&self, pts_ns: u64) -> bool {
+        if self.last_audio_pts_ns.load(Ordering::Relaxed) == pts_ns {
+            return true;
+        }
+        self.last_audio_pts_ns.store(pts_ns, Ordering::Relaxed);
+        false
     }
 
     fn stream_shift(&self) -> f64 {
@@ -600,6 +623,8 @@ impl MseDrainState {
             .store(false, Ordering::SeqCst);
         self.video_dropped.store(0, Ordering::Relaxed);
         self.audio_dropped.store(0, Ordering::Relaxed);
+        self.last_video_pts_ns.store(u64::MAX, Ordering::Relaxed);
+        self.last_audio_pts_ns.store(u64::MAX, Ordering::Relaxed);
         *self.started_at.lock().unwrap() = Some(std::time::Instant::now());
         self.calibration_gen.store(generation, Ordering::SeqCst);
         self.target_gen.store(generation, Ordering::SeqCst);
@@ -1834,6 +1859,14 @@ impl GStreamerPlayer {
                             }
                             return Ok(gstreamer::FlowSuccess::Ok);
                         }
+                        if let Some(pts_ns) = sample
+                            .buffer()
+                            .and_then(|b| b.pts())
+                            .map(|t| t.nseconds()) &&
+                            audio_drain.duplicate_or_record_audio_pts(pts_ns)
+                        {
+                            return Ok(gstreamer::FlowSuccess::Ok);
+                        }
                         static AN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                         let ac = AN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         if ac % 100 == 0 || ac < 3 {
@@ -2586,6 +2619,14 @@ offset + elapsed
                         // frames and upstream queues fill — but the demux
                         // thread itself never parks, so audio flows through
                         // the interleave regardless of video timing.
+                        if let Some(pts_ns) = sample
+                            .buffer()
+                            .and_then(|b| b.pts())
+                            .map(|t| t.nseconds()) &&
+                            video_drain.duplicate_or_record_video_pts(pts_ns)
+                        {
+                            return Ok(gstreamer::FlowSuccess::Ok);
+                        }
                         let frame_pts = sample
                             .buffer()
                             .and_then(|b| b.pts())
@@ -2696,6 +2737,7 @@ offset + elapsed
                 std::thread::spawn(move || {
                     let mut n_presented = 0u64;
                     let mut n_ticks = 0u64;
+                    let mut last_render_at: Option<std::time::Instant> = None;
                     loop {
                     // sec-spec-comp-3: event-driven frame scheduling — wait on
                     // the not_empty condvar for exactly the media-time delta
@@ -2720,7 +2762,22 @@ offset + elapsed
                                 let now = clock.lock().unwrap().now();
                                 let delta = p - s - now;
                                 if delta <= 0.0 {
-                                    std::time::Duration::from_millis(1)
+                                    // Late/catch-up frames are due now, but
+                                    // invisible repaint bursts must still be
+                                    // capped: software rendering caps this
+                                    // accidentally, while real GPUs can turn
+                                    // a duplicate/backlog burst into hundreds
+                                    // of repaints per second and starve the
+                                    // script/UI threads. 8ms is the documented
+                                    // 125fps ceiling for this presenter.
+                                    let mut wait = std::time::Duration::from_millis(1);
+                                    if let Some(last) = last_render_at {
+                                        let floor = std::time::Duration::from_millis(8);
+                                        if last.elapsed() < floor {
+                                            wait = wait.max(floor - last.elapsed());
+                                        }
+                                    }
+                                    wait
                                 } else {
                                     std::time::Duration::from_secs_f64(delta.min(0.5))
                                 }
@@ -2822,6 +2879,7 @@ offset + elapsed
                         (latest_frame, weak_video_renderer.upgrade())
                     {
                         renderer.lock().unwrap().render(frame);
+                        last_render_at = Some(std::time::Instant::now());
                         // Position truth inversion (sec-win14): the frame
                         // hitting the screen IS the position. Under #147
                         // coalescing, skipped intermediate frames never hit
