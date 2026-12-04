@@ -87,7 +87,7 @@ use crate::dom::validation::{Validatable, is_barred_by_datalist_ancestor};
 use crate::dom::validitystate::{ValidationFlags, ValidityState};
 use crate::realms::enter_auto_realm;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, JSTraceable, MallocSizeOf, PartialEq)]
 pub(crate) enum ValueMode {
     /// <https://html.spec.whatwg.org/multipage/#dom-input-value-value>
     Value,
@@ -116,6 +116,10 @@ pub(crate) struct HTMLInputElement {
     /// Whether or not the [`InputType`] for this [`HTMLInputElement`] renders as
     /// textual input. This is cached so that it can be read during layout.
     is_textual_or_password: Cell<bool>,
+    value_mode: Cell<ValueMode>,
+    is_radio: Cell<bool>,
+    is_range: Cell<bool>,
+    is_number: Cell<bool>,
 
     placeholder: DomRefCell<TracedDOMString>,
     size: Cell<u32>,
@@ -187,6 +191,10 @@ impl HTMLInputElement {
             ),
             input_type: DomRefCell::new(InputType::new_text()),
             is_textual_or_password: Cell::new(true),
+            value_mode: Cell::new(ValueMode::Value),
+            is_radio: Cell::new(false),
+            is_range: Cell::new(false),
+            is_number: Cell::new(false),
             placeholder: DomRefCell::new(DOMString::new().traced()),
             checkedness: Cell::new(false),
             checked_changed: Cell::new(false),
@@ -263,8 +271,8 @@ impl HTMLInputElement {
 
     /// <https://html.spec.whatwg.org/multipage/#dom-input-value>
     /// <https://html.spec.whatwg.org/multipage/#concept-input-apply>
-    pub(crate) fn value_mode(&self) -> ValueMode {
-        match *self.input_type() {
+    fn value_mode_for_input_type(input_type: &InputType) -> ValueMode {
+        match input_type {
             InputType::Submit(_) |
             InputType::Reset(_) |
             InputType::Button(_) |
@@ -290,6 +298,26 @@ impl HTMLInputElement {
 
             InputType::File(_) => ValueMode::Filename,
         }
+    }
+
+    /// Cache input-type classification for layout. Layout cannot borrow the
+    /// script-owned `input_type` cell, so accessibility and rendering read these
+    /// plain cells instead.
+    fn update_input_type_layout_cache(&self) {
+        let input_type = self.input_type();
+        self.is_textual_or_password
+            .set(input_type.is_textual_or_password());
+        self.value_mode
+            .set(Self::value_mode_for_input_type(&input_type));
+        self.is_radio.set(matches!(*input_type, InputType::Radio(_)));
+        self.is_range.set(matches!(*input_type, InputType::Range(_)));
+        self.is_number.set(matches!(*input_type, InputType::Number(_)));
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-input-value>
+    /// <https://html.spec.whatwg.org/multipage/#concept-input-apply>
+    pub(crate) fn value_mode(&self) -> ValueMode {
+        self.value_mode.get()
     }
 
     #[inline]
@@ -1130,7 +1158,7 @@ impl<'dom> LayoutDom<'dom, HTMLInputElement> {
         if !element.is_textual_or_password.get() {
             return None;
         }
-        let text_input = element.text_input.borrow_mut();
+        let text_input = element.text_input.borrow();
         text_input.selection_for_layout
     }
 
@@ -1139,7 +1167,7 @@ impl<'dom> LayoutDom<'dom, HTMLInputElement> {
     }
 
     pub(crate) fn is_radio_for_layout(self) -> bool {
-        matches!(*self.unsafe_get().input_type(), InputType::Radio(_))
+        self.unsafe_get().is_radio.get()
     }
 
     #[expect(unsafe_code)]
@@ -1172,34 +1200,71 @@ impl<'dom> LayoutDom<'dom, HTMLInputElement> {
     #[expect(unsafe_code)]
     pub(crate) fn numeric_value_for_layout(self) -> Option<f64> {
         let element = self.unsafe_get();
+        if !element.is_range.get() && !element.is_number.get() {
+            return None;
+        }
         let value = unsafe { element.internal_value.borrow_for_layout() }.clone();
         let value: String = value.into();
-        element
-            .convert_string_to_number(&value)
-            .or_else(|| {
-                matches!(*element.input_type(), InputType::Range(_))
-                    .then(|| element.default_range_value())
-            })
+        parse_floating_point_number(&value).or_else(|| {
+            element
+                .is_range
+                .get()
+                .then(|| self.default_range_value_for_layout())
+        })
+    }
+
+    fn numeric_string_for_layout(&self, value: &str) -> Option<f64> {
+        let element = self.unsafe_get();
+        (element.is_range.get() || element.is_number.get())
+            .then(|| parse_floating_point_number(value))
+            .flatten()
     }
 
     pub(crate) fn numeric_minimum_for_layout(self) -> Option<f64> {
         let element = self.unsafe_get();
         self.upcast::<Element>()
             .get_attr_val_for_layout(&ns!(), &local_name!("min"))
-            .and_then(|value| element.convert_string_to_number(value))
-            .or_else(|| element.default_minimum())
+            .and_then(|value| self.numeric_string_for_layout(value))
+            .or_else(|| element.is_range.get().then_some(0.0))
+    }
+
+    fn default_range_value_for_layout(self) -> f64 {
+        let min = self.numeric_minimum_for_layout().unwrap_or(0.0);
+        let max = self.numeric_maximum_for_layout().unwrap_or(100.0);
+        if max < min {
+            min
+        } else {
+            min + (max - min) * 0.5
+        }
     }
 
     pub(crate) fn numeric_step_for_layout(self) -> Option<f64> {
-        self.unsafe_get().allowed_value_step()
+        let element = self.unsafe_get();
+        if !element.is_range.get() && !element.is_number.get() {
+            return None;
+        }
+        let Some(step_value) = self
+            .upcast::<Element>()
+            .get_attr_val_for_layout(&ns!(), &local_name!("step"))
+        else {
+            return Some(1.0);
+        };
+        if step_value.eq_ignore_ascii_case("any") {
+            return None;
+        }
+        Some(
+            parse_floating_point_number(step_value)
+                .filter(|value| *value > 0.0)
+                .unwrap_or(1.0),
+        )
     }
 
     pub(crate) fn numeric_maximum_for_layout(self) -> Option<f64> {
         let element = self.unsafe_get();
         self.upcast::<Element>()
             .get_attr_val_for_layout(&ns!(), &local_name!("max"))
-            .and_then(|value| element.convert_string_to_number(value))
-            .or_else(|| element.default_maximum())
+            .and_then(|value| self.numeric_string_for_layout(value))
+            .or_else(|| element.is_range.get().then_some(100.0))
     }
 
     pub(crate) fn width(self) -> LengthOrPercentageOrAuto {
@@ -2689,8 +2754,7 @@ impl VirtualMethods for HTMLInputElement {
 
                         *self.input_type.safe_borrow_mut(cx.no_gc()) =
                             InputType::new_from_atom(attr.value().as_atom());
-                        self.is_textual_or_password
-                            .set(self.input_type().is_textual_or_password());
+                        self.update_input_type_layout_cache();
 
                         if self.input_type().is_textual() {
                             let read_write = !self.is_read_only_or_disabled();
@@ -2762,8 +2826,7 @@ impl VirtualMethods for HTMLInputElement {
                     AttributeMutation::Removed => {
                         self.input_type().as_specific().signal_type_change(cx, self);
                         *self.input_type.safe_borrow_mut(cx.no_gc()) = InputType::new_text();
-                        self.is_textual_or_password
-                            .set(self.input_type().is_textual_or_password());
+                        self.update_input_type_layout_cache();
 
                         let element = self.upcast::<Element>();
                         let read_write = !self.is_read_only_or_disabled();
