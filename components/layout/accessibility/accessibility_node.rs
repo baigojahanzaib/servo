@@ -1906,19 +1906,9 @@ impl AccessibilityNode {
         &mut self,
         dom_node: &ServoLayoutNode<'_>,
     ) -> LocalAccessibilityDamage {
-        let content_editable = dom_node.as_element().and_then(|element| {
-            let value = element.attribute_as_str(&ns!(), &local_name!("contenteditable"))?;
-            if value.is_empty() ||
-                value.eq_ignore_ascii_case("true") ||
-                value.eq_ignore_ascii_case("plaintext-only")
-            {
-                Some(true)
-            } else if value.eq_ignore_ascii_case("false") {
-                Some(false)
-            } else {
-                None
-            }
-        });
+        let content_editable = dom_node
+            .as_element()
+            .and_then(|element| contenteditable_state(&element));
         self.set_or_clear_bool_state(
             content_editable,
             self.accesskit_node.is_content_editable(),
@@ -2892,6 +2882,20 @@ impl Debug for AccessibilityNode {
     }
 }
 
+fn contenteditable_state(dom_element: &ServoLayoutElement<'_>) -> Option<bool> {
+    let value = dom_element.attribute_as_str(&ns!(), &local_name!("contenteditable"))?;
+    if value.is_empty() ||
+        value.eq_ignore_ascii_case("true") ||
+        value.eq_ignore_ascii_case("plaintext-only")
+    {
+        Some(true)
+    } else if value.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// <https://w3c.github.io/aria/#host_general_role>
 fn role_from_role_attribute(dom_element: &ServoLayoutElement<'_>) -> Option<Role> {
     let role_attribute = dom_element.attribute(&ns!(), &local_name!("role"))?;
@@ -2912,9 +2916,7 @@ fn role_from_role_attribute(dom_element: &ServoLayoutElement<'_>) -> Option<Role
     if role == Role::ComboBox {
         let editable_host = dom_element.local_name() == &local_name!("input") ||
             dom_element.local_name() == &local_name!("textarea") ||
-            dom_element
-                .attribute_as_str(&ns!(), &local_name!("contenteditable"))
-                .is_some_and(|value| value.is_empty() || value.trim().eq_ignore_ascii_case("true"));
+            contenteditable_state(dom_element) == Some(true);
         return Some(if editable_host {
             Role::EditableComboBox
         } else {
