@@ -219,6 +219,25 @@ impl Animation {
             .mutate_script_stylo_entry(self.script_animation_id.get(), mutate)
     }
 
+    fn set_compiled_started_at(&self, current_time_ms: f64, timeline_time_ms: f64) {
+        let Some(effect) = self.associated_effect.get() else {
+            return;
+        };
+        // ScriptAnimationInput/compiled stylo entries use the start of the
+        // active interval, while Web Animations currentTime includes the
+        // before phase. Account for positive start delay before converting the
+        // seek back to a timeline time.
+        let (start_delay_ms, _, _, _) = effect.timing_for_sampling();
+        let active_time_ms = current_time_ms - start_delay_ms;
+        let started_at_ms = timeline_time_ms - active_time_ms / self.playback_rate.get();
+        let window = effect.window();
+        let document = window.Document();
+        document.animation_manager().set_script_animation_started_at(
+            self.script_animation_id.get(),
+            started_at_ms / 1000.0,
+        );
+    }
+
     fn set_compiled_paused_progress(&self, hold_time_ms: f64) {
         let Some(effect) = self.associated_effect.get() else {
             return;
@@ -438,9 +457,10 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
                 } else {
                     self.hold_time.set(Some(*time));
                     if let Some(timeline_time) = self.timeline_current_time_ms() {
-                        self.start_time
-                            .set(Some(timeline_time - *time / self.playback_rate.get()));
+                        let start_time = timeline_time - *time / self.playback_rate.get();
+                        self.start_time.set(Some(start_time));
                         self.hold_time.set(None);
+                        self.set_compiled_started_at(*time, timeline_time);
                     }
                 }
             },
