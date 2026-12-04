@@ -70,6 +70,17 @@ mod imp {
         pub on_drain_marker_skipped: Mutex<Option<std::sync::Arc<dyn Fn(u64) + Send + Sync>>>,
     }
 
+    impl Drop for ServoMse {
+        fn drop(&mut self) {
+            eprintln!(
+                "[mse-lifecycle] FINALIZE-DROP inst={:x} thread={:?} tracks={}",
+                self as *const _ as usize,
+                std::thread::current().id(),
+                self.tracks.lock().map(|t| t.len()).unwrap_or(999)
+            );
+        }
+    }
+
     pub struct PushJob {
         pub track: u64,
         pub total: u64,
@@ -770,6 +781,20 @@ mod imp {
         fn constructed(&self) {
             self.parent_constructed();
             self.obj().set_element_flags(gstreamer::ElementFlags::SOURCE);
+            eprintln!(
+                "[mse-lifecycle] CONSTRUCT inst={:x} thread={:?}",
+                self as *const _ as usize,
+                std::thread::current().id()
+            );
+        }
+
+        fn dispose(&self) {
+            eprintln!(
+                "[mse-lifecycle] DISPOSE inst={:x} thread={:?} tracks={}",
+                self as *const _ as usize,
+                std::thread::current().id(),
+                self.tracks.lock().map(|t| t.len()).unwrap_or(999)
+            );
         }
     }
 
