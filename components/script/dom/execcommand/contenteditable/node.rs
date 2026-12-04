@@ -2407,12 +2407,20 @@ impl Node {
             starts_after_preserved_newline;
         // Step 7. Repeat the following steps:
         let mut inline_boundary_after_whitespace = false;
+        let mut inline_boundary_after_len = None;
         loop {
             // Step 7.1. If end node has a child in the same editing host with index end offset,
             // set end node to that child, then set end offset to zero.
             if let Some(child) = end_node.children().nth(end_offset as usize) &&
                 child.same_editing_host(&end_node)
             {
+                if preserve_inline_boundaries &&
+                    length == 0 &&
+                    child.is::<Element>() &&
+                    child.is_inline_node(cx)
+                {
+                    inline_boundary_before_whitespace = true;
+                }
                 end_node = child;
                 end_offset = 0;
                 continue;
@@ -2429,6 +2437,7 @@ impl Node {
                 if preserve_inline_boundaries && end_node.is::<Element>() && end_node.is_inline_node(cx) {
                     if length > 0 {
                         inline_boundary_after_whitespace = true;
+                        inline_boundary_after_len = Some(length);
                     } else {
                         inline_boundary_before_whitespace = true;
                     }
@@ -2462,6 +2471,16 @@ impl Node {
                         unreachable!("Invalid deletion for character at end offset");
                     }
                     continue;
+                }
+                // An inline boundary is only after the whitespace run when the
+                // run ends there. If whitespace continues outside the inline
+                // element, that boundary is interior and must not force the
+                // final whitespace character to be non-breaking.
+                if let Some(boundary_len) = inline_boundary_after_len &&
+                    length >= boundary_len
+                {
+                    inline_boundary_after_whitespace = false;
+                    inline_boundary_after_len = None;
                 }
                 // Collapsible ASCII whitespace forms one logical whitespace unit.
                 // Non-breaking whitespace remains part of canonicalization but does
