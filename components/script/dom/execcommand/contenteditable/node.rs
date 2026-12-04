@@ -1725,6 +1725,14 @@ impl Node {
     }
 
     /// <https://w3c.github.io/editing/docs/execCommand/#inline-node>
+    /// Whether this inline node directly contains block-level children. This
+    /// can happen for legacy formatting wrappers such as `font` around tables;
+    /// line breaks between those blocks remain atomic deletion positions even
+    /// though their parent is inline.
+    pub(crate) fn inline_node_has_block_child(&self, cx: &mut JSContext) -> bool {
+        self.is_inline_node(cx) && self.children().any(|child| child.is_block_node(cx))
+    }
+
     pub(crate) fn is_inline_node(&self, cx: &mut JSContext) -> bool {
         // > An inline node is a node that is not a block node.
         !self.is_block_node(cx)

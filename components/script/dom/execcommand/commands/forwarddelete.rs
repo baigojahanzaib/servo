@@ -291,12 +291,17 @@ pub(crate) fn execute_forward_delete_command(
     // Inline-level flex and grid containers still contain blockified items, so their
     // interior editing boundaries need the block-boundary logic below rather than
     // the inline-node early return.
-    let next_child_is_atomic_replaced = node
-        .children()
-        .nth(offset as usize)
+    let next_child = node.children().nth(offset as usize);
+    let next_child_is_atomic_replaced = next_child
+        .as_ref()
         .is_some_and(|child| child.is_atomic_replaced_editing_element());
+    let next_child_is_br_in_block_wrapper = next_child
+        .as_ref()
+        .is_some_and(|child| child.is::<HTMLBRElement>()) &&
+        node.inline_node_has_block_child(cx);
     if node.is_inline_node(cx) &&
         !next_child_is_atomic_replaced &&
+        !next_child_is_br_in_block_wrapper &&
         !node
             .downcast::<Element>()
             .is_some_and(|element| element.is_flex_or_grid_container(cx))
