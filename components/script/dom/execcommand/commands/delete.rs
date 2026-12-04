@@ -255,13 +255,15 @@ pub(crate) fn execute_delete_command(
     // Step 5. If node is a Text node and offset is not zero, or if node is
     // a block node that has a child with index offset − 1 and that child is a br or hr or img:
     let node_is_block = node.is_block_node(cx);
+    let node_is_inline_block_wrapper = node.inline_node_has_block_child(cx);
     if (node.is::<Text>() && offset != 0) ||
         (offset > 0 &&
             node.children_unrooted(cx.no_gc())
                 .nth(offset as usize - 1)
                 .is_some_and(|child| {
                     child.is_atomic_replaced_editing_element() ||
-                        (node_is_block &&
+                        ((node_is_block ||
+                            (child.is::<HTMLBRElement>() && node_is_inline_block_wrapper)) &&
                             (child.is::<HTMLBRElement>() ||
                                 child.is::<HTMLHRElement>() ||
                                 child.is::<HTMLImageElement>()))
