@@ -2033,6 +2033,16 @@ fn test_accessibility_aria_combobox_roles() {
     assert_role("Editable", Role::EditableComboBox);
     assert_role("Select only", Role::ComboBox);
     assert_role("Editable region", Role::EditableComboBox);
+    let editable_region = find_first_matching_node(root, |node| {
+        node.label() == Some("Editable region".to_owned())
+    })
+    .expect("Editable combobox region should be exposed");
+    assert!(editable_region.data().is_content_editable());
+    let select_only = find_first_matching_node(root, |node| {
+        node.label() == Some("Select only".to_owned())
+    })
+    .expect("Select-only combobox should be exposed");
+    assert!(!select_only.data().is_content_editable());
 }
 
 #[test]

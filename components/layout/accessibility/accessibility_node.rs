@@ -1681,6 +1681,20 @@ impl AccessibilityNode {
                 aria_true(&local_name!("aria-required")),
         ));
         local_damage.insert(self.set_or_clear_read_only(read_only));
+        let content_editable_host = dom_element
+            .attribute_as_str(&ns!(), &local_name!("contenteditable"))
+            .is_some_and(|value| {
+                let value = value.trim();
+                value.is_empty() ||
+                    value.eq_ignore_ascii_case("true") ||
+                    value.eq_ignore_ascii_case("plaintext-only")
+            });
+        local_damage.insert(self.set_or_clear_flag(
+            Some(content_editable_host),
+            self.accesskit_node.is_content_editable(),
+            accesskit::Node::set_content_editable,
+            accesskit::Node::clear_content_editable,
+        ));
 
         let numeric_read_only = read_only && self.role() == Role::SpinButton;
         let numeric_actions = is_numeric_control && !disabled && !numeric_read_only;
