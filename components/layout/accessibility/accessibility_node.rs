@@ -1459,6 +1459,11 @@ impl AccessibilityNode {
                     None
                 }
             });
+        let live_relevant = dom_element
+            .attribute_as_str(&ns!(), &local_name!("aria-relevant"))
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
         let mut local_damage = LocalAccessibilityDamage::empty();
         let expanded = aria_bool(&local_name!("aria-expanded"))
             .or_else(|| dom_element.accessibility_native_disclosure_state());
@@ -1482,6 +1487,14 @@ impl AccessibilityNode {
             self.set_or_clear_selected(aria_bool(&local_name!("aria-selected"))),
         );
         local_damage.insert(self.set_or_clear_live(live));
+        if self.accesskit_node.live_relevant() != live_relevant.as_deref() {
+            match live_relevant {
+                Some(live_relevant) => self.accesskit_node.set_live_relevant(live_relevant),
+                None => self.accesskit_node.clear_live_relevant(),
+            }
+            self.dirty_state |= DirtyState::Updated;
+            local_damage.insert(LocalAccessibilityDamage::StateChanged);
+        }
         local_damage.insert(self.set_or_clear_bool_state(
             aria_bool(&local_name!("aria-busy")),
             self.accesskit_node.is_busy(),
