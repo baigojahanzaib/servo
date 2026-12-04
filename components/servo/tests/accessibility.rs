@@ -1394,6 +1394,51 @@ fn test_accessibility_clickable_roles_and_actions() {
 }
 
 #[test]
+fn test_accessibility_focus_actions_for_focusable_elements() {
+    let url = "data:text/html,<!DOCTYPE html><a href='%23target' aria-label='Link focus'>link</a><button aria-label='Button focus'>button</button><input type='checkbox' aria-label='Checkbox focus'><select aria-label='Select focus'></select><textarea aria-label='Area focus'></textarea><div role='button' tabindex='0' aria-label='Tab focus'>tab</div><div role='button' tabindex='-1' aria-label='Negative focus'>negative</div><div contenteditable='true' aria-label='Edit focus'>edit</div><button id='disabled' aria-label='Disabled focus' disabled>disabled</button>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    macro_rules! find_by_label {
+        ($tree:expr, $label:expr) => {{
+            let root = assert_tree_structure_and_get_root_web_area($tree);
+            find_first_matching_node(root, |node| node.label().as_deref() == Some($label))
+                .expect("Control should be exposed")
+        }};
+    }
+    for label in [
+        "Link focus",
+        "Button focus",
+        "Checkbox focus",
+        "Select focus",
+        "Area focus",
+        "Tab focus",
+        "Negative focus",
+        "Edit focus",
+    ] {
+        assert!(
+            find_by_label!(&tree, label).data().supports_action(Action::Focus),
+            "{label} should support accessibility focus"
+        );
+    }
+    assert!(
+        !find_by_label!(&tree, "Disabled focus")
+            .data()
+            .supports_action(Action::Focus)
+    );
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "document.getElementById('disabled').removeAttribute('disabled');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert!(
+        find_by_label!(&tree, "Disabled focus")
+            .data()
+            .supports_action(Action::Focus)
+    );
+}
+
+#[test]
 fn test_accessibility_aria_hidden() {
     let url = "data:text/html,<!DOCTYPE html><div id='region' aria-hidden='true'><button>Hidden</button></div><button>Visible</button>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
