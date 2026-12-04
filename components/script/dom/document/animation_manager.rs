@@ -167,6 +167,38 @@ impl AnimationManager {
         found
     }
 
+    /// Set paused progress on either a pending script animation input or its
+    /// already-compiled stylo entry, whichever currently exists.
+    pub(crate) fn set_script_animation_paused_progress(
+        &self,
+        script_animation_id: u64,
+        progress: f64,
+    ) -> bool {
+        if script_animation_id == 0 {
+            return false;
+        }
+        let name = format!("__script_animation_{}", script_animation_id);
+        let mut sets = self.sets.sets.write();
+        let mut found = false;
+        for set in sets.values_mut() {
+            for input in set.script_inputs.iter_mut() {
+                if input.id == script_animation_id {
+                    input.paused_progress = Some(progress);
+                    set.dirty = true;
+                    found = true;
+                }
+            }
+            for entry in set.animations.iter_mut() {
+                if AsRef::<str>::as_ref(&entry.name) == name.as_str() {
+                    entry.state = style::animation::AnimationState::Paused(progress);
+                    set.dirty = true;
+                    found = true;
+                }
+            }
+        }
+        found
+    }
+
     pub(crate) fn sets(&self) -> DocumentAnimationSet {
         self.sets.clone()
     }
@@ -1229,6 +1261,7 @@ pub(crate) fn register_script_animation(
         timing_function: easing,
         started_at,
         cancelled: false,
+        paused_progress: None,
     };
 
     // Insert into the shared animation set for the target node, dirty the node

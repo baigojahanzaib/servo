@@ -1255,6 +1255,10 @@ pub struct ScriptAnimationInput {
 
     /// Whether the script side has cancelled this animation before compilation.
     pub cancelled: bool,
+
+    /// Total animation progress at which the script side paused this animation
+    /// before compilation, if it is paused.
+    pub paused_progress: Option<f64>,
 }
 
 /// Holds the animation state for a particular element.
@@ -1508,7 +1512,9 @@ impl ElementAnimationSet {
                 delay: input.delay,
                 fill_mode: input.fill_mode,
                 iteration_state: input.iteration_state,
-                state: AnimationState::Pending,
+                state: input
+                    .paused_progress
+                    .map_or(AnimationState::Pending, AnimationState::Paused),
                 direction: input.direction,
                 current_direction: initial_direction,
                 number_of_animating_properties,
@@ -1516,7 +1522,9 @@ impl ElementAnimationSet {
                 is_new: true,
                 is_script: true,
             };
-            animation.iterate_by(starting_progress.max(0.));
+            if input.paused_progress.is_none() {
+                animation.iterate_by(starting_progress.max(0.));
+            }
             self.dirty = true;
             self.animations.push(animation);
         }

@@ -219,6 +219,23 @@ impl Animation {
             .mutate_script_stylo_entry(self.script_animation_id.get(), mutate)
     }
 
+    fn set_compiled_paused_progress(&self, hold_time_ms: f64) {
+        let Some(effect) = self.associated_effect.get() else {
+            return;
+        };
+        let (start_delay_ms, duration_ms, _, _) = effect.timing_for_sampling();
+        let progress = if duration_ms > 0.0 {
+            ((hold_time_ms - start_delay_ms) / duration_ms).max(0.0)
+        } else {
+            0.0
+        };
+        let window = effect.window();
+        let document = window.Document();
+        document
+            .animation_manager()
+            .set_script_animation_paused_progress(self.script_animation_id.get(), progress);
+    }
+
     /// <https://drafts.csswg.org/web-animations-1/#playing-an-animation>
     /// Implements the core of `play()` with the auto-rewind flag.
     pub(crate) fn play_animation(&self, auto_rewind: bool) {
@@ -259,17 +276,12 @@ impl Animation {
         }
         self.start_time.set(None);
         self.pending.set(false);
-        // Freeze the compiled stylo entry at its current progress.
-        let now_ms = self.timeline_current_time_ms().unwrap_or(0.0);
-        self.mutate_stylo_entry(|entry| {
-            let now_seconds = now_ms / 1000.0;
-            let progress = if entry.duration > 0.0 {
-                ((now_seconds - entry.started_at) / entry.duration).max(0.0)
-            } else {
-                0.0
-            };
-            entry.state = style::animation::AnimationState::Paused(progress);
-        });
+        // Freeze the compiled stylo entry at its current progress. This must
+        // also update a still-pending script input because pause() commonly runs
+        // before the first restyle has compiled that input.
+        if let Some(hold_time) = self.hold_time.get() {
+            self.set_compiled_paused_progress(hold_time);
+        }
         if let Some(effect) = self.associated_effect.get() {
             effect.update_animation_manager_registration(&self);
         }
@@ -422,15 +434,7 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
                     // stylo entry is a static snapshot while paused, so update it too;
                     // otherwise computed style keeps reflecting the pre-seek position.
                     self.hold_time.set(Some(*time));
-                    let seek_seconds = *time / 1000.0;
-                    self.mutate_stylo_entry(|entry| {
-                        let progress = if entry.duration > 0.0 {
-                            (seek_seconds / entry.duration).max(0.0)
-                        } else {
-                            0.0
-                        };
-                        entry.state = style::animation::AnimationState::Paused(progress);
-                    });
+                    self.set_compiled_paused_progress(*time);
                 } else {
                     self.hold_time.set(Some(*time));
                     if let Some(timeline_time) = self.timeline_current_time_ms() {
