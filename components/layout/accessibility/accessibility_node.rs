@@ -880,7 +880,11 @@ impl AccessibilityNode {
         &mut self,
         dom_element: &ServoLayoutElement<'_>,
     ) -> LocalAccessibilityDamage {
-        let url = dom_element.accessibility_url();
+        let url = if self.role() == Role::RootWebArea {
+            Some(dom_element.accessibility_document_url())
+        } else {
+            dom_element.accessibility_url()
+        };
         if self.accesskit_node.url() == url.as_deref() {
             return LocalAccessibilityDamage::empty();
         }

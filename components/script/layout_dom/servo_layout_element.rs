@@ -485,6 +485,17 @@ impl<'dom> ServoLayoutElement<'dom> {
         })
     }
 
+    /// The document base URL for the root web area.
+    pub fn accessibility_document_url(&self) -> String {
+        self.element
+            .upcast::<Node>()
+            .unsafe_get()
+            .owner_doc()
+            .base_url()
+            .as_str()
+            .to_owned()
+    }
+
     /// The resolved target URL for a hyperlink element, if it has a valid `href`.
     pub fn accessibility_url(&self) -> Option<String> {
         if self.element.local_name() != &local_name!("a") &&
