@@ -86,17 +86,17 @@ degrades major-site UX visibly, **P2** niche/modern-feature absence,
 
 Verified session evidence: container queries implemented (#240-series);
 bg-clip:text renders solid block with glyphs INVISIBLE (verified inc-198);
-backdrop-filter/filter/mask/aspect-ratio/gap/subgrid/has()/color-mix/
-scroll-timeline/content-visibility all parse in vendored stylo (presence in
-stylo ≠ always correct render — per-feature verification outstanding).
+backdrop-filter/filter/aspect-ratio/subgrid/has()/color-mix() are visually
+verified in simple probes (inc-343); mask is confirmed non-rendering;
+gap/scroll-timeline/content-visibility remain empirically unverified.
 Broad CSS2.1+CSS3 base is IMPLEMENTED (15+ major sites render correctly).
 
 | feature | verdict | impact |
 |---|---|---|
 | core cascade/flex/grid | IMPLEMENTED | P0 |
-| animations/transitions | IMPLEMENTED | P1 — compositor-driven transform/opacity animation ABSENT (all animation is main-thread; cost measured in perf arc) |
+| animations/transitions | IMPLEMENTED | P1 — narrow transform-only dynamic-binding path implemented (inc-235/236/237); full compositor-driven transform/opacity animation remains absent |
 | bg-clip:text | PARTIAL | P2 — solid-block, glyphs invisible — verified inc-198 |
-| compositor animations | **ABSENT** | P1 — structural; the animation-heavy page cost verdict |
+| compositor animations | PARTIAL | P1 — narrow transform-only path exists; full transform/opacity compositor animation structural gap remains |
 | print/media print | **STUBBED** | P3 — no print pipeline |
 
 ## 7. Platform misc
@@ -132,7 +132,7 @@ Broad CSS2.1+CSS3 base is IMPLEMENTED (15+ major sites render correctly).
 2. ~~**P0: IndexedDB completeness verification**~~ — CLOSED inc-78: 27/27 Chrome-parity operation conformance + cross-restart durability verified. Residual is large-dataset performance, not correctness.
 3. **P1: EME/DRM absence** — netflix/prime-class impossible. Upstream-scale (CDM integration).
 4. **P1: WebRTC stub** — no video calling. Upstream-scale.
-5. **P1: compositor-driven animations** — animation-heavy pages cost main-thread; structural absence in servo.
+5. **P1: compositor-driven animations** — narrowed: transform-only dynamic bindings exist (inc-235+), but opacity/full lifecycle-aware compositor animation remains structurally absent.
 6. ~~**P1: service worker completion**~~ — SUBSTANTIVELY DONE: offline-first verified server-dead (inc-69); residual is the clients-API/controllee-claiming gap (multi-session structural).
 7. ~~**P1: autoplay trigger chain** (defect 7)~~ — CLOSED/exonerated: viewport geometry, not an engine defect.
 8. **P1: accessibility tree completeness** — Linux end-to-end bridge shipped (feather#689 AT-SPI, merged): feather is screen-reader-visible; node coverage/role completeness vs Chrome still the open verification question.
