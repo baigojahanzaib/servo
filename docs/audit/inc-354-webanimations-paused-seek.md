@@ -1,7 +1,6 @@
 # inc-354: Web Animations paused seek snapshot
 
-Status: fix implemented; exact compile validation passed and release end-to-end
-validation is pending.
+Status: fixed and validated end-to-end in the Linux shell.
 
 ## Concrete defect
 
@@ -39,3 +38,15 @@ When setting `currentTime` on a paused animation:
 
 This is intentionally mechanism-level Web Animations behavior, not a
 caret-color-specific workaround.
+
+## Validation
+
+Exact release-shell validation output is `/home/ubuntu/wltest/caretanim-atspi.txt`.
+After `pause(); currentTime = 5` on a 10ms `auto` to `lime` animation, computed
+`caretColor` is now `rgb(0, 255, 0)`, selecting the discrete endpoint at 50%
+progress. The same fix carries paused state through still-uncompiled script
+animation inputs, which is required for immediate pause/seek sequences.
+
+Exact compile/build evidence: shell `cargo check` succeeded
+(`/home/ubuntu/wltest/inc354-shell-check.log`) and release build status 0
+(`/home/ubuntu/wltest/inc354-release-build.log`).
