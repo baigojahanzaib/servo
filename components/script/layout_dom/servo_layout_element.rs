@@ -489,9 +489,8 @@ impl<'dom> ServoLayoutElement<'dom> {
     pub fn accessibility_document_url(&self) -> String {
         self.element
             .upcast::<Node>()
-            .unsafe_get()
-            .owner_doc()
-            .base_url()
+            .owner_doc_for_layout()
+            .base_url_for_layout()
             .as_str()
             .to_owned()
     }
@@ -508,9 +507,8 @@ impl<'dom> ServoLayoutElement<'dom> {
             .get_attr_val_for_layout(&ns!(), &local_name!("href"))?;
         self.element
             .upcast::<Node>()
-            .unsafe_get()
-            .owner_doc()
-            .base_url()
+            .owner_doc_for_layout()
+            .base_url_for_layout()
             .join(href)
             .ok()
             .map(|url| url.as_str().to_owned())

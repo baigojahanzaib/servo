@@ -111,6 +111,15 @@ impl HTMLBaseElement {
             .clone()
             .expect("Must only retrieve frozen base URL for valid base elements")
     }
+
+    /// The frozen base URL for layout access. Layout runs while script is
+    /// paused, so the cached value cannot change underneath the borrow.
+    #[expect(unsafe_code)]
+    pub(crate) fn frozen_base_url_for_layout(&self) -> ServoUrl {
+        unsafe { self.frozen_base_url.borrow_for_layout() }
+            .clone()
+            .expect("Must only retrieve frozen base URL for valid base elements")
+    }
 }
 
 impl HTMLBaseElementMethods<crate::DomTypeHolder> for HTMLBaseElement {

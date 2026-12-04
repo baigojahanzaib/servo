@@ -4729,6 +4729,26 @@ impl<'dom> LayoutDom<'dom, Document> {
         self.unsafe_get().url.borrow().clone()
     }
 
+    /// The document base URL for layout access. This mirrors
+    /// [`Document::base_url`] without using script-thread-only DOM accessors.
+    #[expect(unsafe_code)]
+    pub(crate) fn base_url_for_layout(self) -> ServoUrl {
+        let document = self.unsafe_get();
+        let document_url = document.url.borrow().clone();
+        let fallback_url = if (document_url.matches_about_blank() ||
+            document_url.matches_about_srcdoc()) &&
+            let Some(about_base_url) =
+                unsafe { document.about_base_url.borrow_for_layout() }.clone()
+        {
+            about_base_url
+        } else {
+            document_url
+        };
+        unsafe { document.base_element.as_ref_unsafe() }
+            .map(|base| base.frozen_base_url_for_layout())
+            .unwrap_or(fallback_url)
+    }
+
     #[expect(unsafe_code)]
     pub(crate) fn visible_selection_for_layout(&self) -> Option<LayoutDom<'dom, Selection>> {
         unsafe { self.unsafe_get().selection.to_layout() }
