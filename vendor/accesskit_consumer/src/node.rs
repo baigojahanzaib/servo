@@ -996,7 +996,17 @@ impl<'a> NodeRef<'a> {
         let data = &self.state.data;
         data.controls()
             .iter()
-            .map(move |control_id| state.node_by_id(id.with_same_tree(*control_id)).unwrap())
+            .filter_map(move |control_id| state.node_by_id(id.with_same_tree(*control_id)))
+    }
+
+    /// Returns the nodes that form this node's explicit reading-flow continuation.
+    pub fn flow_to(&self) -> impl DoubleEndedIterator<Item = NodeRef<'a>> + use<'a> {
+        let state = self.tree_state;
+        let id = self.id;
+        let data = &self.state.data;
+        data.flow_to()
+            .iter()
+            .filter_map(move |flow_id| state.node_by_id(id.with_same_tree(*flow_id)))
     }
 
     pub fn active_descendant(&self) -> Option<NodeRef<'a>> {
