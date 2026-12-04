@@ -173,6 +173,21 @@ mod imp {
                         };
                         eprintln!("[mse] recreated appsrc +{}s level={} state={:?} linked={} peer={:?}", w, a2.current_level_bytes(), st, linked, peer);
                     }
+                    if std::env::var("FEATHER_MEDIA_DBG").is_ok() {
+                        let mut elapsed = 7u64;
+                        // Bounded diagnostic lifetime: holding a strong appsrc
+                        // reference forever would itself leak player objects.
+                        for _ in 0..12 {
+                            std::thread::sleep(std::time::Duration::from_secs(10));
+                            elapsed += 10;
+                            eprintln!(
+                                "[mse-mem] appsrc +{}s level={} max={}",
+                                elapsed,
+                                a2.current_level_bytes(),
+                                a2.max_bytes()
+                            );
+                        }
+                    }
                 });
             }
             let initial_gen = self
