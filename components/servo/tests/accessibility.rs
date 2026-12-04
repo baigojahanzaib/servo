@@ -2038,11 +2038,13 @@ fn test_accessibility_aria_combobox_roles() {
     })
     .expect("Editable combobox region should be exposed");
     assert!(editable_region.data().is_content_editable());
+    assert!(editable_region.data().is_editable());
     let select_only = find_first_matching_node(root, |node| {
         node.label() == Some("Select only".to_owned())
     })
     .expect("Select-only combobox should be exposed");
     assert!(!select_only.data().is_content_editable());
+    assert!(!select_only.data().is_editable());
 }
 
 #[test]
