@@ -48,25 +48,50 @@ The appsrc-side comment already records uncapped growth from 144MB to 336MB in
 under a minute before quota enforcement.
 
 Memory reports show `SourceBuffer` at 27.10MB late in the ok.ru run, so script
-retention is real but does not alone explain the roughly 600MB direct-vs-MSE
-difference. The dominant growth is spread across system heap, jemalloc, and
-the site's JS heap. WebRender images are small and stable; this is not an
-image-cache/display-list memory bomb.
+retention is real but bounded well below the total RSS. WebRender images are
+small and stable; this is not an image-cache/display-list memory bomb.
+
+## inc-320 correction and controls
+
+The first direct-video control above was 640x360, so the initial roughly
+600MB direct-vs-MSE comparison was resolution-confounded. A generated
+1920x1080 progressive H264 control (`present-test-1080.mp4`) instead reached
+814436kB final RSS and was stable:
+
+| time bucket | resident | anon rw-p | system heap | jemalloc | memcache | WR images |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 769.03 | 550.50 | 554.01 | 36.95 | 0.00 | 0.00 |
+| 2 | 777.12 | 557.33 | 555.82 | 31.84 | 0.00 | 0.00 |
+| 3 | 772.06 | 552.48 | 555.20 | 26.73 | 0.00 | 0.00 |
+
+Thus most local video RSS is a resolution-dependent GStreamer/llvmpipe frame
+working set, not MSE retention and not a leak. The ok.ru run is only roughly
+250-400MB above the same-resolution local control, and that difference includes
+site JS, MSE retention, higher bitrate/stream shape, ads/trackers, and any
+true MSE-specific cost. Local llvmpipe backing stores textures in process
+memory; this control is not directly predictive of real-GPU RSS.
+
+Continuous appsrc instrumentation also refuted the queue-full hypothesis:
+during the 1198MB ok.ru run, the two MSE appsrc queues held only about
+1.4-4.8MB each against a 52.4MB cap. The cap can bound pathological stalls,
+but normal playback does not sit anywhere near it.
 
 ## Interpretation
 
-MSE playback has a mechanism-level memory amplification problem, but the next
-step must distinguish these components before choosing a fix:
+The strongest current interpretation is:
 
-1. site/player JS growth (ok.ru reached 101.58MB JS malloc heap);
-2. script-side retained bytes and append tails;
-3. appsrc/demux/decoder queue working set;
-4. GL texture backing, especially llvmpipe CPU-backed textures locally;
-5. slow residual growth after the plateau.
+1. the large stable baseline is resolution-dependent video decode/texture
+   working set, amplified locally because llvmpipe backing is process memory;
+2. ok.ru adds substantial site/player JS (about 100MB malloc heap), memory
+   cache, and MSE-side byte retention on top;
+3. script retention is measurable (~27MB attributed in this run) but normal
+   appsrc occupancy is small (~2-5MB per track);
+4. slow residual growth after the plateau remains open but is much smaller
+   than the initial working-set ramp.
 
-Do not respond by blindly lowering either cap: retention exists because the
-push pipeline needs refeed bytes across backward seeks, and the appsrc cap is
-also a backpressure/quota boundary. The correct next instrument is per-layer
-live-byte reporting: SourceBuffer retained, append tails, appsrc current
-level, demux/decoder queue level if available, and live GL frame/texture
-count/bytes.
+Do not lower either MSE byte cap as a response to this evidence: neither cap
+is the dominant normal-playback cost. Real-memory validation must happen on
+the target GPU/backend; llvmpipe is useful for mechanism comparison but not
+as a direct predictor of hardware RSS. The next useful reduction target is
+therefore either redundant frame copies/texture conversion in the video path
+or site/browser working set outside media, not the stream-byte quotas.
