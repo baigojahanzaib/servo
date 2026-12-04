@@ -416,11 +416,28 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
         // Seek: set the hold time to the given time and recompute the start time.
         match current_time {
             Some(time) => {
-                self.hold_time.set(Some(*time));
-                if let Some(timeline_time) = self.timeline_current_time_ms() {
-                    self.start_time
-                        .set(Some(timeline_time - *time / self.playback_rate.get()));
-                    self.hold_time.set(None);
+                let was_paused = self.hold_time.get().is_some() && self.start_time.get().is_none();
+                if was_paused {
+                    // Paused animations remain held at the seek position. The compiled
+                    // stylo entry is a static snapshot while paused, so update it too;
+                    // otherwise computed style keeps reflecting the pre-seek position.
+                    self.hold_time.set(Some(*time));
+                    let seek_seconds = *time / 1000.0;
+                    self.mutate_stylo_entry(|entry| {
+                        let progress = if entry.duration > 0.0 {
+                            (seek_seconds / entry.duration).max(0.0)
+                        } else {
+                            0.0
+                        };
+                        entry.state = style::animation::AnimationState::Paused(progress);
+                    });
+                } else {
+                    self.hold_time.set(Some(*time));
+                    if let Some(timeline_time) = self.timeline_current_time_ms() {
+                        self.start_time
+                            .set(Some(timeline_time - *time / self.playback_rate.get()));
+                        self.hold_time.set(None);
+                    }
                 }
             },
             None => {
@@ -429,6 +446,9 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
             },
         }
         self.finished.set(false);
+        if let Some(effect) = self.associated_effect.get() {
+            effect.update_animation_manager_registration(&self);
+        }
         Ok(())
     }
 
