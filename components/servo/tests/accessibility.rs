@@ -99,9 +99,9 @@ fn test_navigate_creates_new_accessibility_update() {
     let root_web_area = assert_tree_structure_and_get_root_web_area(&tree);
 
     let result = find_first_matching_node(root_web_area, |node| {
-        node.role() == accesskit::Role::TextRun
+        node.role() == accesskit::Role::Label
     });
-    let text_node = result.expect("Should be exactly one TextRun in the tree");
+    let text_node = result.expect("Should be exactly one static text node in the tree");
 
     assert_eq!(text_node.value().as_deref(), Some("page 1"));
 
@@ -112,8 +112,8 @@ fn test_navigate_creates_new_accessibility_update() {
 
     let root_node = tree.state().root();
     let result =
-        find_first_matching_node(root_node, |node| node.role() == accesskit::Role::TextRun);
-    let text_node = result.expect("Should be exactly one TextRun in the tree");
+        find_first_matching_node(root_node, |node| node.role() == accesskit::Role::Label);
+    let text_node = result.expect("Should be exactly one static text node in the tree");
 
     assert_eq!(text_node.value().as_deref(), Some("page 2"));
 }
@@ -130,7 +130,7 @@ fn test_accessibility_after_navigate_and_back() {
     let root_web_area = assert_tree_structure_and_get_root_web_area(&tree);
 
     let result = find_all_matching_nodes_in_tree_order(root_web_area, |node| {
-        node.role() == accesskit::Role::TextRun
+        node.role() == accesskit::Role::Label
     });
     assert_eq!(result.len(), 1);
     let text_node = result[0];
@@ -145,7 +145,7 @@ fn test_accessibility_after_navigate_and_back() {
 
     let root_node = tree.state().root();
     let result = find_all_matching_nodes_in_tree_order(root_node, |node| {
-        node.role() == accesskit::Role::TextRun
+        node.role() == accesskit::Role::Label
     });
     assert_eq!(result.len(), 1);
     let text_node = result[0];
@@ -159,7 +159,7 @@ fn test_accessibility_after_navigate_and_back() {
 
     let root_node = tree.state().root();
     let result = find_all_matching_nodes_in_tree_order(root_node, |node| {
-        node.role() == accesskit::Role::TextRun
+        node.role() == accesskit::Role::Label
     });
     assert_eq!(result.len(), 1);
     let text_node = result[0];
@@ -392,7 +392,7 @@ fn test_accessibility_text_change() {
     );
     let update = expect_single_update(&servo_test, delegate);
     // Appending text always re-sends the two nodes whose contents changed
-    let _ = find_node_with_role(&update, Role::TextRun);
+    let _ = find_node_with_role(&update, Role::Label);
     let heading = find_node_with_role(&update, Role::Heading);
     assert_eq!(heading.children().len(), 1);
     tree.update_and_process_changes(update, &mut NoOpChangeHandler);
@@ -544,8 +544,8 @@ fn test_accessibility_children_of_heading_change() {
     );
     let heading_children: Vec<_> = heading.children().collect();
     assert_eq!(heading_children.len(), 2);
-    assert_eq!(heading_children[0].role(), Role::TextRun);
-    assert_eq!(heading_children[1].role(), Role::GenericContainer);
+    assert_eq!(heading_children[0].role(), Role::Label);
+    assert_eq!(heading_children[1].role(), Role::Code);
 
     let _ = evaluate_javascript(
         &servo_test,
@@ -579,9 +579,9 @@ fn test_accessibility_descendants_of_heading_change() {
     );
     let heading_children: Vec<_> = heading.children().collect();
     assert_eq!(heading_children.len(), 3);
-    assert_eq!(heading_children[0].role(), Role::TextRun);
-    assert_eq!(heading_children[1].role(), Role::GenericContainer);
-    assert_eq!(heading_children[2].role(), Role::TextRun);
+    assert_eq!(heading_children[0].role(), Role::Label);
+    assert_eq!(heading_children[1].role(), Role::Emphasis);
+    assert_eq!(heading_children[2].role(), Role::Label);
 
     let em = heading_children[1];
     assert_eq!(em.children().collect::<Vec<_>>().len(), 2);
@@ -956,12 +956,12 @@ fn test_accessibility_bounds_are_computed_for_inline_elements() {
     );
     assert!(heading.has_bounds());
 
-    let em = find_first_matching_node(heading, |node| node.role() == GenericContainer)
-        .expect("Heading should have one GenericContainer child");
+    let em = find_first_matching_node(heading, |node| node.role() == Role::Emphasis)
+        .expect("Heading should have one Emphasis child");
     assert!(em.has_bounds());
 
-    let strong = find_first_matching_node(em, |node| node.role() == GenericContainer)
-        .expect("<em> should have one GenericContainer child");
+    let strong = find_first_matching_node(em, |node| node.role() == Role::Strong)
+        .expect("<em> should have one Strong child");
     assert!(strong.has_bounds());
 }
 
@@ -1472,7 +1472,12 @@ fn test_accessibility_aria_hidden() {
         webview.clone(),
         "document.getElementById('region').removeAttribute('aria-hidden');",
     );
-    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
+        find_first_matching_node(tree.state().root(), |node| {
+            node.data().html_tag() == Some("div") && !node.is_hidden()
+        })
+        .is_some()
+    });
     assert_region_hidden(&tree, false);
 
     let _ = evaluate_javascript(
@@ -1480,7 +1485,12 @@ fn test_accessibility_aria_hidden() {
         webview.clone(),
         "document.getElementById('region').setAttribute('aria-hidden','true');",
     );
-    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
+        find_first_matching_node(tree.state().root(), |node| {
+            node.data().html_tag() == Some("div") && node.is_hidden()
+        })
+        .is_some()
+    });
     assert_region_hidden(&tree, true);
 
     let _ = evaluate_javascript(
@@ -1493,7 +1503,18 @@ fn test_accessibility_aria_hidden() {
         webview.clone(),
         "document.getElementById('region').removeAttribute('aria-hidden');",
     );
-    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
+        let root = tree.state().root();
+        let region_visible = find_first_matching_node(root, |node| {
+            node.data().html_tag() == Some("div") && !node.is_hidden()
+        })
+        .is_some();
+        let updated = find_first_matching_node(root, |node| {
+            node.role() == Role::Button && node.label().as_deref() == Some("Updated")
+        })
+        .is_some();
+        region_visible && updated
+    });
     assert_region_hidden(&tree, false);
     let root = assert_tree_structure_and_get_root_web_area(&tree);
     let updated = find_first_matching_node(root, |node| {
@@ -4158,9 +4179,9 @@ fn test_accessibility_focus_moves() {
 
     let focused_node = tree.state().focus().expect("Should be a focused node");
     assert_eq!(
-        focused_node.data().html_tag(),
-        Some("html"),
-        "Focus is on document root node on initial page load"
+        focused_node.role(),
+        Role::RootWebArea,
+        "Focus is on the root web area on initial page load"
     );
 
     press_tab_key(&webview);
@@ -4197,9 +4218,9 @@ fn test_accessibility_focus_moves() {
 
     let focused_node = tree.state().focus().expect("Should be a focused node");
     assert_eq!(
-        focused_node.data().html_tag(),
-        Some("html"),
-        "Focus is back on document root node after clicking skip link"
+        focused_node.role(),
+        Role::RootWebArea,
+        "Focus is back on the root web area after clicking skip link"
     );
 
     press_tab_key(&webview);
@@ -4725,7 +4746,7 @@ fn find_all_matching_nodes_in_tree_order(
         if predicate(&candidate) {
             result.push(candidate);
         }
-        for child in candidate.children() {
+        for child in candidate.children().rev() {
             children.push_front(child);
         }
     }
