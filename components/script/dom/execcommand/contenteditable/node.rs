@@ -2551,12 +2551,28 @@ impl Node {
         // the source. Preserve it rather than serializing it as a space or
         // non-breaking space; in particular, trailing newlines must remain
         // newlines after nearby visible text is deleted.
+        // When the scan starts at the end of a non-editable island, the
+        // following whitespace is the first editable whitespace after that
+        // atomic island. Like line-start whitespace, it must remain
+        // non-breaking; canonicalizing it to an ordinary space loses the
+        // island-boundary spacing when deletion removes an intervening break.
+        let starts_after_noneditable_island = if start_offset == 0 {
+            start_node.GetPreviousSibling().is_some_and(|previous| {
+                !previous.is_editable(cx) && previous.is_inline_node(cx)
+            })
+        } else {
+            start_node
+                .children()
+                .nth(start_offset as usize - 1)
+                .is_some_and(|previous| !previous.is_editable(cx) && previous.is_inline_node(cx))
+        };
         let replacement_whitespace = if let Some(newline) = single_source_newline {
             newline.to_string()
         } else {
             Node::canonical_space_sequence(
                 length,
                 inline_boundary_before_whitespace ||
+                    starts_after_noneditable_island ||
                     (start_offset == 0 && start_node.follows_a_line_break(cx)),
                 inline_boundary_after_whitespace ||
                     (end_offset == end_node.len() && end_node.precedes_a_line_break(cx)),
