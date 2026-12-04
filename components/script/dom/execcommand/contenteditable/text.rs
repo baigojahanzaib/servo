@@ -159,6 +159,27 @@ impl Text {
         collapses && self.upcast::<Node>().follows_a_line_break(cx)
     }
 
+    /// Length of the collapsible linefeed run at the start of this text when
+    /// the text begins a line. Unlike spaces, source linefeeds in
+    /// collapsing white-space modes are formatting whitespace and are not
+    /// preserved as non-breaking spaces when deletion exposes them.
+    pub(crate) fn invisible_line_start_newline_len(&self, cx: &mut JSContext) -> u32 {
+        if !self.upcast::<Node>().follows_a_line_break(cx) {
+            return 0;
+        }
+        let mut length = 0;
+        while length < self.upcast::<Node>().len() &&
+            self.data()
+                .chars()
+                .nth(length as usize)
+                .is_some_and(|c| matches!(c, '\n' | '\r')) &&
+            self.is_collapsible_whitespace_at(cx, length)
+        {
+            length += 1;
+        }
+        length
+    }
+
     /// Whether the text after `offset` is collapsible whitespace rendered
     /// invisible because it ends a line. Canonicalizing that whitespace to a
     /// non-breaking space must not make it a visible forward-delete target.

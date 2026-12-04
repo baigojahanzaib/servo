@@ -489,6 +489,25 @@ impl Selection {
             unreachable!("Must always be able to delete");
         }
 
+        // Forward deletion can expose collapsible linefeeds at the start of
+        // a line in the trailing text node. Those linefeeds are invisible and
+        // belong to the same deletion operation; remove them before
+        // canonicalization can turn them into visible non-breaking spaces.
+        if direction == SelectionDeleteDirection::Forward &&
+            end_node.is_editable(cx) &&
+            let Some(end_text) = end_node.downcast::<Text>()
+        {
+            let invisible_whitespace_len = end_text.invisible_line_start_newline_len(cx);
+            if invisible_whitespace_len != 0 &&
+                end_text
+                    .upcast::<CharacterData>()
+                    .DeleteData(cx, 0, invisible_whitespace_len)
+                    .is_err()
+            {
+                unreachable!("Must always be able to delete invisible whitespace");
+            }
+        }
+
         // Step 27. Canonicalize whitespace at the active range's start, with fix collapsed space false.
         let (start_container, start_offset) = self.start_boundary(cx);
         start_container.canonicalize_whitespace_preserving_inline_boundaries(cx, start_offset, false);
