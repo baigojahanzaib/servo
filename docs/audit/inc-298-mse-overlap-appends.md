@@ -45,3 +45,19 @@ The implementation now keeps a bounded 768KiB tail of the accepted byte stream p
 This handles differently fragmented retransmission without guessing media-time extents or dropping forward bytes. Init/refeed/resequence/sequence-mode/nonzero-timestampOffset paths remain bypassed. Exact whole-append dedupe from inc-297 stays in place because it is cheaper and covers exact retry bursts before byte matching.
 
 Validation of the byte-precise version is pending.
+
+## Byte-precise validation
+
+Exact commit release validation: `/home/ubuntu/wltest/inc298b-youtube.log`, 58s YouTube watch run on Xvfb.
+
+- 128 fully contained overlapping appends skipped;
+- 87 exact whole-append duplicates skipped;
+- zero partial suffix/prefix trims occurred in this run;
+- zero matroska `reading large block` / `file might be corrupt` errors;
+- zero GStreamer criticals and zero panics;
+- media append indexing continued forward through at least 70s video / 63s audio;
+- two presenter generations occurred, but unlike prior runs the second was not preceded by demux corruption/player error; stream recreation/adaptation remains a separate open mechanism.
+
+The absence of partial trims means containment skipping was the exercised path in this run. The run validates the central premise that retransmitted overlapping chunks are byte-identical media-stream fragments and must not be concatenated. It does not yet prove the trim path on YouTube; that path is mechanism-complete for boundary-crossing chunks but had no observed boundary-crossing case in this sample.
+
+Verdict: validated partial mechanism fix for corruption/decode amplification. Original YouTube lag/root stall and non-corruption player recreation remain open.
