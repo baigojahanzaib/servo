@@ -784,10 +784,17 @@ impl Painter {
             self.reblit_parked_frame();
         }
 
-        // Kick off a new render if the paint thread is idle and there is new
-        // content. A repaint triggered only by frame completion
-        // (`PaintThreadFrameReady`) consumes the frame but never starts a new
-        // render — otherwise rendering would loop forever.
+        self.kick_off_async_render()
+    }
+
+    /// Kick off a new asynchronous paint-thread render if the paint thread is
+    /// idle and there is new content. A repaint triggered only by frame
+    /// completion (`PaintThreadFrameReady`) consumes the frame but never
+    /// starts a new render — otherwise rendering would loop forever. Returns
+    /// the content reasons that could not be launched yet and must remain
+    /// pending; an empty result means all current content reasons were either
+    /// launched or no longer need to be preserved.
+    fn kick_off_async_render(&mut self) -> RepaintReason {
         let repaint_reason = self.needs_repaint.get();
         let new_content_reason = repaint_reason.difference(RepaintReason::PaintThreadFrameReady);
         if new_content_reason.is_empty() {
@@ -799,8 +806,6 @@ impl Painter {
             return RepaintReason::empty();
         };
         if self.paint_thread_requested_generation.get() != paint_thread.completed_generation() {
-            // A render is already in flight; preserve the pending content reason so
-            // it is rendered once the in-flight frame completes.
             return new_content_reason;
         }
 
@@ -2419,6 +2424,16 @@ impl Painter {
             }
         }
 
+        // WebRender has now published the scene, so it is safe to start async
+        // rasterization without waiting for an embedder paint. Launching any
+        // earlier races the resource/scene transaction; launching only from
+        // embedder paint causes a redundant present of the parked frame first.
+        if self.paint_thread.borrow().is_some() && servo_config::pref!(gfx_async_paint_composite) {
+            let deferred = self.kick_off_async_render();
+            let frame_ready = self.needs_repaint.get() & RepaintReason::PaintThreadFrameReady;
+            self.needs_repaint.set(deferred | frame_ready);
+        }
+
         // If we received a new frame and a repaint isn't necessary, it may be that this
         // is the last frame that was pending. In that case, trigger a manual repaint so
         // that the screenshot can be taken at the end of the repaint procedure.
@@ -2429,7 +2444,21 @@ impl Painter {
     }
 
     pub(crate) fn webviews_needing_repaint(&self) -> Vec<WebViewId> {
-        if self.needs_repaint() {
+        // In async paint-thread mode, content invalidations mean that
+        // rasterization should start, not that a consumable frame exists yet.
+        // Notifying then makes the embedder re-blit and present the parked
+        // previous frame, followed by a second present when rasterization
+        // completes. Only expose the frame-ready transition in that mode.
+        let ready_for_embedder = if self.paint_thread.borrow().is_some() &&
+            servo_config::pref!(gfx_async_paint_composite)
+        {
+            self.needs_repaint
+                .get()
+                .contains(RepaintReason::PaintThreadFrameReady)
+        } else {
+            self.needs_repaint()
+        };
+        if ready_for_embedder {
             self.webview_renderers
                 .values()
                 .map(|webview_renderer| webview_renderer.id)
