@@ -61,6 +61,56 @@ impl MediaSource {
         self.core.resequence_track(track);
     }
 
+    /// Mark a source buffer active once an initialization segment has been
+    /// appended. Keep the active list ordered like sourceBuffers: player
+    /// libraries use activeSourceBuffers both for membership and ordering.
+    pub(crate) fn activate_source_buffer(&self, buffer: &SourceBuffer) {
+        if self.active_source_buffers.contains(buffer) {
+            return;
+        }
+        let source_position = self
+            .source_buffers
+            .position(buffer)
+            .unwrap_or(usize::MAX);
+        let mut insertion = self.active_source_buffers.len();
+        for index in 0..self.active_source_buffers.len() {
+            let existing_position = self
+                .active_source_buffers
+                .get(index)
+                .and_then(|existing| self.source_buffers.position(&existing))
+                .unwrap_or(usize::MAX);
+            if existing_position > source_position {
+                insertion = index;
+                break;
+            }
+        }
+        self.active_source_buffers.insert(insertion, buffer);
+        self.queue_active_source_buffers_event(true);
+    }
+
+    fn queue_active_source_buffers_event(&self, added: bool) {
+        let list = Trusted::new(&*self.active_source_buffers);
+        self.global()
+            .task_manager()
+            .media_element_task_source()
+            .queue(task!(mse_active_source_buffers_event: move |cx| {
+                let list = list.root();
+                let name = if added {
+                    Atom::from("addsourcebuffer")
+                } else {
+                    Atom::from("removesourcebuffer")
+                };
+                let event = Event::new(
+                    cx,
+                    &list.global(),
+                    name,
+                    EventBubbles::DoesNotBubble,
+                    EventCancelable::NotCancelable,
+                );
+                event.upcast::<Event>().fire(cx, list.upcast());
+            }));
+    }
+
     pub(crate) fn reopen_if_ended(&self) {
         if self.ready_state.get() == MediaSourceReadyState::Ended {
             eprintln!("[mse] mediasource Ended -> Open on append");
@@ -338,7 +388,12 @@ impl MediaSourceMethods<crate::DomTypeHolder> for MediaSource {
 
     /// <https://w3c.github.io/media-source/#dom-mediasource-removesourcebuffer>
     fn RemoveSourceBuffer(&self, source_buffer: &SourceBuffer) -> Fallible<()> {
+        let was_active = self.active_source_buffers.contains(source_buffer);
         self.source_buffers.remove(source_buffer);
+        self.active_source_buffers.remove(source_buffer);
+        if was_active {
+            self.queue_active_source_buffers_event(false);
+        }
         Ok(())
     }
 

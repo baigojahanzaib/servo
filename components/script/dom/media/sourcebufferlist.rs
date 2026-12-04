@@ -50,6 +50,30 @@ impl SourceBufferList {
         self.buffers.borrow_mut().push(Dom::from_ref(buffer));
     }
 
+    pub(crate) fn insert(&self, index: usize, buffer: &SourceBuffer) {
+        self.buffers
+            .borrow_mut()
+            .insert(index, Dom::from_ref(buffer));
+    }
+
+    pub(crate) fn get(&self, index: usize) -> Option<DomRoot<SourceBuffer>> {
+        self.buffers
+            .borrow()
+            .get(index)
+            .map(|buffer| DomRoot::from_ref(&**buffer))
+    }
+
+    pub(crate) fn position(&self, buffer: &SourceBuffer) -> Option<usize> {
+        self.buffers
+            .borrow()
+            .iter()
+            .position(|candidate| std::ptr::eq(&**candidate, buffer))
+    }
+
+    pub(crate) fn contains(&self, buffer: &SourceBuffer) -> bool {
+        self.position(buffer).is_some()
+    }
+
     pub(crate) fn remove(&self, buffer: &SourceBuffer) {
         self.buffers
             .borrow_mut()

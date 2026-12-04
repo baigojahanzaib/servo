@@ -672,6 +672,8 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
             ms.reopen_if_ended();
         }
         let mut bytes = crate::dom::bindings::buffer_source::get_buffer_source_copy((&data).into());
+        let append_contains_init =
+            webm_init_len(&bytes).is_some() || fmp4_init_len(&bytes).is_some();
         if self.container_kind.get() == 0 && bytes.len() >= 8 {
             if bytes[..4] == [0x1A, 0x45, 0xDF, 0xA3] {
                 self.container_kind.set(1);
@@ -811,6 +813,9 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
                         requested: None,
                     });
                 }
+            }
+            if append_contains_init {
+                ms.activate_source_buffer(self);
             }
         }
         self.updating.set(true);
