@@ -18,6 +18,78 @@ use webrender_api::{
 };
 
 
+struct GLPlayerWork {
+    message: GLPlayerMsgForward,
+    weak_video_renderer: Weak<Mutex<MediaFrameRenderer>>,
+    glplayer_id: Arc<RwLock<Option<u64>>>,
+}
+
+fn glplayer_worker_sender() -> crossbeam_channel::Sender<GLPlayerWork> {
+    static SENDER: std::sync::OnceLock<crossbeam_channel::Sender<GLPlayerWork>> =
+        std::sync::OnceLock::new();
+    SENDER
+        .get_or_init(|| {
+            let (sender, receiver) = crossbeam_channel::unbounded::<GLPlayerWork>();
+            std::thread::Builder::new()
+                .name("GLPlayerHandler".to_owned())
+                .spawn(move || {
+                    while let Ok(work) = receiver.recv() {
+                        handle_glplayer_work(work);
+                    }
+                })
+                .expect("Could not create GL player handler thread");
+            sender
+        })
+        .clone()
+}
+
+fn handle_glplayer_work(work: GLPlayerWork) {
+    trace!("GLPlayer message {:?}", work.message);
+
+    // A missing renderer/frame must still answer Lock: WebRender blocks in
+    // its external-image callback until a response arrives. Texture zero is
+    // the default texture and composites as empty/black; dropping the reply
+    // can instead deadlock the paint pipeline during element teardown.
+    let video_renderer = work.weak_video_renderer.upgrade();
+    match work.message {
+        GLPlayerMsgForward::Lock(sender) => {
+            let response = video_renderer.and_then(|video_renderer| {
+                video_renderer
+                    .lock()
+                    .unwrap()
+                    .current_frame_holder
+                    .as_mut()
+                    .map(|holder| {
+                        holder.lock();
+                        holder.get()
+                    })
+            });
+            sender
+                .send(response.unwrap_or((0, Size2D::new(0, 0), 0)))
+                .unwrap();
+        },
+        GLPlayerMsgForward::Unlock() => {
+            if let Some(video_renderer) = video_renderer {
+                if let Some(holder) = video_renderer
+                    .lock()
+                    .unwrap()
+                    .current_frame_holder
+                    .as_mut()
+                {
+                    holder.unlock()
+                }
+            }
+        },
+        GLPlayerMsgForward::PlayerId(id) => {
+            let mut glplayer_id = work.glplayer_id.write().unwrap();
+            if let Some(already_set_id) = *glplayer_id {
+                error!("Player id already set to {already_set_id} will be replaced with {id}");
+            }
+            *glplayer_id = Some(id);
+        },
+    }
+}
+
 #[derive(MallocSizeOf, PartialEq)]
 enum FrameStatus {
     Locked,
@@ -153,44 +225,22 @@ impl MediaFrameRenderer {
         let glplayer_id = self.glplayer_id.clone();
         let callback = GenericCallback::new(move |message| {
             let message = message.unwrap();
-            trace!("GLPlayer message {:?}", message);
 
-            // WebRender blocks in its external-image lock callback until this
-            // handler replies. Queueing that reply through the media-element
-            // script task couples compositing to unrelated script/GC work and
-            // can stall video presentation on busy pages. The frame holder is
-            // already behind Arc<Mutex> and contains no DOM/GC objects, so the
-            // GL player thread can service lock/unlock directly while keeping
-            // message ordering.
-            let Some(video_renderer) = weak_video_renderer.upgrade() else {
-                return;
-            };
-
-            match message {
-                GLPlayerMsgForward::Lock(sender) => {
-                    if let Some(holder) = video_renderer
-                        .lock()
-                        .unwrap()
-                        .current_frame_holder
-                        .as_mut() {
-                            holder.lock();
-                            sender.send(holder.get()).unwrap();
-                        };
-                },
-                GLPlayerMsgForward::Unlock() => {
-                    if let Some(holder) = video_renderer
-                        .lock()
-                        .unwrap()
-                        .current_frame_holder
-                        .as_mut() { holder.unlock() }
-                },
-                GLPlayerMsgForward::PlayerId(id) => {
-                    let mut glplayer_id = glplayer_id.write().unwrap();
-                    if let Some(already_set_id) = *glplayer_id {
-                        error!("Player id already set to {already_set_id} will be replaced with {id}");
-                    }
-                    *glplayer_id = Some(id);
-                },
+            // WebRender blocks in its external-image lock callback until the
+            // reply arrives, but the GenericCallback itself may run on the
+            // process-wide router thread. Do the frame-holder work on a small
+            // dedicated worker: neither the script thread nor the router is
+            // allowed to gate compositing, while this channel preserves the
+            // GL player's lock/unlock ordering.
+            if glplayer_worker_sender()
+                .send(GLPlayerWork {
+                    message,
+                    weak_video_renderer: weak_video_renderer.clone(),
+                    glplayer_id: glplayer_id.clone(),
+                })
+                .is_err()
+            {
+                warn!("Could not service GL player message");
             }
         })
         .expect("Could not create callback");

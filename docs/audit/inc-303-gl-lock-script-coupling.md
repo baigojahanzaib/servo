@@ -18,15 +18,20 @@ mechanism for playback/hover jank even when decoding and GL upload are healthy.
 
 ## Fix
 
-`MediaFrameRenderer` now services `Lock`, `Unlock`, and `PlayerId` directly
-inside the `GenericCallback`. The renderer state is already protected by
-`Arc<Mutex>` and `FrameHolder`/`VideoFrame` contain no DOM or GC objects, so
-script-task mediation is unnecessary. `GLPlayerThread` still processes lock
-and unlock messages in order.
+`MediaFrameRenderer` now forwards `Lock`, `Unlock`, and `PlayerId` messages
+from the `GenericCallback` to a small process-wide `GLPlayerHandler` worker
+thread. The callback itself only enqueues work and returns. This avoids both
+bad couplings:
 
-In multi-process mode the callback executes on the creating process's router
-thread rather than the script thread; the work is small and nonblocking, which
-matches `GenericCallback`'s contract.
+- the original script-task queue made compositing wait behind script/GC;
+- direct handling in the callback could block the process-wide router thread,
+  which is unsafe because frame rendering can wait for router-delivered image
+  key replies while holding the renderer mutex.
+
+The renderer state is protected by `Arc<Mutex>`, and `FrameHolder`/`VideoFrame`
+contain no DOM or GC objects. The worker preserves lock/unlock ordering. A
+lock with no live renderer or frame still replies with the default texture
+and zero size; dropping that reply can deadlock WebRender during teardown.
 
 ## Validation
 
