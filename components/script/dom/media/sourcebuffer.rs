@@ -1191,7 +1191,8 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
         self.seq_append_end.set(0.0);
         self.refeed_queue.borrow_mut().clear();
         self.retained.borrow_mut().clear();
-        self.init_cache.borrow_mut().clear();
+        // Init is SourceBuffer state, not queued media: keeping it across
+        // aborts lets media-only fmp4 appends keep their real timescales.
         self.updating.set(false);
         if std::env::var("FEATHER_MEDIA_DBG").is_ok() { eprintln!("[mse] abort track={} — parser state reset", self.track_id.get()); }
         // Abort declares a discontinuity: the next append is a new stream
