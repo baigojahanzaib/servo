@@ -583,6 +583,14 @@ impl<'dom> ServoLayoutElement<'dom> {
             self.element.get_state_for_layout().contains(ElementState::MODAL)
     }
 
+    /// Whether this element is actually disabled, including form-control
+    /// disablement inherited from a disabled `<fieldset>`.
+    pub fn accessibility_is_disabled(&self) -> bool {
+        self.element
+            .get_state_for_layout()
+            .contains(ElementState::DISABLED)
+    }
+
     /// The current checkedness of an input control, if this element is one.
     pub fn accessibility_checkedness(&self) -> Option<bool> {
         self.element

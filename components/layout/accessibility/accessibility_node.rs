@@ -456,9 +456,13 @@ impl AccessibilityNode {
             .as_element()
             .is_some_and(|element| element_supports_click_activation(&element));
         self.update_action_support(Action::Click, clickable);
-        if self.role() == Role::RootWebArea {
-            self.update_action_support(Action::Focus, true);
-        }
+        let focusable = dom_node
+            .as_element()
+            .is_some_and(|element| element_is_accessibility_focusable(&element));
+        self.update_action_support(
+            Action::Focus,
+            focusable || self.role() == Role::RootWebArea,
+        );
 
         local_damage.insert(self.update_contenteditable_from_dom_node(dom_node));
 
@@ -1693,7 +1697,12 @@ impl AccessibilityNode {
         ) && !disabled;
         self.update_action_support(Action::SetTextSelection, text_selection_actions);
         let text_editing_actions = text_selection_actions && !read_only;
-        self.update_action_support(Action::Focus, text_selection_actions);
+        if matches!(
+            self.role(),
+            Role::TextInput | Role::MultilineTextInput | Role::PasswordInput
+        ) {
+            self.update_action_support(Action::Focus, text_selection_actions);
+        }
         self.update_action_support(Action::SetValue, text_editing_actions);
         self.update_action_support(Action::ReplaceSelectedText, text_editing_actions);
         let text_control_selection = dom_element.accessibility_text_selection();
@@ -2924,6 +2933,58 @@ fn role_from_role_attribute(dom_element: &ServoLayoutElement<'_>) -> Option<Role
         });
     }
     Some(role)
+}
+
+/// Whether the element can receive DOM focus. This intentionally follows the
+/// focusable-area rules rather than click activation: ARIA roles alone do not
+/// make elements focusable, while `tabindex` does.
+fn element_is_accessibility_focusable(dom_element: &ServoLayoutElement<'_>) -> bool {
+    let local_name = dom_element.local_name().to_ascii_lowercase();
+    if dom_element.accessibility_is_disabled() {
+        return false;
+    }
+
+    if dom_element
+        .attribute_as_str(&ns!(), &local_name!("tabindex"))
+        .and_then(|value| value.trim().parse::<i32>().ok())
+        .is_some()
+    {
+        return true;
+    }
+
+    match local_name {
+        local_name!("a") | local_name!("area") => dom_element
+            .attribute(&ns!(), &local_name!("href"))
+            .is_some(),
+        local_name!("input") => {
+            dom_element
+                .attribute_as_str(&ns!(), &local_name!("type"))
+                .unwrap_or("text")
+                .trim()
+                .to_ascii_lowercase() !=
+                "hidden"
+        },
+        local_name!("button") |
+        local_name!("select") |
+        local_name!("textarea") |
+        local_name!("iframe") |
+        local_name!("dialog") => true,
+        local_name!("summary") => dom_element
+            .accessibility_native_disclosure_state()
+            .is_some(),
+        _ => {
+            dom_element
+                .attribute_as_str(&ns!(), &local_name!("draggable"))
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("true")) ||
+                dom_element
+                    .attribute_as_str(&ns!(), &local_name!("contenteditable"))
+                    .is_some_and(|value| {
+                        value.is_empty() ||
+                            value.eq_ignore_ascii_case("true") ||
+                            value.eq_ignore_ascii_case("plaintext-only")
+                    })
+        },
+    }
 }
 
 fn element_supports_click_activation(dom_element: &ServoLayoutElement<'_>) -> bool {
