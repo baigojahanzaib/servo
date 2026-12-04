@@ -1,7 +1,6 @@
 # inc-353: accessibility combobox implicit popup
 
-Status: implementation prepared locally; PR sequencing waits for the preceding
-adapter PR because only one accessibility/accesskit PR should be open at a time.
+Status: fixed and validated end-to-end on Linux AT-SPI.
 
 ## Concrete defect
 
@@ -27,3 +26,16 @@ implicit listbox because the attribute is present.
 
 Regression coverage extends `test_accessibility_select_value_and_mutation` to
 assert the implicit listbox popup on native `<select>`.
+
+## Linux AT-SPI validation
+
+Exact validation output is `/home/ubuntu/wltest/inc353-atspi.txt`. The native
+`<select>` now exposes both popup state and the listbox popup object attribute:
+
+```text
+combo box 'Select input' children=0 | states=enabled,expandable,focusable,sensitive,showing,visible,has-popup; attrs=haspopup:listbox,id:select
+```
+
+The same run preserves prior fixes: explicit menu popup semantics remain
+`haspopup:menu`, and exposed static text remains AT-SPI role `static` with
+exact Text-interface contents.
