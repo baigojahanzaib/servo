@@ -3502,6 +3502,31 @@ fn test_accessibility_text_character_geometry() {
 }
 
 #[test]
+fn test_accessibility_placeholder_is_not_editable_text_content() {
+    let url = "data:text/html,<!DOCTYPE html><input aria-label='Text' placeholder='hint'>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let input = find_first_matching_node(root.clone(), |node| node.role() == Role::TextInput)
+        .expect("Input should be exposed as a text input");
+    assert_eq!(input.placeholder(), Some("hint"));
+    assert_eq!(input.value().as_deref(), Some(""));
+    assert!(
+        find_first_matching_node(root.clone(), |node| {
+            node.role() == Role::TextRun && node.data().value() == Some("hint")
+        })
+        .is_none(),
+        "Placeholder presentation must not be exposed as editable text"
+    );
+    assert!(
+        find_first_matching_node(root, |node| {
+            node.role() == Role::TextRun && node.data().value() == Some("")
+        })
+        .is_some(),
+        "The empty editor text run must remain exposed"
+    );
+}
+
+#[test]
 fn test_accessibility_empty_input_caret() {
     let url = "data:text/html,<!DOCTYPE html><input id='text' aria-label='Text' placeholder='hint'>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
