@@ -225,7 +225,7 @@ impl Text {
         // if node is a Text node and its parent's resolved value for "white-space" is neither "pre" nor "pre-wrap"
         // and start offset is not zero and the (start offset − 1)st code unit of start node's data is a space (0x0020) or
         // non-breaking space (0x00A0)
-        let has_preserve_space = self
+        let white_space_collapse = self
             .upcast::<Node>()
             .GetParentNode()
             .and_then(|parent_node| {
@@ -233,16 +233,48 @@ impl Text {
                     .downcast::<Element>()
                     .and_then(|element| element.style(cx))
             })
-            .is_some_and(|style| {
-                // Note that for "pre" and "pre-wrap", the longhand "white-space-collapse: preserve" applies
-                // https://www.w3.org/TR/css-text-4/#white-space-property
-                style.get_inherited_text().white_space_collapse != WhiteSpaceCollapse::Preserve
-            });
+            .map(|style| style.get_inherited_text().white_space_collapse);
         let has_space_character = self
             .data()
             .chars()
             .nth(offset as usize)
-            .is_some_and(|c| space_characters.contains(&&c));
-        has_preserve_space && has_space_character
+            .is_some_and(|c| {
+                if !space_characters.contains(&&c) {
+                    return false;
+                }
+                if matches!(c, '\n' | '\r') {
+                    white_space_collapse == Some(WhiteSpaceCollapse::Collapse)
+                } else {
+                    white_space_collapse.is_some_and(|collapse| {
+                        collapse != WhiteSpaceCollapse::Preserve
+                    })
+                }
+            });
+        has_space_character
+    }
+
+    /// Whether the character at `offset` is ASCII whitespace that collapses
+    /// with adjacent whitespace in this text node's white-space mode.
+    pub(crate) fn is_collapsible_whitespace_at(&self, cx: &mut JSContext, offset: u32) -> bool {
+        let Some(c) = self.data().chars().nth(offset as usize) else {
+            return false;
+        };
+        let Some(white_space_collapse) = self
+            .upcast::<Node>()
+            .GetParentNode()
+            .and_then(|parent_node| {
+                parent_node
+                    .downcast::<Element>()
+                    .and_then(|element| element.style(cx))
+            })
+            .map(|style| style.get_inherited_text().white_space_collapse)
+        else {
+            return false;
+        };
+        match white_space_collapse {
+            WhiteSpaceCollapse::Collapse => matches!(c, ' ' | '\t' | '\n' | '\r'),
+            WhiteSpaceCollapse::PreserveBreaks => matches!(c, ' ' | '\t'),
+            _ => false,
+        }
     }
 }

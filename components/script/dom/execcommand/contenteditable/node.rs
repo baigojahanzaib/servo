@@ -2376,7 +2376,7 @@ impl Node {
                     text.has_whitespace_and_has_parent_with_whitespace_preserve(
                         cx,
                         start_offset - 1,
-                        &[&'\u{0020}', &'\u{00A0}'],
+                        &[&'\u{0020}', &'\u{00A0}', &'\n', &'\r'],
                     )
                 })
             {
@@ -2392,7 +2392,11 @@ impl Node {
         // Step 5. Let length equal zero.
         let mut length = 0;
         // Step 6. Let collapse spaces be true if start offset is zero and start node follows a line break, otherwise false.
-        let mut collapse_spaces = start_offset == 0 && start_node.follows_a_line_break(cx);
+        let starts_after_preserved_newline = start_node.downcast::<Text>().is_some_and(|text| {
+            start_offset != 0 && text.has_preserved_newline_at(cx, start_offset - 1)
+        });
+        let mut collapse_spaces = (start_offset == 0 && start_node.follows_a_line_break(cx)) ||
+            starts_after_preserved_newline;
         // Step 7. Repeat the following steps:
         let mut inline_boundary_after_whitespace = false;
         loop {
@@ -2433,18 +2437,15 @@ impl Node {
                 text.has_whitespace_and_has_parent_with_whitespace_preserve(
                     cx,
                     end_offset,
-                    &[&'\u{0020}', &'\u{00A0}'],
+                    &[&'\u{0020}', &'\u{00A0}', &'\n', &'\r'],
                 )
             {
                 // Step 7.3.1. If fix collapsed space is true, and collapse spaces is true,
                 // and the end offsetth code unit of end node's data is a space (0x0020):
                 // call deleteData(end offset, 1) on end node, then continue this loop from the beginning.
-                let has_space_at_offset = text
-                    .data()
-                    .chars()
-                    .nth(end_offset as usize)
-                    .is_some_and(|c| c == '\u{0020}');
-                if fix_collapsed_space && collapse_spaces && has_space_at_offset {
+                let collapsible_whitespace_at_offset =
+                    text.is_collapsible_whitespace_at(cx, end_offset);
+                if fix_collapsed_space && collapse_spaces && collapsible_whitespace_at_offset {
                     if text
                         .upcast::<CharacterData>()
                         .DeleteData(cx, end_offset, 1)
@@ -2454,13 +2455,10 @@ impl Node {
                     }
                     continue;
                 }
-                // Step 7.3.2. Set collapse spaces to true if the end offsetth code unit of
-                // end node's data is a space (0x0020), false otherwise.
-                collapse_spaces = text
-                    .data()
-                    .chars()
-                    .nth(end_offset as usize)
-                    .is_some_and(|c| c == '\u{0020}');
+                // Collapsible ASCII whitespace forms one logical whitespace unit.
+                // Non-breaking whitespace remains part of canonicalization but does
+                // not collapse with adjacent characters.
+                collapse_spaces = collapsible_whitespace_at_offset;
                 // Step 7.3.3. Add one to end offset.
                 end_offset += 1;
                 // Step 7.3.4. Add one to length.
@@ -2531,13 +2529,31 @@ impl Node {
         // Step 9. Let replacement whitespace be the canonical space sequence of length length.
         // non-breaking start is true if start offset is zero and start node follows a line break, and false otherwise.
         // non-breaking end is true if end offset is end node's length and end node precedes a line break, and false otherwise.
-        let replacement_whitespace = Node::canonical_space_sequence(
-            length,
-            inline_boundary_before_whitespace ||
-                (start_offset == 0 && start_node.follows_a_line_break(cx)),
-            inline_boundary_after_whitespace ||
-                (end_offset == end_node.len() && end_node.precedes_a_line_break(cx)),
-        );
+        let single_source_newline = if length == 1 {
+            start_node.downcast::<Text>().and_then(|text| {
+                text.data()
+                    .chars()
+                    .nth(start_offset as usize)
+                    .filter(|c| matches!(c, '\n' | '\r'))
+            })
+        } else {
+            None
+        };
+        // A solitary newline already represents the collapsible whitespace in
+        // the source. Preserve it rather than serializing it as a space or
+        // non-breaking space; in particular, trailing newlines must remain
+        // newlines after nearby visible text is deleted.
+        let replacement_whitespace = if let Some(newline) = single_source_newline {
+            newline.to_string()
+        } else {
+            Node::canonical_space_sequence(
+                length,
+                inline_boundary_before_whitespace ||
+                    (start_offset == 0 && start_node.follows_a_line_break(cx)),
+                inline_boundary_after_whitespace ||
+                    (end_offset == end_node.len() && end_node.precedes_a_line_break(cx)),
+            )
+        };
         let mut replacement_whitespace_chars = replacement_whitespace.chars();
         // Step 10. While (start node, start offset) is before (end node, end offset):
         while bp_position(cx.no_gc(), &start_node, start_offset, &end_node, end_offset) ==
