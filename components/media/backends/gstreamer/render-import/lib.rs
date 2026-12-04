@@ -409,6 +409,42 @@ impl RenderImport {
         let gl = &self.gl;
         let width = frame.width() as i32;
         let height = frame.height() as i32;
+
+        // Device-identity verification (first frame only): the same-device
+        // injection is the correctness backbone — if the frame texture is
+        // NOT on ANGLE's device, the import crosses devices and real drivers
+        // misbehave where WARP tolerates. ID3D11DeviceChild::GetDevice is
+        // vtable index 3 (IUnknown 0-2, then GetDevice); the returned device
+        // carries a reference that must be released (IUnknown::Release,
+        // vtable index 2).
+        static DEVICE_CHECKED: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        if !DEVICE_CHECKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            unsafe {
+                let tex = frame.native_handle() as *mut *mut usize;
+                if !tex.is_null() {
+                    let vtable = *tex;
+                    let get_device: unsafe extern "system" fn(
+                        *mut std::ffi::c_void,
+                        *mut *mut std::ffi::c_void,
+                    ) = std::mem::transmute(*vtable.add(3));
+                    let mut dev: *mut std::ffi::c_void = std::ptr::null_mut();
+                    get_device(tex as *mut std::ffi::c_void, &mut dev);
+                    let angle_dev = self.egl.query_angle_d3d11_device();
+                    eprintln!(
+                        "[video-import] DEVICE-CHECK: frame-device={:p} angle-device={:?} same={}",
+                        dev,
+                        angle_dev,
+                        Some(dev) == angle_dev
+                    );
+                    if !dev.is_null() {
+                        let release: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32 =
+                            std::mem::transmute(*(*(dev as *mut *mut usize)).add(2));
+                        release(dev);
+                    }
+                }
+            }
+        }
         // Cheap honest validation: caps claiming zero/negative extent
         // can only be a negotiation bug; importing them would either
         // no-op or read incoherently.
