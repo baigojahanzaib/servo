@@ -1004,11 +1004,20 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
             *self.webm_indexer.borrow_mut() = indexer;
         }
         {
-            const APPEND_TAIL_LIMIT: usize = 2 * 1024 * 1024;
+            // Video bitstreams can move through the 2 MiB audio-oriented
+            // horizon in seconds at high bitrates, while retransmitted SABR
+            // chunks may arrive much later. Keep a larger byte-precision
+            // horizon for video; it is still small compared with decoder and
+            // compositor memory for the same video.
+            let append_tail_limit = if self.mime_type.str().starts_with("video/") {
+                8 * 1024 * 1024
+            } else {
+                2 * 1024 * 1024
+            };
             let mut tail = self.append_tail.borrow_mut();
             tail.extend_from_slice(&bytes);
-            if tail.len() > APPEND_TAIL_LIMIT {
-                let excess = tail.len() - APPEND_TAIL_LIMIT;
+            if tail.len() > append_tail_limit {
+                let excess = tail.len() - append_tail_limit;
                 tail.drain(..excess);
             }
         }
