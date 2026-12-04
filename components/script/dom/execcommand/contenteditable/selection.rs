@@ -470,6 +470,17 @@ impl Selection {
                 (node.is::<Text>() && node.len() != 0) ||
                     (!node.is::<HTMLBRElement>() && !node.is_invisible(cx))
             });
+        let remove_collapsed_block_prop_before_end_block = end_boundary_is_at_block_start &&
+            !selection_removes_content_before_end_block &&
+            start_block.as_ref().zip(end_block.as_ref()).is_some_and(
+                |(start_block, end_block)| {
+                    start_block.is_editing_host() &&
+                        end_block.GetParentNode().as_deref() == Some(&**start_block) &&
+                        end_block.GetPreviousSibling().is_some_and(|previous| {
+                            previous.is_collapsed_block_prop(cx)
+                        })
+                },
+            );
 
         // Step 25. For each node in node list:
         for node in node_list.iter() {
@@ -578,6 +589,14 @@ impl Selection {
             }
         }
 
+        if remove_collapsed_block_prop_before_end_block &&
+            let Some(end_block) = end_block.as_ref() &&
+            let Some(previous) = end_block.GetPreviousSibling() &&
+            previous.is_collapsed_block_prop(cx)
+        {
+            previous.remove_self(cx);
+        }
+
         // Step 27. Canonicalize whitespace at the active range's start, with fix collapsed space false.
         let (start_container, start_offset) = self.start_boundary(cx);
         start_container.canonicalize_whitespace_preserving_inline_boundaries(cx, start_offset, false);
@@ -593,6 +612,7 @@ impl Selection {
         // Step 30. If block merging is false, or start block or end block is null, or start block is not
         // in the same editing host as end block, or start block and end block are the same:
         if block_merging == SelectionDeletionBlockMerging::Skip ||
+            remove_collapsed_block_prop_before_end_block ||
             (end_boundary_is_at_block_start &&
                 selection_removes_content_before_end_block &&
                 start_block
