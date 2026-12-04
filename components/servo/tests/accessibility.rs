@@ -1395,7 +1395,7 @@ fn test_accessibility_clickable_roles_and_actions() {
 
 #[test]
 fn test_accessibility_focus_actions_for_focusable_elements() {
-    let url = "data:text/html,<!DOCTYPE html><a href='%23target' aria-label='Link focus'>link</a><button aria-label='Button focus'>button</button><input type='checkbox' aria-label='Checkbox focus'><select aria-label='Select focus'></select><textarea aria-label='Area focus'></textarea><div role='button' tabindex='0' aria-label='Tab focus'>tab</div><div role='button' tabindex='-1' aria-label='Negative focus'>negative</div><div contenteditable='true' aria-label='Edit focus'>edit</div><button id='disabled' aria-label='Disabled focus' disabled>disabled</button>";
+    let url = "data:text/html,<!DOCTYPE html><a href='%23target' aria-label='Link focus'>link</a><button aria-label='Button focus'>button</button><input type='checkbox' aria-label='Checkbox focus'><select aria-label='Select focus'></select><textarea aria-label='Area focus'></textarea><div role='button' tabindex='0' aria-label='Tab focus'>tab</div><div role='button' tabindex='-1' aria-label='Negative focus'>negative</div><div contenteditable='true' aria-label='Edit focus'>edit</div><button id='disabled' aria-label='Disabled focus' disabled>disabled</button><fieldset disabled><button aria-label='Inherited disabled focus'>inherited</button></fieldset><div role='button' tabindex='0' aria-disabled='true' aria-label='ARIA disabled focus'>aria</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
     macro_rules! find_by_label {
         ($tree:expr, $label:expr) => {{
@@ -1419,10 +1419,27 @@ fn test_accessibility_focus_actions_for_focusable_elements() {
             "{label} should support accessibility focus"
         );
     }
+    for label in ["Disabled focus", "Inherited disabled focus", "ARIA disabled focus"] {
+        assert!(
+            find_by_label!(&tree, label).data().is_disabled(),
+            "{label} should expose disabled state"
+        );
+    }
     assert!(
         !find_by_label!(&tree, "Disabled focus")
             .data()
             .supports_action(Action::Focus)
+    );
+    assert!(
+        !find_by_label!(&tree, "Inherited disabled focus")
+            .data()
+            .supports_action(Action::Focus)
+    );
+    assert!(
+        find_by_label!(&tree, "ARIA disabled focus")
+            .data()
+            .supports_action(Action::Focus),
+        "aria-disabled alone should not remove DOM focusability"
     );
 
     let _ = evaluate_javascript(
@@ -1431,11 +1448,9 @@ fn test_accessibility_focus_actions_for_focusable_elements() {
         "document.getElementById('disabled').removeAttribute('disabled');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
-    assert!(
-        find_by_label!(&tree, "Disabled focus")
-            .data()
-            .supports_action(Action::Focus)
-    );
+    let disabled_node = find_by_label!(&tree, "Disabled focus");
+    assert!(disabled_node.data().supports_action(Action::Focus));
+    assert!(!disabled_node.data().is_disabled());
 }
 
 #[test]
