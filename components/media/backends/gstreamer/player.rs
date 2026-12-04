@@ -441,6 +441,11 @@ struct MseDrainState {
     /// but a user-visible seek still has skip semantics: continuous decode may
     /// pass through the skipped interval, it may not present it.
     forward_discard_until_bits: AtomicU64,
+    /// Set while a forward-passthrough discard window is waiting for the
+    /// first frame at or beyond its target. That first frame is the moment
+    /// the seek becomes presentable, so it — not the speculative seek call —
+    /// anchors the media clock.
+    forward_anchor_pending: AtomicBool,
     started_at: Mutex<Option<std::time::Instant>>,
     video_dropped: AtomicU64,
     audio_dropped: AtomicU64,
@@ -467,6 +472,7 @@ impl MseDrainState {
             reanchor_allowed: AtomicBool::new(true),
             frontier_bits: AtomicU64::new(0.0f64.to_bits()),
             forward_discard_until_bits: AtomicU64::new(0.0f64.to_bits()),
+            forward_anchor_pending: AtomicBool::new(false),
             started_at: Mutex::new(None),
             video_dropped: AtomicU64::new(0),
             audio_dropped: AtomicU64::new(0),
@@ -518,17 +524,36 @@ impl MseDrainState {
         if target.is_finite() && target > 0.0 {
             self.forward_discard_until_bits
                 .store(target.to_bits(), Ordering::SeqCst);
+            self.forward_anchor_pending.store(true, Ordering::SeqCst);
         }
     }
 
     fn clear_forward_discard_until(&self) {
         self.forward_discard_until_bits
             .store(0.0f64.to_bits(), Ordering::SeqCst);
+        self.forward_anchor_pending.store(false, Ordering::SeqCst);
     }
 
     fn should_discard_forward_passthrough(&self, media_time: f64) -> bool {
         let until = f64::from_bits(self.forward_discard_until_bits.load(Ordering::SeqCst));
         until > 0.0 && media_time < until
+    }
+
+    /// Consume the one-shot forward-passthrough clock anchor when decode
+    /// reaches the seek target. Without this anchor the target frame arrives
+    /// `seek_delta` ahead of the old clock and the bounded per-frame catch-up
+    /// correction turns the skip into sustained fast-forward playback.
+    fn consume_forward_passthrough_anchor(&self, media_time: f64) -> Option<f64> {
+        let until = f64::from_bits(self.forward_discard_until_bits.load(Ordering::SeqCst));
+        if until <= 0.0 || media_time < until {
+            return None;
+        }
+        if !self.forward_anchor_pending.swap(false, Ordering::SeqCst) {
+            return None;
+        }
+        self.forward_discard_until_bits
+            .store(0.0f64.to_bits(), Ordering::SeqCst);
+        Some(until)
     }
 
     fn set_stream_shift(&self, shift: f64) {
@@ -613,6 +638,16 @@ impl MseDrainState {
             return Some(f64::from_bits(self.seek_target_bits.load(Ordering::SeqCst)));
         }
         None
+    }
+
+    /// Pin reported position at a forward-passthrough seek target while
+    /// decode chews the skipped interval. Unlike `start_drain`, this does
+    /// not arm generation markers or shift recalibration: forward
+    /// passthrough preserves the existing byte stream.
+    fn pin_forward_seek_recovery(&self, target_secs: f64) {
+        self.seek_target_bits
+            .store(target_secs.to_bits(), Ordering::SeqCst);
+        *self.started_at.lock().unwrap() = Some(std::time::Instant::now());
     }
 
     fn start_drain(&self, generation: u64, target_secs: f64) {
@@ -1137,6 +1172,7 @@ impl PlayerInner {
                 // nudges where holes are worse than the tiny drift.
                 let seek_delta = time - self.media_clock.lock().unwrap().now();
                 if seek_delta > 0.5 {
+                    self.mse_drain.pin_forward_seek_recovery(time);
                     self.mse_drain.set_forward_discard_until(time);
                     self.presenter_stash.frames.lock().unwrap().clear();
                     eprintln!(
@@ -1850,10 +1886,11 @@ impl GStreamerPlayer {
                         if audio_drain.is_audio_draining() {
                             return Ok(gstreamer::FlowSuccess::Ok);
                         }
-                        if let Some(media_time) = sample
+                        let audio_media_time = sample
                             .buffer()
                             .and_then(|b| b.pts())
-                            .map(|t| t.nseconds() as f64 / 1_000_000_000.0 - audio_drain.stream_shift()) &&
+                            .map(|t| t.nseconds() as f64 / 1_000_000_000.0 - audio_drain.stream_shift());
+                        if let Some(media_time) = audio_media_time &&
                             audio_drain.should_discard_forward_passthrough(media_time)
                         {
                             static ADROP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1862,6 +1899,15 @@ impl GStreamerPlayer {
                                 eprintln!("[mse] forward-seek audio drop n={} media_time={:.3}", n, media_time);
                             }
                             return Ok(gstreamer::FlowSuccess::Ok);
+                        }
+                        if let Some(media_time) = audio_media_time &&
+                            let Some(target) = audio_drain.consume_forward_passthrough_anchor(media_time)
+                        {
+                            eprintln!(
+                                "[mse] forward-seek clock anchored target={:.3} first_media_time={:.3}",
+                                target, media_time
+                            );
+                            audio_clock.lock().unwrap().reanchor(target);
                         }
                         if let Some(pts_ns) = sample
                             .buffer()
@@ -2649,6 +2695,13 @@ offset + elapsed
                                     eprintln!("[mse] forward-seek video drop n={} media_time={:.3}", n, mt);
                                 }
                                 return Ok(gstreamer::FlowSuccess::Ok);
+                            }
+                            if let Some(target) = video_drain.consume_forward_passthrough_anchor(mt) {
+                                eprintln!(
+                                    "[mse] forward-seek clock anchored target={:.3} first_media_time={:.3}",
+                                    target, mt
+                                );
+                                frame_clock.lock().unwrap().reanchor(target);
                             }
                         }
                         let Some(frame) = render.lock().unwrap().get_frame_from_sample(sample)
