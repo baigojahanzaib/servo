@@ -246,11 +246,13 @@ impl RenderImport {
             },
         };
 
-        // HOTFIX-C: windows zero-copy import force-disabled — libGLESv2.dll
-        // crash on real NVIDIA hardware (build7 regression, deterministic
-        // in-driver access violation seconds after launch with video content).
-        // The CPU NV12 path is the proven fallback; import is cut at the root.
-        let enabled = false;
+        // Windows zero-copy ships default-OFF (build7 hardware-crash hotfix:
+        // deterministic libGLESv2.dll access violation on real drivers). The
+        // lifetime fix candidates land behind SERVO_MEDIA_IMPORT=1 opt-in for
+        // hardware verification before the default flips back on.
+        let enabled = std::env::var("SERVO_MEDIA_IMPORT")
+            .map(|v| v != "0")
+            .unwrap_or(false);
         if !enabled {
             eprintln!("[video-import] probe: egl-display: true | d3d11-plugin: {plugin_ok} | disabled-via-env — CPU path");
             return None;
@@ -451,7 +453,17 @@ impl RenderImport {
                 let image = unsafe {
                     self.egl
                         .import_image(frame.native_handle() as egl::EGLClientBuffer, &attribs)
-                }?;
+                };
+                if image.is_none() {
+                    let err = unsafe { (gl.get_error)() };
+                    eprintln!(
+                        "[video-import] STAGE-FAIL import plane={} slice={} w={} h={} glerr=0x{:x} — eglCreateImage rejected the d3d11 texture",
+                        plane, frame.subresource_index(), width, height, err
+                    );
+                    unsafe { (gl.delete_textures)(2, plane_textures.as_ptr()) };
+                    return None;
+                }
+                let image = image.unwrap();
                 let texture = plane_textures[plane as usize];
                 unsafe {
                     (gl.bind_texture)(egl::GL_TEXTURE_2D, texture);
@@ -549,6 +561,26 @@ impl RenderImport {
             (gl.uniform1i)(self.uv_loc.get(), 1);
 
             (gl.draw_arrays)(egl::GL_TRIANGLES, 0, 3);
+
+            // Completion guarantee before teardown: glFlush only queues
+            // the blit — teardown of the plane textures and the later
+            // sample release must not race the GPU's read of the source
+            // texture. glFinish blocks until the conversion has actually
+            // executed, closing the async window entirely. Cost is nil at
+            // frame rate: this thread has no other work while it waits.
+            (gl.finish)();
+            let blit_err = (gl.get_error)();
+            if blit_err != 0 {
+                eprintln!(
+                    "[video-import] STAGE-FAIL blit w={} h={} slice0 glerr=0x{:x} — conversion itself erroring on real driver",
+                    width, height, blit_err
+                );
+                (gl.bind_framebuffer)(egl::GL_FRAMEBUFFER, 0);
+                (gl.delete_framebuffers)(1, &fbo);
+                (gl.delete_textures)(2, plane_textures.as_ptr());
+                (gl.delete_textures)(1, &out_texture);
+                return None;
+            }
 
             // teardown: framebuffer and source plane textures are
             // per-frame; the output texture survives in the frame.
