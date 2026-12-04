@@ -581,7 +581,8 @@ impl<'a> NodeRef<'a> {
     }
 
     pub fn is_multiline(&self) -> bool {
-        self.role() == Role::MultilineTextInput
+        self.role() == Role::MultilineTextInput ||
+            self.data().is_content_editable() == Some(true)
     }
 
     pub fn is_password_input(&self) -> bool {

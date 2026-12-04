@@ -70,6 +70,7 @@ use profile_traits::mem::ProfilerChan as MemProfilerChan;
 use profile_traits::time::ProfilerChan as TimeProfilerChan;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use script_bindings::cell::{DomRefCell, Ref};
+use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethods;
 use script_bindings::dom::UnrootedDom;
 use script_bindings::domstring::TracedDOMString;
 use script_bindings::interfaces::{HasOrigin, WindowHelpers};
@@ -4366,6 +4367,25 @@ impl Window {
                                 cx,
                                 EditingAction::InsertText(text.to_string()),
                             );
+                        } else if target.is_editing_host() {
+                            let document = target.owner_doc();
+                            if let Some(selection) = document.GetSelection(cx) {
+                                let can_edit_selection = if action_request.action ==
+                                    Action::SetValue
+                                {
+                                    selection.SelectAllChildren(cx, &target).is_ok()
+                                } else {
+                                    document
+                                        .active_editing_host()
+                                        .is_some_and(|host| host == target)
+                                };
+                                if can_edit_selection {
+                                    document.perform_editing_action(
+                                        cx,
+                                        &EditingAction::InsertText(text.to_string()),
+                                    );
+                                }
+                            }
                         }
                     }
                 },
