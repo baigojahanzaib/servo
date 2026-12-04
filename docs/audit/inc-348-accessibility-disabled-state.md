@@ -1,6 +1,6 @@
 # inc-348: accessibility disabled state
 
-Status: implementation in progress.
+Status: fixed and validated end-to-end on Linux AT-SPI.
 
 ## Concrete defect
 

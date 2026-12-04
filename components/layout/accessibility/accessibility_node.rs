@@ -1122,13 +1122,14 @@ impl AccessibilityNode {
     }
 
     /// Update popup type from `aria-haspopup`. ARIA true is equivalent to
-    /// menu; false, empty, absent, and unknown values expose no popup type.
+    /// menu; false, empty, and unknown values expose no popup type. When the
+    /// attribute is absent, comboboxes have an implicit listbox popup.
     fn update_has_popup_from_dom_element(
         &mut self,
         dom_element: &ServoLayoutElement<'_>,
     ) -> LocalAccessibilityDamage {
-        let has_popup = dom_element
-            .attribute_as_str(&ns!(), &local_name!("aria-haspopup"))
+        let attribute = dom_element.attribute_as_str(&ns!(), &local_name!("aria-haspopup"));
+        let has_popup = attribute
             .map(str::trim)
             .and_then(|value| {
                 if value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("menu") {
@@ -1144,6 +1145,9 @@ impl AccessibilityNode {
                 } else {
                     None
                 }
+            })
+            .or_else(|| {
+                (attribute.is_none() && self.role() == Role::ComboBox).then_some(HasPopup::Listbox)
             });
         if self.accesskit_node.has_popup() == has_popup {
             return LocalAccessibilityDamage::empty();

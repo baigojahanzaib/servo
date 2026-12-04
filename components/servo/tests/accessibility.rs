@@ -3748,6 +3748,7 @@ fn test_accessibility_select_value_and_mutation() {
         let select = find_first_matching_node(root, |node| node.role() == Role::ComboBox)
             .expect("Tree should include the select");
         assert_eq!(select.value().as_deref(), Some("Two"));
+        assert_eq!(select.has_popup(), Some(HasPopup::Listbox));
         assert_eq!(select.children().count(), 0);
     }
 

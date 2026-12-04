@@ -1,6 +1,6 @@
 # inc-351: accessibility static text ranges
 
-Status: implementation in progress.
+Status: fixed and validated end-to-end on Linux AT-SPI.
 
 ## Concrete defect
 
@@ -30,3 +30,8 @@ text-input behavior.
 
 Regression coverage: `leaf_label_supports_text_ranges` verifies that a value-
 backed leaf label supports text ranges and round-trips its full text.
+
+End-to-end validation: `/home/ubuntu/wltest/inc351-atspi.txt` shows static text
+children exposing Text-interface contents across headings, links, buttons, form
+labels, details text, list items, and dialog text; for example
+`textlen=10 text='Wide probe'` and `textlen=12 text='Current link'`.
