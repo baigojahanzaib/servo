@@ -17,7 +17,6 @@ use webrender_api::{
     ImageDescriptorFlags, ImageFormat, ImageKey,
 };
 
-use crate::tasks::task_source::SendableTaskSource;
 
 #[derive(MallocSizeOf, PartialEq)]
 enum FrameStatus {
@@ -148,50 +147,51 @@ impl MediaFrameRenderer {
     pub(crate) fn setup(
         &mut self,
         player_id: usize,
-        task_source: SendableTaskSource,
         weak_video_renderer: Weak<Mutex<MediaFrameRenderer>>,
     ) {
         self.player_id = Some(player_id);
         let glplayer_id = self.glplayer_id.clone();
         let callback = GenericCallback::new(move |message| {
             let message = message.unwrap();
-            let weak_video_renderer = weak_video_renderer.clone();
+            trace!("GLPlayer message {:?}", message);
 
-            let glplayer_id = glplayer_id.clone();
-            task_source.queue(task!(handle_glplayer_message: move || {
-                trace!("GLPlayer message {:?}", message);
+            // WebRender blocks in its external-image lock callback until this
+            // handler replies. Queueing that reply through the media-element
+            // script task couples compositing to unrelated script/GC work and
+            // can stall video presentation on busy pages. The frame holder is
+            // already behind Arc<Mutex> and contains no DOM/GC objects, so the
+            // GL player thread can service lock/unlock directly while keeping
+            // message ordering.
+            let Some(video_renderer) = weak_video_renderer.upgrade() else {
+                return;
+            };
 
-                let Some(video_renderer) = weak_video_renderer.upgrade() else {
-                    return;
-                };
-
-                match message {
-                    GLPlayerMsgForward::Lock(sender) => {
-                        if let Some(holder) = video_renderer
-                            .lock()
-                            .unwrap()
-                            .current_frame_holder
-                            .as_mut() {
-                                holder.lock();
-                                sender.send(holder.get()).unwrap();
-                            };
-                    },
-                    GLPlayerMsgForward::Unlock() => {
-                        if let Some(holder) = video_renderer
-                            .lock()
-                            .unwrap()
-                            .current_frame_holder
-                            .as_mut() { holder.unlock() }
-                    },
-                    GLPlayerMsgForward::PlayerId(id) => {
-                        let mut glplayer_id = glplayer_id.write().unwrap();
-                        if let Some(already_set_id) = *glplayer_id {
-                            error!("Player id already set to {already_set_id} will be replaced with {id}");
-                        }
-                        *glplayer_id = Some(id);
-                    },
-                }
-            }));
+            match message {
+                GLPlayerMsgForward::Lock(sender) => {
+                    if let Some(holder) = video_renderer
+                        .lock()
+                        .unwrap()
+                        .current_frame_holder
+                        .as_mut() {
+                            holder.lock();
+                            sender.send(holder.get()).unwrap();
+                        };
+                },
+                GLPlayerMsgForward::Unlock() => {
+                    if let Some(holder) = video_renderer
+                        .lock()
+                        .unwrap()
+                        .current_frame_holder
+                        .as_mut() { holder.unlock() }
+                },
+                GLPlayerMsgForward::PlayerId(id) => {
+                    let mut glplayer_id = glplayer_id.write().unwrap();
+                    if let Some(already_set_id) = *glplayer_id {
+                        error!("Player id already set to {already_set_id} will be replaced with {id}");
+                    }
+                    *glplayer_id = Some(id);
+                },
+            }
         })
         .expect("Could not create callback");
 

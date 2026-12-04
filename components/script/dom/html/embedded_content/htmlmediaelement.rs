@@ -3031,17 +3031,12 @@ impl HTMLMediaElement {
         *self.player.borrow_mut() = Some(player);
         self.register_player_memory_association();
 
-        let task_source = self
-            .owner_global()
-            .task_manager()
-            .media_element_task_source()
-            .to_sendable();
         let weak_video_renderer = Arc::downgrade(&self.video_renderer);
 
         self.video_renderer
             .lock()
             .unwrap()
-            .setup(player_id, task_source, weak_video_renderer);
+            .setup(player_id, weak_video_renderer);
 
         Ok(())
     }
