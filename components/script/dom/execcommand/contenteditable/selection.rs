@@ -354,6 +354,11 @@ impl Selection {
             break;
         }
 
+        // An end boundary at the very start of a block does not select any
+        // contents of that block. Treating the block as a merge source strips
+        // its wrappers even though none of its contents participated in the
+        // deletion.
+        let end_boundary_is_at_block_start = end_offset == 0 && end_block == end_node;
         // Step 17. If end block is neither a block node nor an editing host, or "span" is not an allowed child of end block,
         // or end block is a td or th, set end block to null.
         let end_block = if (!end_block.is_block_node(cx) && !end_block.is_editing_host()) ||
@@ -415,6 +420,9 @@ impl Selection {
             return;
         }
 
+        let start_text_has_selected_content = start_node.downcast::<Text>().is_some_and(|_| {
+            start_node.is_editable(cx) && start_offset < start_node.len()
+        });
         // Step 22. If start node is an editable Text node, call deleteData() on it, with start offset as
         // the first argument and (length of start node − start offset) as the second argument.
         if start_node.is_editable(cx) &&
@@ -456,6 +464,12 @@ impl Selection {
                 node_list.push(node);
             }
         }
+
+        let selection_removes_content_before_end_block = start_text_has_selected_content ||
+            node_list.iter().any(|node| {
+                (node.is::<Text>() && node.len() != 0) ||
+                    (!node.is::<HTMLBRElement>() && !node.is_invisible(cx))
+            });
 
         // Step 25. For each node in node list:
         for node in node_list.iter() {
@@ -579,6 +593,11 @@ impl Selection {
         // Step 30. If block merging is false, or start block or end block is null, or start block is not
         // in the same editing host as end block, or start block and end block are the same:
         if block_merging == SelectionDeletionBlockMerging::Skip ||
+            (end_boundary_is_at_block_start &&
+                selection_removes_content_before_end_block &&
+                start_block
+                    .as_ref()
+                    .is_some_and(|start_block| start_block.is_editing_host())) ||
             start_block.as_ref().zip(end_block.as_ref()).is_none_or(
                 |(start_block, end_block)| {
                     start_block == end_block || !start_block.same_editing_host(end_block)
