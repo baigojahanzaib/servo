@@ -3024,6 +3024,16 @@ fn collect_accessibility_flat_tree_children<'dom>(
     children: &mut Vec<ServoLayoutNode<'dom>>,
 ) {
     for child in dom_node.flat_tree_children() {
+        // Text-control placeholders are host metadata, not editable value text.
+        // Including their private shadow text run makes an empty control look
+        // non-empty to AccessKit consumers and exposes the placeholder through
+        // the AT-SPI Text interface instead of the placeholder attribute.
+        if child
+            .as_element()
+            .is_some_and(|element| element.is_user_agent_placeholder_container())
+        {
+            continue;
+        }
         if !child.is_in_ua_widget() || child.is_in_semantic_ua_widget() {
             children.push(child);
             continue;

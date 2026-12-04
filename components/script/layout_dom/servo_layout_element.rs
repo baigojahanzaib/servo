@@ -529,6 +529,14 @@ impl<'dom> ServoLayoutElement<'dom> {
         None
     }
 
+    /// Whether this element is the user-agent placeholder container of a text control.
+    /// Placeholder presentation is exposed through the host control's placeholder
+    /// property, not as editable text content.
+    pub fn is_user_agent_placeholder_container(&self) -> bool {
+        self.element.upcast::<Node>().implemented_pseudo_element() ==
+            Some(PseudoElement::Placeholder)
+    }
+
     /// Whether this element's user-agent shadow contents currently carry
     /// accessibility semantics that cannot yet be serialized directly from the host.
     pub fn accessibility_preserves_ua_widget_contents(&self) -> bool {
