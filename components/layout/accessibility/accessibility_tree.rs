@@ -486,7 +486,8 @@ impl AccessibilityTree {
             radio_groups.entry(grouping).or_default().push(*node_id);
         }
 
-        let mut list_items_by_container: FxHashMap<NodeId, Vec<NodeId>> = FxHashMap::default();
+        let mut list_items_by_container: FxHashMap<NodeId, Vec<(NodeId, usize)>> =
+            FxHashMap::default();
         for node_id in &ordered_live_node_ids {
             let Some(node) = self.nodes.get(node_id) else {
                 continue;
@@ -498,27 +499,36 @@ impl AccessibilityTree {
             if role != Role::ListItem {
                 continue;
             }
+            let mut item_container = None;
+            let mut nesting_depth = 0usize;
             while let Some(current) = ancestor {
                 let (current_id, role, parent) = {
                     let current = current.borrow();
                     (current.id(), current.role(), current.parent())
                 };
                 if set_container_roles_for_item(Role::ListItem).contains(&role) {
-                    list_items_by_container
-                        .entry(current_id)
-                        .or_default()
-                        .push(*node_id);
-                    break;
+                    nesting_depth += 1;
+                    if item_container.is_none() {
+                        item_container = Some(current_id);
+                    }
                 }
                 ancestor = parent;
+            }
+            if let Some(container) = item_container {
+                list_items_by_container
+                    .entry(container)
+                    .or_default()
+                    .push((*node_id, nesting_depth));
             }
         }
 
         let mut inferred_positions = FxHashMap::default();
+        let mut inferred_levels = FxHashMap::default();
         for (container, items) in list_items_by_container {
             set_sizes.entry(container).or_insert(items.len());
-            for (index, item) in items.into_iter().enumerate() {
+            for (index, (item, nesting_depth)) in items.into_iter().enumerate() {
                 inferred_positions.insert(item, index);
+                inferred_levels.insert(item, nesting_depth.saturating_sub(1));
             }
         }
 
@@ -530,10 +540,19 @@ impl AccessibilityTree {
             if node.update_size_of_set(set_sizes.get(&node_id).copied()) {
                 update.add(&mut node);
             }
-            if node.role() == Role::ListItem && node.aria_pos_in_set().is_none() &&
-                node.update_position_in_set(inferred_positions.get(&node_id).copied())
-            {
-                update.add(&mut node);
+            if node.role() == Role::ListItem {
+                if node.aria_pos_in_set().is_none() &&
+                    node.update_position_in_set(inferred_positions.get(&node_id).copied())
+                {
+                    update.add(&mut node);
+                }
+                let level = node
+                    .aria_level()
+                    .map(|level| level - 1)
+                    .or_else(|| inferred_levels.get(&node_id).copied());
+                if node.update_level(level) {
+                    update.add(&mut node);
+                }
             }
             let radio_group_members = if node.role() == Role::RadioButton {
                 radio_groupings

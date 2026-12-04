@@ -176,6 +176,9 @@ pub(super) struct AccessibilityNode {
     /// The positive `aria-posinset` value declared by this element, if any.
     /// Native/list-structure positions are inferred only when this is absent.
     aria_pos_in_set: Option<usize>,
+    /// The positive `aria-level` value declared by this element, if any.
+    /// Native/list-structure levels are inferred only when this is absent.
+    aria_level: Option<usize>,
     /// Native radio-button grouping identity, resolved tree-wide into AccessKit node IDs.
     radio_group_key: Option<RadioGroupKey>,
     /// Whether this element uses an explicit or host-language attribute-backed
@@ -212,6 +215,7 @@ impl AccessibilityNode {
             in_page_link_fragment: None,
             aria_set_size: None,
             aria_pos_in_set: None,
+            aria_level: None,
             radio_group_key: None,
             uses_explicit_or_attribute_name: false,
             dirty_state: DirtyState::empty(),
@@ -587,6 +591,10 @@ impl AccessibilityNode {
         self.aria_pos_in_set
     }
 
+    pub(super) fn aria_level(&self) -> Option<usize> {
+        self.aria_level
+    }
+
     pub(super) fn radio_group_key(&self) -> Option<&RadioGroupKey> {
         self.radio_group_key.as_ref()
     }
@@ -648,6 +656,18 @@ impl AccessibilityNode {
         match position {
             Some(position) => self.accesskit_node.set_position_in_set(position),
             None => self.accesskit_node.clear_position_in_set(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        true
+    }
+
+    pub(super) fn update_level(&mut self, level: Option<usize>) -> bool {
+        if self.accesskit_node.level() == level {
+            return false;
+        }
+        match level {
+            Some(level) => self.accesskit_node.set_level(level),
+            None => self.accesskit_node.clear_level(),
         }
         self.dirty_state |= DirtyState::Updated;
         true
@@ -1372,6 +1392,7 @@ impl AccessibilityNode {
         ));
         self.aria_set_size = positive_integer(&local_name!("aria-setsize"));
         self.aria_pos_in_set = positive_integer(&local_name!("aria-posinset"));
+        self.aria_level = positive_integer(&local_name!("aria-level"));
         local_damage.insert(self.set_or_clear_usize_property(
             self.aria_pos_in_set.map(|value| value - 1),
             self.accesskit_node.position_in_set(),
