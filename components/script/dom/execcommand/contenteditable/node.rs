@@ -2170,7 +2170,7 @@ impl Node {
     }
 
     /// <https://w3c.github.io/editing/docs/execCommand/#follows-a-line-break>
-    fn follows_a_line_break(&self, cx: &mut JSContext) -> bool {
+    pub(crate) fn follows_a_line_break(&self, cx: &mut JSContext) -> bool {
         // Step 1. Let offset be zero.
         let mut offset = 0;
         // Step 2. While (node, offset) is not a block boundary point:
@@ -2199,7 +2199,7 @@ impl Node {
     }
 
     /// <https://w3c.github.io/editing/docs/execCommand/#precedes-a-line-break>
-    fn precedes_a_line_break(&self, cx: &mut JSContext) -> bool {
+    pub(crate) fn precedes_a_line_break(&self, cx: &mut JSContext) -> bool {
         let mut node = DomRoot::from_ref(self);
         // Step 1. Let offset be node's length.
         let mut offset = node.len();

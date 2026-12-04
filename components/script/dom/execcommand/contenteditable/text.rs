@@ -7,6 +7,7 @@ use js::context::JSContext;
 use script_bindings::inheritance::Castable;
 use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
 
+use crate::dom::bindings::codegen::Bindings::CharacterDataBinding::CharacterDataMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 use crate::dom::characterdata::CharacterData;
 use crate::dom::element::Element;
@@ -128,6 +129,73 @@ impl Text {
         }
         // Step 11. Return false.
         false
+    }
+
+
+    /// Whether the text before `offset` is collapsible whitespace rendered
+    /// invisible because it starts a line. Canonicalizing that whitespace to
+    /// a non-breaking space must not make it a visible backspace target.
+    pub(crate) fn prefix_is_invisible_collapsible_whitespace(
+        &self,
+        cx: &mut JSContext,
+        offset: u32,
+    ) -> bool {
+        let data = self.data();
+        let prefix: String = data.chars().take(offset as usize).collect();
+        if prefix.is_empty() ||
+            !prefix
+                .chars()
+                .all(|c| matches!(c, '\t' | '\n' | '\r' | ' '))
+        {
+            return false;
+        }
+        let collapses = self
+            .upcast::<Node>()
+            .GetParentElement()
+            .and_then(|parent| parent.style(cx))
+            .is_some_and(|style| {
+                style.get_inherited_text().white_space_collapse == WhiteSpaceCollapse::Collapse
+            });
+        collapses && self.upcast::<Node>().follows_a_line_break(cx)
+    }
+
+    /// Whether the text after `offset` is collapsible whitespace rendered
+    /// invisible because it ends a line. Canonicalizing that whitespace to a
+    /// non-breaking space must not make it a visible forward-delete target.
+    pub(crate) fn suffix_is_invisible_collapsible_whitespace(
+        &self,
+        cx: &mut JSContext,
+        offset: u32,
+    ) -> bool {
+        let data = self.data();
+        let suffix: String = data.chars().skip(offset as usize).collect();
+        if suffix.is_empty() ||
+            !suffix
+                .chars()
+                .all(|c| matches!(c, '\t' | '\n' | '\r' | ' '))
+        {
+            return false;
+        }
+        let collapses = self
+            .upcast::<Node>()
+            .GetParentElement()
+            .and_then(|parent| parent.style(cx))
+            .is_some_and(|style| {
+                style.get_inherited_text().white_space_collapse == WhiteSpaceCollapse::Collapse
+            });
+        collapses && self.upcast::<Node>().precedes_a_line_break(cx)
+    }
+
+
+    pub(crate) fn delete_invisible_whitespace_prefix(&self, cx: &mut JSContext, offset: u32) {
+        let _ = self.upcast::<CharacterData>().DeleteData(cx, 0, offset);
+    }
+
+    pub(crate) fn delete_invisible_whitespace_suffix(&self, cx: &mut JSContext, offset: u32) {
+        let count = self.upcast::<Node>().len().saturating_sub(offset);
+        if count != 0 {
+            let _ = self.upcast::<CharacterData>().DeleteData(cx, offset, count);
+        }
     }
 
     pub(crate) fn has_preserved_newline_at(&self, cx: &mut JSContext, offset: u32) -> bool {

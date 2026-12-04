@@ -8,6 +8,7 @@ use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethod
 use script_bindings::inheritance::Castable;
 
 use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
+use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::document::Document;
 use crate::dom::element::Element;
@@ -134,13 +135,29 @@ pub(crate) fn execute_delete_command(
     }
 
     // Step 2. Canonicalize whitespace at the active range's start.
-    active_range
-        .start_container()
-        .canonicalize_whitespace_preserving_inline_boundaries(cx, active_range.start_offset(), true);
-
-    // Step 3. Let node and offset be the active range's start node and offset.
+    // Collapsible whitespace at the start of a line is invisible, so it is
+    // not a backward-deletion target. Canonicalization would otherwise turn
+    // it into a non-breaking space and make one invisible byte visible to the
+    // deletion algorithm.
     let mut node = active_range.start_container();
     let mut offset = active_range.start_offset();
+    let starts_after_invisible_whitespace = node.downcast::<Text>().is_some_and(|text| {
+        text.prefix_is_invisible_collapsible_whitespace(cx, offset)
+    });
+    let invisible_whitespace_text = if starts_after_invisible_whitespace {
+        node.downcast::<Text>().map(DomRoot::from_ref)
+    } else {
+        None
+    };
+    if starts_after_invisible_whitespace {
+        offset = 0;
+    } else {
+        node.canonicalize_whitespace_preserving_inline_boundaries(cx, offset, true);
+        node = active_range.start_container();
+        offset = active_range.start_offset();
+    }
+
+    // Step 3. Let node and offset be the active range's start node and offset.
 
     let empty_current_block_candidate = node.clone();
     let has_following_content_in_host = editing_host.as_ref().is_some_and(|host| {
@@ -643,6 +660,13 @@ pub(crate) fn execute_delete_command(
             start_node = child;
             start_offset = start_node.len();
         }
+    }
+
+    let deletion_is_collapsed = start_node == node && start_offset == offset;
+    if !deletion_is_collapsed &&
+        let Some(text) = invisible_whitespace_text
+    {
+        text.delete_invisible_whitespace_prefix(cx, active_range.start_offset());
     }
 
     // Step 17. Call collapse(start node, start offset) on the context object's selection.

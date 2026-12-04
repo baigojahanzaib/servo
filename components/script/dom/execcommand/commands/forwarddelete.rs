@@ -85,13 +85,29 @@ pub(crate) fn execute_forward_delete_command(
     }
 
     // Step 2. Canonicalize whitespace at the active range's start.
-    active_range
-        .start_container()
-        .canonicalize_whitespace_preserving_inline_boundaries(cx, active_range.start_offset(), true);
-
-    // Step 3. Let node and offset be the active range's start node and offset.
+    // Collapsible whitespace at the end of a line is invisible, so it is not
+    // a forward-deletion target. Canonicalization would otherwise turn it
+    // into a non-breaking space and make one invisible byte visible to the
+    // deletion algorithm.
     let mut node = active_range.start_container();
     let mut offset = active_range.start_offset();
+    let ends_before_invisible_whitespace = node.downcast::<Text>().is_some_and(|text| {
+        text.suffix_is_invisible_collapsible_whitespace(cx, offset)
+    });
+    let invisible_whitespace_text = if ends_before_invisible_whitespace {
+        node.downcast::<Text>().map(DomRoot::from_ref)
+    } else {
+        None
+    };
+    if ends_before_invisible_whitespace {
+        offset = node.len();
+    } else {
+        node.canonicalize_whitespace_preserving_inline_boundaries(cx, offset, true);
+        node = active_range.start_container();
+        offset = active_range.start_offset();
+    }
+
+    // Step 3. Let node and offset be the active range's start node and offset.
     let mut removed_invisible_nodes = Vec::new();
 
     // An empty blockified flex/grid item is itself the deletion target. Removing
@@ -357,6 +373,9 @@ pub(crate) fn execute_forward_delete_command(
             .is_some_and(|host| !host.is_inclusive_ancestor_of(&end_node));
     if scan_left_editing_host {
         restore_removed_invisible_nodes(cx, &removed_invisible_nodes);
+        if ends_before_invisible_whitespace {
+            return true;
+        }
         if !has_preceding_content_in_host &&
             node.remove_empty_current_block_chain(
                 cx,
@@ -478,6 +497,13 @@ pub(crate) fn execute_forward_delete_command(
         end_offset = 0;
     }
 
+    let deletion_is_collapsed = node == end_node && offset == end_offset;
+    if !deletion_is_collapsed &&
+        let Some(text) = invisible_whitespace_text
+    {
+        text.delete_invisible_whitespace_suffix(cx, active_range.start_offset());
+    }
+
     // Step 15. Call collapse(node, offset) on the context object's selection.
     if selection.Collapse(cx, Some(&node), offset).is_err() {
         unreachable!("Must always be able to collapse the selection");
@@ -494,8 +520,6 @@ pub(crate) fn execute_forward_delete_command(
     // unchanged. Step 11 means the scan walked past a table without finding a
     // visible target, so it restores the removals. Step 12 selects the table as
     // a visible target, so it intentionally keeps them.
-    let deletion_is_collapsed = node == end_node && offset == end_offset;
-
     // Step 17. Delete the selection.
     selection.delete_the_selection(
         cx,
