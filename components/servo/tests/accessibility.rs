@@ -2019,6 +2019,24 @@ fn test_accessibility_list_item_position_and_set_size() {
 }
 
 #[test]
+fn test_accessibility_list_item_level() {
+    let url = "data:text/html,<!DOCTYPE html><ul><li>Outer<ul><li>Inner</li></ul></li><li aria-level='4'>Explicit</li></ul>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let items = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.role() == Role::ListItem
+    });
+    assert_eq!(items.len(), 3);
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| item.data().level())
+            .collect::<Vec<_>>(),
+        vec![Some(0), Some(1), Some(3)],
+    );
+}
+
+#[test]
 fn test_accessibility_native_dialog_modal_state() {
     let url = "data:text/html,<!DOCTYPE html><dialog id='dialog'><p>Dialog contents</p></dialog>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
