@@ -1949,6 +1949,7 @@ fn test_accessibility_basic_table_structure() {
         .expect("Implicit table body should be a row group");
     let row = find_first_matching_node(rowgroup, |node| node.role() == Role::Row)
         .expect("Table row should be exposed");
+    assert_eq!(row.label(), None);
     let cell = find_first_matching_node(row, |node| node.role() == Role::Cell)
         .expect("Table cell should be exposed");
     assert!(cell.children().any(|child| child.value().as_deref() == Some("Alpha")));

@@ -3405,7 +3405,6 @@ static NAME_FROM_CONTENTS_ROLES: LazyLock<FxHashSet<Role>> = LazyLock::new(|| {
         Role::MenuItemCheckBox,
         Role::MenuItemRadio,
         Role::RadioButton,
-        Role::Row,
         Role::RowHeader,
         Role::Switch,
         Role::Tab,
