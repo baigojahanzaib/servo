@@ -1454,7 +1454,10 @@ impl<'a> NodeRef<'a> {
 
     pub(crate) fn text_runs(&self) -> impl DoubleEndedIterator<Item = NodeRef<'a>> + use<'a> {
         let id = self.id();
-        self.filtered_children(move |node| text_node_filter(id, node))
+        is_text_run_like(self)
+            .then_some(*self)
+            .into_iter()
+            .chain(self.filtered_children(move |node| text_node_filter(id, node)))
     }
 
     fn characters(&self) -> impl Iterator<Item = &'a str> + use<'a> {
@@ -2169,6 +2172,40 @@ mod tests {
         assert!(editable.is_multiline());
         assert!(editable.supports_text_ranges());
         assert_eq!(editable.document_range().text(), "editable");
+    }
+
+    #[test]
+    fn leaf_label_supports_text_ranges() {
+        use accesskit::{Node, TreeId, TreeInfo, TreeUpdate};
+
+        const ROOT_ID: NodeId = NodeId(30);
+        const TEXT_ID: NodeId = NodeId(31);
+
+        let update = TreeUpdate {
+            nodes: vec![
+                (ROOT_ID, {
+                    let mut node = Node::new(Role::Document);
+                    node.set_children(vec![TEXT_ID]);
+                    node
+                }),
+                (TEXT_ID, {
+                    let mut node = Node::new(Role::Label);
+                    node.set_value("static text");
+                    node.set_character_lengths([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
+                    node.set_character_positions([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]);
+                    node.set_character_widths([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+                    node
+                }),
+            ],
+            tree: Some(TreeInfo::new(ROOT_ID)),
+            tree_id: TreeId::ROOT,
+            focus: ROOT_ID,
+        };
+        let tree = crate::Tree::new(update, false);
+        let state = tree.state();
+        let text = state.node_by_id(nid(TEXT_ID)).unwrap();
+        assert!(text.supports_text_ranges());
+        assert_eq!(text.document_range().text(), "static text");
     }
 
     #[test]
