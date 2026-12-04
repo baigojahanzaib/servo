@@ -752,42 +752,16 @@ impl CommandName {
         )
     }
 
-    pub(crate) fn is_enabled(&self, cx: &mut JSContext, range: &Range, editing_host: &Node) -> bool {
-        match self {
-            // The delete command is not enabled in the situation that the cursor is inside the
-            // editing host at the start, where a backspace would do nothing. However, if the
-            // editing host itself is selected then it is enabled.
-            //
-            // Therefore, start at the start_container and traverse its ancestors up to editing
-            // host. If the index remains 0, then there is no effective character to delete and
-            // the command is disabled.
-            CommandName::Delete => {
-                if !range.collapsed() {
-                    return true;
-                }
-                let start_container = range.start_container();
-                if start_container.is_empty_current_block_container(cx) {
-                    return true;
-                }
-                if *start_container == *editing_host {
-                    return range.start_offset() != 0;
-                }
-                let mut current_offset = range.start_offset();
-                for current_ancestor in
-                    start_container.inclusive_ancestors_unrooted(cx, ShadowIncluding::Yes)
-                {
-                    if current_offset != 0 {
-                        return true;
-                    }
-                    if *current_ancestor == editing_host {
-                        return false;
-                    }
-                    current_offset = current_ancestor.index();
-                }
-                false
-            },
-            _ => true,
-        }
+    pub(crate) fn is_enabled(
+        &self,
+        _cx: &mut JSContext,
+        _range: &Range,
+        _editing_host: &Node,
+    ) -> bool {
+        // Non-miscellaneous commands have no command-specific positional
+        // enablement rules: the shared editing-host endpoint check in
+        // selection_if_command_is_enabled is sufficient.
+        true
     }
 
     pub(crate) fn is_enabled_in_plaintext_only_state(&self) -> bool {
