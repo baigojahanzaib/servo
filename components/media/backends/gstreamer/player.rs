@@ -1118,8 +1118,9 @@ impl PlayerInner {
                 // compounded the boot-dance inflation in the reverted
                 // unconditional version). 10s is far beyond decode+
                 // stash depth and far below any real live-edge gap.
+                let pre_forward_clock_now = self.media_clock.lock().unwrap().now();
                 {
-                    let clock_now = self.media_clock.lock().unwrap().now();
+                    let clock_now = pre_forward_clock_now;
                     let real_delta = time - clock_now;
                     if real_delta > 10.0 {
                         // Clamp to the decode frontier (+5s grace for the
@@ -1170,7 +1171,12 @@ impl PlayerInner {
                 // media-time discard threshold; sub-second corrections stay
                 // continuous because those are routine live-player catch-up
                 // nudges where holes are worse than the tiny drift.
-                let seek_delta = time - self.media_clock.lock().unwrap().now();
+                // Discard arming is determined by the clock before any
+                // speculative discontinuity reanchor above. Otherwise a
+                // reanchor directly to a near-frontier target can make the
+                // seek look sub-second and re-admit the exact pre-target
+                // frames the user asked to skip.
+                let seek_delta = time - pre_forward_clock_now;
                 if seek_delta > 0.5 {
                     self.mse_drain.pin_forward_seek_recovery(time);
                     self.mse_drain.set_forward_discard_until(time);
