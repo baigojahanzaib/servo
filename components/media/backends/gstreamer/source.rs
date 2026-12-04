@@ -69,6 +69,16 @@ mod imp {
         pending_eos: AtomicBool,
     }
 
+    impl Drop for ServoSrc {
+        fn drop(&mut self) {
+            eprintln!(
+                "[src-lifecycle] FINALIZE-DROP inst={:x} thread={:?}",
+                self as *const _ as usize,
+                std::thread::current().id()
+            );
+        }
+    }
+
     impl ServoSrc {
         pub fn set_size(&self, size: i64) {
             if self.seeking.load(Ordering::Relaxed) {
@@ -350,10 +360,23 @@ mod imp {
     // This maps between the GObject properties and our internal storage of the
     // corresponding values of the properties.
     impl ObjectImpl for ServoSrc {
+        fn dispose(&self) {
+            eprintln!(
+                "[src-lifecycle] DISPOSE inst={:x} thread={:?}",
+                self as *const _ as usize,
+                std::thread::current().id()
+            );
+        }
+
         // Called right after construction of a new instance
         fn constructed(&self) {
             // Call the parent class' ::constructed() implementation first
             self.parent_constructed();
+            eprintln!(
+                "[src-lifecycle] CONSTRUCT inst={:x} thread={:?}",
+                self as *const _ as usize,
+                std::thread::current().id()
+            );
 
             self.obj()
                 .add(&self.appsrc)
