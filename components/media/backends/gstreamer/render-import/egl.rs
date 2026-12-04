@@ -369,6 +369,7 @@ type GlEnableVertexAttribArray = unsafe extern "C" fn(u32);
 type GlVertexAttribPointer = unsafe extern "C" fn(u32, i32, u32, u32, i32, *const c_void);
 type GlGetError = unsafe extern "C" fn() -> u32;
 type GlFlush = unsafe extern "C" fn();
+type GlFinish = unsafe extern "C" fn();
 type GlEGLImageTargetTexture2DOES = unsafe extern "C" fn(u32, *mut c_void);
 
 pub const GL_TEXTURE_2D: u32 = 0x0DE1;
@@ -418,6 +419,7 @@ pub struct Gles2 {
     pub vertex_attrib_pointer: GlVertexAttribPointer,
     pub get_error: GlGetError,
     pub flush: GlFlush,
+    pub finish: GlFinish,
     pub egl_image_target_texture: GlEGLImageTargetTexture2DOES,
 }
 
@@ -460,6 +462,7 @@ impl Gles2 {
             vertex_attrib_pointer: r(egl_get_proc_address, "glVertexAttribPointer")?,
             get_error: r(egl_get_proc_address, "glGetError")?,
             flush: r(egl_get_proc_address, "glFlush")?,
+            finish: r(egl_get_proc_address, "glFinish")?,
             egl_image_target_texture: r(egl_get_proc_address, "glEGLImageTargetTexture2DOES")?,
         })
     }
