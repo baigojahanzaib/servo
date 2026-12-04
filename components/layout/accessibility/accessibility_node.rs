@@ -513,6 +513,19 @@ impl AccessibilityNode {
             local_damage.insert(LocalAccessibilityDamage::StateChanged);
         }
 
+        let html_class_list = dom_element
+            .attribute_as_str(&ns!(), &local_name!("class"))
+            .map(str::trim)
+            .filter(|class_list| !class_list.is_empty());
+        if self.accesskit_node.html_class_list() != html_class_list {
+            match html_class_list {
+                Some(class_list) => self.accesskit_node.set_html_class_list(class_list),
+                None => self.accesskit_node.clear_html_class_list(),
+            }
+            self.dirty_state |= DirtyState::Updated;
+            local_damage.insert(LocalAccessibilityDamage::StateChanged);
+        }
+
         self.aria_controls_ids = split_aria_idrefs(
             dom_element.attribute_as_str(&ns!(), &local_name!("aria-controls")),
         );
