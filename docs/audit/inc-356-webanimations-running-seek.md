@@ -1,6 +1,6 @@
 # inc-356: Web Animations running seek
 
-Status: implementation prepared; compile and end-to-end validation are pending.
+Status: fixed and validated end-to-end in the Linux shell.
 
 ## Concrete defect
 
@@ -36,3 +36,14 @@ Propagate non-paused seeks into whichever representation exists:
 - mark the containing animation set dirty so the next sample uses the new timeline.
 
 This is the running-animation counterpart to inc-354's paused-seek fix.
+
+## Validation
+
+Exact validation output is `/home/ubuntu/wltest/caretanim-running-atspi.txt`.
+After seeking a running 1000ms animation to 500ms, the next sample reports
+`caret=rgb(0, 255, 0)`, `current≈527.6ms`, and `playState=running`. The paused
+seek regression probe also still reports `rgb(0, 255, 0)`.
+
+Exact compile/build evidence: shell `cargo check` passed
+(`/home/ubuntu/wltest/inc356-shell-check.log`) and release build status 0
+(`/home/ubuntu/wltest/inc356-release-build.log`).
