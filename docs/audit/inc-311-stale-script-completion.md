@@ -30,7 +30,7 @@ self.asap_in_order_scripts_list.clear();
 self.deferred_scripts.clear();
 ```
 
-Classic script completion is not necessarily synchronous with network EOF:
+The crash log strongly implicates navigation/abort timing: `got 200 response for "https://ok.ru/dk"` appears immediately before the panic while many CDN script responses are still being processed. Classic script completion is also not necessarily synchronous with network EOF:
 Servo compiles/instantiates scripts off-thread and then queues the final
 `finish_fetching_a_script` task. Module fetches are also task-queue driven. A
 completion can therefore already be queued when the document clears its pending
@@ -59,3 +59,10 @@ Compile/runtime validation is in progress on branch
 `devin/inc-311-stale-script-completion`. Required runtime probe: load ok.ru,
 confirm no `document.rs` panic, then force video playback and confirm a video
 element plus advancing `currentTime`.
+
+## Validation update
+
+- `LIBCLANG_PATH=/usr/lib/llvm-14/lib SYSTEM_DEPS_DAV1D_BUILD_INTERNAL=always cargo check -p servo --lib` passes.
+- Exact-commit release build completes.
+- A 42s ok.ru run after the fix had `panic=0`, `critical=0`, and no stale-completion warning. This is weak positive evidence only: ok.ru redirected to its anonymous login/interstitial in that run, so no video element existed and the original flaky crash path was not necessarily re-exercised (`/home/ubuntu/wltest/inc311-okru.log`, screenshot `/home/ubuntu/wltest/inc311-okru.png`).
+- A local abort-navigation fixture (`/home/ubuntu/wltest/scriptabort`) navigated successfully with no panic, but did not emit the stale-completion warning; it is not yet proof that the exact stale task window was hit.
