@@ -1031,8 +1031,17 @@ impl ExternalImageHandler for WebRenderExternalImageHandlers {
                     ExternalImageSource::NativeTexture(b) => b,
                     _ => panic!("Wrong type"),
                 };
+                // GStreamer's Linux GL textures already use WebRender's
+                // top-down texel orientation. macOS conversion output is
+                // flipped in its own shader to match the historical inverted
+                // media TexelRect below.
+                let uv = if cfg!(target_os = "linux") {
+                    TexelRect::new(0.0, 0.0, size.width as f32, size.height as f32)
+                } else {
+                    TexelRect::new(0.0, size.height as f32, size.width as f32, 0.0)
+                };
                 ExternalImage {
-                    uv: TexelRect::new(0.0, size.height as f32, size.width as f32, 0.0),
+                    uv,
                     source: ExternalImageSource::NativeTexture(texture_id),
                 }
             },
