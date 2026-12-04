@@ -112,6 +112,21 @@ pub(crate) struct SourceBuffer {
 const MAX_RETAINED_BYTES: usize = 48 * 1024 * 1024;
 
 impl SourceBuffer {
+    fn queue_append_complete(&self) {
+        self.updating.set(true);
+        let this = Trusted::new(self);
+        self.global()
+            .task_manager()
+            .media_element_task_source()
+            .queue(task!(mse_append_complete_events: move |cx| {
+                let this = this.root();
+                this.fire_simple_event_cx(cx, Atom::from("updatestart"));
+                this.fire_simple_event_cx(cx, Atom::from("update"));
+                this.updating.set(false);
+                this.fire_simple_event_cx(cx, Atom::from("updateend"));
+            }));
+    }
+
     fn new_inherited(mime_type: DOMString, _buffered: &TimeRanges) -> SourceBuffer {
         SourceBuffer {
             eventtarget: EventTarget::new_inherited(),
@@ -819,19 +834,64 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
                 self.track_id.get(),
                 bytes.len()
             );
-            self.updating.set(true);
-            let this = Trusted::new(self);
-            self.global()
-                .task_manager()
-                .media_element_task_source()
-                .queue(task!(mse_duplicate_append_complete: move |cx| {
-                    let this = this.root();
-                    this.fire_simple_event_cx(cx, Atom::from("updatestart"));
-                    this.fire_simple_event_cx(cx, Atom::from("update"));
-                    this.updating.set(false);
-                    this.fire_simple_event_cx(cx, Atom::from("updateend"));
-                }));
+            self.queue_append_complete();
             return Ok(());
+        }
+        // Look ahead through the streaming WebM indexer before deciding whether
+        // these bytes may enter the demuxer. The clone lets overlap rejection
+        // leave the indexer's byte-contiguity state untouched.
+        let prev_indexed_tc = self.webm_indexer.borrow().last_timecode();
+        let mut accepted_webm_indexer = None;
+        let timecodes = if self.container_kind.get() != 2 {
+            let mut lookahead = self.webm_indexer.borrow().clone();
+            let scanned = lookahead.feed(&bytes);
+            accepted_webm_indexer = Some(lookahead);
+            scanned
+        } else {
+            Vec::new()
+        };
+        // Non-exact overlap approximation: players re-append already-buffered
+        // media on representation switches. MSE replaces overlapping coded
+        // frames, but concatenating those bytes sends time backward through a
+        // live matroska demuxer and corrupts the stream. Fully overlapped
+        // WebM appends are therefore successful no-ops; partially overlapping
+        // appends still pass through so forward progress is never dropped.
+        if !append_contains_init &&
+            self.mode.get() != AppendMode::Sequence &&
+            self.timestamp_offset.get() == 0.0 &&
+            self.refeed_queue.borrow().is_empty() &&
+            !self.pending_resequence.get() &&
+            !timecodes.is_empty()
+        {
+            let buffered_end = {
+                let ranges = self.buffered.borrow();
+                (0..ranges.len())
+                    .filter_map(|index| ranges.end(index).ok())
+                    .fold(0.0f64, f64::max)
+            };
+            let first = *timecodes.first().unwrap();
+            let last = *timecodes.last().unwrap();
+            let span = if timecodes.len() > 1 {
+                (last - first) / (timecodes.len() - 1) as f64
+            } else if let Some(prev) = prev_indexed_tc {
+                let gap = first - prev;
+                if gap > 0.05 && gap < 30.0 { gap } else { 1.0 }
+            } else {
+                1.0
+            };
+            let estimated_end = last + span;
+            if estimated_end <= buffered_end - 0.05 {
+                eprintln!(
+                    "[mse] skip overlapped webm append track={} first={:.3} end={:.3} buffered_end={:.3} bytes={}",
+                    self.track_id.get(),
+                    first,
+                    estimated_end,
+                    buffered_end,
+                    bytes.len()
+                );
+                self.queue_append_complete();
+                return Ok(());
+            }
         }
         // <https://w3c.github.io/media-source/#dom-sourcebuffer-appendbuffer>
         // updating flips synchronously, the append completes in a queued task
@@ -873,6 +933,9 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
                 ms.activate_source_buffer(self);
             }
         }
+        if let Some(indexer) = accepted_webm_indexer {
+            *self.webm_indexer.borrow_mut() = indexer;
+        }
         if let Some(fingerprint) = duplicate_fingerprint {
             let mut recent = self.recent_append_fingerprints.borrow_mut();
             recent.push_back(fingerprint);
@@ -881,12 +944,6 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
             }
         }
         self.updating.set(true);
-        let prev_indexed_tc = self.webm_indexer.borrow().last_timecode();
-        let timecodes = if self.container_kind.get() != 2 {
-            self.webm_indexer.borrow_mut().feed(&bytes)
-        } else {
-            Vec::new()
-        };
         // fmp4 path: webm scan finds nothing in mp4 — fall back to tfdt scanning
         // so buffered indexing works for twitch/vimeo-class mp4 appends.
         let mut fmp4_ranges = Vec::new();
