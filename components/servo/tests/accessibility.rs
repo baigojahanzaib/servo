@@ -1991,6 +1991,34 @@ fn test_accessibility_list_item_marker_style() {
 }
 
 #[test]
+fn test_accessibility_list_item_position_and_set_size() {
+    let url = "data:text/html,<!DOCTYPE html><ul id='list'><li>One</li><li>Two</li><li>Three</li></ul>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_positions = |tree: &accesskit_consumer::Tree, expected_size, expected_positions: &[Option<usize>]| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let list = find_first_matching_node(root, |node| node.role() == Role::List)
+            .expect("List should be exposed");
+        assert_eq!(list.data().size_of_set(), expected_size);
+        let items = find_all_matching_nodes_in_tree_order(root, |node| {
+            node.role() == Role::ListItem
+        });
+        assert_eq!(items.len(), expected_positions.len());
+        for (item, expected) in items.iter().zip(expected_positions) {
+            assert_eq!(item.data().position_in_set(), *expected);
+        }
+    };
+    assert_positions(&tree, Some(3), &[Some(0), Some(1), Some(2)]);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview,
+        "const item=document.createElement('li'); item.textContent='Four'; document.getElementById('list').appendChild(item);",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_positions(&tree, Some(4), &[Some(0), Some(1), Some(2), Some(3)]);
+}
+
+#[test]
 fn test_accessibility_native_dialog_modal_state() {
     let url = "data:text/html,<!DOCTYPE html><dialog id='dialog'><p>Dialog contents</p></dialog>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);

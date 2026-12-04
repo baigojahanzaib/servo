@@ -486,12 +486,53 @@ impl AccessibilityTree {
             radio_groups.entry(grouping).or_default().push(*node_id);
         }
 
+        let mut list_items_by_container: FxHashMap<NodeId, Vec<NodeId>> = FxHashMap::default();
+        for node_id in &ordered_live_node_ids {
+            let Some(node) = self.nodes.get(node_id) else {
+                continue;
+            };
+            let (role, mut ancestor) = {
+                let node = node.borrow();
+                (node.role(), node.parent())
+            };
+            if role != Role::ListItem {
+                continue;
+            }
+            while let Some(current) = ancestor {
+                let (current_id, role, parent) = {
+                    let current = current.borrow();
+                    (current.id(), current.role(), current.parent())
+                };
+                if set_container_roles_for_item(Role::ListItem).contains(&role) {
+                    list_items_by_container
+                        .entry(current_id)
+                        .or_default()
+                        .push(*node_id);
+                    break;
+                }
+                ancestor = parent;
+            }
+        }
+
+        let mut inferred_positions = FxHashMap::default();
+        for (container, items) in list_items_by_container {
+            set_sizes.entry(container).or_insert(items.len());
+            for (index, item) in items.into_iter().enumerate() {
+                inferred_positions.insert(item, index);
+            }
+        }
+
         for node_id in ordered_live_node_ids {
             let Some(node) = self.nodes.get(&node_id) else {
                 continue;
             };
             let mut node = node.borrow_mut();
             if node.update_size_of_set(set_sizes.get(&node_id).copied()) {
+                update.add(&mut node);
+            }
+            if node.role() == Role::ListItem && node.aria_pos_in_set().is_none() &&
+                node.update_position_in_set(inferred_positions.get(&node_id).copied())
+            {
                 update.add(&mut node);
             }
             let radio_group_members = if node.role() == Role::RadioButton {
