@@ -58,6 +58,10 @@ impl MediaSource {
     /// continuation (ad transitions, playlist concatenation) must not leave
     /// the source permanently rejecting appends (rank-4, sec1zt609).
     pub(crate) fn resequence_track(&self, track: u64) {
+        if let Some(ref element) = *self.media_element.borrow() {
+            element.resequence_media_source_track(track);
+            return;
+        }
         self.core.resequence_track(track);
     }
 

@@ -886,6 +886,15 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
             // Segments are appended in presentation order by real players;
             // extend the trailing range or start a new one. Estimating the
             // tail duration from cluster spacing is refined in later stages.
+            eprintln!(
+                "[mse-append-webm] track={} first={:.3} last={:.3} n={} prev_indexed={:?} bytes={}",
+                self.track_id.get(),
+                first,
+                last,
+                timecodes.len(),
+                prev_indexed_tc,
+                bytes.len()
+            );
             let mut ranges = self.buffered.borrow_mut();
             // span estimate: prefer in-batch spacing; otherwise use the gap
             // from the previous append's last cluster — real players (youtube

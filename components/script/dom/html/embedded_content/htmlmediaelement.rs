@@ -2092,6 +2092,16 @@ impl HTMLMediaElement {
         false
     }
 
+    /// Route a track resequence into the live element player. In the
+    /// element-attached configuration the shared-core player handle is
+    /// vacant; sending discontinuity resequences only through that core
+    /// queues them forever while bytes continue through this element path.
+    pub(crate) fn resequence_media_source_track(&self, track: u64) {
+        if let Some(ref player) = *self.player.borrow() {
+            let _ = player.lock().unwrap().resequence_track(track);
+        }
+    }
+
     /// Continuation-rebase position mapping: the element's own player is
     /// the live one — the shared-core player handle is vacant in the
     /// element-attached configuration, which is why the shift must route
