@@ -1482,13 +1482,13 @@ impl AccessibilityNode {
             self.set_or_clear_selected(aria_bool(&local_name!("aria-selected"))),
         );
         local_damage.insert(self.set_or_clear_live(live));
-        local_damage.insert(self.set_or_clear_flag(
+        local_damage.insert(self.set_or_clear_bool_state(
             aria_bool(&local_name!("aria-busy")),
             self.accesskit_node.is_busy(),
             accesskit::Node::set_busy,
             accesskit::Node::clear_busy,
         ));
-        local_damage.insert(self.set_or_clear_flag(
+        local_damage.insert(self.set_or_clear_bool_state(
             aria_bool(&local_name!("aria-atomic")),
             self.accesskit_node.is_live_atomic(),
             accesskit::Node::set_live_atomic,
@@ -2431,6 +2431,24 @@ impl AccessibilityNode {
         match level {
             Some(level) => self.accesskit_node.set_level(level),
             None => self.accesskit_node.clear_level(),
+        }
+        self.dirty_state |= DirtyState::Updated;
+        LocalAccessibilityDamage::StateChanged
+    }
+
+    fn set_or_clear_bool_state(
+        &mut self,
+        value: Option<bool>,
+        current: Option<bool>,
+        set: fn(&mut accesskit::Node, bool),
+        clear: fn(&mut accesskit::Node),
+    ) -> LocalAccessibilityDamage {
+        if current == value {
+            return LocalAccessibilityDamage::empty();
+        }
+        match value {
+            Some(value) => set(&mut self.accesskit_node, value),
+            None => clear(&mut self.accesskit_node),
         }
         self.dirty_state |= DirtyState::Updated;
         LocalAccessibilityDamage::StateChanged

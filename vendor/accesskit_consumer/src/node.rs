@@ -414,11 +414,11 @@ impl<'a> NodeRef<'a> {
         self.data().role_description().is_some()
     }
 
-    pub fn is_live_atomic(&self) -> bool {
+    pub fn is_live_atomic(&self) -> Option<bool> {
         self.data().is_live_atomic()
     }
 
-    pub fn is_busy(&self) -> bool {
+    pub fn is_busy(&self) -> Option<bool> {
         self.data().is_busy()
     }
 
