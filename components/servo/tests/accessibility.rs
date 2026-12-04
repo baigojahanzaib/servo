@@ -250,7 +250,7 @@ fn test_accessibility_document_title_mutation_updates_root_web_area() {
     let root = assert_tree_structure_and_get_root_web_area(&tree);
     assert_eq!(root.label().as_deref(), Some("Original Title"));
 
-    let _ = evaluate_javascript(&servo_test, webview, "document.title = 'Updated Root';");
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "document.title = 'Updated Root';");
     let root = apply_single_update(&servo_test, delegate, &mut tree);
     assert_eq!(root.label().as_deref(), Some("Updated Root"));
 }
@@ -1346,7 +1346,7 @@ fn test_accessibility_clips_children() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('clipped').style.overflowX='visible';",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -1369,7 +1369,7 @@ fn test_accessibility_scroll_ranges() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('content').style.height='500px';",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -1444,7 +1444,7 @@ fn test_accessibility_focus_actions_for_focusable_elements() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('disabled').removeAttribute('disabled');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -1490,7 +1490,7 @@ fn test_accessibility_aria_hidden() {
     );
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('region').removeAttribute('aria-hidden');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -1520,7 +1520,7 @@ fn test_accessibility_heading_levels() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('native').setAttribute('aria-level','6');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -1544,7 +1544,7 @@ fn test_accessibility_aria_current() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('current').setAttribute('aria-current','step');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -1568,7 +1568,7 @@ fn test_accessibility_aria_haspopup() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('popup').setAttribute('aria-haspopup','listbox');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -1589,7 +1589,7 @@ fn test_accessibility_aria_keyshortcuts() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('save').setAttribute('aria-keyshortcuts','Meta+S');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -1610,7 +1610,7 @@ fn test_accessibility_accesskey() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('save').setAttribute('accesskey','Control+Alt+S');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -1636,7 +1636,7 @@ fn test_accessibility_in_page_link_target() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('jump').setAttribute('href','#missing');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -1655,7 +1655,7 @@ fn test_accessibility_aria_autocomplete() {
         assert_eq!(input.data().auto_complete(), expected);
     };
     assert_autocomplete(&tree, Some(AutoComplete::Both));
-    let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('box').setAttribute('aria-autocomplete','list');");
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "document.getElementById('box').setAttribute('aria-autocomplete','list');");
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
     assert_autocomplete(&tree, Some(AutoComplete::List));
 }
@@ -1670,7 +1670,7 @@ fn test_accessibility_aria_multiselectable() {
         assert_eq!(list.is_multiselectable(), expected);
     };
     assert_multi(&tree, true);
-    let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('list').setAttribute('aria-multiselectable','false');");
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "document.getElementById('list').setAttribute('aria-multiselectable','false');");
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
     assert_multi(&tree, false);
 }
@@ -1685,7 +1685,7 @@ fn test_accessibility_aria_valuetext() {
         assert_eq!(slider.value().as_deref(), expected);
     };
     assert_value(&tree, Some("Medium"));
-    let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('range').setAttribute('aria-valuetext','High');");
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "document.getElementById('range').setAttribute('aria-valuetext','High');");
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
     assert_value(&tree, Some("High"));
 }
@@ -1705,7 +1705,7 @@ fn test_accessibility_table_metadata() {
         assert_eq!(cell.data().column_count(), Some(4));
     };
     assert_metadata(&tree, Some(2));
-    let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('cell').setAttribute('aria-rowindex','4');");
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "document.getElementById('cell').setAttribute('aria-rowindex','4');");
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
     assert_metadata(&tree, Some(3));
 }
@@ -1723,7 +1723,7 @@ fn test_accessibility_aria_controls_relationship() {
     let (target_id, _) = update.nodes.iter().find(|(_, node)| node.html_tag() == Some("div")).expect("New panel should be serialized");
     assert_eq!(source.controls(), &[*target_id]);
     tree.update_and_process_changes(update, &mut NoOpChangeHandler);
-    let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('panel').remove();");
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "document.getElementById('panel').remove();");
     let update = expect_single_update(&servo_test, delegate.clone());
     let source = find_node_with_role(&update, Role::Button);
     assert!(source.controls().is_empty());
@@ -1750,7 +1750,7 @@ fn test_accessibility_popup_for_reverse_relationship() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('trigger').removeAttribute('aria-controls');",
     );
     let update = expect_single_update(&servo_test, delegate.clone());
@@ -1769,7 +1769,7 @@ fn test_accessibility_index_text() {
         assert_eq!(cell.data().column_index_text(), Some("Column B"));
     };
     assert_text(&tree, Some("Row three"));
-    let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('cell').setAttribute('aria-rowindextext','Row four');");
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "document.getElementById('cell').setAttribute('aria-rowindextext','Row four');");
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
     assert_text(&tree, Some("Row four"));
 }
@@ -1786,7 +1786,7 @@ fn test_accessibility_grid_roles_sort_and_posinset() {
         .expect("Grid cell should be exposed");
     assert_eq!(cell.data().position_in_set(), Some(1));
 
-    let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('header').setAttribute('aria-sort','other');");
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "document.getElementById('header').setAttribute('aria-sort','other');");
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
     let root = assert_tree_structure_and_get_root_web_area(&tree);
     let header = find_first_matching_node(root, |node| node.role() == Role::ColumnHeader)
@@ -1822,7 +1822,7 @@ fn test_accessibility_range_widget_values() {
     assert_eq!(meter.data().max_numeric_value(), Some(0.8));
     assert_eq!(meter.children().count(), 0);
 
-    let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('slider').setAttribute('aria-valuenow','40');");
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "document.getElementById('slider').setAttribute('aria-valuenow','40');");
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
     let root = assert_tree_structure_and_get_root_web_area(&tree);
     let slider = find_first_matching_node(root, |node| node.role() == Role::Slider)
@@ -1845,7 +1845,7 @@ fn test_accessibility_widget_names_from_contents() {
         .expect("Table cell should be exposed");
     assert_eq!(cell.data().label(), Some("Alpha"));
 
-    let _ = evaluate_javascript(&servo_test, webview, "document.querySelector('#item span').textContent='Save as';");
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "document.querySelector('#item span').textContent='Save as';");
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
     let root = assert_tree_structure_and_get_root_web_area(&tree);
     let menu_item = find_first_matching_node(root, |node| node.role() == Role::MenuItem)
@@ -1876,7 +1876,7 @@ fn test_accessibility_setsize_propagates_to_container() {
         .expect("Listbox should be exposed");
     assert_eq!(listbox.data().size_of_set(), Some(2));
 
-    let _ = evaluate_javascript(&servo_test, webview, "document.querySelectorAll('[aria-setsize]').forEach(element => element.removeAttribute('aria-setsize'));");
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "document.querySelectorAll('[aria-setsize]').forEach(element => element.removeAttribute('aria-setsize'));");
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
     let root = assert_tree_structure_and_get_root_web_area(&tree);
     let listbox = find_first_matching_node(root, |node| node.role() == Role::ListBox)
@@ -1926,7 +1926,7 @@ fn test_accessibility_idref_relationships() {
     assert_eq!(source.active_descendant(), Some(item));
     assert_eq!(source.error_message(), Some(error));
 
-    let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('item').remove(); document.getElementById('owned1').remove();");
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "document.getElementById('item').remove(); document.getElementById('owned1').remove();");
     let update = expect_single_update(&servo_test, delegate);
     let source = update
         .nodes
@@ -1983,7 +1983,7 @@ fn test_accessibility_list_item_marker_style() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('item').style.listStyleType='decimal';",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -2011,7 +2011,7 @@ fn test_accessibility_list_item_position_and_set_size() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "const item=document.createElement('li'); item.textContent='Four'; document.getElementById('list').appendChild(item);",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -2040,7 +2040,7 @@ fn test_accessibility_native_dialog_modal_state() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('dialog').close();",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -2061,7 +2061,7 @@ fn test_accessibility_aria_modal_state() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('dialog').removeAttribute('aria-modal');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -2099,7 +2099,7 @@ fn test_accessibility_aria_text_entry_roles() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('multi').removeAttribute('aria-multiline');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -2165,7 +2165,7 @@ fn test_accessibility_native_disclosure_state() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('details').setAttribute('open','');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -2190,7 +2190,7 @@ fn test_accessibility_named_section_region() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('section').setAttribute('aria-label','Named section');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -2308,7 +2308,7 @@ fn test_accessibility_fieldset_legend_name() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('legend').textContent='Billing';",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -2494,7 +2494,7 @@ fn test_accessibility_region_flags() {
             .expect("Status should be exposed");
         assert_eq!(status.data().live_relevant(), Some("additions text"));
     }
-    let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('status').setAttribute('aria-busy','false');document.getElementById('status').removeAttribute('aria-atomic');");
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "document.getElementById('status').setAttribute('aria-busy','false');document.getElementById('status').removeAttribute('aria-atomic');");
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
     assert_flags(&tree, Some(false), None);
 }
@@ -2516,7 +2516,7 @@ fn test_accessibility_selection_roles() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('tab').setAttribute('aria-selected','true');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -2545,7 +2545,7 @@ fn test_accessibility_aria_live() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('status').removeAttribute('aria-live');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -2574,7 +2574,7 @@ fn test_accessibility_checkbox_indeterminate() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('check').indeterminate=false;",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -2600,7 +2600,7 @@ fn test_accessibility_native_input_click_actions() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('disabled').removeAttribute('disabled');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -2619,7 +2619,7 @@ fn test_accessibility_braille_metadata() {
         assert_eq!(widget.data().braille_role_description(), role_description);
     };
     assert_braille(&tree, Some("pl"), Some("media button"));
-    let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('widget').removeAttribute('aria-braillelabel');document.getElementById('widget').setAttribute('aria-brailleroledescription','audio button');");
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "document.getElementById('widget').removeAttribute('aria-braillelabel');document.getElementById('widget').setAttribute('aria-brailleroledescription','audio button');");
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
     assert_braille(&tree, None, Some("audio button"));
 }
@@ -2653,7 +2653,7 @@ fn test_accessibility_link_href_mutation_updates_click_action() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('link').setAttribute('href', '#target');",
     );
 
@@ -2730,7 +2730,7 @@ fn test_accessibility_form_control_state_and_dynamic_updates() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('text').value = 'xyz';\
          document.getElementById('check').checked = false;\
          document.querySelector('textarea').value = 'bye';",
@@ -2797,7 +2797,7 @@ fn test_accessibility_label_text_mutation_updates_control_name() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.querySelector('label').textContent = 'Updated label';",
     );
 
@@ -2833,7 +2833,7 @@ fn test_accessibility_aria_labelledby_target_mutation_updates_dependents() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('name-ref').textContent = 'Updated dependent name';",
     );
 
@@ -2872,7 +2872,7 @@ fn test_accessibility_image_alt_name_and_mutation() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('image').setAttribute('alt', 'Updated image');",
     );
 
@@ -2907,7 +2907,7 @@ fn test_accessibility_empty_alt_image_is_presentational() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('image').setAttribute('alt', 'Now meaningful');",
     );
     let update = expect_single_update(&servo_test, delegate);
@@ -2944,7 +2944,7 @@ fn test_accessibility_text_input_selection() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "const input = document.getElementById('text');         input.focus();         input.setSelectionRange(0, 2);",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -3002,7 +3002,7 @@ fn test_accessibility_slider_orientation() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('horizontal').setAttribute('aria-orientation', 'vertical');",
     );
     let update = expect_single_update(&servo_test, delegate);
@@ -3042,7 +3042,7 @@ fn test_accessibility_numeric_and_nontext_input_values() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('range').value = '75'; document.getElementById('range').step = '10';",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -3093,7 +3093,7 @@ fn test_accessibility_set_text_selection_action() {
     assert_eq!(
         evaluate_javascript(
             &servo_test,
-            webview,
+            webview.clone(),
             "const input = document.getElementById('text'); [input.selectionStart, input.selectionEnd, input.selectionDirection].join(',')",
         ),
         Ok(JSValue::String("2,4,backward".to_owned())),
@@ -3129,7 +3129,7 @@ fn test_accessibility_contenteditable_value_action() {
     assert_eq!(
         evaluate_javascript(
             &servo_test,
-            webview,
+            webview.clone(),
             "document.getElementById('editable').textContent",
         ),
         Ok(JSValue::String("replacement".to_owned()))
@@ -3151,7 +3151,7 @@ fn test_accessibility_color_input_value() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('color').value='#00ff00';",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -3188,7 +3188,7 @@ fn test_accessibility_form_control_placeholder_title_names() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('title').removeAttribute('title');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -3216,7 +3216,7 @@ fn test_accessibility_link_url() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('link').setAttribute('href', 'https://example.com/changed');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -3244,7 +3244,7 @@ fn test_accessibility_language() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('language').setAttribute('lang', 'es');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -3265,7 +3265,7 @@ fn test_accessibility_role_description() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('control').setAttribute('aria-roledescription', 'swatch');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -3292,7 +3292,7 @@ fn test_accessibility_font_attributes() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('text').style.fontSize='24px';document.getElementById('text').style.fontStyle='normal';document.getElementById('text').style.color='rgb(0,0,255)';",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -3315,7 +3315,7 @@ fn test_accessibility_text_align() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('text').style.textAlign='right';",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -3336,7 +3336,7 @@ fn test_accessibility_text_decorations() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('text').style.textDecorationLine='line-through';document.getElementById('text').style.textDecorationStyle='solid';document.getElementById('text').style.textDecorationColor='rgb(0,255,0)';",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -3375,7 +3375,7 @@ fn test_accessibility_text_vertical_offset() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('text').style.verticalAlign='sub';",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -3394,7 +3394,7 @@ fn test_accessibility_text_background_color() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('text').style.backgroundColor='transparent';",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -3417,7 +3417,7 @@ fn test_accessibility_text_overline() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('text').style.textDecorationLine='none';",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -3453,7 +3453,7 @@ fn test_accessibility_aria_invalid() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('text').setAttribute('aria-invalid','grammar');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -3476,7 +3476,7 @@ fn test_accessibility_aria_control_states() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('text').setAttribute('aria-disabled','true');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -3497,7 +3497,7 @@ fn test_accessibility_aria_description() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('button').setAttribute('aria-description','Updated details');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -3521,7 +3521,7 @@ fn test_accessibility_generic_aria_names() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('control').removeAttribute('aria-label');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -3551,7 +3551,7 @@ fn test_accessibility_aria_toggle_states() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('button').removeAttribute('aria-expanded');document.getElementById('button').removeAttribute('aria-pressed');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -3580,7 +3580,7 @@ fn test_accessibility_aria_describedby() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('button').removeAttribute('aria-describedby');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -3657,7 +3657,7 @@ fn test_accessibility_empty_input_caret() {
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('text').focus();",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -3684,7 +3684,7 @@ fn test_accessibility_dynamic_input_text_updates() {
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('text').value = 'two';",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -3762,7 +3762,7 @@ fn test_accessibility_numeric_input_increment_decrement_actions() {
     .expect("Tree should still include the range input");
     assert_eq!(range.numeric_value(), Some(25.0));
     assert_eq!(
-        evaluate_javascript(&servo_test, webview, "window.numericEvents.join(',')"),
+        evaluate_javascript(&servo_test, webview.clone(), "window.numericEvents.join(',')"),
         Ok(JSValue::String("input,change,input,change".to_owned()))
     );
 }
@@ -3797,7 +3797,7 @@ fn test_accessibility_select_value_and_mutation() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.querySelector('#select option').setAttribute('label', 'Updated One');",
     );
     let root = apply_single_update(&servo_test, delegate, &mut tree);
@@ -3885,7 +3885,7 @@ fn test_accessibility_native_radio_groups() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('a2').name = 'other';",
     );
     let root = apply_single_update(&servo_test, delegate, &mut tree);
@@ -3917,7 +3917,7 @@ fn test_accessibility_native_radio_groups_shadow_roots() {
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.getElementById('host').attachShadow({mode:'open'}).innerHTML = \"<input type='radio' name='choice' aria-label='Shadow one'><input type='radio' name='choice' aria-label='Shadow two'>\";",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
@@ -3970,7 +3970,7 @@ fn test_accessibility_select_nested_text_mutation() {
 
     let _ = evaluate_javascript(
         &servo_test,
-        webview,
+        webview.clone(),
         "document.querySelector('#select option').firstChild.data = 'Zero';",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);

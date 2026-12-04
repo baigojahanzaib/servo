@@ -18,3 +18,7 @@ Do not treat shutdown-time serialization as a pass: the embedder never receives 
 ## Validation boundary
 
 Diagnosis was performed on the Linux development VM. No native macOS validation is claimed.
+
+## Correction
+
+This increment's causal conclusion is superseded by inc-357. The shutdown-correlated progress was caused by the test dropping its only `WebView` handle inside `evaluate_javascript`; it was not evidence of a box-tree deadlock.
