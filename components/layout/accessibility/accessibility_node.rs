@@ -1572,7 +1572,8 @@ impl AccessibilityNode {
             self.role(),
             Role::Slider | Role::SpinButton | Role::ScrollBar | Role::ProgressIndicator | Role::Meter
         );
-        if !is_native_form_control && !is_range_control {
+        let is_contenteditable_host = contenteditable_state(dom_element) == Some(true);
+        if !is_native_form_control && !is_range_control && !is_contenteditable_host {
             return LocalAccessibilityDamage::empty();
         }
 
