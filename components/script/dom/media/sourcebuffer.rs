@@ -3,6 +3,9 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::Cell;
+use std::collections::VecDeque;
+
+use sha2::{Digest, Sha256};
 
 use dom_struct::dom_struct;
 use js::context::JSContext;
@@ -41,6 +44,12 @@ pub(crate) struct SourceBuffer {
     /// to re-sequence the demuxer after a seek reset — post-seek appends from
     /// real players are media-only and a fresh demuxer can't decode them.
     init_cache: script_bindings::cell::DomRefCell<Vec<u8>>,
+    /// Full-content fingerprints of recently accepted append payloads.
+    /// MSE overlap rules make exact retransmissions idempotent; concatenating
+    /// them byte-for-byte instead corrupts the demuxer stream and multiplies
+    /// decode work (measured YouTube SABR retransmission bursts).
+    #[ignore_malloc_size_of = "fixed-size digest keys, bounded small cache"]
+    recent_append_fingerprints: script_bindings::cell::DomRefCell<VecDeque<([u8; 32], usize)>>,
     /// Set by seek: the next append must re-feed the cached init first.
     needs_init_refeed: std::cell::Cell<bool>,
     /// fmp4 contiguity bridging: start of the most recently indexed fragment.
@@ -113,6 +122,7 @@ impl SourceBuffer {
             last_applied_rebase_shift: Cell::new(0.0),
             buffered: script_bindings::cell::DomRefCell::new(TimeRangesContainer::default()),
             init_cache: script_bindings::cell::DomRefCell::new(Vec::new()),
+            recent_append_fingerprints: script_bindings::cell::DomRefCell::new(VecDeque::new()),
             needs_init_refeed: std::cell::Cell::new(false),
             last_fmp4_start: std::cell::Cell::new(0.0),
             last_append_end: std::cell::Cell::new(0.0),
@@ -159,6 +169,7 @@ impl SourceBuffer {
 
     pub(crate) fn handle_seek_from(&self, seek_target: f64, pre_seek_pos: f64) {
         self.needs_init_refeed.set(true);
+        self.recent_append_fingerprints.borrow_mut().clear();
         self.webm_indexer.borrow_mut().reset();
         self.seek_pre_pos.set(pre_seek_pos);
         self.prepare_cluster_aligned_refeed(seek_target);
@@ -708,6 +719,7 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
                         len
                     );
                     *self.init_cache.borrow_mut() = bytes[..len].to_vec();
+                    self.recent_append_fingerprints.borrow_mut().clear();
                     self.webm_indexer.borrow_mut().reset();
                     self.has_fmp4_start.set(false);
                     self.seq_append_end.set(0.0);
@@ -778,6 +790,49 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
                 }
             }
         }
+        // Exact-retransmission overlap suppression. YouTube/SABR can deliver
+        // the same byte slice repeatedly while recovering network responses;
+        // the MSE coded-frame overlap rules make such exact overlap idempotent,
+        // but concatenating the bytes again produces duplicate demuxed frames
+        // and multiplies decode cost. This is deliberately byte-exact and
+        // bypassed around init/reset/refeed transitions, where re-appending
+        // bytes is required to reconstruct pipeline state.
+        let duplicate_fingerprint = if !append_contains_init &&
+            self.mode.get() != AppendMode::Sequence &&
+            self.timestamp_offset.get() == 0.0 &&
+            self.refeed_queue.borrow().is_empty() &&
+            !self.pending_resequence.get()
+        {
+            let digest: [u8; 32] = Sha256::digest(&bytes).into();
+            Some((digest, bytes.len()))
+        } else {
+            None
+        };
+        if let Some(fingerprint) = duplicate_fingerprint &&
+            self.recent_append_fingerprints
+                .borrow()
+                .iter()
+                .any(|existing| *existing == fingerprint)
+        {
+            eprintln!(
+                "[mse] skip exact duplicate append track={} bytes={}",
+                self.track_id.get(),
+                bytes.len()
+            );
+            self.updating.set(true);
+            let this = Trusted::new(self);
+            self.global()
+                .task_manager()
+                .media_element_task_source()
+                .queue(task!(mse_duplicate_append_complete: move |cx| {
+                    let this = this.root();
+                    this.fire_simple_event_cx(cx, Atom::from("updatestart"));
+                    this.fire_simple_event_cx(cx, Atom::from("update"));
+                    this.updating.set(false);
+                    this.fire_simple_event_cx(cx, Atom::from("updateend"));
+                }));
+            return Ok(());
+        }
         // <https://w3c.github.io/media-source/#dom-sourcebuffer-appendbuffer>
         // updating flips synchronously, the append completes in a queued task
         // with updatestart/update/updateend — real player JS loops on these.
@@ -816,6 +871,13 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
             }
             if append_contains_init {
                 ms.activate_source_buffer(self);
+            }
+        }
+        if let Some(fingerprint) = duplicate_fingerprint {
+            let mut recent = self.recent_append_fingerprints.borrow_mut();
+            recent.push_back(fingerprint);
+            while recent.len() > 256 {
+                recent.pop_front();
             }
         }
         self.updating.set(true);
@@ -980,6 +1042,7 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
         // segment sequence (real players fire this at ad transitions). The
         // no-op stub left indexer/retention state straddling two unrelated
         // streams — corrupting sequence rebases and refeeds (rank-2, sec1zt609).
+        self.recent_append_fingerprints.borrow_mut().clear();
         self.webm_indexer.borrow_mut().reset();
         self.has_fmp4_start.set(false);
         self.seq_append_end.set(0.0);
@@ -1033,6 +1096,7 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
         self.retained
             .borrow_mut()
             .retain(|(fs, fe, _)| *fe <= rs || *fs >= re);
+        self.recent_append_fingerprints.borrow_mut().clear();
         let this = Trusted::new(self);
         self.global()
             .task_manager()
