@@ -81,7 +81,7 @@ pub(crate) fn execute_forward_delete_command(
         .expect("Must always have an active range");
     let editing_host = active_range.start_container().editing_host_of();
     if !active_range.collapsed() {
-        selection.delete_the_selection(
+        selection.delete_the_selection_preserving_nested_end_blocks(
             cx,
             document,
             Default::default(),

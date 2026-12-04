@@ -58,6 +58,13 @@ pub(crate) enum SelectionDeleteDirection {
     Backward,
 }
 
+#[derive(Default, PartialEq)]
+pub(crate) enum SelectionDeletionTrailingStructure {
+    #[default]
+    Merge,
+    PreserveNestedEndBlocks,
+}
+
 trait EquivalentPoint {
     fn previous_equivalent_point(&self, cx: &mut JSContext) -> Option<(DomRoot<Node>, u32)>;
     fn next_equivalent_point(&self, cx: &mut JSContext) -> Option<(DomRoot<Node>, u32)>;
@@ -218,6 +225,34 @@ fn delete_sole_selected_list(
     true
 }
 
+fn end_boundary_selects_no_end_block_content(
+    cx: &mut JSContext,
+    end_node: &Node,
+    end_offset: u32,
+    end_block: &Node,
+) -> bool {
+    if end_offset != 0 || !end_block.is_inclusive_ancestor_of(end_node) {
+        return false;
+    }
+    let mut current = DomRoot::from_ref(end_node);
+    loop {
+        if *current == *end_block {
+            return true;
+        }
+        let mut previous = current.GetPreviousSibling();
+        while let Some(sibling) = previous {
+            if sibling.is_visible(cx) {
+                return false;
+            }
+            previous = sibling.GetPreviousSibling();
+        }
+        let Some(parent) = current.GetParentNode() else {
+            return false;
+        };
+        current = parent;
+    }
+}
+
 impl Selection {
     /// <https://w3c.github.io/editing/docs/execCommand/#delete-the-selection>
     pub(crate) fn delete_the_selection(
@@ -227,6 +262,45 @@ impl Selection {
         block_merging: SelectionDeletionBlockMerging,
         strip_wrappers: SelectionDeletionStripWrappers,
         direction: SelectionDeleteDirection,
+    ) {
+        self.delete_the_selection_with_trailing_structure(
+            cx,
+            context_object,
+            block_merging,
+            strip_wrappers,
+            direction,
+            Default::default(),
+        );
+    }
+
+    /// Delete the selection in forward-delete mode, preserving structural
+    /// wrappers around trailing nested blocks whose contents were not selected.
+    pub(crate) fn delete_the_selection_preserving_nested_end_blocks(
+        &self,
+        cx: &mut JSContext,
+        context_object: &Document,
+        block_merging: SelectionDeletionBlockMerging,
+        strip_wrappers: SelectionDeletionStripWrappers,
+        direction: SelectionDeleteDirection,
+    ) {
+        self.delete_the_selection_with_trailing_structure(
+            cx,
+            context_object,
+            block_merging,
+            strip_wrappers,
+            direction,
+            SelectionDeletionTrailingStructure::PreserveNestedEndBlocks,
+        );
+    }
+
+    fn delete_the_selection_with_trailing_structure(
+        &self,
+        cx: &mut JSContext,
+        context_object: &Document,
+        block_merging: SelectionDeletionBlockMerging,
+        strip_wrappers: SelectionDeletionStripWrappers,
+        direction: SelectionDeleteDirection,
+        trailing_structure: SelectionDeletionTrailingStructure,
     ) {
         // Step 1. If the active range is null, abort these steps and do nothing.
         if self.active_range(cx).is_none() {
@@ -372,6 +446,29 @@ impl Selection {
         } else {
             Some(end_block)
         };
+
+        let preserve_nested_end_block = trailing_structure ==
+            SelectionDeletionTrailingStructure::PreserveNestedEndBlocks &&
+            start_block.as_ref().zip(end_block.as_ref()).is_some_and(
+                |(start_block, end_block)| {
+                    if !end_boundary_selects_no_end_block_content(
+                        cx, &end_node, end_offset, end_block,
+                    ) {
+                        return false;
+                    }
+                    let Some(list_item) = end_block
+                        .GetParentNode()
+                        .and_then(|parent| {
+                            parent
+                                .inclusive_ancestors(ShadowIncluding::No)
+                                .find(|ancestor| ancestor.is::<HTMLLIElement>())
+                        })
+                    else {
+                        return false;
+                    };
+                    !list_item.is_inclusive_ancestor_of(start_block)
+                },
+            );
 
         // Step 18.
         //
@@ -589,6 +686,16 @@ impl Selection {
             }
         }
 
+        let mut remove_emptied_start_block_before_preserved_end = false;
+        if preserve_nested_end_block &&
+            let Some(start_block) = start_block.as_ref() &&
+            start_block.is_empty_current_block_container(cx)
+        {
+            let editing_host = start_block.editing_host_of();
+            remove_emptied_start_block_before_preserved_end = start_block
+                .remove_empty_current_block_chain(cx, editing_host.as_deref());
+        }
+
         if remove_collapsed_block_prop_before_end_block &&
             let Some(end_block) = end_block.as_ref() &&
             let Some(previous) = end_block.GetPreviousSibling() &&
@@ -612,6 +719,7 @@ impl Selection {
         // Step 30. If block merging is false, or start block or end block is null, or start block is not
         // in the same editing host as end block, or start block and end block are the same:
         if block_merging == SelectionDeletionBlockMerging::Skip ||
+            remove_emptied_start_block_before_preserved_end ||
             remove_collapsed_block_prop_before_end_block ||
             (end_boundary_is_at_block_start &&
                 selection_removes_content_before_end_block &&
