@@ -620,6 +620,17 @@ pub struct Animation {
 }
 
 impl Animation {
+    /// Replace the timing function used between computed keyframes.
+    ///
+    /// Script-driven animations currently use the effect easing for every
+    /// keyframe interval, so dynamic `updateTiming()` calls can update the
+    /// compiled steps uniformly.
+    pub fn set_keyframe_timing_function(&mut self, timing_function: TimingFunction) {
+        for step in self.computed_steps.iter_mut() {
+            step.timing_function = timing_function.clone();
+        }
+    }
+
     /// Whether this animation is a single-property animation of the
     /// longhand `transform` property.
     pub fn is_transform_only(&self) -> bool {

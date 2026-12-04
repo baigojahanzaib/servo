@@ -231,6 +231,78 @@ impl AnimationManager {
         found
     }
 
+    /// Update timing properties on either a pending script animation input or
+    /// its already-compiled stylo entry, whichever currently exists. Active
+    /// interval starts are shifted by the delay delta so changing `delay`
+    /// preserves the animation's current local time.
+    pub(crate) fn update_script_animation_timing(
+        &self,
+        script_animation_id: u64,
+        duration_seconds: f64,
+        delay_seconds: f64,
+        iteration_count: f64,
+        fill_mode: AnimationFillMode,
+        direction: AnimationDirection,
+        timing_function: TimingFunction,
+    ) -> bool {
+        if script_animation_id == 0 {
+            return false;
+        }
+        let name = format!("__script_animation_{}", script_animation_id);
+        let mut sets = self.sets.sets.write();
+        let mut found = false;
+        for set in sets.values_mut() {
+            for input in set.script_inputs.iter_mut() {
+                if input.id == script_animation_id {
+                    input.started_at += delay_seconds - input.delay;
+                    input.duration = duration_seconds;
+                    input.delay = delay_seconds;
+                    input.iteration_state = if iteration_count.is_infinite() {
+                        KeyframesIterationState::Infinite(0.0)
+                    } else {
+                        KeyframesIterationState::Finite(0.0, iteration_count.max(0.0))
+                    };
+                    input.fill_mode = fill_mode;
+                    input.direction = direction;
+                    input.timing_function = timing_function.clone();
+                    set.dirty = true;
+                    found = true;
+                }
+            }
+            for entry in set.animations.iter_mut() {
+                if AsRef::<str>::as_ref(&entry.name) == name.as_str() {
+                    entry.started_at += delay_seconds - entry.delay;
+                    entry.duration = duration_seconds;
+                    entry.delay = delay_seconds;
+                    let current_iteration = match entry.iteration_state {
+                        KeyframesIterationState::Finite(current, _) |
+                        KeyframesIterationState::Infinite(current) => current,
+                    };
+                    entry.iteration_state = if iteration_count.is_infinite() {
+                        KeyframesIterationState::Infinite(current_iteration)
+                    } else {
+                        KeyframesIterationState::Finite(
+                            current_iteration,
+                            iteration_count.max(0.0),
+                        )
+                    };
+                    entry.fill_mode = fill_mode;
+                    entry.direction = direction;
+                    entry.current_direction = match direction {
+                        AnimationDirection::Reverse | AnimationDirection::AlternateReverse => {
+                            AnimationDirection::Reverse
+                        },
+                        _ => AnimationDirection::Normal,
+                    };
+                    entry.set_keyframe_timing_function(timing_function.clone());
+                    set.dirty = true;
+                    found = true;
+                }
+            }
+        }
+        found
+    }
+
     pub(crate) fn sets(&self) -> DocumentAnimationSet {
         self.sets.clone()
     }
@@ -1320,6 +1392,57 @@ pub(crate) fn register_script_animation(
     // pass dirties all rooted animation nodes (including this one) and the
     // resulting restyle compiles the script input.
     manager.update_running_animations_presence(window, true);
+}
+
+/// Propagate dynamic timing updates from a script `AnimationEffect` into the
+/// pending or compiled stylo representation of its owning animation.
+pub(crate) fn update_script_animation_timing(effect: &crate::dom::types::AnimationEffect) {
+    let window = effect.window();
+    let document = window.Document();
+    let manager = document.animation_manager();
+    let script_animation_id = {
+        let animations = manager.script_animations.borrow();
+        animations
+            .iter()
+            .find(|(_animation, registered_effect)| std::ptr::eq(&**registered_effect, effect))
+            .map(|(animation, _effect)| animation.script_animation_id())
+    };
+    let Some(script_animation_id) = script_animation_id else {
+        return;
+    };
+
+    let (start_delay_ms, duration_ms, iteration_count, fill_mode) = effect.timing_for_sampling();
+    let (direction, easing) = effect.direction_easing_for_sampling();
+    let fill_mode = match fill_mode {
+        crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::FillMode::None |
+        crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::FillMode::Auto => {
+            AnimationFillMode::None
+        },
+        crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::FillMode::Backwards => {
+            AnimationFillMode::Backwards
+        },
+        crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::FillMode::Forwards => {
+            AnimationFillMode::Forwards
+        },
+        crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::FillMode::Both => {
+            AnimationFillMode::Both
+        },
+    };
+    let direction = match direction {
+        crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::PlaybackDirection::Normal => AnimationDirection::Normal,
+        crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::PlaybackDirection::Reverse => AnimationDirection::Reverse,
+        crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::PlaybackDirection::Alternate => AnimationDirection::Alternate,
+        crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::PlaybackDirection::Alternate_reverse => AnimationDirection::AlternateReverse,
+    };
+    manager.update_script_animation_timing(
+        script_animation_id,
+        (duration_ms / 1000.0).max(0.0001),
+        start_delay_ms / 1000.0,
+        iteration_count,
+        fill_mode,
+        direction,
+        easing,
+    );
 }
 
 /// Update the registration after a pause/finish transition. Registration is
