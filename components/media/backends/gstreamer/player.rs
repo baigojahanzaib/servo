@@ -436,6 +436,11 @@ struct MseDrainState {
     /// blowout). The frontier ratchets forward as decode progresses,
     /// so legitimate live-edge leaps land within seconds of appends.
     frontier_bits: AtomicU64,
+    /// Media-time threshold (f64 bits) below which forward-seek passthrough
+    /// frames must not render. Forward passthrough keeps transport continuity,
+    /// but a user-visible seek still has skip semantics: continuous decode may
+    /// pass through the skipped interval, it may not present it.
+    forward_discard_until_bits: AtomicU64,
     started_at: Mutex<Option<std::time::Instant>>,
     video_dropped: AtomicU64,
     audio_dropped: AtomicU64,
@@ -456,6 +461,7 @@ impl MseDrainState {
             reanchor_shift_on_next_frame: AtomicBool::new(false),
             reanchor_allowed: AtomicBool::new(true),
             frontier_bits: AtomicU64::new(0.0f64.to_bits()),
+            forward_discard_until_bits: AtomicU64::new(0.0f64.to_bits()),
             started_at: Mutex::new(None),
             video_dropped: AtomicU64::new(0),
             audio_dropped: AtomicU64::new(0),
@@ -483,6 +489,23 @@ impl MseDrainState {
 
     fn frontier(&self) -> f64 {
         f64::from_bits(self.frontier_bits.load(Ordering::Relaxed))
+    }
+
+    fn set_forward_discard_until(&self, target: f64) {
+        if target.is_finite() && target > 0.0 {
+            self.forward_discard_until_bits
+                .store(target.to_bits(), Ordering::SeqCst);
+        }
+    }
+
+    fn clear_forward_discard_until(&self) {
+        self.forward_discard_until_bits
+            .store(0.0f64.to_bits(), Ordering::SeqCst);
+    }
+
+    fn should_discard_forward_passthrough(&self, media_time: f64) -> bool {
+        let until = f64::from_bits(self.forward_discard_until_bits.load(Ordering::SeqCst));
+        until > 0.0 && media_time < until
     }
 
     fn set_stream_shift(&self, shift: f64) {
@@ -570,6 +593,7 @@ impl MseDrainState {
     }
 
     fn start_drain(&self, generation: u64, target_secs: f64) {
+        self.clear_forward_discard_until();
         self.seek_target_bits
             .store(target_secs.to_bits(), Ordering::SeqCst);
         self.reanchor_shift_on_next_frame
@@ -1080,6 +1104,20 @@ impl PlayerInner {
                             );
                         }
                     }
+                }
+                // Passthrough preserves transport continuity, not permission
+                // to present the skipped interval. Large forward seeks arm a
+                // media-time discard threshold; sub-second corrections stay
+                // continuous because those are routine live-player catch-up
+                // nudges where holes are worse than the tiny drift.
+                let seek_delta = time - self.media_clock.lock().unwrap().now();
+                if seek_delta > 0.5 {
+                    self.mse_drain.set_forward_discard_until(time);
+                    self.presenter_stash.frames.lock().unwrap().clear();
+                    eprintln!(
+                        "[mse] forward-seek discard armed target={:.3} delta={:.3}",
+                        time, seek_delta
+                    );
                 }
                 self.mse_drain.cancel_drain();
                 eprintln!(
@@ -1781,6 +1819,19 @@ impl GStreamerPlayer {
                             .pull_sample()
                             .map_err(|_| gstreamer::FlowError::Eos)?;
                         if audio_drain.is_audio_draining() {
+                            return Ok(gstreamer::FlowSuccess::Ok);
+                        }
+                        if let Some(media_time) = sample
+                            .buffer()
+                            .and_then(|b| b.pts())
+                            .map(|t| t.nseconds() as f64 / 1_000_000_000.0 - audio_drain.stream_shift()) &&
+                            audio_drain.should_discard_forward_passthrough(media_time)
+                        {
+                            static ADROP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                            let n = ADROP.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                            if n < 4 || n % 100 == 0 {
+                                eprintln!("[mse] forward-seek audio drop n={} media_time={:.3}", n, media_time);
+                            }
                             return Ok(gstreamer::FlowSuccess::Ok);
                         }
                         static AN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -2546,6 +2597,14 @@ offset + elapsed
                             // frame under the current shift mirror.
                             let mt = pts - video_drain.stream_shift();
                             video_drain.frontier_max(mt);
+                            if video_drain.should_discard_forward_passthrough(mt) {
+                                static VDROP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                                let n = VDROP.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                                if n < 4 || n % 100 == 0 {
+                                    eprintln!("[mse] forward-seek video drop n={} media_time={:.3}", n, mt);
+                                }
+                                return Ok(gstreamer::FlowSuccess::Ok);
+                            }
                         }
                         let Some(frame) = render.lock().unwrap().get_frame_from_sample(sample)
                         else {
