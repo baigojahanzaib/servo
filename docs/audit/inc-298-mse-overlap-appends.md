@@ -26,3 +26,22 @@ This is deliberately conservative:
 Open risk: append chunks are not guaranteed cluster-aligned. Skipping fully overlapped chunks may leave byte-alignment holes at the transition back to forward media; validation must distinguish improvement from merely different corruption. Byte-precise overlap trimming or a safe discontinuity reset remains the deeper fix if validation fails.
 
 Validation pending.
+
+## Browser control evidence
+
+A Google Chrome control probe (`/home/ubuntu/wltest/chrome-mse-probe.json`, same YouTube watch page and append monkeypatch) recorded 47 append events and zero exact duplicate `(track, hash, size)` keys. Servo produced hundreds of duplicate/overlapped appends. Therefore YouTube overlap/retransmission is not inherent site behavior; it is at least partly a feedback symptom of Servo playback lag/stall. Overlap suppression may break the corruption/decode amplification loop, but the original lag/root stall remains a separate mechanism.
+
+## First implementation result: timecode-range skipping is unsafe and refuted
+
+The first inc-298 validation run (`/home/ubuntu/wltest/inc298-youtube.log`) suppressed 269 appends and playback advanced (currentTime 23.0→32.2, buffered 40→54.3), but still hit exactly one matroska large-block corruption and player recreation. More importantly, append sizes exposed the correct mechanism: retransmitted media is the SAME byte stream fragmented differently (for example 114688+16384+12364=143436), not merely a time-range overlap. Cluster-time range estimates are unreliable for arbitrary byte chunks because an append can start at time zero but carry many seconds of media; treating it as a 1s fully overlapped append can create byte-stream holes. That design is therefore refuted as unsafe even though it appeared to reduce input flooding.
+
+## Revised mechanism: byte-precise overlap removal
+
+The implementation now keeps a bounded 768KiB tail of the accepted byte stream per SourceBuffer. For normal segments-mode appends it uses KMP matching to:
+
+1. skip an append entirely when its bytes are already contained in the recent accepted tail;
+2. otherwise trim exactly the longest byte-identical overlap between the accepted-stream suffix and the incoming append prefix.
+
+This handles differently fragmented retransmission without guessing media-time extents or dropping forward bytes. Init/refeed/resequence/sequence-mode/nonzero-timestampOffset paths remain bypassed. Exact whole-append dedupe from inc-297 stays in place because it is cheaper and covers exact retry bursts before byte matching.
+
+Validation of the byte-precise version is pending.
