@@ -4158,9 +4158,9 @@ fn test_accessibility_focus_moves() {
 
     let focused_node = tree.state().focus().expect("Should be a focused node");
     assert_eq!(
-        focused_node.data().html_tag(),
-        Some("html"),
-        "Focus is on document root node on initial page load"
+        focused_node.role(),
+        Role::RootWebArea,
+        "Focus is on the root web area on initial page load"
     );
 
     press_tab_key(&webview);
@@ -4197,9 +4197,9 @@ fn test_accessibility_focus_moves() {
 
     let focused_node = tree.state().focus().expect("Should be a focused node");
     assert_eq!(
-        focused_node.data().html_tag(),
-        Some("html"),
-        "Focus is back on document root node after clicking skip link"
+        focused_node.role(),
+        Role::RootWebArea,
+        "Focus is back on the root web area after clicking skip link"
     );
 
     press_tab_key(&webview);
