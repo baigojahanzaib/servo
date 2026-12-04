@@ -1898,17 +1898,16 @@ impl AccessibilityNode {
         local_damage
     }
 
-    /// Update host and inherited editable state from `contenteditable`.
-    /// `true`, empty, and `plaintext-only` create an editing host; the nearest
-    /// definitive true or false attribute determines inherited editability.
-    #[expect(unsafe_code)]
+    /// Update the element's own definitive `contenteditable` state. Inherited
+    /// editability is intentionally resolved by consumers while walking the
+    /// accessibility tree, so descendants do not become stale when an ancestor
+    /// attribute changes without descendant damage.
     fn update_contenteditable_from_dom_node(
         &mut self,
         dom_node: &ServoLayoutNode<'_>,
     ) -> LocalAccessibilityDamage {
-        fn definitive_state(element: &ServoLayoutElement<'_>) -> Option<bool> {
+        let content_editable = dom_node.as_element().and_then(|element| {
             let value = element.attribute_as_str(&ns!(), &local_name!("contenteditable"))?;
-            let value = value.trim();
             if value.is_empty() ||
                 value.eq_ignore_ascii_case("true") ||
                 value.eq_ignore_ascii_case("plaintext-only")
@@ -1919,42 +1918,13 @@ impl AccessibilityNode {
             } else {
                 None
             }
-        }
-
-        let content_editable_host = dom_node
-            .as_element()
-            .and_then(|element| definitive_state(&element))
-            .unwrap_or(false);
-        let mut editable = false;
-        let mut current = if dom_node.as_element().is_some() {
-            Some(*dom_node)
-        } else {
-            unsafe { dom_node.dangerous_flat_tree_parent() }
-        };
-        while let Some(node) = current {
-            if let Some(element) = node.as_element() &&
-                let Some(state) = definitive_state(&element)
-            {
-                editable = state;
-                break;
-            }
-            current = unsafe { node.dangerous_flat_tree_parent() };
-        }
-
-        let mut local_damage = LocalAccessibilityDamage::empty();
-        local_damage.insert(self.set_or_clear_flag(
-            Some(content_editable_host),
+        });
+        self.set_or_clear_bool_state(
+            content_editable,
             self.accesskit_node.is_content_editable(),
             accesskit::Node::set_content_editable,
             accesskit::Node::clear_content_editable,
-        ));
-        local_damage.insert(self.set_or_clear_flag(
-            Some(editable),
-            self.accesskit_node.is_editable(),
-            accesskit::Node::set_editable,
-            accesskit::Node::clear_editable,
-        ));
-        local_damage
+        )
     }
 
     /// Update font attributes for text nodes from their flat-tree parent's computed style.

@@ -2020,7 +2020,7 @@ fn test_accessibility_aria_text_entry_roles() {
 
 #[test]
 fn test_accessibility_aria_combobox_roles() {
-    let url = "data:text/html,<!DOCTYPE html><input role='combobox' aria-label='Editable'><button role='combobox' aria-label='Select only'>Choices</button><div role='combobox' contenteditable='true' aria-label='Editable region'>Text</div>";
+    let url = "data:text/html,<!DOCTYPE html><input role='combobox' aria-label='Editable'><button role='combobox' aria-label='Select only'>Choices</button><div role='combobox' contenteditable='true' aria-label='Editable region'>Text</div><div contenteditable='false' aria-label='False host'>Fixed</div><div contenteditable=' true ' aria-label='Invalid whitespace'>Invalid</div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
     let root = assert_tree_structure_and_get_root_web_area(&tree);
     let assert_role = |label: &str, role| {
@@ -2037,14 +2037,22 @@ fn test_accessibility_aria_combobox_roles() {
         node.label() == Some("Editable region".to_owned())
     })
     .expect("Editable combobox region should be exposed");
-    assert!(editable_region.data().is_content_editable());
-    assert!(editable_region.data().is_editable());
+    assert_eq!(editable_region.data().is_content_editable(), Some(true));
     let select_only = find_first_matching_node(root, |node| {
         node.label() == Some("Select only".to_owned())
     })
     .expect("Select-only combobox should be exposed");
-    assert!(!select_only.data().is_content_editable());
-    assert!(!select_only.data().is_editable());
+    assert_eq!(select_only.data().is_content_editable(), None);
+    let false_host = find_first_matching_node(root, |node| {
+        node.label() == Some("False host".to_owned())
+    })
+    .expect("False contenteditable host should be exposed");
+    assert_eq!(false_host.data().is_content_editable(), Some(false));
+    let invalid_whitespace = find_first_matching_node(root, |node| {
+        node.label() == Some("Invalid whitespace".to_owned())
+    })
+    .expect("Whitespace-invalid contenteditable element should be exposed");
+    assert_eq!(invalid_whitespace.data().is_content_editable(), None);
 }
 
 #[test]

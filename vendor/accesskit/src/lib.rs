@@ -815,8 +815,6 @@ enum Flag {
     IsGrammarError,
     IsSearchMatch,
     IsSuggestion,
-    ContentEditable,
-    Editable,
 }
 
 impl Flag {
@@ -986,6 +984,7 @@ enum PropertyId {
     Selected,
     Busy,
     LiveAtomic,
+    ContentEditable,
 
     // Unique enums
     Invalid,
@@ -1965,13 +1964,7 @@ flag_methods! {
     /// Whether this node represents text matching the current search.
     (IsSearchMatch, is_search_match, set_is_search_match, clear_is_search_match),
     /// Whether this node's text is a suggested replacement.
-    (IsSuggestion, is_suggestion, set_is_suggestion, clear_is_suggestion),
-    /// Whether this node is a host whose contents are editable through HTML
-    /// `contenteditable` rather than a native text control.
-    (ContentEditable, is_content_editable, set_content_editable, clear_content_editable),
-    /// Whether this node is within an editable text context, including
-    /// inherited `contenteditable` state.
-    (Editable, is_editable, set_editable, clear_editable)
+    (IsSuggestion, is_suggestion, set_is_suggestion, clear_is_suggestion)
 }
 
 option_ref_type_getters! {
@@ -2475,7 +2468,12 @@ bool_property_methods! {
     /// applicable; explicit `false` means the region is not atomic.
     ///
     /// [`aria-atomic`]: https://www.w3.org/TR/wai-aria-1.2/#aria-atomic
-    (LiveAtomic, is_live_atomic, set_live_atomic, clear_live_atomic)
+    (LiveAtomic, is_live_atomic, set_live_atomic, clear_live_atomic),
+
+    /// Whether this element's own HTML `contenteditable` attribute is in a
+    /// definitive true or false state. Absence means absent, inherit, or an
+    /// invalid value; it does not indicate inherited editability.
+    (ContentEditable, is_content_editable, set_content_editable, clear_content_editable)
 }
 
 unique_enum_property_methods! {
@@ -3012,7 +3010,8 @@ impl<'de> Visitor<'de> for PropertiesVisitor {
                     Expanded,
                     Selected,
                     Busy,
-                    LiveAtomic
+                    LiveAtomic,
+                    ContentEditable
                 },
                 Invalid { Invalid },
                 Toggled { Toggled },
