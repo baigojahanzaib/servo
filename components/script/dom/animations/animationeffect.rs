@@ -336,7 +336,11 @@ impl AnimationEffectMethods<crate::DomTypeHolder> for AnimationEffect {
     fn UpdateTiming(&self, timing: &OptionalEffectTiming) -> Fallible<()> {
         // > Updates the specified timing properties of this animation effect by performing the procedure
         // > to update the timing properties of an animation effect passing the timing parameter as input.
-        self.update_the_timing_properties(timing)
+        let result = self.update_the_timing_properties(timing);
+        if result.is_ok() {
+            crate::dom::document::animation_manager::update_script_animation_timing(self);
+        }
+        result
     }
 }
 
