@@ -3096,10 +3096,15 @@ impl Document {
     ) {
         {
             let mut scripts = self.asap_scripts_set.borrow_mut();
-            let idx = scripts
-                .iter()
-                .position(|entry| &**entry == element)
-                .unwrap();
+            let Some(idx) = scripts.iter().position(|entry| &**entry == element) else {
+                // Aborting a document clears its pending script sets. Fetch and
+                // off-thread compilation completions can already be queued at
+                // that point, so a completion can legitimately arrive after the
+                // script is no longer pending. It must be ignored rather than
+                // crashing the content process.
+                warn!("Ignoring completion for ASAP script that is no longer pending");
+                return;
+            };
             scripts.swap_remove(idx);
         }
         element.execute(cx, result);
@@ -3119,7 +3124,10 @@ impl Document {
         element: &HTMLScriptElement,
         result: ScriptResult,
     ) {
-        self.asap_in_order_scripts_list.loaded(element, result);
+        if !self.asap_in_order_scripts_list.loaded(element, result) {
+            warn!("Ignoring completion for in-order script that is no longer pending");
+            return;
+        }
         while let Some((element, result)) = self
             .asap_in_order_scripts_list
             .take_next_ready_to_be_executed()
@@ -3143,7 +3151,10 @@ impl Document {
         element: &HTMLScriptElement,
         result: ScriptResult,
     ) {
-        self.deferred_scripts.loaded(element, result);
+        if !self.deferred_scripts.loaded(element, result) {
+            warn!("Ignoring completion for deferred script that is no longer pending");
+            return;
+        }
         self.process_deferred_scripts(cx);
     }
 
@@ -8472,13 +8483,16 @@ impl PendingInOrderScriptVec {
             .push_back(PendingScript::new(element));
     }
 
-    fn loaded(&self, element: &HTMLScriptElement, result: ScriptResult) {
+    fn loaded(&self, element: &HTMLScriptElement, result: ScriptResult) -> bool {
         let mut scripts = self.scripts.borrow_mut();
-        let entry = scripts
+        let Some(entry) = scripts
             .iter_mut()
             .find(|entry| &*entry.element == element)
-            .unwrap();
+        else {
+            return false;
+        };
         entry.loaded(result);
+        true
     }
 
     fn take_next_ready_to_be_executed(&self) -> Option<(DomRoot<HTMLScriptElement>, ScriptResult)> {
