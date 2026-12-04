@@ -2236,22 +2236,27 @@ mod tests {
         const INPUT_ID: NodeId = NodeId(1);
         const DETAILS_ID: NodeId = NodeId(2);
         const ERROR_ID: NodeId = NodeId(3);
+        const TARGET_ID: NodeId = NodeId(4);
+        const MISSING_ID: NodeId = NodeId(99);
 
         let update = TreeUpdate {
             nodes: vec![
                 (ROOT_ID, {
                     let mut node = Node::new(Role::Window);
-                    node.set_children(vec![INPUT_ID, DETAILS_ID, ERROR_ID]);
+                    node.set_children(vec![INPUT_ID, DETAILS_ID, ERROR_ID, TARGET_ID]);
                     node
                 }),
                 (INPUT_ID, {
                     let mut node = Node::new(Role::TextInput);
                     node.set_details(vec![DETAILS_ID]);
                     node.set_error_message(ERROR_ID);
+                    node.set_controls(vec![TARGET_ID, MISSING_ID]);
+                    node.set_flow_to(vec![TARGET_ID, MISSING_ID]);
                     node
                 }),
                 (DETAILS_ID, Node::new(Role::DescriptionList)),
                 (ERROR_ID, Node::new(Role::Label)),
+                (TARGET_ID, Node::new(Role::Button)),
             ],
             tree: Some(TreeInfo::new(ROOT_ID)),
             tree_id: TreeId::ROOT,
@@ -2262,6 +2267,14 @@ mod tests {
         assert_eq!(
             input.details().map(|node| node.id()).collect::<Vec<_>>(),
             vec![nid(DETAILS_ID)]
+        );
+        assert_eq!(
+            input.controls().map(|node| node.id()).collect::<Vec<_>>(),
+            vec![nid(TARGET_ID)]
+        );
+        assert_eq!(
+            input.flow_to().map(|node| node.id()).collect::<Vec<_>>(),
+            vec![nid(TARGET_ID)]
         );
         assert_eq!(input.error_message().unwrap().id(), nid(ERROR_ID));
     }
