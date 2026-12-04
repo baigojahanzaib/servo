@@ -1983,6 +1983,29 @@ impl GStreamerPlayer {
                                     waited_ms += step;
                                 }
                             }
+                            // The pacing hold can wait across a seek. Re-test
+                            // the forward discard window before audible output:
+                            // a frame that passed the earlier check just before
+                            // seek arming must not leak into the post-seek
+                            // output as tape-fast-forward audio.
+                            if let Some(media_time) = audio_media_time {
+                                if audio_drain.should_discard_forward_passthrough(media_time) {
+                                    eprintln!(
+                                        "[mse] forward-seek audio drop-late media_time={:.3}",
+                                        media_time
+                                    );
+                                    return Ok(gstreamer::FlowSuccess::Ok);
+                                }
+                                if let Some(target) =
+                                    audio_drain.consume_forward_passthrough_anchor(media_time)
+                                {
+                                    eprintln!(
+                                        "[mse] forward-seek clock anchored target={:.3} first_media_time={:.3}",
+                                        target, media_time
+                                    );
+                                    audio_clock.lock().unwrap().reanchor(target);
+                                }
+                            }
                             if let Some(caps) = sample.caps() {
                                 let mut output = audio_output.lock().unwrap();
                                 if output.as_ref().is_none_or(|o| o.caps.as_ref() != caps || o.broken) {
@@ -2702,13 +2725,6 @@ offset + elapsed
                                 }
                                 return Ok(gstreamer::FlowSuccess::Ok);
                             }
-                            if let Some(target) = video_drain.consume_forward_passthrough_anchor(mt) {
-                                eprintln!(
-                                    "[mse] forward-seek clock anchored target={:.3} first_media_time={:.3}",
-                                    target, mt
-                                );
-                                frame_clock.lock().unwrap().reanchor(target);
-                            }
                         }
                         let Some(frame) = render.lock().unwrap().get_frame_from_sample(sample)
                         else {
@@ -2724,6 +2740,7 @@ offset + elapsed
                         // drain at realtime and interleaved audio coasts in
                         // its own multiqueue branch, so this wait is brief
                         // except during genuine burst transients.
+                        let mut deferred_forward_anchor = None;
                         loop {
                             if video_drain.is_video_draining() {
                                 return Ok(gstreamer::FlowSuccess::Ok);
@@ -2731,6 +2748,27 @@ offset + elapsed
                             {
                                 let mut stash = frame_stash.frames.lock().unwrap();
                                 if stash.len() < 4 {
+                                    // Re-test the forward discard window while
+                                    // holding the stash lock. Seek arming writes
+                                    // the atomic threshold before taking this
+                                    // same lock to clear stale frames, so this
+                                    // closes the race where a pre-target frame
+                                    // passed the earlier check, blocked on a
+                                    // full stash, and then entered the freshly
+                                    // cleared post-seek stash.
+                                    if let Some(pts) = frame_pts {
+                                        let mt = pts - video_drain.stream_shift();
+                                        if video_drain.should_discard_forward_passthrough(mt) {
+                                            eprintln!(
+                                                "[mse] forward-seek video drop-late media_time={:.3}",
+                                                mt
+                                            );
+                                            return Ok(gstreamer::FlowSuccess::Ok);
+                                        }
+                                        deferred_forward_anchor = video_drain
+                                            .consume_forward_passthrough_anchor(mt)
+                                            .map(|target| (target, mt));
+                                    }
                                     // The shift in force when this frame was
                                     // produced — its pts namespace. Captured
                                     // here because the presenter must not
@@ -2753,6 +2791,13 @@ offset + elapsed
                                         frame,
                                     ));
                                     drop(stash);
+                                    if let Some((target, first_media_time)) = deferred_forward_anchor {
+                                        eprintln!(
+                                            "[mse] forward-seek clock anchored target={:.3} first_media_time={:.3}",
+                                            target, first_media_time
+                                        );
+                                        frame_clock.lock().unwrap().reanchor(target);
+                                    }
                                     frame_stash.not_empty.notify_one();
                                     break;
                                 }
