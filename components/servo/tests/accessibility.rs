@@ -2020,7 +2020,7 @@ fn test_accessibility_aria_text_entry_roles() {
 
 #[test]
 fn test_accessibility_aria_combobox_roles() {
-    let url = "data:text/html,<!DOCTYPE html><input role='combobox' aria-label='Editable'><button role='combobox' aria-label='Select only'>Choices</button><div role='combobox' contenteditable='true' aria-label='Editable region'>Text</div><div contenteditable='false' aria-label='False host'>Fixed</div><div contenteditable=' true ' aria-label='Invalid whitespace'>Invalid</div>";
+    let url = "data:text/html,<!DOCTYPE html><input role='combobox' aria-label='Editable'><button role='combobox' aria-label='Select only'>Choices</button><div role='combobox' contenteditable='true' aria-label='Editable region'>Text</div><div role='combobox' contenteditable='plaintext-only' aria-label='Plaintext editable'>Plaintext</div><div role='combobox' contenteditable=' true ' aria-label='Invalid editable'>Invalid</div><div contenteditable='false' aria-label='False host'>Fixed</div><div contenteditable=' true ' aria-label='Invalid whitespace'>Invalid</div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
     let root = assert_tree_structure_and_get_root_web_area(&tree);
     let assert_role = |label: &str, role| {
@@ -2033,6 +2033,8 @@ fn test_accessibility_aria_combobox_roles() {
     assert_role("Editable", Role::EditableComboBox);
     assert_role("Select only", Role::ComboBox);
     assert_role("Editable region", Role::EditableComboBox);
+    assert_role("Plaintext editable", Role::EditableComboBox);
+    assert_role("Invalid editable", Role::ComboBox);
     let editable_region = find_first_matching_node(root, |node| {
         node.label() == Some("Editable region".to_owned())
     })
