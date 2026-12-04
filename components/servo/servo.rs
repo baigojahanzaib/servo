@@ -5,7 +5,7 @@
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::cmp::max;
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use accesskit::ActionRequest;
@@ -190,6 +190,67 @@ enum Message {
 /// iteration.
 ///
 /// [`spin_event_loop`]: ServoInner::spin_event_loop
+fn ui_profiling_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("SERVO_UIPROF").is_ok())
+}
+
+#[derive(Default)]
+struct UiProfileStats {
+    start: Option<Instant>,
+    spins: u64,
+    paint_messages: u64,
+    paint_recv_total_us: u64,
+    paint_recv_max_us: u64,
+    paint_handle_total_us: u64,
+    paint_handle_max_us: u64,
+    embedder_total_us: u64,
+    embedder_max_us: u64,
+    updates_total_us: u64,
+    updates_max_us: u64,
+}
+
+impl UiProfileStats {
+    fn observe(
+        &mut self,
+        paint_recv: Duration,
+        paint_handle: Duration,
+        paint_messages: usize,
+        embedder: Duration,
+        updates: Duration,
+    ) {
+        let start = self.start.get_or_insert_with(Instant::now);
+        self.spins += 1;
+        self.paint_messages += paint_messages as u64;
+        self.paint_recv_total_us += paint_recv.as_micros() as u64;
+        self.paint_recv_max_us = self.paint_recv_max_us.max(paint_recv.as_micros() as u64);
+        self.paint_handle_total_us += paint_handle.as_micros() as u64;
+        self.paint_handle_max_us = self.paint_handle_max_us.max(paint_handle.as_micros() as u64);
+        self.embedder_total_us += embedder.as_micros() as u64;
+        self.embedder_max_us = self.embedder_max_us.max(embedder.as_micros() as u64);
+        self.updates_total_us += updates.as_micros() as u64;
+        self.updates_max_us = self.updates_max_us.max(updates.as_micros() as u64);
+        if start.elapsed() < Duration::from_secs(5) {
+            return;
+        }
+        let spins = self.spins.max(1);
+        eprintln!(
+            "[uiprof] spins={} paint_msgs={} paint_recv_avg={}us/max={}us paint_handle_avg={}us/max={}us embedder_avg={}us/max={}us updates_avg={}us/max={}us",
+            self.spins,
+            self.paint_messages,
+            self.paint_recv_total_us / spins,
+            self.paint_recv_max_us,
+            self.paint_handle_total_us / spins,
+            self.paint_handle_max_us,
+            self.embedder_total_us / spins,
+            self.embedder_max_us,
+            self.updates_total_us / spins,
+            self.updates_max_us,
+        );
+        *self = Self::default();
+    }
+}
+
 struct EmbedderMessageSelector<'a> {
     select: crossbeam_channel::Select<'a>,
     receivers: (
@@ -330,8 +391,12 @@ impl ServoInner {
             return false;
         }
 
+        let paint_receive_elapsed;
+        let paint_handle_elapsed;
+        let paint_message_count;
         {
             let paint = self.paint.borrow();
+            let paint_receive_start = Instant::now();
             let mut messages = Vec::new();
             while let Ok(message) = paint.receiver().try_recv() {
                 match message {
@@ -341,7 +406,11 @@ impl ServoInner {
                     },
                 }
             }
+            paint_receive_elapsed = paint_receive_start.elapsed();
+            paint_message_count = messages.len();
+            let paint_handle_start = Instant::now();
             paint.handle_messages(messages);
+            paint_handle_elapsed = paint_handle_start.elapsed();
         }
 
         let mut selector = EmbedderMessageSelector::new(
@@ -404,7 +473,33 @@ impl ServoInner {
                 .notify_error(ServoError::LostConnectionWithBackend);
         }
 
+        let perform_updates_start = Instant::now();
         self.paint.borrow_mut().perform_updates();
+        let perform_updates_elapsed = perform_updates_start.elapsed();
+        if ui_profiling_enabled() {
+            static STATS: Mutex<UiProfileStats> = Mutex::new(UiProfileStats {
+                start: None,
+                spins: 0,
+                paint_messages: 0,
+                paint_recv_total_us: 0,
+                paint_recv_max_us: 0,
+                paint_handle_total_us: 0,
+                paint_handle_max_us: 0,
+                embedder_total_us: 0,
+                embedder_max_us: 0,
+                updates_total_us: 0,
+                updates_max_us: 0,
+            });
+            if let Ok(mut stats) = STATS.lock() {
+                stats.observe(
+                    paint_receive_elapsed,
+                    paint_handle_elapsed,
+                    paint_message_count,
+                    embedder_messages_start.elapsed(),
+                    perform_updates_elapsed,
+                );
+            }
+        }
         self.resend_accessibility_root_nodes_for_viewport_changes();
         self.send_new_frame_ready_messages();
         self.handle_delegate_errors();
