@@ -52,6 +52,9 @@ pub(crate) struct SourceBuffer {
     recent_append_fingerprints: script_bindings::cell::DomRefCell<VecDeque<([u8; 32], usize)>>,
     /// Tail of the accepted byte stream used to remove byte-identical
     /// overlapping retransmission prefixes before they reach the demuxer.
+    /// Two MiB covers the multi-minute lower-bitrate audio horizons measured
+    /// in YouTube retransmission bursts while remaining small versus video
+    /// decode memory.
     append_tail: script_bindings::cell::DomRefCell<Vec<u8>>,
     /// Set by seek: the next append must re-feed the cached init first.
     needs_init_refeed: std::cell::Cell<bool>,
@@ -1001,7 +1004,7 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
             *self.webm_indexer.borrow_mut() = indexer;
         }
         {
-            const APPEND_TAIL_LIMIT: usize = 768 * 1024;
+            const APPEND_TAIL_LIMIT: usize = 2 * 1024 * 1024;
             let mut tail = self.append_tail.borrow_mut();
             tail.extend_from_slice(&bytes);
             if tail.len() > APPEND_TAIL_LIMIT {
