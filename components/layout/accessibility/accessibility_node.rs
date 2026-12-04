@@ -1489,6 +1489,9 @@ impl AccessibilityNode {
             expanded == Some(true) && !expansion_disabled,
         );
         local_damage.insert(self.set_or_clear_toggled(toggled));
+        local_damage.insert(self.set_or_clear_disabled(
+            element_is_accessibility_disabled(dom_element),
+        ));
         local_damage.insert(
             self.set_or_clear_selected(aria_bool(&local_name!("aria-selected"))),
         );
@@ -1671,10 +1674,7 @@ impl AccessibilityNode {
                 .attribute_as_str(&ns!(), name)
                 .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"))
         };
-        let disabled = dom_element
-            .attribute(&ns!(), &local_name!("disabled"))
-            .is_some() ||
-            aria_true(&local_name!("aria-disabled"));
+        let disabled = element_is_accessibility_disabled(dom_element);
         let read_only = dom_element
             .attribute(&ns!(), &local_name!("readonly"))
             .is_some() ||
@@ -2992,6 +2992,16 @@ fn element_is_accessibility_focusable(dom_element: &ServoLayoutElement<'_>) -> b
     }
 }
 
+/// Whether the element is disabled for accessibility exposure. This uses the
+/// computed native disabled state, including inherited `<fieldset>` disablement,
+/// and the separate `aria-disabled` semantic.
+fn element_is_accessibility_disabled(dom_element: &ServoLayoutElement<'_>) -> bool {
+    dom_element.accessibility_is_disabled() ||
+        dom_element
+            .attribute_as_str(&ns!(), &local_name!("aria-disabled"))
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"))
+}
+
 fn element_supports_click_activation(dom_element: &ServoLayoutElement<'_>) -> bool {
     let aria_disabled = dom_element
         .attribute_as_str(&ns!(), &local_name!("aria-disabled"))
@@ -3020,10 +3030,7 @@ fn element_supports_click_activation(dom_element: &ServoLayoutElement<'_>) -> bo
                 return false;
             }
         }
-        return dom_element
-            .attribute(&ns!(), &local_name!("disabled"))
-            .is_none() &&
-            !aria_disabled;
+        return !element_is_accessibility_disabled(dom_element);
     }
     local_name == local_name!("a") &&
         dom_element

@@ -1,6 +1,6 @@
 # inc-347: accessibility focus actions
 
-Status: mechanism fixed; end-to-end validation in progress.
+Status: fixed and validated end-to-end on Linux AT-SPI.
 
 ## Concrete defect
 
@@ -39,3 +39,18 @@ Regression coverage:
 `test_accessibility_focus_actions_for_focusable_elements` covers link, button,
 checkbox, select, textarea, positive/negative tabindex, contenteditable,
 native-disabled exclusion, and dynamic re-enablement.
+
+## End-to-end validation
+
+Exact release validation on the broad fixture is in
+`/home/ubuntu/wltest/inc347-atspi.txt`:
+
+- `link 'Current link'` now exposes `focusable`;
+- `push button 'Normal action'` now exposes `focusable`;
+- `combo box 'Select input'` now exposes `focusable`;
+- `push button 'Disabled action'` does not expose `focusable`;
+- text inputs retain `focusable` plus their existing editable/read-only states.
+
+The same validation exposed a pre-existing separate defect: the disabled native
+button still omitted AT-SPI `enabled`/`sensitive` removal because button elements
+did not populate AccessKit disabled state at all. That follow-up is inc-348.
