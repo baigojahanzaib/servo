@@ -165,6 +165,9 @@ impl CoalescingImageUpdateQueue {
                         *state.pending_ordered.entry((painter_id, key)).or_insert(0) += 1;
                         passthrough.push(ImageUpdate::UpdateImageForAnimation(key, desc));
                     },
+                    ImageUpdate::ExternalImageUpdated(key) => {
+                        passthrough.push(ImageUpdate::ExternalImageUpdated(key));
+                    },
                 }
             }
             need_wakeup = staged_any && state.wakeup_pending.insert(painter_id);
@@ -1086,6 +1089,11 @@ pub enum ImageUpdate {
     /// Update an [`ImageDescriptor`] for an existing image. This is used primarily
     /// to modify the data offset for image animations.
     UpdateImageForAnimation(ImageKey, ImageDescriptor),
+    /// Notify that the contents of an external image changed in place. External
+    /// video textures keep the same image key and texture handle, so there is no
+    /// WebRender resource update to perform; this invalidation exists solely to
+    /// generate the frame that samples the changed texture.
+    ExternalImageUpdated(ImageKey),
 }
 
 impl Debug for ImageUpdate {
@@ -1113,6 +1121,10 @@ impl Debug for ImageUpdate {
                 .debug_tuple("UpdateAnimation")
                 .field(image_key)
                 .field(image_desc)
+                .finish(),
+            Self::ExternalImageUpdated(image_key) => f
+                .debug_tuple("ExternalImageUpdated")
+                .field(image_key)
                 .finish(),
         }
     }

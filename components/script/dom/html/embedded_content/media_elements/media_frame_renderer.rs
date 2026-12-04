@@ -452,6 +452,7 @@ impl VideoFrameRenderer for MediaFrameRenderer {
         let width = frame.get_width();
         let height = frame.get_height();
         let is_nv12 = frame.is_nv12();
+        let is_gl_texture = frame.is_gl_texture();
 
         let bgra_descriptor = plane_descriptor(width, height, ImageFormat::BGRA8);
 
@@ -538,6 +539,12 @@ impl VideoFrameRenderer for MediaFrameRenderer {
                     )),
                     None,
                 ));
+            } else {
+                // GL video textures change in place while keeping the same
+                // image key/texture handle. Without an explicit invalidation
+                // the paint pipeline sees an empty image update batch and no
+                // new frame is generated until unrelated input or layout.
+                updates.push(ImageUpdate::ExternalImageUpdated(current_frame.image_key));
             }
 
             self.current_frame_holder
@@ -594,7 +601,11 @@ impl VideoFrameRenderer for MediaFrameRenderer {
                 .get_or_insert_with(|| FrameHolder::new(frame.clone()))
                 .set(frame);
 
+            let external_image_key = is_gl_texture.then_some(image_key);
             updates.push(ImageUpdate::AddImage(image_key, descriptor, image_data, false));
+            if let Some(key) = external_image_key {
+                updates.push(ImageUpdate::ExternalImageUpdated(key));
+            }
         }
         self.paint_api
             .update_images(self.webview_id.into(), updates);
