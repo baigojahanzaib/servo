@@ -29,4 +29,4 @@ The mechanism-level fix is to resolve text positions while the layout accessibil
 
 ## Validation boundary
 
-This document banks architecture only; no runtime behavior is changed here. The implementation should add focused contenteditable caret, forward-selection, backward-selection, empty-host, and cross-text-node selection tests before claiming completion.
+This change implements the damage half of that architecture: selection boundary changes now mark the current editing host with accessibility `Node` damage, and the previous host is damaged as well when selection leaves it so stale state can be cleared. A regression test proves a contenteditable caret mutation produces an accessibility tree update; removing the damage call makes that test time out. Forward endpoint serialization and reverse action translation remain pending and still need focused caret, forward/backward selection, empty-host, and cross-text-node tests before completion is claimed.

@@ -3142,6 +3142,18 @@ fn test_accessibility_set_text_selection_action() {
 }
 
 #[test]
+fn test_accessibility_contenteditable_selection_mutation_updates_tree() {
+    let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'>initial</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "const editable = document.getElementById('editable'); getSelection().collapse(editable.firstChild, 2);",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+}
+
+#[test]
 fn test_accessibility_contenteditable_value_action() {
     let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'>initial</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
