@@ -1503,7 +1503,18 @@ fn test_accessibility_aria_hidden() {
         webview.clone(),
         "document.getElementById('region').removeAttribute('aria-hidden');",
     );
-    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
+        let root = tree.state().root();
+        let region_visible = find_first_matching_node(root, |node| {
+            node.data().html_tag() == Some("div") && !node.is_hidden()
+        })
+        .is_some();
+        let updated = find_first_matching_node(root, |node| {
+            node.role() == Role::Button && node.label().as_deref() == Some("Updated")
+        })
+        .is_some();
+        region_visible && updated
+    });
     assert_region_hidden(&tree, false);
     let root = assert_tree_structure_and_get_root_web_area(&tree);
     let updated = find_first_matching_node(root, |node| {
