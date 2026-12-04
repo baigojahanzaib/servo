@@ -5,7 +5,7 @@
 //! WebView API unit tests.
 mod common;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::rc::Rc;
@@ -3980,7 +3980,12 @@ fn test_accessibility_select_nested_text_mutation() {
         webview.clone(),
         "document.querySelector('#select span').firstChild.data = ' updated';",
     );
-    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
+        find_first_matching_node(tree.state().root(), |node| {
+            node.role() == Role::ComboBox && node.value().as_deref() == Some("One updated")
+        })
+        .is_some()
+    });
     let root = assert_tree_structure_and_get_root_web_area(&tree);
     let select = find_first_matching_node(root, |node| node.role() == Role::ComboBox)
         .expect("Tree should still include the select");
@@ -3991,7 +3996,12 @@ fn test_accessibility_select_nested_text_mutation() {
         webview.clone(),
         "document.querySelector('#select option').firstChild.data = 'Zero';",
     );
-    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
+        find_first_matching_node(tree.state().root(), |node| {
+            node.role() == Role::ComboBox && node.value().as_deref() == Some("Zero updated")
+        })
+        .is_some()
+    });
     let root = assert_tree_structure_and_get_root_web_area(&tree);
     let select = find_first_matching_node(root, |node| node.role() == Role::ComboBox)
         .expect("Tree should still include the select");
@@ -4673,6 +4683,27 @@ fn update_tree_after_min_updates(
     for tree_update in new_updates {
         tree.update_and_process_changes(tree_update, &mut NoOpChangeHandler);
     }
+}
+
+fn update_tree_until(
+    servo_test: &ServoTest,
+    delegate: &Rc<WebViewDelegateImpl>,
+    tree: &mut accesskit_consumer::Tree,
+    predicate: impl Fn(&accesskit_consumer::Tree) -> bool,
+) {
+    let tree_cell = RefCell::new(tree);
+    servo_test.spin(|| {
+        let new_updates: Vec<TreeUpdate> = delegate
+            .last_accesskit_tree_updates
+            .borrow_mut()
+            .drain(..)
+            .collect();
+        let mut tree = tree_cell.borrow_mut();
+        for tree_update in new_updates {
+            tree.update_and_process_changes(tree_update, &mut NoOpChangeHandler);
+        }
+        !predicate(&tree)
+    });
 }
 
 fn find_first_matching_node(
