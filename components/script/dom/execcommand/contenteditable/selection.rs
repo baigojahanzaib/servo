@@ -26,6 +26,7 @@ use crate::dom::html::htmlanchorelement::HTMLAnchorElement;
 use crate::dom::html::htmlbrelement::HTMLBRElement;
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::html::htmlimageelement::HTMLImageElement;
+use crate::dom::html::htmllielement::HTMLLIElement;
 use crate::dom::html::htmlolistelement::HTMLOListElement;
 use crate::dom::html::htmltablecellelement::HTMLTableCellElement;
 use crate::dom::html::htmltablerowelement::HTMLTableRowElement;
@@ -168,6 +169,55 @@ impl EquivalentPoint for (DomRoot<Node>, u32) {
     }
 }
 
+/// Delete the contents of a list when the selection exactly covers the sole
+/// list in its editing host. Editing preserves the innermost list structure as
+/// the final empty block instead of collapsing the host to a bare break.
+fn delete_sole_selected_list(
+    cx: &mut JSContext,
+    selection: &Selection,
+    document: &Document,
+) -> bool {
+    let Some(active_range) = selection.active_range(cx) else {
+        return false;
+    };
+    let start_container = active_range.start_container();
+    let end_container = active_range.end_container();
+    let Some(editing_host) = start_container.editing_host_of() else {
+        return false;
+    };
+    if start_container != editing_host || end_container != editing_host {
+        return false;
+    }
+    let start_offset = active_range.start_offset();
+    if active_range.end_offset() != start_offset + 1 || editing_host.children_count() != 1 {
+        return false;
+    }
+    let Some(list) = editing_host.children().nth(start_offset as usize) else {
+        return false;
+    };
+    if !(list.is::<HTMLOListElement>() || list.is::<HTMLUListElement>()) {
+        return false;
+    }
+    let Some(first_item) = list.GetFirstChild().filter(|child| child.is::<HTMLLIElement>()) else {
+        return false;
+    };
+
+    while let Some(child) = first_item.GetFirstChild() {
+        child.remove_self(cx);
+    }
+    while let Some(sibling) = first_item.GetNextSibling() {
+        sibling.remove_self(cx);
+    }
+    let br = document.create_element(cx, "br");
+    if first_item.AppendChild(cx, br.upcast()).is_err() {
+        unreachable!("Must always be able to append");
+    }
+    if selection.Collapse(cx, Some(&first_item), 0).is_err() {
+        unreachable!("Must always be able to collapse the selection");
+    }
+    true
+}
+
 impl Selection {
     /// <https://w3c.github.io/editing/docs/execCommand/#delete-the-selection>
     pub(crate) fn delete_the_selection(
@@ -195,6 +245,12 @@ impl Selection {
             .expect_active_range(cx)
             .first_formattable_contained_node(cx)
             .is_some_and(|node| node.is::<HTMLImageElement>());
+
+        if strip_wrappers == SelectionDeletionStripWrappers::Strip &&
+            delete_sole_selected_list(cx, self, context_object)
+        {
+            return;
+        }
 
         // Step 4. Let (start node, start offset) be the last equivalent point for the active range's start.
         //
