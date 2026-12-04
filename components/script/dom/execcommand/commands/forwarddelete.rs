@@ -218,6 +218,21 @@ pub(crate) fn execute_forward_delete_command(
             Utf16CodeUnits::length_of(AssumeUnder4GB, &text[..end_utf8_offset]).0
         };
 
+        // A preserved newline is a hard line break, but collapsible spaces
+        // immediately after it are invisible line-start whitespace. They belong
+        // to the same forward-deletion unit as the newline itself.
+        let end_offset = if let Some(text) = node.downcast::<Text>() &&
+            text.has_preserved_newline_at(cx, offset)
+        {
+            let mut end_offset = end_offset;
+            while end_offset < node.len() && text.is_collapsible_whitespace_at(cx, end_offset) {
+                end_offset += 1;
+            }
+            end_offset
+        } else {
+            end_offset
+        };
+
         let deletion_consumes_text_end = end_offset == node.len();
         let text_parent = if deletion_consumes_text_end && !removed_invisible_nodes.is_empty() {
             node.GetParentNode()
