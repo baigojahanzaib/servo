@@ -1103,9 +1103,10 @@ impl HTMLInputElement {
                     // is different from oldValue, and the element has a text entry cursor position,
                     // move the text entry cursor position to the end of the text control,
                     // unselecting any selected text and resetting the selection direction to "none".
-                    if old_value != value {
-                        let mut text_input = self.text_input.safe_borrow_mut(cx.no_gc());
-                        text_input.set_content(value);
+                    let is_different = old_value != value;
+                    let mut text_input = self.text_input.safe_borrow_mut(cx.no_gc());
+                    text_input.set_content(value);
+                    if is_different {
                         text_input.clear_selection_to_end();
                     }
                 }
@@ -1440,8 +1441,9 @@ impl TextControlElement for HTMLInputElement {
     }
 
     fn handle_text_content_changed(&self, cx: &mut JSContext) {
-        *self.internal_value.safe_borrow_mut(cx.no_gc()) =
-            self.text_input.borrow().get_content().traced();
+        let mut value = self.original_user_input();
+        self.sanitize_value(&mut value);
+        self.update_related_validity_states(cx);
         self.update_placeholder_shown_state(cx.no_gc());
         self.upcast::<Node>()
             .dirty(cx.no_gc(), NodeDamage::ContentOrHeritage);
