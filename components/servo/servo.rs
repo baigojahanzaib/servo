@@ -6,7 +6,7 @@ use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::cmp::max;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use accesskit::ActionRequest;
 use crossbeam_channel::{Receiver, Sender, unbounded};
@@ -350,6 +350,14 @@ impl ServoInner {
             &self.constellation_embedder_receiver,
         );
         // Only handle incoming embedder messages if `Paint` hasn't already started shutting down.
+        // Time-slice this queue: network and constellation traffic can arrive in
+        // large bursts during page loads, and draining an unbounded backlog here
+        // blocks the embedder's UI thread for hundreds of milliseconds. Leave the
+        // remainder queued and explicitly wake the embedder so it is continued on
+        // the next event-loop turn instead of starving input, paint, and present.
+        let embedder_messages_start = Instant::now();
+        const EMBEDDER_MESSAGE_BUDGET: Duration = Duration::from_millis(4);
+        let mut budget_exhausted = false;
         while let Some(message) = selector.try_recv_one_message() {
             match message {
                 Message::FromUnknown(message) => self.handle_embedder_message(message),
@@ -361,6 +369,13 @@ impl ServoInner {
             if self.shutdown_state.get() == ShutdownState::FinishedShuttingDown {
                 break;
             }
+            if embedder_messages_start.elapsed() >= EMBEDDER_MESSAGE_BUDGET {
+                budget_exhausted = true;
+                break;
+            }
+        }
+        if budget_exhausted {
+            self.event_loop_waker.wake();
         }
         let pending_handled_input_events =
             std::mem::take(&mut *self.pending_handled_input_events.borrow_mut());
