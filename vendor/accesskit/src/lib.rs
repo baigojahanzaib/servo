@@ -922,6 +922,7 @@ enum PropertyId {
     InnerHtml,
     KeyboardShortcut,
     Language,
+    LiveRelevant,
     Placeholder,
     RoleDescription,
     StateDescription,
@@ -2154,6 +2155,11 @@ string_property_methods! {
     /// An [IETF language tag](https://www.rfc-editor.org/info/bcp47).
     /// Only set this when it differs from the parent.
     (Language, language, set_language, clear_language),
+    /// The types of live-region changes that should be presented. ARIA
+    /// equivalent: [`aria-relevant`].
+    ///
+    /// [`aria-relevant`]: https://www.w3.org/TR/wai-aria-1.2/#aria-relevant
+    (LiveRelevant, live_relevant, set_live_relevant, clear_live_relevant),
     /// A short hint that helps the user with data entry when the node has no
     /// [`Node::value`]. This property should not be used instead of
     /// [`Node::label`]. ARIA equivalent: [`aria-placeholder`].
@@ -2937,6 +2943,7 @@ impl<'de> Visitor<'de> for PropertiesVisitor {
                     InnerHtml,
                     KeyboardShortcut,
                     Language,
+                    LiveRelevant,
                     Placeholder,
                     RoleDescription,
                     StateDescription,
