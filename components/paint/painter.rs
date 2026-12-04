@@ -1964,6 +1964,12 @@ impl Painter {
                     txn.update_image(key, desc, data, &DirtyRect::All);
                     content_updated = true;
                 },
+                ImageUpdate::ExternalImageUpdated(_image_key) => {
+                    // The external texture object changed in place; there is
+                    // no resource-cache transaction to write, but compositing
+                    // must still produce a frame that samples it.
+                    content_updated = true;
+                },
                 ImageUpdate::UpdateImageForAnimation(image_key, desc) => {
                     if self
                         .coalesced_image_updates
