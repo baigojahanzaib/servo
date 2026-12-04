@@ -223,21 +223,47 @@ pub fn share_anchor() -> Option<&'static AnchorHolder> {
     let anchor = (|| {
         let connection = Connection::new().ok()?;
         let adapter = connection.create_adapter().ok()?;
-        let device = connection.create_device(&adapter).ok()?;
-        let flags = ContextAttributeFlags::ALPHA |
-            ContextAttributeFlags::DEPTH |
-            ContextAttributeFlags::STENCIL;
-        let gl_api = connection.gl_api();
-        let version = match &gl_api {
-            GLApi::GLES => surfman::GLVersion { major: 3, minor: 0 },
-            GLApi::GL => surfman::GLVersion { major: 3, minor: 2 },
-        };
-        let descriptor = device
-            .create_context_descriptor(&ContextAttributes { flags, version })
-            .ok()?;
-        let context = device.create_context(&descriptor, None).ok()?;
-        Some(Box::leak(Box::new(AnchorHolder { device, context })) as &'static AnchorHolder)
+        create_anchor_for_connection(&connection, &adapter)
     })();
+    *guard = anchor;
+    anchor
+}
+
+fn create_anchor_for_connection(
+    connection: &Connection,
+    adapter: &Adapter,
+) -> Option<&'static AnchorHolder> {
+    let device = connection.create_device(adapter).ok()?;
+    let flags = ContextAttributeFlags::ALPHA |
+        ContextAttributeFlags::DEPTH |
+        ContextAttributeFlags::STENCIL;
+    let gl_api = connection.gl_api();
+    let version = match &gl_api {
+        GLApi::GLES => surfman::GLVersion { major: 3, minor: 0 },
+        GLApi::GL => surfman::GLVersion { major: 3, minor: 2 },
+    };
+    let descriptor = device
+        .create_context_descriptor(&ContextAttributes { flags, version })
+        .ok()?;
+    let context = device.create_context(&descriptor, None).ok()?;
+    Some(Box::leak(Box::new(AnchorHolder { device, context })) as &'static AnchorHolder)
+}
+
+/// Return the process-wide anchor, creating it against the caller's display
+/// connection when necessary. Linux EGL object sharing is display-local: an
+/// anchor made from an independent X11 connection has a different EGLDisplay
+/// and `eglCreateContext` fails with BadContext. All compositing contexts for
+/// a webview already clone the same connection, so creating the anchor there
+/// gives them a valid shared namespace.
+fn share_anchor_for_connection(
+    connection: &Connection,
+    adapter: &Adapter,
+) -> Option<&'static AnchorHolder> {
+    let mut guard = SHARE_ANCHOR.lock().unwrap();
+    if let Some(anchor) = *guard {
+        return Some(anchor);
+    }
+    let anchor = create_anchor_for_connection(connection, adapter);
     *guard = anchor;
     anchor
 }
@@ -303,14 +329,16 @@ impl SurfmanRenderingContext {
         let context_descriptor =
             device.create_context_descriptor(&ContextAttributes { flags, version })?;
 
-        // Sharegroup scoping (sec1zt553): cross-device context sharing — the
-        // anchor is created on its own surfman Device — fails on Linux
-        // GLX/EGL with BadContext at startup, 100% reproducible (llvmpipe).
-        // Zero-copy media is not active on Linux yet (CPU fallback), so the
-        // sharegroup buys nothing there — restrict sharing to the platforms
-        // the sharegroup was built and verified on. Linux keeps pre-sharing
-        // behavior until the cross-device question is answered properly.
-        let share_with = if cfg!(any(target_os = "macos", target_os = "windows")) {
+        // Sharegroup scoping: on Linux the anchor must be created against
+        // this context's own display connection. EGL sharing is scoped to an
+        // EGLDisplay; the earlier process-wide independent anchor opened a
+        // second X11 connection/EGLDisplay and reliably failed with
+        // BadContext. The compositing contexts for a webview clone the same
+        // surfman connection, so a same-connection anchor can share with all
+        // of them. macOS/Windows keep the original process-wide path.
+        let share_with = if cfg!(target_os = "linux") {
+            share_anchor_for_connection(connection, adapter).map(|anchor| &anchor.context)
+        } else if cfg!(any(target_os = "macos", target_os = "windows")) {
             share_anchor().map(|anchor| &anchor.context)
         } else {
             None
