@@ -3059,6 +3059,41 @@ fn test_accessibility_set_text_selection_action() {
 }
 
 #[test]
+fn test_accessibility_contenteditable_value_action() {
+    let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'>initial</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+
+    let (target_node, target_tree) = {
+        let root = assert_tree_structure_and_get_root_web_area(&tree);
+        let editable = find_first_matching_node(root, |node| {
+            node.data().is_content_editable() == Some(true)
+        })
+        .expect("Contenteditable host should expose its direct state");
+        assert!(editable.data().supports_action(Action::Focus));
+        assert!(editable.data().supports_action(Action::SetValue));
+        assert!(editable.data().supports_action(Action::ReplaceSelectedText));
+        editable.locate()
+    };
+
+    servo_test.servo.forward_accessibility_action(ActionRequest {
+        action: Action::SetValue,
+        target_tree,
+        target_node,
+        data: Some(ActionData::Value("replacement".into())),
+    });
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+
+    assert_eq!(
+        evaluate_javascript(
+            &servo_test,
+            webview,
+            "document.getElementById('editable').textContent",
+        ),
+        Ok(JSValue::String("replacement".to_owned()))
+    );
+}
+
+#[test]
 fn test_accessibility_color_input_value() {
     let url = "data:text/html,<!DOCTYPE html><input id='color' type='color' value='%23ff0000' aria-label='Color'>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);

@@ -21,10 +21,18 @@ pub(crate) struct InnerPosition<'a> {
     pub(crate) character_index: usize,
 }
 
+fn is_text_run_like(node: &NodeRef) -> bool {
+    // Servo exposes ordinary web text as Label so platform adapters can surface
+    // it as static text. Within this fork those labels are also text runs when
+    // a text container assembles ranges over them.
+    node.role() == Role::TextRun ||
+        (node.role() == Role::Label && node.data().value().is_some())
+}
+
 impl<'a> InnerPosition<'a> {
     fn upgrade(tree_state: &'a TreeState, weak: WeakPosition, node_id: FullNodeId) -> Option<Self> {
         let node = tree_state.node_by_id(node_id.with_same_tree(weak.node))?;
-        if node.role() != Role::TextRun {
+        if !is_text_run_like(&node) {
             return None;
         }
         let character_index = weak.character_index;
@@ -43,7 +51,7 @@ impl<'a> InnerPosition<'a> {
         node_id: FullNodeId,
     ) -> Option<Self> {
         let node = tree_state.node_by_id(node_id.with_same_tree(weak.node))?;
-        if node.role() != Role::TextRun {
+        if !is_text_run_like(&node) {
             return None;
         }
         let character_index = weak
@@ -960,7 +968,7 @@ impl WeakRange {
 }
 
 fn text_node_filter(root_id: FullNodeId, node: &NodeRef) -> FilterResult {
-    if node.id() == root_id || node.role() == Role::TextRun {
+    if node.id() == root_id || is_text_run_like(node) {
         FilterResult::Include
     } else {
         FilterResult::ExcludeNode
@@ -1482,6 +1490,7 @@ impl<'a> NodeRef<'a> {
 
     pub fn supports_text_ranges(&self) -> bool {
         (self.is_text_input()
+            || self.data().is_content_editable() == Some(true)
             || matches!(self.role(), Role::Label | Role::Document | Role::Terminal))
             && self.text_runs().next().is_some()
     }
@@ -1566,7 +1575,7 @@ impl<'a> NodeRef<'a> {
     pub fn text_position_at_point(&self, point: Point) -> Position<'_> {
         let id = self.id();
         if let Some((node, point)) = self.hit_test(point, &move |node| text_node_filter(id, node)) {
-            if node.role() == Role::TextRun {
+            if is_text_run_like(&node) {
                 let pos = InnerPosition {
                     node,
                     character_index: character_index_at_point(&node, self, point),
@@ -2118,6 +2127,48 @@ mod tests {
                 .unwrap()
                 .supports_text_ranges()
         );
+    }
+
+    #[test]
+    fn contenteditable_host_supports_text_ranges() {
+        use accesskit::{Node, TreeId, TreeInfo, TreeUpdate};
+
+        const ROOT_ID: NodeId = NodeId(20);
+        const EDITABLE_ID: NodeId = NodeId(21);
+        const TEXT_RUN_ID: NodeId = NodeId(22);
+
+        let update = TreeUpdate {
+            nodes: vec![
+                (ROOT_ID, {
+                    let mut node = Node::new(Role::Window);
+                    node.set_children(vec![EDITABLE_ID]);
+                    node
+                }),
+                (EDITABLE_ID, {
+                    let mut node = Node::new(Role::Group);
+                    node.set_content_editable(true);
+                    node.set_children(vec![TEXT_RUN_ID]);
+                    node
+                }),
+                (TEXT_RUN_ID, {
+                    let mut node = Node::new(Role::Label);
+                    node.set_value("editable");
+                    node.set_character_lengths([1, 1, 1, 1, 1, 1, 1, 1]);
+                    node.set_character_positions([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
+                    node.set_character_widths([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+                    node
+                }),
+            ],
+            tree: Some(TreeInfo::new(ROOT_ID)),
+            tree_id: TreeId::ROOT,
+            focus: EDITABLE_ID,
+        };
+        let tree = crate::Tree::new(update, false);
+        let state = tree.state();
+        let editable = state.node_by_id(nid(EDITABLE_ID)).unwrap();
+        assert!(editable.is_multiline());
+        assert!(editable.supports_text_ranges());
+        assert_eq!(editable.document_range().text(), "editable");
     }
 
     #[test]

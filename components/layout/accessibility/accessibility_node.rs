@@ -1696,12 +1696,17 @@ impl AccessibilityNode {
             Role::TextInput | Role::MultilineTextInput | Role::PasswordInput
         ) && !disabled;
         self.update_action_support(Action::SetTextSelection, text_selection_actions);
-        let text_editing_actions = text_selection_actions && !read_only;
+        let contenteditable_host = contenteditable_state(dom_element) == Some(true) && !disabled;
+        let contenteditable_editing = contenteditable_host && !read_only;
+        let text_editing_actions =
+            (text_selection_actions || contenteditable_editing) && !read_only;
         if matches!(
             self.role(),
             Role::TextInput | Role::MultilineTextInput | Role::PasswordInput
         ) {
             self.update_action_support(Action::Focus, text_selection_actions);
+        } else if contenteditable_host {
+            self.update_action_support(Action::Focus, true);
         }
         self.update_action_support(Action::SetValue, text_editing_actions);
         self.update_action_support(Action::ReplaceSelectedText, text_editing_actions);
