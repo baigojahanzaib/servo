@@ -800,7 +800,7 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
                     );
                     *self.init_cache.borrow_mut() = bytes[..len].to_vec();
                     self.recent_append_fingerprints.borrow_mut().clear();
-        self.append_tail.borrow_mut().clear();
+                    self.append_tail.borrow_mut().clear();
                     self.webm_indexer.borrow_mut().reset();
                     self.has_fmp4_start.set(false);
                     self.seq_append_end.set(0.0);
@@ -1000,7 +1000,7 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
         if let Some(indexer) = accepted_webm_indexer {
             *self.webm_indexer.borrow_mut() = indexer;
         }
-        if overlap_eligible {
+        {
             const APPEND_TAIL_LIMIT: usize = 768 * 1024;
             let mut tail = self.append_tail.borrow_mut();
             tail.extend_from_slice(&bytes);
