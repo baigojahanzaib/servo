@@ -211,6 +211,13 @@ pub(crate) fn execute_forward_delete_command(
             Utf16CodeUnits::length_of(AssumeUnder4GB, &text[..end_utf8_offset]).0
         };
 
+        let deletion_consumes_text_end = end_offset == node.len();
+        let text_parent = if deletion_consumes_text_end && !removed_invisible_nodes.is_empty() {
+            node.GetParentNode()
+        } else {
+            None
+        };
+
         // Step 5.3. Call collapse(node, offset) on the context object's selection.
         if selection.Collapse(cx, Some(&node), offset).is_err() {
             unreachable!("Must always be able to collapse the selection");
@@ -229,6 +236,30 @@ pub(crate) fn execute_forward_delete_command(
             Default::default(),
             Default::default(),
         );
+
+        // When the scan has already consumed invisible block-edge content and
+        // this deletion consumes the final visible whitespace in the block,
+        // following invisible whitespace and a placeholder-only empty block
+        // belong to the same logical deletion position.
+        if let Some(parent) = text_parent {
+            let mut following = parent.GetNextSibling();
+            while let Some(invisible) = following.clone() {
+                if !invisible.is_invisible(cx) {
+                    break;
+                }
+                let next = invisible.GetNextSibling();
+                invisible.remove_self(cx);
+                following = next;
+            }
+            if following
+                .as_ref()
+                .is_some_and(|following| following.is_empty_current_block_container(cx))
+            {
+                following
+                    .expect("checked above")
+                    .remove_empty_current_block_chain(cx, editing_host.as_ref().map(|host| &**host));
+            }
+        }
 
         // Step 5.6. Return true.
         return true;
