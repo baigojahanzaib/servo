@@ -460,6 +460,8 @@ impl AccessibilityNode {
             self.update_action_support(Action::Focus, true);
         }
 
+        local_damage.insert(self.update_contenteditable_from_dom_node(dom_node));
+
         if let Some(dom_element) = dom_node.as_element() {
             local_damage.insert(self.update_relationship_sources_from_dom_element(&dom_element));
             local_damage.insert(self.update_accessibility_name_from_dom_element(&dom_element));
@@ -1681,7 +1683,6 @@ impl AccessibilityNode {
                 aria_true(&local_name!("aria-required")),
         ));
         local_damage.insert(self.set_or_clear_read_only(read_only));
-
         let numeric_read_only = read_only && self.role() == Role::SpinButton;
         let numeric_actions = is_numeric_control && !disabled && !numeric_read_only;
         self.update_action_support(Action::Increment, numeric_actions);
@@ -1894,6 +1895,65 @@ impl AccessibilityNode {
                 }
             },
         }
+        local_damage
+    }
+
+    /// Update host and inherited editable state from `contenteditable`.
+    /// `true`, empty, and `plaintext-only` create an editing host; the nearest
+    /// definitive true or false attribute determines inherited editability.
+    #[expect(unsafe_code)]
+    fn update_contenteditable_from_dom_node(
+        &mut self,
+        dom_node: &ServoLayoutNode<'_>,
+    ) -> LocalAccessibilityDamage {
+        fn definitive_state(element: &ServoLayoutElement<'_>) -> Option<bool> {
+            let value = element.attribute_as_str(&ns!(), &local_name!("contenteditable"))?;
+            let value = value.trim();
+            if value.is_empty() ||
+                value.eq_ignore_ascii_case("true") ||
+                value.eq_ignore_ascii_case("plaintext-only")
+            {
+                Some(true)
+            } else if value.eq_ignore_ascii_case("false") {
+                Some(false)
+            } else {
+                None
+            }
+        }
+
+        let content_editable_host = dom_node
+            .as_element()
+            .and_then(|element| definitive_state(&element))
+            .unwrap_or(false);
+        let mut editable = false;
+        let mut current = if dom_node.as_element().is_some() {
+            Some(*dom_node)
+        } else {
+            unsafe { dom_node.dangerous_flat_tree_parent() }
+        };
+        while let Some(node) = current {
+            if let Some(element) = node.as_element() &&
+                let Some(state) = definitive_state(&element)
+            {
+                editable = state;
+                break;
+            }
+            current = unsafe { node.dangerous_flat_tree_parent() };
+        }
+
+        let mut local_damage = LocalAccessibilityDamage::empty();
+        local_damage.insert(self.set_or_clear_flag(
+            Some(content_editable_host),
+            self.accesskit_node.is_content_editable(),
+            accesskit::Node::set_content_editable,
+            accesskit::Node::clear_content_editable,
+        ));
+        local_damage.insert(self.set_or_clear_flag(
+            Some(editable),
+            self.accesskit_node.is_editable(),
+            accesskit::Node::set_editable,
+            accesskit::Node::clear_editable,
+        ));
         local_damage
     }
 

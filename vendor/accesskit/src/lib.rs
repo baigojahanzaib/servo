@@ -815,6 +815,8 @@ enum Flag {
     IsGrammarError,
     IsSearchMatch,
     IsSuggestion,
+    ContentEditable,
+    Editable,
 }
 
 impl Flag {
@@ -1963,7 +1965,13 @@ flag_methods! {
     /// Whether this node represents text matching the current search.
     (IsSearchMatch, is_search_match, set_is_search_match, clear_is_search_match),
     /// Whether this node's text is a suggested replacement.
-    (IsSuggestion, is_suggestion, set_is_suggestion, clear_is_suggestion)
+    (IsSuggestion, is_suggestion, set_is_suggestion, clear_is_suggestion),
+    /// Whether this node is a host whose contents are editable through HTML
+    /// `contenteditable` rather than a native text control.
+    (ContentEditable, is_content_editable, set_content_editable, clear_content_editable),
+    /// Whether this node is within an editable text context, including
+    /// inherited `contenteditable` state.
+    (Editable, is_editable, set_editable, clear_editable)
 }
 
 option_ref_type_getters! {
