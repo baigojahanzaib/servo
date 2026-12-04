@@ -9,7 +9,7 @@ use atomic_refcell::{AtomicRef, AtomicRefCell};
 use bitflags::bitflags;
 use dom_struct::dom_struct;
 use js::context::{JSContext, NoGC};
-use layout_api::QueryMsg;
+use layout_api::{AccessibilityDamage, QueryMsg};
 use rustc_hash::{FxHashMap, FxHashSet};
 use script_bindings::cell::DomRefCell;
 use script_bindings::codegen::GenericBindings::ShadowRootBinding::ShadowRootMethods;
@@ -89,6 +89,9 @@ pub(crate) struct Selection {
     /// Whether or not this [`Selection`] needs to remark DOM nodes with selection flags
     /// after a change to its underlying [`Range`].
     visible_selection_dirty: Cell<bool>,
+    /// The editing host whose accessibility state depends on this selection. This is
+    /// tracked separately so moving the selection out of a host can clear stale state there.
+    accessibility_selection_host: MutNullableDom<Node>,
 }
 
 impl Selection {
@@ -103,6 +106,7 @@ impl Selection {
             direction: Cell::new(Direction::Directionless),
             has_scheduled_selectionchange_event: Cell::new(false),
             visible_selection_dirty: Cell::new(false),
+            accessibility_selection_host: MutNullableDom::new(None),
         }
     }
 
@@ -284,6 +288,7 @@ impl Selection {
     }
 
     fn selection_boundaries_changed(&self) {
+        self.update_accessibility_selection_damage();
         self.set_visible_selection_dirty();
         self.queue_selectionchange_task();
 
@@ -296,6 +301,33 @@ impl Selection {
         // > selection changes to something different, the state override and value
         // > override must be unset for every command.
         self.document.clear_command_overrides();
+    }
+
+
+    fn update_accessibility_selection_damage(&self) {
+        let current_host = self.range.try_borrow().ok().and_then(|range| {
+            range.as_ref().and_then(|range| {
+                range
+                    .end
+                    .container
+                    .editing_host_of()
+                    .or_else(|| range.start.container.editing_host_of())
+            })
+        });
+        let previous_host = self.accessibility_selection_host.get();
+        if let Some(previous_host) = previous_host {
+            previous_host
+                .add_pending_accessibility_damage_for_rooted_node(AccessibilityDamage::Node);
+        }
+        if let Some(current_host) = current_host {
+            if self.accessibility_selection_host.get().as_deref() != Some(&*current_host) {
+                self.accessibility_selection_host.set(Some(&*current_host));
+            }
+            current_host
+                .add_pending_accessibility_damage_for_rooted_node(AccessibilityDamage::Node);
+        } else if self.range.try_borrow().is_ok() {
+            self.accessibility_selection_host.set(None);
+        }
     }
 
     fn iter_nodes_with_overlaps_document_selection_flag<'no_gc>(
