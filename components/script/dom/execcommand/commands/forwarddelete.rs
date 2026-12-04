@@ -18,6 +18,7 @@ use crate::dom::html::htmlbrelement::HTMLBRElement;
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::html::htmlhrelement::HTMLHRElement;
 use crate::dom::html::htmlimageelement::HTMLImageElement;
+use crate::dom::html::htmltablecellelement::HTMLTableCellElement;
 use crate::dom::html::htmltableelement::HTMLTableElement;
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::node::Node;
@@ -60,6 +61,12 @@ fn restore_removed_invisible_nodes(cx: &mut JSContext, removed: &[RemovedInvisib
             let _ = removed_node.parent.AppendChild(cx, &removed_node.node);
         }
     }
+}
+
+
+fn nearest_table_cell(node: &Node) -> Option<DomRoot<Node>> {
+    node.inclusive_ancestors(ShadowIncluding::No)
+        .find(|ancestor| ancestor.is::<HTMLTableCellElement>())
 }
 
 /// <https://w3c.github.io/editing/docs/execCommand/#the-forwarddelete-command>
@@ -495,6 +502,20 @@ pub(crate) fn execute_forward_delete_command(
         // Step 14.2. Otherwise, set end node to its child with index end offset and set end offset to zero.
         end_node = child;
         end_offset = 0;
+    }
+
+    // Table cells are atomic editing boundaries: scanning into another cell
+    // must not make the range non-collapsed when no visible content there can
+    // be deleted or merged. In particular, an invisible trailing break removed
+    // while leaving the original cell must be restored in that case.
+    let start_table_cell = nearest_table_cell(&node);
+    let end_table_cell = nearest_table_cell(&end_node);
+    if start_table_cell.is_some() &&
+        end_table_cell.is_some() &&
+        start_table_cell != end_table_cell
+    {
+        restore_removed_invisible_nodes(cx, &removed_invisible_nodes);
+        return true;
     }
 
     let deletion_is_collapsed = node == end_node && offset == end_offset;
