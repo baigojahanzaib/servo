@@ -1691,6 +1691,22 @@ impl Node {
 
     /// <https://w3c.github.io/editing/docs/execCommand/#block-node>
     pub(crate) fn is_block_node(&self, cx: &mut JSContext) -> bool {
+        // A display-contents element does not generate a box, but when it is a
+        // direct child of a flex/grid container its bare contents participate as
+        // item content. Editing needs a DOM endpoint for that anonymous item, so
+        // the transparent child acts as its block proxy.
+        if self.downcast::<Element>().is_some_and(|element| {
+            element.resolved_display_is_contents(cx) &&
+                self.GetParentNode().is_some_and(|parent| {
+                    parent
+                        .downcast::<Element>()
+                        .is_some_and(|parent_element| {
+                            parent_element.is_flex_or_grid_container(cx)
+                        })
+                })
+        }) {
+            return true;
+        }
         // > A block node is either an Element whose "display" property does not have resolved value "inline" or "inline-block" or "inline-table" or "none",
         if self
             .downcast::<Element>()
@@ -1828,8 +1844,7 @@ impl Node {
             // > excluding any node with an inclusive ancestor Element whose "display" property has resolved value "none".
             if parent
                 .downcast::<Element>()
-                .and_then(|element| element.resolved_display_value(cx))
-                .is_some_and(|display| display == DisplayOutside::None)
+                .is_some_and(|element| element.resolved_display_is_none(cx))
             {
                 return false;
             }

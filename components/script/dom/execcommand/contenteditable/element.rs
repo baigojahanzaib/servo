@@ -38,6 +38,16 @@ impl Element {
         })
     }
 
+    pub(crate) fn resolved_display_is_none(&self, cx: &mut JSContext) -> bool {
+        self.style(cx)
+            .is_some_and(|style| style.get_box().display.is_none())
+    }
+
+    pub(crate) fn resolved_display_is_contents(&self, cx: &mut JSContext) -> bool {
+        self.style(cx)
+            .is_some_and(|style| style.get_box().display.is_contents())
+    }
+
     /// <https://w3c.github.io/editing/docs/execCommand/#specified-command-value>
     pub(crate) fn specified_command_value(
         &self,
