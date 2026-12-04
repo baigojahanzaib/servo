@@ -1587,11 +1587,15 @@ fn queue_deferred_dispose(player: gstreamer_play::Play) {
                     if play_refs == 1 {
                         eprintln!("[playerleak] deferred dispose firing after {:?}",
                             entry.queued_at.elapsed());
-                        // SAFETY: identical to the drop-time dispose — nobody
-                        // uses the player any more; handlers keep weak refs.
-                        unsafe {
-                            entry.player.run_dispose();
-                        }
+                        // The only remaining reference is the queue entry
+                        // itself. Dropping it lets GObject run its natural
+                        // finalization sequence exactly once. Calling
+                        // run_dispose() manually here first is not equivalent
+                        // to drop-time disposal: stop() has already torn down
+                        // the pipeline/bus, and the extra dispose can touch
+                        // that stale bus pointer (observed as a
+                        // gst_bus_set_flushing GST_IS_BUS critical).
+                        drop(entry.player);
                     } else {
                         still_pending.push(entry);
                     }
