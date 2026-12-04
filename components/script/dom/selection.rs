@@ -305,25 +305,28 @@ impl Selection {
 
 
     fn update_accessibility_selection_damage(&self) {
-        let current_host = self.range.borrow().as_ref().and_then(|range| {
-            range
-                .end
-                .container
-                .editing_host_of()
-                .or_else(|| range.start.container.editing_host_of())
+        let current_host = self.range.try_borrow().ok().and_then(|range| {
+            range.as_ref().and_then(|range| {
+                range
+                    .end
+                    .container
+                    .editing_host_of()
+                    .or_else(|| range.start.container.editing_host_of())
+            })
         });
         let previous_host = self.accessibility_selection_host.get();
-        if previous_host.as_deref() != current_host.as_deref() {
-            if let Some(previous_host) = previous_host {
-                previous_host.add_pending_accessibility_damage_for_rooted_node(
-                    AccessibilityDamage::Node,
-                );
-            }
-            self.accessibility_selection_host.set(current_host.as_deref());
+        if let Some(previous_host) = previous_host {
+            previous_host
+                .add_pending_accessibility_damage_for_rooted_node(AccessibilityDamage::Node);
         }
         if let Some(current_host) = current_host {
+            if self.accessibility_selection_host.get().as_deref() != Some(&*current_host) {
+                self.accessibility_selection_host.set(Some(&*current_host));
+            }
             current_host
                 .add_pending_accessibility_damage_for_rooted_node(AccessibilityDamage::Node);
+        } else if self.range.try_borrow().is_ok() {
+            self.accessibility_selection_host.set(None);
         }
     }
 
