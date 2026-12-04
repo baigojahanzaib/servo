@@ -600,7 +600,7 @@ pub(crate) fn fmp4_timescale(init: &[u8]) -> u32 {
 /// inside binary payload — producing swiss-cheese buffered ranges that poison
 /// player append scheduling. This parser skips element payloads by their exact
 /// declared sizes, so payload bytes are never misinterpreted as element headers.
-#[derive(JSTraceable, MallocSizeOf)]
+#[derive(Clone, JSTraceable, MallocSizeOf)]
 pub(crate) struct WebmIndexer {
     /// Unparsed stream tail — only holds the current partial element, bounded
     /// by the largest single cluster size (a few MB at most).

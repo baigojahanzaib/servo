@@ -50,6 +50,9 @@ pub(crate) struct SourceBuffer {
     /// decode work (measured YouTube SABR retransmission bursts).
     #[ignore_malloc_size_of = "fixed-size digest keys, bounded small cache"]
     recent_append_fingerprints: script_bindings::cell::DomRefCell<VecDeque<([u8; 32], usize)>>,
+    /// Tail of the accepted byte stream used to remove byte-identical
+    /// overlapping retransmission prefixes before they reach the demuxer.
+    append_tail: script_bindings::cell::DomRefCell<Vec<u8>>,
     /// Set by seek: the next append must re-feed the cached init first.
     needs_init_refeed: std::cell::Cell<bool>,
     /// fmp4 contiguity bridging: start of the most recently indexed fragment.
@@ -111,7 +114,82 @@ pub(crate) struct SourceBuffer {
 /// what playback consumes first.
 const MAX_RETAINED_BYTES: usize = 48 * 1024 * 1024;
 
+fn kmp_table(pattern: &[u8]) -> Vec<usize> {
+    let mut table = vec![0; pattern.len()];
+    let mut matched = 0;
+    let mut index = 1;
+    while index < pattern.len() {
+        if pattern[index] == pattern[matched] {
+            matched += 1;
+            table[index] = matched;
+            index += 1;
+        } else if matched != 0 {
+            matched = table[matched - 1];
+        } else {
+            index += 1;
+        }
+    }
+    table
+}
+
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if needle.len() > haystack.len() {
+        return false;
+    }
+    let table = kmp_table(needle);
+    let mut matched = 0;
+    for byte in haystack {
+        while matched != 0 && needle[matched] != *byte {
+            matched = table[matched - 1];
+        }
+        if needle[matched] == *byte {
+            matched += 1;
+            if matched == needle.len() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn suffix_prefix_overlap(tail: &[u8], incoming: &[u8]) -> usize {
+    let length = tail.len().min(incoming.len());
+    if length == 0 {
+        return 0;
+    }
+    let prefix = &incoming[..length];
+    let table = kmp_table(prefix);
+    let mut matched = 0;
+    for byte in tail {
+        while (matched == prefix.len() || (matched != 0 && prefix[matched] != *byte)) && matched != 0 {
+            matched = table[matched - 1];
+        }
+        if prefix[matched] == *byte {
+            matched += 1;
+        }
+    }
+    matched.min(length)
+}
+
 impl SourceBuffer {
+    fn queue_append_complete(&self) {
+        self.updating.set(true);
+        let this = Trusted::new(self);
+        self.global()
+            .task_manager()
+            .media_element_task_source()
+            .queue(task!(mse_append_complete_events: move |cx| {
+                let this = this.root();
+                this.fire_simple_event_cx(cx, Atom::from("updatestart"));
+                this.fire_simple_event_cx(cx, Atom::from("update"));
+                this.updating.set(false);
+                this.fire_simple_event_cx(cx, Atom::from("updateend"));
+            }));
+    }
+
     fn new_inherited(mime_type: DOMString, _buffered: &TimeRanges) -> SourceBuffer {
         SourceBuffer {
             eventtarget: EventTarget::new_inherited(),
@@ -123,6 +201,7 @@ impl SourceBuffer {
             buffered: script_bindings::cell::DomRefCell::new(TimeRangesContainer::default()),
             init_cache: script_bindings::cell::DomRefCell::new(Vec::new()),
             recent_append_fingerprints: script_bindings::cell::DomRefCell::new(VecDeque::new()),
+            append_tail: script_bindings::cell::DomRefCell::new(Vec::new()),
             needs_init_refeed: std::cell::Cell::new(false),
             last_fmp4_start: std::cell::Cell::new(0.0),
             last_append_end: std::cell::Cell::new(0.0),
@@ -170,6 +249,7 @@ impl SourceBuffer {
     pub(crate) fn handle_seek_from(&self, seek_target: f64, pre_seek_pos: f64) {
         self.needs_init_refeed.set(true);
         self.recent_append_fingerprints.borrow_mut().clear();
+        self.append_tail.borrow_mut().clear();
         self.webm_indexer.borrow_mut().reset();
         self.seek_pre_pos.set(pre_seek_pos);
         self.prepare_cluster_aligned_refeed(seek_target);
@@ -720,6 +800,7 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
                     );
                     *self.init_cache.borrow_mut() = bytes[..len].to_vec();
                     self.recent_append_fingerprints.borrow_mut().clear();
+                    self.append_tail.borrow_mut().clear();
                     self.webm_indexer.borrow_mut().reset();
                     self.has_fmp4_start.set(false);
                     self.seq_append_end.set(0.0);
@@ -819,20 +900,63 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
                 self.track_id.get(),
                 bytes.len()
             );
-            self.updating.set(true);
-            let this = Trusted::new(self);
-            self.global()
-                .task_manager()
-                .media_element_task_source()
-                .queue(task!(mse_duplicate_append_complete: move |cx| {
-                    let this = this.root();
-                    this.fire_simple_event_cx(cx, Atom::from("updatestart"));
-                    this.fire_simple_event_cx(cx, Atom::from("update"));
-                    this.updating.set(false);
-                    this.fire_simple_event_cx(cx, Atom::from("updateend"));
-                }));
+            self.queue_append_complete();
             return Ok(());
         }
+        // Byte-precise overlap removal. YouTube/SABR retransmits the same media
+        // stream in different chunk boundaries; those chunks are not whole-append
+        // duplicates, but their overlapping prefix is byte-identical to the tail
+        // already accepted. Concatenating that overlap rewinds/scrambles the live
+        // demuxer bytestream. Trim exactly the matching suffix/prefix region, and
+        // treat chunks fully contained in the recent tail as successful no-ops.
+        let overlap_eligible = !append_contains_init &&
+            self.mode.get() != AppendMode::Sequence &&
+            self.timestamp_offset.get() == 0.0 &&
+            self.refeed_queue.borrow().is_empty() &&
+            !self.pending_resequence.get();
+        if overlap_eligible && bytes.len() >= 64 {
+            let mut skip_overlap = false;
+            let mut overlap = 0;
+            {
+                let tail = self.append_tail.borrow();
+                if contains_subslice(&tail, &bytes) {
+                    skip_overlap = true;
+                } else {
+                    overlap = suffix_prefix_overlap(&tail, &bytes);
+                }
+            }
+            if skip_overlap {
+                eprintln!(
+                    "[mse] skip contained overlap append track={} bytes={}",
+                    self.track_id.get(),
+                    bytes.len()
+                );
+                self.queue_append_complete();
+                return Ok(());
+            }
+            if overlap >= 64 {
+                eprintln!(
+                    "[mse] trim overlap append track={} overlap={} bytes={}",
+                    self.track_id.get(),
+                    overlap,
+                    bytes.len()
+                );
+                bytes.drain(..overlap);
+            }
+        }
+        // Look ahead through the streaming WebM indexer before deciding whether
+        // these bytes may enter the demuxer. The clone lets overlap rejection
+        // leave the indexer's byte-contiguity state untouched.
+        let prev_indexed_tc = self.webm_indexer.borrow().last_timecode();
+        let mut accepted_webm_indexer = None;
+        let timecodes = if self.container_kind.get() != 2 {
+            let mut lookahead = self.webm_indexer.borrow().clone();
+            let scanned = lookahead.feed(&bytes);
+            accepted_webm_indexer = Some(lookahead);
+            scanned
+        } else {
+            Vec::new()
+        };
         // <https://w3c.github.io/media-source/#dom-sourcebuffer-appendbuffer>
         // updating flips synchronously, the append completes in a queued task
         // with updatestart/update/updateend — real player JS loops on these.
@@ -873,6 +997,18 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
                 ms.activate_source_buffer(self);
             }
         }
+        if let Some(indexer) = accepted_webm_indexer {
+            *self.webm_indexer.borrow_mut() = indexer;
+        }
+        {
+            const APPEND_TAIL_LIMIT: usize = 768 * 1024;
+            let mut tail = self.append_tail.borrow_mut();
+            tail.extend_from_slice(&bytes);
+            if tail.len() > APPEND_TAIL_LIMIT {
+                let excess = tail.len() - APPEND_TAIL_LIMIT;
+                tail.drain(..excess);
+            }
+        }
         if let Some(fingerprint) = duplicate_fingerprint {
             let mut recent = self.recent_append_fingerprints.borrow_mut();
             recent.push_back(fingerprint);
@@ -881,12 +1017,6 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
             }
         }
         self.updating.set(true);
-        let prev_indexed_tc = self.webm_indexer.borrow().last_timecode();
-        let timecodes = if self.container_kind.get() != 2 {
-            self.webm_indexer.borrow_mut().feed(&bytes)
-        } else {
-            Vec::new()
-        };
         // fmp4 path: webm scan finds nothing in mp4 — fall back to tfdt scanning
         // so buffered indexing works for twitch/vimeo-class mp4 appends.
         let mut fmp4_ranges = Vec::new();
@@ -1043,6 +1173,7 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
         // no-op stub left indexer/retention state straddling two unrelated
         // streams — corrupting sequence rebases and refeeds (rank-2, sec1zt609).
         self.recent_append_fingerprints.borrow_mut().clear();
+        self.append_tail.borrow_mut().clear();
         self.webm_indexer.borrow_mut().reset();
         self.has_fmp4_start.set(false);
         self.seq_append_end.set(0.0);
@@ -1097,6 +1228,7 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
             .borrow_mut()
             .retain(|(fs, fe, _)| *fe <= rs || *fs >= re);
         self.recent_append_fingerprints.borrow_mut().clear();
+        self.append_tail.borrow_mut().clear();
         let this = Trusted::new(self);
         self.global()
             .task_manager()
