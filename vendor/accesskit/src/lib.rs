@@ -803,8 +803,6 @@ enum Flag {
     Multiselectable,
     Required,
     Visited,
-    Busy,
-    LiveAtomic,
     Modal,
     TouchTransparent,
     ReadOnly,
@@ -983,6 +981,8 @@ enum PropertyId {
     // bool
     Expanded,
     Selected,
+    Busy,
+    LiveAtomic,
 
     // Unique enums
     Invalid,
@@ -1930,16 +1930,6 @@ flag_methods! {
     (Required, is_required, set_required, clear_required),
     /// Whether this node represents a link that has been visited.
     (Visited, is_visited, set_visited, clear_visited),
-    /// Whether this node is being modified and updates should be withheld until
-    /// it is ready. ARIA equivalent: [`aria-busy`].
-    ///
-    /// [`aria-busy`]: https://www.w3.org/TR/wai-aria-1.2/#aria-busy
-    (Busy, is_busy, set_busy, clear_busy),
-    /// Whether updates to this live region should be presented as a whole. ARIA
-    /// equivalent: [`aria-atomic`].
-    ///
-    /// [`aria-atomic`]: https://www.w3.org/TR/wai-aria-1.2/#aria-atomic
-    (LiveAtomic, is_live_atomic, set_live_atomic, clear_live_atomic),
     /// Whether this dialog is modal. ARIA equivalent: [`aria-modal`].
     ///
     /// [`aria-modal`]: https://www.w3.org/TR/wai-aria-1.2/#aria-modal
@@ -2457,7 +2447,21 @@ bool_property_methods! {
     /// "not selected" announcements a common annoyance.
     ///
     /// [`aria-selected`]: https://www.w3.org/TR/wai-aria-1.2/#aria-selected
-    (Selected, is_selected, set_selected, clear_selected)
+    (Selected, is_selected, set_selected, clear_selected),
+
+    /// Whether this node is being modified and updates should be withheld until
+    /// it is ready. ARIA equivalent: [`aria-busy`]. Absence means the state is
+    /// not applicable; explicit `false` means the node is not busy.
+    ///
+    /// [`aria-busy`]: https://www.w3.org/TR/wai-aria-1.2/#aria-busy
+    (Busy, is_busy, set_busy, clear_busy),
+
+    /// Whether assistive technologies should present a live-region change as a
+    /// whole. ARIA equivalent: [`aria-atomic`]. Absence means the state is not
+    /// applicable; explicit `false` means the region is not atomic.
+    ///
+    /// [`aria-atomic`]: https://www.w3.org/TR/wai-aria-1.2/#aria-atomic
+    (LiveAtomic, is_live_atomic, set_live_atomic, clear_live_atomic)
 }
 
 unique_enum_property_methods! {
@@ -2991,7 +2995,9 @@ impl<'de> Visitor<'de> for PropertiesVisitor {
                 },
                 Bool {
                     Expanded,
-                    Selected
+                    Selected,
+                    Busy,
+                    LiveAtomic
                 },
                 Invalid { Invalid },
                 Toggled { Toggled },

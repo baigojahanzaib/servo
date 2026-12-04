@@ -2377,10 +2377,10 @@ fn test_accessibility_region_flags() {
         assert_eq!(status.data().is_busy(), busy);
         assert_eq!(status.data().is_live_atomic(), atomic);
     };
-    assert_flags(&tree, true, true);
+    assert_flags(&tree, Some(true), Some(true));
     let _ = evaluate_javascript(&servo_test, webview, "document.getElementById('status').setAttribute('aria-busy','false');document.getElementById('status').removeAttribute('aria-atomic');");
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
-    assert_flags(&tree, false, false);
+    assert_flags(&tree, Some(false), None);
 }
 
 #[test]
