@@ -34,6 +34,8 @@ Backward deletion canonicalizes whitespace at the caret before choosing a deleti
 
 The newline-specific branch uses `Text::has_preserved_newline_at`. That helper currently recognizes only `WhiteSpaceCollapse::PreserveBreaks` (`pre-line`), while `pre`/`pre-wrap` use `WhiteSpaceCollapse::Preserve`. It also indexes the character at `offset`, while surrounding canonicalization logic often reasons about the character before or after an offset depending on direction. These two details are strong suspects but were not validated as a production fix in this increment.
 
+A further direct read of `canonicalize_whitespace_impl` shows that its backward scan (step 3.3) and forward scan (step 7.3) only recognize ASCII space and NBSP. They do not recognize `\n` or `\t` at all, even in `nowrap`, where those characters participate in collapsed whitespace. That omission is the most concrete mechanism pin for the `nowrap` failures. `pre-line` still needs mode-specific treatment because newlines are preserved as breaks there while adjacent spaces remain collapsible.
+
 ## Why broad rewriting is dangerous
 
 inc-324 already refuted three broad whitespace-canonicalization rewrites after full-matrix regressions. This cluster must therefore be fixed with narrowly derived before/after transformation traces for each white-space mode, not by globally treating NBSP or newline as a hard edge.
