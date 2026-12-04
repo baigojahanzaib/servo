@@ -3193,7 +3193,7 @@ impl Window {
             // When all conditions for this readiness mode are met, notify the Constellation
             // that we are ready to have our screenshot taken when the given layout Epoch has
             // been rendered.
-            let epoch = document.current_rendering_epoch();
+            let epoch = document.current_display_list_epoch();
             let pipeline_id = self.pipeline_id();
             debug!("Ready to take screenshot of {pipeline_id:?} at epoch={epoch:?}");
 

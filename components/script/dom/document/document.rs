@@ -765,6 +765,12 @@ pub(crate) struct Document {
     ///     more rendering updates.
     #[no_trace]
     current_rendering_epoch: Cell<Epoch>,
+    /// The latest rendering epoch whose display list state was reported to the renderer.
+    /// `current_rendering_epoch` can advance for rendering-update ticks which do not
+    /// produce layout or a display list, so screenshot readiness must not use it when
+    /// waiting for renderer display-list state.
+    #[no_trace]
+    current_display_list_epoch: Cell<Epoch>,
     /// The global custom element reaction stack for this script thread.
     #[conditional_malloc_size_of]
     custom_element_reaction_stack: Rc<CustomElementReactionStack>,
@@ -1195,6 +1201,11 @@ impl Document {
     #[inline]
     pub(crate) fn current_rendering_epoch(&self) -> Epoch {
         self.current_rendering_epoch.get()
+    }
+
+    #[inline]
+    pub(crate) fn current_display_list_epoch(&self) -> Epoch {
+        self.current_display_list_epoch.get()
     }
 
     /// Get the [`Selection`] instance for this [`Document`] if there is one or `None`.
@@ -3946,6 +3957,7 @@ impl Document {
             self.accessibility_data.borrow().has_pending_accessibility_damage();
         let (reflow_phases, statistics) = if layout_needed {
             let result = self.window().reflow(cx, ReflowGoal::UpdateTheRendering);
+            self.current_display_list_epoch.set(current_rendering_epoch);
             self.window().paint_api().update_epoch(
                 self.webview_id(),
                 pipeline_id,
@@ -5014,6 +5026,7 @@ impl Document {
             waiting_on_canvas_image_updates: Cell::new(false),
             root_removal_noted: Cell::new(true),
             current_rendering_epoch: Default::default(),
+            current_display_list_epoch: Default::default(),
             custom_element_reaction_stack,
             active_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
             creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
