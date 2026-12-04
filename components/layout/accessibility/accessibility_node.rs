@@ -1838,33 +1838,6 @@ impl AccessibilityNode {
             let rendered_text = dom_node.layout_data().and_then(|layout_data| {
                 layout_data.rendered_text(RangeAny::new(None, None))
             });
-            if dom_node.is_in_ua_widget() {
-                let rendered_text = rendered_text.clone().unwrap_or_default();
-                trace!("UA widget text content = {rendered_text:?}");
-                local_damage.insert(self.set_value(rendered_text.as_str()));
-                local_damage.insert(self.set_text_segmentation_for_text(rendered_text.as_str()));
-                local_damage.insert(self.clear_hidden());
-            } else if let Some(ref rendered_text) = rendered_text &&
-                !rendered_text.trim().is_empty()
-            {
-                trace!("node text content = {rendered_text:?}");
-                local_damage.insert(self.set_value(rendered_text.as_str()));
-                local_damage.insert(self.set_text_segmentation_for_text(rendered_text.as_str()));
-                local_damage.insert(self.clear_hidden());
-            } else {
-                local_damage.insert(self.set_text_segmentation_for_text(""));
-                local_damage.insert(self.set_hidden());
-            };
-
-            local_damage.insert(self.update_text_attributes_from_dom_node(dom_node));
-            if let Some(rendered_text) = &rendered_text {
-                local_damage.insert(
-                    self.update_character_geometry_from_layout(dom_node, rendered_text, context),
-                );
-            } else {
-                local_damage.insert(self.update_character_geometry_from_layout(dom_node, "", context));
-            }
-
             let bounds = process_box_area_request(
                 context.layout_thread,
                 context.stacking_context_tree,
@@ -1873,6 +1846,44 @@ impl AccessibilityNode {
                 BoxAreaInclusion::Inlines,
             )
             .map(au_rect_to_accesskit_rect);
+            let has_rendered_bounds = bounds
+                .as_ref()
+                .is_some_and(|bounds| bounds.width() > 0.0 && bounds.height() > 0.0);
+            let is_whitespace_only = dom_node.text_content().trim().is_empty();
+
+            let exposed_text = if dom_node.is_in_ua_widget() {
+                Some(rendered_text.clone().unwrap_or_default())
+            } else if let Some(ref rendered_text) = rendered_text &&
+                (!rendered_text.trim().is_empty() ||
+                    (is_whitespace_only && !rendered_text.is_empty() && has_rendered_bounds))
+            {
+                Some(rendered_text.clone())
+            } else if is_whitespace_only && has_rendered_bounds {
+                // White-space collapsing can remove the characters from the transformed text run
+                // while leaving a rendered inline box between two siblings. That box is exactly
+                // one significant space for accessibility purposes.
+                Some(" ".to_owned())
+            } else {
+                None
+            };
+
+            if let Some(ref exposed_text) = exposed_text {
+                trace!("node text content = {exposed_text:?}");
+                local_damage.insert(self.set_value(exposed_text.as_str()));
+                local_damage.insert(self.set_text_segmentation_for_text(exposed_text.as_str()));
+                local_damage.insert(self.clear_hidden());
+            } else {
+                local_damage.insert(self.set_text_segmentation_for_text(""));
+                local_damage.insert(self.set_hidden());
+            };
+
+            local_damage.insert(self.update_text_attributes_from_dom_node(dom_node));
+            local_damage.insert(self.update_character_geometry_from_layout(
+                dom_node,
+                exposed_text.as_deref().unwrap_or(""),
+                context,
+            ));
+
             match bounds {
                 Some(bounds) => self.set_bounds(bounds),
                 None => self.clear_bounds(),
@@ -3219,7 +3230,7 @@ fn role_from_dom_node(dom_node: &ServoLayoutNode<'_>) -> Role {
                 .unwrap_or(&Role::GenericContainer)
         })
     } else if dom_node.type_id() == Some(LayoutNodeType::Text) {
-        if dom_node.is_in_ua_widget() {
+        if dom_node.is_in_ua_widget() || dom_node.text_content().trim().is_empty() {
             Role::TextRun
         } else {
             Role::Label
