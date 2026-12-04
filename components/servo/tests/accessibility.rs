@@ -2020,7 +2020,7 @@ fn test_accessibility_aria_text_entry_roles() {
 
 #[test]
 fn test_accessibility_aria_combobox_roles() {
-    let url = "data:text/html,<!DOCTYPE html><input role='combobox' aria-label='Editable'><button role='combobox' aria-label='Select only'>Choices</button><div role='combobox' contenteditable='true' aria-label='Editable region'>Text</div><div contenteditable='false' aria-label='False host'>Fixed</div>";
+    let url = "data:text/html,<!DOCTYPE html><input role='combobox' aria-label='Editable'><button role='combobox' aria-label='Select only'>Choices</button><div role='combobox' contenteditable='true' aria-label='Editable region'>Text</div><div contenteditable='false' aria-label='False host'>Fixed</div><div contenteditable=' true ' aria-label='Invalid whitespace'>Invalid</div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
     let root = assert_tree_structure_and_get_root_web_area(&tree);
     let assert_role = |label: &str, role| {
@@ -2048,6 +2048,11 @@ fn test_accessibility_aria_combobox_roles() {
     })
     .expect("False contenteditable host should be exposed");
     assert_eq!(false_host.data().is_content_editable(), Some(false));
+    let invalid_whitespace = find_first_matching_node(root, |node| {
+        node.label() == Some("Invalid whitespace".to_owned())
+    })
+    .expect("Whitespace-invalid contenteditable element should be exposed");
+    assert_eq!(invalid_whitespace.data().is_content_editable(), None);
 }
 
 #[test]

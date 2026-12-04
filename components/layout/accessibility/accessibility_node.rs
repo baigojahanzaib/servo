@@ -1908,7 +1908,6 @@ impl AccessibilityNode {
     ) -> LocalAccessibilityDamage {
         let content_editable = dom_node.as_element().and_then(|element| {
             let value = element.attribute_as_str(&ns!(), &local_name!("contenteditable"))?;
-            let value = value.trim();
             if value.is_empty() ||
                 value.eq_ignore_ascii_case("true") ||
                 value.eq_ignore_ascii_case("plaintext-only")
