@@ -5934,6 +5934,31 @@ fn test_accessibility_generated_content_dynamic() {
 }
 
 #[test]
+fn test_accessibility_generated_content_dynamic_text_update() {
+    let url = "data:text/html,<!DOCTYPE html><style>.one::before{content:'abc'}.two::before{content:'xy'}</style><div id='target' class='one'>real</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let initial = find_first_matching_node(root, |node| node.value().as_deref() == Some("abc"));
+    assert!(initial.is_some(), "initial generated text should be exposed");
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('target').className='two';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    assert!(
+        find_first_matching_node(root, |node| node.value().as_deref() == Some("xy")).is_some(),
+        "same-presence generated text mutation should update the existing exposed node"
+    );
+    assert!(
+        find_first_matching_node(root, |node| node.value().as_deref() == Some("abc")).is_none(),
+        "old generated text should not remain exposed"
+    );
+}
+
+#[test]
 fn test_accessibility_generated_content_multi_item_and_transform() {
     let url = "data:text/html,<!DOCTYPE html><style>div::before{content:'a' '2' 'b';text-transform:uppercase}</style><div>real</div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
@@ -5946,6 +5971,20 @@ fn test_accessibility_generated_content_multi_item_and_transform() {
         values.iter().any(|value| value == "A2B"),
         "multi-item text and text-transform in generated content should match rendering, got {values:?}"
     );
+    let generated = find_first_matching_node(root, |node| node.value().as_deref() == Some("A2B"))
+        .expect("Multi-item generated text should be exposed");
+    let positions = generated
+        .data()
+        .character_positions()
+        .expect("Multi-item generated text should expose character positions");
+    let widths = generated
+        .data()
+        .character_widths()
+        .expect("Multi-item generated text should expose character widths");
+    assert_eq!(positions.len(), 3);
+    assert_eq!(widths.len(), 3);
+    assert_eq!(positions[0], 0.0);
+    assert!(positions.windows(2).all(|pair| pair[1] > pair[0]));
 }
 
 #[test]
@@ -5993,4 +6032,31 @@ fn test_accessibility_list_marker_dynamic_style() {
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
     assert_eq!(marker_value(&tree), None);
+}
+
+
+#[test]
+fn test_accessibility_generated_content_character_geometry() {
+    let url = "data:text/html,<!DOCTYPE html><style>div::before{content:'abc'}</style><div>real</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let generated = find_first_matching_node(root, |node| node.value().as_deref() == Some("abc"))
+        .expect("Generated text should be exposed");
+    let positions = generated
+        .data()
+        .character_positions()
+        .expect("Generated text should expose character positions");
+    let widths = generated
+        .data()
+        .character_widths()
+        .expect("Generated text should expose character widths");
+    assert_eq!(positions.len(), 3);
+    assert_eq!(widths.len(), 3);
+    assert_eq!(positions[0], 0.0);
+    assert!(positions.windows(2).all(|pair| pair[1] > pair[0]));
+    assert!(widths.iter().all(|width| *width > 0.0));
+    let end = positions.last().unwrap() + widths.last().unwrap();
+    let bounds = generated.data().bounds().expect("Generated text should have bounds");
+    let bounds_width = (bounds.x1 - bounds.x0) as f32;
+    assert!((end - bounds_width).abs() < 1.0, "end {end} should match bounds width {bounds_width}");
 }
