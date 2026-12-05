@@ -192,10 +192,12 @@ fn instantiate_counter_uses(
 
     // Counter uses instantiate a missing zero-valued counter after reset/increment/set.
     // Besides making `counters()` emit one zero instead of empty text, that instance
-    // participates in subsequent counter scoping during this document-order pass.
+    // participates in subsequent counter scoping during this document-order pass. Uses
+    // in generated-content alternative text are counter uses too: CSS Content gives
+    // `<alt-text>` the same counter productions as visual content.
     if !style.ineffective_content_property() {
         if let Content::Items(items) = &counter_style.content {
-            for item in items.items.iter().take(items.alt_start) {
+            for item in items.items.iter() {
                 let name = match item {
                     ContentItem::Counter(name, _) | ContentItem::Counters(name, _, _) => {
                         counter_name(name)

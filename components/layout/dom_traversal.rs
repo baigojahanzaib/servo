@@ -348,6 +348,83 @@ where
     }
 }
 
+/// Resolve the alternative text portion of generated content while layout-time
+/// counter state and counter-style lookup are still available.
+pub(crate) fn generate_pseudo_element_alternative_text(
+    pseudo_element_info: &NodeAndStyleInfo,
+    context: &LayoutContext,
+) -> Option<String> {
+    let Content::Items(items) = &pseudo_element_info.style.get_counters().content else {
+        return None;
+    };
+    if items.alt_start >= items.items.len() {
+        return None;
+    }
+    let is_ltr = pseudo_element_info.style.writing_mode.is_bidi_ltr();
+    let text = items.items[items.alt_start..]
+        .iter()
+        .filter_map(|item| match item {
+            ContentItem::String(string) => Some(string.to_string()),
+            ContentItem::Attr(name, fallback) => {
+                pseudo_element_info
+                    .node
+                    .set_uses_content_attribute_with_attr(true);
+                let attribute_value = pseudo_element_info.node.as_element().and_then(|element| {
+                    element
+                        .attribute_as_str(
+                            &ns!(),
+                            &web_atoms::LocalName::from(name.0.as_ref() as &str),
+                        )
+                        .map(str::to_owned)
+                });
+                attribute_value.or_else(|| fallback.as_ref().map(|value| value.to_string()))
+            },
+            ContentItem::Counter(name, style) => {
+                let value = crate::counters::counter_value_for_node(
+                    context,
+                    pseudo_element_info.node,
+                    &crate::counters::counter_name(name),
+                )
+                .unwrap_or(0);
+                Some(generate_counter_representation(context, style, value, is_ltr))
+            },
+            ContentItem::Counters(name, separator, style) => {
+                let values = crate::counters::nested_counter_values_for_node(
+                    context,
+                    pseudo_element_info.node,
+                    &crate::counters::counter_name(name),
+                );
+                Some(
+                    values
+                        .into_iter()
+                        .map(|value| generate_counter_representation(context, style, value, is_ltr))
+                        .collect::<Vec<_>>()
+                        .join(separator),
+                )
+            },
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .concat();
+    Some(text)
+}
+
+/// Store pre-resolved generated alternative text on a pseudo-element's layout box.
+/// Accessibility serialization runs after `LayoutContext` is gone, so it consumes this
+/// immutable result instead of attempting to resolve counters itself.
+pub(crate) fn store_generated_content_alternative_text(
+    info: &NodeAndStyleInfo,
+    context: &LayoutContext,
+) {
+    if info.pseudo_element_chain().is_empty() {
+        return;
+    }
+    let alternative_text = generate_pseudo_element_alternative_text(info, context);
+    info.node.with_layout_box_base(|base| {
+        base.set_generated_content_alternative_text(alternative_text);
+    });
+}
+
 /// <https://www.w3.org/TR/CSS2/generate.html#propdef-content>
 pub(crate) fn generate_pseudo_element_content(
     pseudo_element_info: &NodeAndStyleInfo,

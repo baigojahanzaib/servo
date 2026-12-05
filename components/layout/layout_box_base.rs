@@ -68,6 +68,12 @@ pub(crate) struct LayoutBoxBase {
     /// Caret paint state for an editing host with no children. Unlike ordinary text carets,
     /// this state cannot live in a text run because such hosts have no DOM text node.
     empty_editable_caret_state: AtomicRefCell<Option<ServoArc<AtomicBool>>>,
+
+    /// Pre-resolved alternative text for generated content. Counter resolution requires
+    /// layout-time document-order state and counter-style lookup, so accessibility consumes
+    /// this immutable result instead of reparsing the `content` property after layout.
+    #[ignore_malloc_size_of = "generated alternative text is small accessibility metadata"]
+    generated_content_alternative_text: AtomicRefCell<Option<String>>,
 }
 
 impl LayoutBoxBase {
@@ -95,7 +101,16 @@ impl LayoutBoxBase {
                         )))
                     }),
             ),
+            generated_content_alternative_text: AtomicRefCell::default(),
         }
+    }
+
+    pub(crate) fn set_generated_content_alternative_text(&self, text: Option<String>) {
+        *self.generated_content_alternative_text.borrow_mut() = text;
+    }
+
+    pub(crate) fn generated_content_alternative_text(&self) -> Option<String> {
+        self.generated_content_alternative_text.borrow().clone()
     }
 
     pub(crate) fn empty_editable_caret_state(&self) -> Option<ServoArc<AtomicBool>> {
