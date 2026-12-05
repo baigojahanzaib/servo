@@ -2849,9 +2849,9 @@ impl AccessibilityNode {
         local_damage.insert(self.set_or_clear_disabled(
             element_is_accessibility_disabled(dom_element),
         ));
-        local_damage.insert(
-            self.set_or_clear_selected(aria_bool(&local_name!("aria-selected"))),
-        );
+        let selected = aria_bool(&local_name!("aria-selected"))
+            .or_else(|| dom_element.accessibility_native_option_selected());
+        local_damage.insert(self.set_or_clear_selected(selected));
         local_damage.insert(self.set_or_clear_live(live));
         if self.accesskit_node.live_relevant() != live_relevant.as_deref() {
             match live_relevant {
@@ -4875,6 +4875,13 @@ fn role_from_dom_node(dom_node: &ServoLayoutNode<'_>) -> Role {
                     Role::ContentInfo
                 };
             }
+            if local_name == local_name!("option") {
+                return if dom_element.accessibility_option_has_list_context() {
+                    Role::ListBoxOption
+                } else {
+                    Role::GenericContainer
+                };
+            }
             if local_name == local_name!("img") &&
                 dom_element
                     .attribute_as_str(&ns!(), &local_name!("alt"))
@@ -5015,6 +5022,7 @@ static HTML_ELEMENT_ROLE_MAPPINGS: LazyLock<FxHashMap<LocalName, Role>> = LazyLo
         (local_name!("canvas"), Role::Canvas),
         (local_name!("code"), Role::Code),
         (local_name!("caption"), Role::Caption),
+        (local_name!("datalist"), Role::ListBox),
         (local_name!("dd"), Role::Definition),
         (local_name!("del"), Role::ContentDeletion),
         (local_name!("dfn"), Role::Term),

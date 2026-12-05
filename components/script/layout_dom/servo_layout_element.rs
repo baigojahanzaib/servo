@@ -754,6 +754,38 @@ impl<'dom> ServoLayoutElement<'dom> {
         Some((name, input.form_owner_opaque_for_layout(), root.opaque()))
     }
 
+    /// Whether this option is in the HTML list-of-options context scoped by
+    /// HTML-AAM: a descendant of a select or datalist element.
+    pub fn accessibility_option_has_list_context(&self) -> bool {
+        if self.element.local_name() != &local_name!("option") {
+            return false;
+        }
+        let mut ancestor = self.element.upcast::<Node>().parent_node_ref();
+        while let Some(node) = ancestor {
+            if let Some(element) = node.downcast::<Element>() &&
+                matches!(
+                    element.local_name(),
+                    &local_name!("select") | &local_name!("datalist")
+                )
+            {
+                return true;
+            }
+            ancestor = node.parent_node_ref();
+        }
+        false
+    }
+
+    /// The native selectedness of an option in list context, for HTML-AAM's
+    /// implicit aria-selected state.
+    pub fn accessibility_native_option_selected(&self) -> Option<bool> {
+        if !self.accessibility_option_has_list_context() {
+            return None;
+        }
+        self.element
+            .downcast::<HTMLOptionElement>()
+            .map(|option| option.selectedness_for_layout())
+    }
+
     /// Whether this element is contained in sectioning content. HTML-AAM exposes
     /// top-level `<header>` and `<footer>` elements as landmarks, while scoped
     /// instances have section-specific semantics instead.

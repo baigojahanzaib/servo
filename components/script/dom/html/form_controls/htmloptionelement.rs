@@ -10,6 +10,7 @@ use dom_struct::dom_struct;
 use html5ever::{LocalName, Prefix, QualName, local_name, ns};
 use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
+use layout_api::AccessibilityDamage;
 use script_bindings::dom::MutNullableDom;
 use script_bindings::root::Dom;
 use style::str::{split_html_space_chars, str_join};
@@ -108,6 +109,8 @@ impl HTMLOptionElement {
         self.selectedness.set(selected);
         self.upcast::<Element>()
             .set_state(no_gc, ElementState::CHECKED, selected);
+        self.upcast::<Node>()
+            .add_pending_accessibility_damage_for_control_state(AccessibilityDamage::Node);
         // Bump the tree version so that any live HTMLCollection (e.g. selectedOptions)
         // rooted at an ancestor invalidates its cached length and cursor.
         self.upcast::<Node>().rev_version(no_gc);
