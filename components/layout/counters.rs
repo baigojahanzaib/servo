@@ -159,10 +159,8 @@ fn pseudo_element_generates_box<'dom>(
 ) -> Option<ServoLayoutNode<'dom>> {
     let pseudo_node = node.as_element()?.with_pseudo(pseudo_element)?.as_node();
     let style = pseudo_node.style(&context.style_context);
-    if !matches!(
-        Display::from(style.get_box().display),
-        Display::GeneratingBox(_)
-    ) || style.ineffective_content_property()
+    if matches!(Display::from(style.get_box().display), Display::None) ||
+        style.ineffective_content_property()
     {
         return None;
     }

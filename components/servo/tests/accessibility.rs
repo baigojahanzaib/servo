@@ -6846,6 +6846,18 @@ fn test_accessibility_generated_content_character_geometry() {
 
 
 #[test]
+fn test_accessibility_generated_content_display_contents_alt_counter() {
+    let url = "data:text/html,<!DOCTYPE html><style>div{counter-reset:n 4}div::before{display:contents;content:counter(n) / 'Chapter ' counter(n)}</style><div>real</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let generated = find_first_matching_node(root, |node| {
+        node.value().as_deref() == Some("Chapter 4")
+    })
+    .expect("display: contents generated alternative text should be exposed");
+    assert_eq!(generated.value().as_deref(), Some("Chapter 4"));
+}
+
+#[test]
 fn test_accessibility_generated_content_alt_text() {
     let url = "data:text/html,<!DOCTYPE html><style>div::before{content:'*' / 'required'}</style><div>real</div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);

@@ -19,7 +19,7 @@ use style::values::specified::Quotes;
 use web_atoms::ns;
 
 use crate::context::LayoutContext;
-use crate::dom::{BoxSlot, LayoutBox, NodeExt};
+use crate::dom::{BoxSlot, DisplayContentsLayoutBox, LayoutBox, NodeExt};
 use crate::flow::inline::SharedInlineStyles;
 use crate::lists::generate_counter_representation;
 use crate::quotes::{QuoteResolution, quote_resolution_for_node, quotes_for_lang};
@@ -193,9 +193,9 @@ fn traverse_element<'dom>(
         Display::None => {},
         Display::Contents => {
             let shared_inline_styles = SharedInlineStyles::from_info_and_context(&info, context);
-            element
-                .box_slot()
-                .set(LayoutBox::DisplayContents(shared_inline_styles.clone()));
+            element.box_slot().set(LayoutBox::DisplayContents(
+                DisplayContentsLayoutBox::new(shared_inline_styles.clone()),
+            ));
 
             handler.enter_display_contents(shared_inline_styles);
             traverse_children_of(&info, context, handler);
@@ -235,7 +235,10 @@ fn traverse_eager_pseudo_element<'dom>(
             let box_slot = pseudo_element_info.node.box_slot();
             let shared_inline_styles =
                 SharedInlineStyles::from_info_and_context(&pseudo_element_info, context);
-            box_slot.set(LayoutBox::DisplayContents(shared_inline_styles.clone()));
+            box_slot.set(LayoutBox::DisplayContents(
+                DisplayContentsLayoutBox::new(shared_inline_styles.clone()),
+            ));
+            store_generated_content_alternative_text(&pseudo_element_info, context);
 
             handler.enter_display_contents(shared_inline_styles);
             traverse_pseudo_element_contents(&pseudo_element_info, context, handler, items);
@@ -434,8 +437,8 @@ pub(crate) fn store_generated_content_alternative_text(
         return;
     }
     let alternative_text = generate_pseudo_element_alternative_text(info, context);
-    info.node.with_layout_box_base(|base| {
-        base.set_generated_content_alternative_text(alternative_text);
+    info.node.with_layout_box(|layout_box| {
+        layout_box.set_generated_content_alternative_text(alternative_text);
     });
 }
 

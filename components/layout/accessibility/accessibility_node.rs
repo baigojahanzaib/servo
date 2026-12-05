@@ -47,7 +47,7 @@ use crate::ArcRefCell;
 use crate::accessibility::AccessibilityContext;
 use crate::cell::WeakRefCell;
 use crate::dom::NodeExt;
-use crate::fragment_tree::{Fragment, FragmentFlags};
+use crate::fragment_tree::{Fragment, FragmentFlags, Tag};
 use crate::style_ext::ComputedValuesExt;
 use crate::query::{
     BoxAreaInclusion, process_box_area_request,
@@ -613,12 +613,51 @@ impl GeneratedContentSequenceBuilder<'_> {
     }
 }
 
+fn generated_fragments_for_pseudo(
+    dom_node: &ServoLayoutNode<'_>,
+    pseudo: PseudoElement,
+    context: &AccessibilityContext,
+) -> Vec<Fragment> {
+    let fragments = dom_node.fragments_for_pseudo(Some(pseudo));
+    if !fragments.is_empty() {
+        return fragments;
+    }
+
+    // `display: contents` pseudo-elements have no layout box of their own, so their
+    // generated fragments are spliced directly into the surrounding formatting context
+    // instead of being stored on a pseudo-element `LayoutBoxBase`. Collect those leaf
+    // fragments by their pseudo-element tag. Check layout data before constructing the
+    // pseudo node: querying style for a pseudo-element that was never generated can
+    // panic for an unstyled element.
+    if !dom_node.pseudo_layout_box_is_display_contents(pseudo) {
+        return Vec::new();
+    }
+    let Some(pseudo_node) = dom_node.with_pseudo(pseudo) else {
+        return Vec::new();
+    };
+    let tag = Tag::from(pseudo_node);
+    let mut fragments = Vec::new();
+    let fragment_tree = context.layout_thread.fragment_tree.borrow();
+    let Some(fragment_tree) = fragment_tree.as_ref() else {
+        return Vec::new();
+    };
+    fragment_tree.find(|fragment, _, _| {
+        if matches!(fragment, Fragment::Text(_) | Fragment::Image(_)) &&
+            fragment.tag() == Some(tag)
+        {
+            fragments.push(fragment.clone());
+        }
+        None::<()>
+    });
+    fragments
+}
+
 fn generated_content_for_pseudo(
     dom_node: &ServoLayoutNode<'_>,
     pseudo: PseudoElement,
     context: &AccessibilityContext,
 ) -> Vec<GeneratedTextContent> {
-    let fragments = dom_node.fragments_for_pseudo(Some(pseudo));
+    let fragments = generated_fragments_for_pseudo(dom_node, pseudo, context);
     if fragments.is_empty() {
         return Vec::new();
     }
@@ -631,7 +670,7 @@ fn generated_content_for_pseudo(
             .iter()
             .find_map(|fragment| generated_content_style(fragment, dom_node));
     let stored_alternative_text = dom_node.with_pseudo(pseudo).and_then(|pseudo_node| {
-        pseudo_node.with_layout_box_base(|base| base.generated_content_alternative_text())
+        pseudo_node.with_layout_box(|layout_box| layout_box.generated_content_alternative_text())
     });
     let alternative_text = match stored_alternative_text {
         Some(text) => text,
