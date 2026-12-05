@@ -163,6 +163,73 @@ impl VTTCue {
         )
     }
 
+    /// Inline positioning style for the ordinary horizontal percentage-line
+    /// cue case. Integer snap-to-lines positioning, vertical writing modes,
+    /// regions, and overlap avoidance are outside this scoped implementation.
+    pub(crate) fn horizontal_percentage_positioning_style(&self) -> Option<String> {
+        if !matches!(self.vertical.get(), DirectionSetting::_empty) || self.snap_to_lines.get() {
+            return None;
+        }
+
+        let align = self.align.get();
+        let computed_position = match &*self.position.borrow() {
+            LineAndPositionSetting::Double(position) => *position,
+            LineAndPositionSetting::Auto => match align {
+                AlignSetting::Left => 0.0,
+                AlignSetting::Right => 100.0,
+                _ => 50.0,
+            },
+        };
+        let position_align = match self.position_align.get() {
+            PositionAlignSetting::Auto => match align {
+                AlignSetting::Left => PositionAlignSetting::Line_left,
+                AlignSetting::Right => PositionAlignSetting::Line_right,
+                // Ordinary left-to-right cue text maps start/end this way.
+                // Base-direction-dependent bidi behavior remains open scope.
+                AlignSetting::Start => PositionAlignSetting::Line_left,
+                AlignSetting::End => PositionAlignSetting::Line_right,
+                AlignSetting::Center => PositionAlignSetting::Center,
+            },
+            position_align => position_align,
+        };
+        let maximum_size = match position_align {
+            PositionAlignSetting::Line_left => 100.0 - computed_position,
+            PositionAlignSetting::Line_right => computed_position,
+            PositionAlignSetting::Center if computed_position <= 50.0 => {
+                computed_position * 2.0
+            },
+            PositionAlignSetting::Center => (100.0 - computed_position) * 2.0,
+            PositionAlignSetting::Auto => unreachable!(),
+        };
+        let size = self.size.get().min(maximum_size).max(0.0);
+        let x_position = match position_align {
+            PositionAlignSetting::Line_left => computed_position,
+            PositionAlignSetting::Center => computed_position - size / 2.0,
+            PositionAlignSetting::Line_right => computed_position - size,
+            PositionAlignSetting::Auto => unreachable!(),
+        };
+
+        let computed_line = match &*self.line.borrow() {
+            LineAndPositionSetting::Double(line) if (0.0..=100.0).contains(line) => *line,
+            _ => 100.0,
+        };
+        let translate_y = match self.line_align.get() {
+            LineAlignSetting::Start => 0.0,
+            LineAlignSetting::Center => -50.0,
+            LineAlignSetting::End => -100.0,
+        };
+        let text_align = match align {
+            AlignSetting::Start => "start",
+            AlignSetting::Center => "center",
+            AlignSetting::End => "end",
+            AlignSetting::Left => "left",
+            AlignSetting::Right => "right",
+        };
+        Some(format!(
+            "position:absolute;left:{x_position}%;top:{computed_line}%;width:{size}%;text-align:{text_align};transform:translateY({translate_y}%)"
+        ))
+    }
+
     /// <https://w3c.github.io/webvtt/#dom-construction-rules>
     fn webvtt_cue_text_dom_construction_rules(
         &self,

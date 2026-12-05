@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use html5ever::local_name;
 use js::context::JSContext;
 use script_bindings::inheritance::Castable;
 use script_bindings::root::DomRoot;
@@ -144,7 +145,22 @@ impl RulesForUpdatingTheTextTrackRendering {
             // rather than the fragment itself. That's why we use this wrapper `boxes` to keep
             // track of cues so that we can later remove it.
             let boxes = document.create_element(cx, "span");
-            let _ = boxes.upcast::<Node>().AppendChild(cx, nodes.upcast());
+            if let Some(style) = cue
+                .downcast::<VTTCue>()
+                .and_then(|vtt_cue| vtt_cue.horizontal_percentage_positioning_style())
+            {
+                boxes.set_string_attribute(cx, &local_name!("style"), style.into());
+            }
+            // Wrap the cue contents in the inline cue background box. The
+            // positioned outer box uses the cue size while the background
+            // remains scoped to the text runs, as in the WebVTT box model.
+            let background_box = document.create_element(cx, "span");
+            let _ = background_box
+                .upcast::<Node>()
+                .AppendChild(cx, nodes.upcast());
+            let _ = boxes
+                .upcast::<Node>()
+                .AppendChild(cx, background_box.upcast());
             // Step 14.2.2. Let cue’s text track cue display state have the CSS boxes in boxes.
             cue.set_display_state(Some(boxes.upcast()));
             // Step 14.2.3. Add the CSS boxes in boxes to output.
