@@ -541,6 +541,74 @@ fn evenly_distributed_offsets(count: usize) -> Vec<f64> {
     }
 }
 
+/// Collect own string property keys without performing user-observable property
+/// access, sorted by Unicode codepoint as required while processing keyframes.
+#[expect(unsafe_code)]
+fn sorted_own_string_property_names(
+    cx: &mut JSContext,
+    ids: &IdVector,
+) -> Fallible<Vec<String>> {
+    let mut properties = Vec::new();
+    for id in ids.iter() {
+        if !id.is_string() {
+            continue;
+        }
+        rooted!(&in(cx) let rooted_id = *id);
+        rooted!(&in(cx) let mut key_value = UndefinedValue());
+        if !JS_IdToValue(cx, rooted_id.handle().get(), key_value.handle_mut()) {
+            return Err(Error::JSFailed);
+        }
+        rooted!(&in(cx) let js_string = key_value.to_string());
+        let Some(js_string) = NonNull::new(js_string.get()) else {
+            continue;
+        };
+        properties.push(unsafe { jsstr_to_string(cx, js_string) });
+    }
+    // Base keyframe members are read before animation properties. WebIDL
+    // dictionary conversion orders those members lexicographically; animation
+    // properties then follow in Unicode-codepoint order.
+    fn access_rank(name: &str) -> u8 {
+        match name {
+            "composite" => 0,
+            "easing" => 1,
+            "offset" => 2,
+            _ => 3,
+        }
+    }
+    properties.sort_by(|first, second| {
+        (access_rank(first), first).cmp(&(access_rank(second), second))
+    });
+    Ok(properties)
+}
+
+/// Find the live property key for a name in an ID vector that remains rooted
+/// for the duration of the keyframe property access loop.
+#[expect(unsafe_code)]
+fn property_key_for_name(
+    cx: &mut JSContext,
+    ids: &IdVector,
+    property_name: &str,
+) -> Fallible<Option<PropertyKey>> {
+    for id in ids.iter() {
+        if !id.is_string() {
+            continue;
+        }
+        rooted!(&in(cx) let rooted_id = *id);
+        rooted!(&in(cx) let mut key_value = UndefinedValue());
+        if !JS_IdToValue(cx, rooted_id.handle().get(), key_value.handle_mut()) {
+            return Err(Error::JSFailed);
+        }
+        rooted!(&in(cx) let js_string = key_value.to_string());
+        let Some(js_string) = NonNull::new(js_string.get()) else {
+            continue;
+        };
+        if unsafe { jsstr_to_string(cx, js_string) } == property_name {
+            return Ok(Some(*id));
+        }
+    }
+    Ok(None)
+}
+
 /// Process a property-indexed keyframe object (the non-iterable object form of the
 /// keyframes argument, e.g. `{opacity: [0, 1], transform: ["none", "none"]}`) with the
 /// allow lists flag set: each animatable property value may be a single value or a
@@ -564,33 +632,33 @@ fn process_property_indexed_keyframes(
         &urlextradata,
     );
 
-    let mut ids = IdVector::new(cx);
-    if !GetPropertyKeys(cx, object.handle(), JSITER_OWNONLY, ids.handle_mut()) {
-        return Err(Error::JSFailed);
-    }
-
-    // Collect the base members and the animatable property value sequences. Property
-    // names are sorted by Unicode codepoint before expansion, as required by the
-    // property-indexed keyframes algorithm.
+    // Collect the base members and the animatable property value sequences. The
+    // property names are sorted before any user-observable getters run, and
+    // unsupported or non-animatable properties are filtered out before access.
     let mut property_values: Vec<(String, PropertyId, Vec<String>)> = Vec::new();
     let mut frame_offsets: Vec<Option<f64>> = Vec::new();
     let mut easing_values: Vec<String> = Vec::new();
     let mut composite_values: Vec<String> = Vec::new();
-    for id in ids.iter() {
-        rooted!(&in(cx) let id = *id);
-        if !id.is_string() {
+    let mut ids = IdVector::new(cx);
+    if !GetPropertyKeys(cx, object.handle(), JSITER_OWNONLY, ids.handle_mut()) {
+        return Err(Error::JSFailed);
+    }
+    let property_names = sorted_own_string_property_names(cx, &ids)?;
+    for property_name in property_names {
+        let is_base_member = matches!(property_name.as_str(), "offset" | "easing" | "composite");
+        let property_id = if is_base_member {
+            None
+        } else {
+            lookup_keyframe_property(&property_name)
+        };
+        if !is_base_member && property_id.is_none() {
             continue;
         }
-        rooted!(&in(cx) let mut key_value = UndefinedValue());
-        if !JS_IdToValue(cx, id.handle().get(), key_value.handle_mut()) {
-            return Err(Error::JSFailed);
-        }
-        rooted!(&in(cx) let js_string = key_value.to_string());
-        let Some(js_string) = NonNull::new(js_string.get()) else {
+
+        let Some(id) = property_key_for_name(cx, &ids, &property_name)? else {
             continue;
         };
-        let property_name = unsafe { jsstr_to_string(cx, js_string) };
-
+        rooted!(&in(cx) let id = id);
         rooted!(&in(cx) let mut property_value = UndefinedValue());
         if !unsafe {
             JS_GetPropertyById(
@@ -615,17 +683,17 @@ fn process_property_indexed_keyframes(
                 composite_values = scalar_or_sequence_strings(cx, property_value.handle())?;
             },
             _ => {
-                let Some(property_id) = lookup_keyframe_property(&property_name) else {
-                    continue;
-                };
                 let values = scalar_or_sequence_strings(cx, property_value.handle())?;
                 if !values.is_empty() {
-                    property_values.push((property_name, property_id, values));
+                    property_values.push((
+                        property_name,
+                        property_id.expect("filtered to animatable properties"),
+                        values,
+                    ));
                 }
             },
         }
     }
-    property_values.sort_by(|(first, _, _), (second, _, _)| first.cmp(second));
 
     // Validate every supplied easing, including easings that would be unused after
     // truncation. This must happen even when there are no animation properties.
@@ -1006,33 +1074,23 @@ fn get_property_declarations(
 ) -> Fallible<Vec<KeyframePropertyDeclaration>> {
     // The spec tells us to iterate over all animatable properties and see if they're defined
     // on the object. Instead we can iterate over the own properties of the object and see
-    // if they're animated properties, that's easier.
+    // if they're animated properties, that's easier. Sorting before access also makes the
+    // getter order observable in the required Unicode-codepoint order.
     let mut ids = IdVector::new(cx);
     if !GetPropertyKeys(cx, object, JSITER_OWNONLY, ids.handle_mut()) {
-        return Ok(Vec::new());
+        return Err(Error::JSFailed);
     }
+    let properties = sorted_own_string_property_names(cx, &ids)?;
 
-    let mut declarations = Vec::with_capacity(ids.len());
-    for id in ids.iter() {
-        rooted!(&in(cx) let id = *id);
-
-        // See if the id for the current property on the object represents a animatable CSS property.
-        if !id.is_string() {
-            continue;
-        }
-        rooted!(&in(cx) let mut key_value = UndefinedValue());
-        if !JS_IdToValue(cx, id.handle().get(), key_value.handle_mut()) {
-            continue;
-        }
-        rooted!(&in(cx) let js_string = key_value.to_string());
-        let Some(js_string) = NonNull::new(js_string.get()) else {
-            continue;
-        };
-        let property_name = unsafe { jsstr_to_string(cx, js_string) };
-
+    let mut declarations = Vec::with_capacity(properties.len());
+    for property_name in properties {
         let Some(property_id) = lookup_keyframe_property(&property_name) else {
             continue;
         };
+        let Some(id) = property_key_for_name(cx, &ids, &property_name)? else {
+            continue;
+        };
+        rooted!(&in(cx) let id = id);
         debug_assert!(property_id.is_animatable());
 
         // Step 6.1 Let raw value be the result of calling the [[Get]] internal method on keyframe input,
@@ -1047,7 +1105,7 @@ fn get_property_declarations(
                 property_value.handle_mut().into_handle_mut(),
             )
         } {
-            continue;
+            return Err(Error::JSFailed);
         }
 
         // Step 6.3 Convert raw value to a DOMString or to a sequence of DOMStrings property values as follows:
@@ -1175,6 +1233,11 @@ fn lookup_css_property_by_idl_attribute_name(attribute_name: &str) -> Option<Non
 /// Panics when the property name is empty or consists only of `-` characters.
 /// In general it is assumed that `property_name` is a CSS property.
 fn animation_property_name_to_idl_attribute_name(property_name: &str) -> String {
+    // The CSS float property is exposed to keyframe objects as cssFloat.
+    if property_name == "float" {
+        return "cssFloat".to_owned();
+    }
+
     let mut idl_attribute_name = String::with_capacity(property_name.len());
 
     let mut chunks = property_name.split('-');
