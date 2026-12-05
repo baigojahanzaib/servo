@@ -144,12 +144,19 @@ impl Device {
     pub fn calc_line_height(
         &self,
         font: &crate::properties::style_structs::Font,
-        _writing_mode: WritingMode,
+        writing_mode: WritingMode,
         _element: Option<()>,
     ) -> NonNegativeLength {
         (match font.line_height {
-            // TODO: compute `normal` from the font metrics
-            LineHeight::Normal => CSSPixelLength::new(0.),
+            LineHeight::Normal => self
+                .query_font_metrics(
+                    writing_mode.is_vertical(),
+                    font,
+                    font.font_size.used_size(),
+                    QueryFontMetricsFlags::empty(),
+                    true,
+                )
+                .line_height,
             LineHeight::Number(number) => font.font_size.computed_size() * number.0,
             LineHeight::Length(length) => length.0,
         })
