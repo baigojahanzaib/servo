@@ -233,7 +233,13 @@ impl CSSRule {
                 parent_stylesheet,
                 st,
             )),
-            StyleCssRule::PositionTry(_) => unreachable!(), // TODO
+            StyleCssRule::PositionTry(s) => DomRoot::upcast(CSSPositionTryRule::new(
+                cx,
+                window,
+                parent_rule,
+                parent_stylesheet,
+                s,
+            )),
             StyleCssRule::CustomMedia(_) => unreachable!(), // TODO
             StyleCssRule::NestedDeclarations(s) => DomRoot::upcast(CSSNestedDeclarations::new(
                 cx,
@@ -354,7 +360,11 @@ impl CSSRule {
                     rule.update_rule(st.clone(), guard);
                 }
             },
-            StyleCssRule::PositionTry(_) => self.update_generic(style_rule, guard),
+            StyleCssRule::PositionTry(s) => {
+                if let Some(rule) = self.downcast::<CSSPositionTryRule>() {
+                    rule.update_rule(s.clone());
+                }
+            },
             StyleCssRule::CustomMedia(_) => self.update_generic(style_rule, guard),
             StyleCssRule::NestedDeclarations(s) => {
                 if let Some(rule) = self.downcast::<CSSNestedDeclarations>() {
