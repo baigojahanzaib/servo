@@ -5947,3 +5947,50 @@ fn test_accessibility_generated_content_multi_item_and_transform() {
         "multi-item text and text-transform in generated content should match rendering, got {values:?}"
     );
 }
+
+#[test]
+fn test_accessibility_list_marker_text() {
+    let url = "data:text/html,<!DOCTYPE html><ul><li>real</li></ul>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let marker = find_first_matching_node(root, |node| node.role() == Role::ListMarker)
+        .expect("List marker should be exposed");
+    assert_eq!(marker.value().as_deref(), Some("• "));
+}
+
+#[test]
+fn test_accessibility_inside_list_marker_text() {
+    let url = "data:text/html,<!DOCTYPE html><ul><li style='list-style-position:inside'>real</li></ul>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let marker = find_first_matching_node(root, |node| node.role() == Role::ListMarker)
+        .expect("Inside list marker should be exposed");
+    assert_eq!(marker.value().as_deref(), Some("• "));
+}
+
+
+#[test]
+fn test_accessibility_list_marker_dynamic_style() {
+    let url = "data:text/html,<!DOCTYPE html><ul><li id='item'>real</li></ul>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let marker_value = |tree: &accesskit_consumer::Tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_first_matching_node(root, |node| node.role() == Role::ListMarker)
+            .and_then(|node| node.value())
+    };
+    assert_eq!(marker_value(&tree).as_deref(), Some("• "));
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('item').style.listStyleType='decimal';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_eq!(marker_value(&tree).as_deref(), Some("0. "));
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('item').style.listStyleType='none';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_eq!(marker_value(&tree), None);
+}
