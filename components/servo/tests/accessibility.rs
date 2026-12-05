@@ -5874,3 +5874,61 @@ fn press_tab_key(webview: &servo::WebView) {
         Key::Named(NamedKey::Tab),
     )));
 }
+
+
+#[test]
+fn test_accessibility_generated_content() {
+    let url = "data:text/html,<!DOCTYPE html><style>div::before{content:'before '}div::after{content:' after'}</style><div>real</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| node.value().is_some())
+        .into_iter()
+        .filter_map(|node| node.value())
+        .collect();
+    assert!(
+        values.iter().any(|value| value.contains("before")) &&
+            values.iter().any(|value| value.contains("real")) &&
+            values.iter().any(|value| value.contains("after")),
+        "generated content should be represented in accessibility text, got {values:?}"
+    );
+}
+
+#[test]
+fn test_accessibility_generated_content_dynamic() {
+    let url = "data:text/html,<!DOCTYPE html><style>.on::before{content:'before '}.on::after{content:' after'}</style><div id='target'>real</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let values_for_tree = |tree: &accesskit_consumer::Tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_all_matching_nodes_in_tree_order(root, |node| node.value().is_some())
+            .into_iter()
+            .filter_map(|node| node.value())
+            .collect::<Vec<_>>()
+    };
+    assert!(!values_for_tree(&tree).iter().any(|value| value.contains("before")));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('target').className='on';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let values = values_for_tree(&tree);
+    assert!(
+        values.iter().any(|value| value.contains("before")) &&
+            values.iter().any(|value| value.contains("after")),
+        "dynamically enabled generated content should be exposed, got {values:?}"
+    );
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('target').className='';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let values = values_for_tree(&tree);
+    assert!(
+        !values.iter().any(|value| value.contains("before")) &&
+            !values.iter().any(|value| value.contains("after")),
+        "removed generated content should leave the tree, got {values:?}"
+    );
+}
