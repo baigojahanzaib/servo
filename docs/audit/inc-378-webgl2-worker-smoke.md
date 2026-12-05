@@ -1,4 +1,4 @@
-# inc-377: WebGL2 in dedicated workers
+# inc-378: WebGL2 in dedicated workers
 
 ## Verdict
 
