@@ -6111,6 +6111,22 @@ fn test_accessibility_nested_reversed_ordered_lists() {
 }
 
 #[test]
+fn test_accessibility_generated_content_inline_symbols_counter_styles() {
+    let url = "data:text/html,<!DOCTYPE html><style>div{counter-reset:n}.num::before{counter-increment:n 4;content:counter(n, symbols(numeric '0' '1'))}.alpha::before{counter-increment:n 4;content:counter(n, symbols(alphabetic 'a' 'b'))}.sym::before{counter-increment:n 4;content:counter(n, symbols(symbolic '*' '+'))}.cyc::before{counter-increment:n 4;content:counter(n, symbols(cyclic '*' '+'))}.fixed::before{counter-increment:n 2;content:counter(n, symbols(fixed 'x' 'y'))}.neg::before{counter-increment:n -3;content:counter(n, symbols(numeric '0' '1'))}</style><div class='num'>n</div><div class='alpha'>a</div><div class='sym'>s</div><div class='cyc'>c</div><div class='fixed'>f</div><div class='neg'>g</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| {
+            matches!(value, "100" | "ab" | "++" | "+" | "y" | "-11")
+        })
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["100", "ab", "++", "+", "y", "-11"]);
+}
+
+#[test]
 fn test_accessibility_generated_content_counter_values() {
     let url = "data:text/html,<!DOCTYPE html><style>div{counter-increment:n 2}div::before{content:counter(n)}</style><div>one</div><div>two</div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
