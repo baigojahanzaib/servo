@@ -6156,6 +6156,18 @@ fn test_accessibility_generated_content_dynamic_alt_text() {
 
 
 
+
+#[test]
+fn test_accessibility_generated_content_alt_attr() {
+    let url = "data:text/html,<!DOCTYPE html><style>div::before{content:'*' / attr(data-label)}</style><div data-label='required'>real</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    assert!(
+        find_first_matching_node(root, |node| node.value().as_deref() == Some("required")).is_some(),
+        "attr() in generated-content alternative text should resolve against the host element"
+    );
+}
+
 #[test]
 fn test_accessibility_generated_content_attr() {
     let url = "data:text/html,<!DOCTYPE html><style>div::before{content:attr(data-label)}</style><div id='target' data-label='hello'>real</div>";
