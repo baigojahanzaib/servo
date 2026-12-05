@@ -16,10 +16,13 @@ Linux compile validation passed with `cargo check -p servo --no-default-features
 - `test_accessibility_css_transform_origin`
 - `test_accessibility_nested_css_transforms_compose`
 - `test_accessibility_nested_rotation_and_translation_compose`
+- `test_accessibility_untransformed_child_does_not_reapply_parent_transform`
+- `test_accessibility_inline_transform_does_not_apply`
+- `test_accessibility_individual_transform_properties`
 - `test_accessibility_dynamic_css_transform_updates`
 - `test_accessibility_css_transform_composes_with_scroll`
 
-These cover raw versus transformed bounds, transform origins, nested non-commuting rotation/translation composition, dynamic transform mutation/removal, and composition with scrolling.
+These cover raw versus transformed bounds, transform origins, nested non-commuting rotation/translation composition, reference-frame ownership/non-reapplication, non-transformed inline boxes, individual transform properties, dynamic transform mutation/removal, and composition with scrolling.
 
 ## Remaining limitations
 

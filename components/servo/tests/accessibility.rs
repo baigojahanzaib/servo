@@ -694,11 +694,57 @@ fn test_accessibility_nested_css_transforms_compose() {
             .expect("outer should have transformed bounds"),
         Rect::new(110.0, 120.0, 210.0, 220.0),
     );
+    assert_eq!(inner.direct_transform(), Affine::translate((5.0, 7.0)));
     assert_rect_eq(
         inner
             .bounding_box()
             .expect("inner should have transformed bounds"),
         Rect::new(115.0, 127.0, 165.0, 177.0),
+    );
+}
+
+#[test]
+fn test_accessibility_untransformed_child_does_not_reapply_parent_transform() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div id='outer' style='position:absolute;left:100px;top:100px;                 width:100px;height:100px;transform:translate(10px, 20px)'>                   <div id='inner' style='width:50px;height:50px'></div>                 </div>               </body>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let containers = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.role() == Role::GenericContainer
+    });
+    let inner = containers.get(1).expect("inner container should be exposed");
+
+    assert_eq!(inner.direct_transform(), Affine::IDENTITY);
+    assert_rect_eq(
+        inner
+            .bounding_box()
+            .expect("inner should inherit only its parent's transform"),
+        Rect::new(110.0, 120.0, 160.0, 170.0),
+    );
+}
+
+#[test]
+fn test_accessibility_inline_transform_does_not_apply() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <span id='inline' style='transform:translate(30px, 40px)'>text</span>               </body>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let span = find_first_matching_node(root, |node| node.data().html_tag() == Some("span"))
+        .expect("Document should contain a span");
+
+    assert_eq!(span.direct_transform(), Affine::IDENTITY);
+}
+
+#[test]
+fn test_accessibility_individual_transform_properties() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div id='box' style='width:100px;height:50px;                 translate:30px 40px'></div>               </body>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let div = find_first_matching_node(root, |node| node.data().html_tag() == Some("div"))
+        .expect("Document should contain a div");
+
+    assert_eq!(div.direct_transform(), Affine::translate((30.0, 40.0)));
+    assert_rect_eq(
+        div.bounding_box().expect("div should have translated bounds"),
+        Rect::new(30.0, 40.0, 130.0, 90.0),
     );
 }
 
