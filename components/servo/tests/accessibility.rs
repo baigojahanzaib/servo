@@ -7076,6 +7076,27 @@ fn test_accessibility_generated_mixed_content_sequence() {
         "real text should remain exposed, got {initial:?}"
     );
 
+    let assert_generated_geometry = |value: &str| {
+        let root = assert_tree_structure_and_get_root_web_area(&tree);
+        let node = find_first_matching_node(root, |node| node.value().as_deref() == Some(value))
+            .expect("mixed generated text part should be exposed");
+        let positions = node
+            .data()
+            .character_positions()
+            .expect("mixed generated text should expose character positions");
+        let widths = node
+            .data()
+            .character_widths()
+            .expect("mixed generated text should expose character widths");
+        assert_eq!(positions.len(), value.chars().count());
+        assert_eq!(widths.len(), value.chars().count());
+        assert_eq!(positions[0], 0.0);
+        assert!(positions.windows(2).all(|pair| pair[1] > pair[0]));
+        assert!(widths.iter().all(|width| *width > 0.0));
+    };
+    assert_generated_geometry("pre ");
+    assert_generated_geometry(" post");
+
     let _ = evaluate_javascript(
         &servo_test,
         webview.clone(),
