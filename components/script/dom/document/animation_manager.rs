@@ -35,7 +35,7 @@ use style::dom::OpaqueNode;
 use style::properties::animated_properties::AnimationValue;
 use style::properties::longhands::animation_direction::computed_value::single_value::T as AnimationDirection;
 use style::properties::longhands::animation_fill_mode::computed_value::single_value::T as AnimationFillMode;
-use style::properties::{LonghandId, OwnedPropertyDeclarationId};
+use style::properties::{LonghandId, OwnedPropertyDeclarationId, PropertyId};
 use style::selector_parser::PseudoElement;
 use style::shared_lock::Locked;
 use style::values::computed::{AnimationComposition, CSSPixelLength, TimingFunction};
@@ -45,6 +45,9 @@ use webrender_api::units::LayoutTransform;
 
 use crate::dom::NodeFlags;
 use crate::dom::animationevent::AnimationEvent;
+use crate::dom::bindings::codegen::Bindings::AnimationBinding::{
+    AnimationPlayState, AnimationReplaceState,
+};
 use crate::dom::bindings::codegen::Bindings::AnimationEventBinding::AnimationEventInit;
 use crate::dom::bindings::codegen::Bindings::EventBinding::EventInit;
 use crate::dom::bindings::codegen::Bindings::TransitionEventBinding::TransitionEventInit;
@@ -159,16 +162,114 @@ impl AnimationManager {
         let name = format!("__script_animation_{}", script_animation_id);
         let mut sets = self.sets.sets.write();
         let mut found = false;
-        for set in sets.values_mut() {
+        for (key, set) in sets.iter_mut() {
+            let mut mutated_in_set = false;
             for entry in set.animations.iter_mut() {
                 if AsRef::<str>::as_ref(&entry.name) == name.as_str() {
                     mutate(entry);
                     set.dirty = true;
                     found = true;
+                    mutated_in_set = true;
                 }
+            }
+            if mutated_in_set {
+                self.dirty_script_animation_node(key);
             }
         }
         found
+    }
+
+    fn script_effect_replacement_signature(
+        effect: &crate::dom::types::AnimationEffect,
+    ) -> Option<(OpaqueNode, Vec<PropertyId>)> {
+        use crate::dom::bindings::inheritance::Castable;
+
+        let target = crate::dom::keyframeeffect::script_effect_target(effect)?;
+        let keyframe_effect = effect.downcast::<crate::dom::types::KeyframeEffect>()?;
+        let mut properties = Vec::new();
+        {
+            let keyframes = keyframe_effect.keyframes_for_sampling();
+            for keyframe in keyframes.iter() {
+                for declaration in keyframe.declarations.iter() {
+                    if !properties.contains(&declaration.property_id) {
+                        properties.push(declaration.property_id.clone());
+                    }
+                }
+            }
+        }
+        if properties.is_empty() {
+            return None;
+        }
+        Some((target.upcast::<Node>().to_opaque(), properties))
+    }
+
+    fn finished_script_effect_is_in_effect(
+        animation: &crate::dom::types::Animation,
+        effect: &crate::dom::types::AnimationEffect,
+    ) -> bool {
+        use crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::FillMode;
+
+        let (_, _, _, fill_mode) = effect.timing_for_sampling();
+        if animation.playback_rate_for_timing() >= 0.0 {
+            matches!(fill_mode, FillMode::Forwards | FillMode::Both)
+        } else {
+            matches!(fill_mode, FillMode::Backwards | FillMode::Both)
+        }
+    }
+
+    fn is_replaceable_script_animation(
+        animation: &crate::dom::types::Animation,
+        effect: &crate::dom::types::AnimationEffect,
+    ) -> bool {
+        animation.play_state_for_replacement() == AnimationPlayState::Finished &&
+            animation.replace_state_for_replacement() != AnimationReplaceState::Removed &&
+            Self::finished_script_effect_is_in_effect(animation, effect) &&
+            Self::script_effect_replacement_signature(effect).is_some()
+    }
+
+    /// Remove finished script animations whose target properties are all
+    /// covered by higher-composite-order replaceable animations. Matching is
+    /// deliberately conservative: only exact property ids on the same target
+    /// count as coverage, so shorthand/longhand overlap never causes removal.
+    fn remove_replaced_script_animations(&self) {
+        let mut removed_animations = Vec::new();
+        {
+            let animations = self.script_animations.borrow();
+            for (index, (animation, effect)) in animations.iter().enumerate() {
+                if animation.replace_state_for_replacement() != AnimationReplaceState::Active ||
+                    !Self::is_replaceable_script_animation(animation, effect)
+                {
+                    continue;
+                }
+                let Some((target, properties)) = Self::script_effect_replacement_signature(effect)
+                else {
+                    continue;
+                };
+                let all_properties_covered = properties.iter().all(|property| {
+                    animations.iter().skip(index + 1).any(|(other_animation, other_effect)| {
+                        if !Self::is_replaceable_script_animation(other_animation, other_effect) {
+                            return false;
+                        }
+                        let Some((other_target, other_properties)) =
+                            Self::script_effect_replacement_signature(other_effect)
+                        else {
+                            return false;
+                        };
+                        other_target == target && other_properties.contains(property)
+                    })
+                });
+                if all_properties_covered {
+                    removed_animations.push(Dom::from_ref(&**animation));
+                }
+            }
+        }
+
+        for animation in removed_animations {
+            animation.mark_replaced_removed();
+            self.mutate_script_stylo_entry(animation.script_animation_id(), |entry| {
+                entry.state = AnimationState::Canceled;
+            });
+        }
     }
 
     /// Split total script progress into the iteration-local representation used by
@@ -1279,6 +1380,7 @@ impl AnimationManager {
                 .upcast::<crate::dom::eventtarget::EventTarget>()
                 .fire_event(cx, stylo_atoms::atom!("finish"));
         }
+        self.remove_replaced_script_animations();
 
         let script_cancels = std::mem::take(&mut *self.pending_script_cancels.safe_borrow_mut(cx.no_gc()));
         for (animation, effect) in script_cancels {
