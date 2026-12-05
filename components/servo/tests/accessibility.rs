@@ -6572,6 +6572,22 @@ fn test_accessibility_nested_generated_quote_depth() {
 }
 
 #[test]
+fn test_accessibility_marker_generated_quote_depth() {
+    let url = "data:text/html,<!DOCTYPE html><meta charset='utf-8'><style>li{quotes:'\\AB' '\\BB' '\\2039' '\\203A'}li::marker{content:open-quote}li::before{content:open-quote close-quote}</style><ol><li>real</li></ol>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| {
+            matches!(value, "«" | "»" | "‹" | "›" | "‹›")
+        })
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["«", "‹›"]);
+}
+
+#[test]
 fn test_accessibility_display_contents_generated_quote_depth() {
     let url = "data:text/html,<!DOCTYPE html><meta charset='utf-8'><style>body{quotes:'\\AB' '\\BB' '\\2039' '\\203A'}.x{display:contents}.x::before,q::before{content:open-quote}.x::after,q::after{content:close-quote}</style><div class='x'><q>inner</q></div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);

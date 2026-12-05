@@ -388,9 +388,6 @@ pub(crate) fn generate_pseudo_element_content(
                         ContentItem::OpenQuote | ContentItem::CloseQuote => {
                             let occurrence = quote_occurrence;
                             quote_occurrence += 1;
-                            // `::marker` quote items are not yet simulated in flattened-tree order.
-                            // Preserve their historical depth-zero behavior rather than dropping
-                            // text that used to render before quote depth was implemented.
                             let resolution = quote_resolution_for_node(
                                 context,
                                 pseudo_element_info.node,
