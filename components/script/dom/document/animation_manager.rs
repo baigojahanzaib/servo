@@ -333,6 +333,47 @@ impl AnimationManager {
         found
     }
 
+    /// Remove any pending input or compiled stylo entry for a script
+    /// animation whose keyframes are being replaced. Returns the preserved
+    /// timeline start and paused progress needed to recompile the replacement
+    /// without changing the animation's current local time.
+    fn remove_script_animation_for_keyframe_replacement(
+        &self,
+        script_animation_id: u64,
+    ) -> Option<(f64, Option<f64>)> {
+        if script_animation_id == 0 {
+            return None;
+        }
+        let name = format!("__script_animation_{}", script_animation_id);
+        let mut sets = self.sets.sets.write();
+        let mut preserved = None;
+        for set in sets.values_mut() {
+            if let Some(index) = set
+                .script_inputs
+                .iter()
+                .position(|input| input.id == script_animation_id)
+            {
+                let input = set.script_inputs.remove(index);
+                preserved.get_or_insert((input.started_at, input.paused_progress));
+                set.dirty = true;
+            }
+            if let Some(index) = set
+                .animations
+                .iter()
+                .position(|entry| AsRef::<str>::as_ref(&entry.name) == name.as_str())
+            {
+                let entry = set.animations.remove(index);
+                let paused_progress = match entry.state {
+                    AnimationState::Paused(progress) => Some(progress),
+                    _ => None,
+                };
+                preserved.get_or_insert((entry.started_at, paused_progress));
+                set.dirty = true;
+            }
+        }
+        preserved
+    }
+
     pub(crate) fn sets(&self) -> DocumentAnimationSet {
         self.sets.clone()
     }
@@ -1298,6 +1339,14 @@ pub(crate) fn register_script_animation(
     effect: &crate::dom::types::AnimationEffect,
     animation: &crate::dom::types::Animation,
 ) {
+    register_script_animation_with_timing_override(effect, animation, None);
+}
+
+fn register_script_animation_with_timing_override(
+    effect: &crate::dom::types::AnimationEffect,
+    animation: &crate::dom::types::Animation,
+    timing_override: Option<(f64, Option<f64>)>,
+) {
     use crate::dom::bindings::inheritance::Castable;
 
     let window = effect.window();
@@ -1430,7 +1479,7 @@ pub(crate) fn register_script_animation(
     let fractional_iteration_start = iteration_start - iteration_start.floor();
     let started_at = document.current_animation_timeline_value() + delay_seconds -
         fractional_iteration_start * duration_seconds;
-    let input = ScriptAnimationInput {
+    let mut input = ScriptAnimationInput {
         id,
         steps,
         duration: duration_seconds,
@@ -1444,6 +1493,10 @@ pub(crate) fn register_script_animation(
         cancelled: false,
         paused_progress: None,
     };
+    if let Some((started_at, paused_progress)) = timing_override {
+        input.started_at = started_at;
+        input.paused_progress = paused_progress;
+    }
 
     // Insert into the shared animation set for the target node, dirty the node
     // so a restyle compiles it, and arm the tick machinery.
@@ -1469,6 +1522,30 @@ pub(crate) fn register_script_animation(
     // pass dirties all rooted animation nodes (including this one) and the
     // resulting restyle compiles the script input.
     manager.update_running_animations_presence(window, true);
+}
+
+/// Replace the keyframes of a registered script animation in either its
+/// pending input or its compiled stylo representation. The old representation
+/// must be removed before re-registration because stylo intentionally skips a
+/// pending input when a compiled entry with the same script animation name
+/// already exists.
+pub(crate) fn replace_script_animation_keyframes(effect: &crate::dom::types::AnimationEffect) {
+    let window = effect.window();
+    let document = window.Document();
+    let manager = document.animation_manager();
+    let registration = {
+        let animations = manager.script_animations.borrow();
+        animations
+            .iter()
+            .find(|(_animation, registered_effect)| std::ptr::eq(&**registered_effect, effect))
+            .map(|(animation, _effect)| (animation.as_rooted(), animation.script_animation_id()))
+    };
+    let Some((animation, script_animation_id)) = registration else {
+        return;
+    };
+    let timing_override =
+        manager.remove_script_animation_for_keyframe_replacement(script_animation_id);
+    register_script_animation_with_timing_override(effect, &animation, timing_override);
 }
 
 /// Propagate dynamic timing updates from a script `AnimationEffect` into the
