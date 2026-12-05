@@ -1386,28 +1386,41 @@ fn test_empty_contenteditable_paints_visual_caret() {
         .delegate(delegate.clone())
         .url(
             Url::parse(
-                "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only' style='position:absolute;left:20px;top:20px;width:100px;height:50px;padding:10px;font-size:20px;line-height:30px;caret-color:blue;background:yellow'></div><div style='margin-top:100px;font-size:20px;line-height:30px'>x<span id='inline-editable' contenteditable='plaintext-only' style='caret-color:blue;outline:none'></span></div>",
+                "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only' style='position:absolute;left:20px;top:20px;width:100px;height:50px;padding:10px;font-size:20px;line-height:30px;caret-color:blue;background:yellow'></div><div id='normal-editable' contenteditable='plaintext-only' style='position:absolute;left:200px;top:20px;width:100px;height:50px;padding:10px;font-family:monospace;font-size:40px;caret-color:blue;background:yellow;outline:none'></div><div style='margin-top:100px;font-size:20px;line-height:30px'>x<span id='inline-editable' contenteditable='plaintext-only' style='caret-color:blue;outline:none'></span></div>",
             )
             .unwrap(),
         )
         .build();
     show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
 
-    let count_blue_caret_pixels = || {
+    let count_blue_caret_pixels_in_area = |min_x: usize,
+                                           min_y: usize,
+                                           max_x: usize,
+                                           max_y: usize| {
         let image = webview
             .rendering_context()
             .read_to_image(DeviceIntRect::from_size(DeviceIntSize::new(500, 500)))
             .expect("Should be able to read image");
         image
             .pixels()
-            .filter(|pixel| {
+            .enumerate()
+            .filter(|(index, pixel)| {
+                let x = index % 500;
+                let y = index / 500;
                 let red = u16::from(pixel[0]);
                 let green = u16::from(pixel[1]);
                 let blue = u16::from(pixel[2]);
-                blue > 100 && blue > red + 40 && blue > green + 40
+                x >= min_x &&
+                    x < max_x &&
+                    y >= min_y &&
+                    y < max_y &&
+                    blue > 100 &&
+                    blue > red + 40 &&
+                    blue > green + 40
             })
             .count()
     };
+    let count_blue_caret_pixels = || count_blue_caret_pixels_in_area(0, 0, 500, 500);
 
     delegate.reset();
     let _ = evaluate_javascript(
@@ -1415,19 +1428,19 @@ fn test_empty_contenteditable_paints_visual_caret() {
         webview.clone(),
         "const editable = document.getElementById('editable'); editable.focus(); getSelection().collapse(editable, 0);",
     );
-    let wait_for_blue_caret_pixels = || {
+    let wait_for_blue_caret_pixels = |count_pixels: &dyn Fn() -> usize| {
         let caret_pixels = Cell::new(0);
         let paint_attempts = Cell::new(0);
         servo_test.spin(|| {
             paint_attempts.set(paint_attempts.get() + 1);
-            caret_pixels.set(count_blue_caret_pixels());
+            caret_pixels.set(count_pixels());
             caret_pixels.get() <= 10 && paint_attempts.get() < 100
         });
         caret_pixels.get()
     };
 
     servo_test.spin(|| !delegate.new_frame_ready.get());
-    let caret_pixels = wait_for_blue_caret_pixels();
+    let caret_pixels = wait_for_blue_caret_pixels(&count_blue_caret_pixels);
     assert!(
         caret_pixels > 10,
         "empty contenteditable host should paint a visible caret, got {caret_pixels} blue pixels"
@@ -1454,9 +1467,26 @@ fn test_empty_contenteditable_paints_visual_caret() {
         "const inlineEditable = document.getElementById('inline-editable'); inlineEditable.focus(); getSelection().collapse(inlineEditable, 0);",
     );
     servo_test.spin(|| !delegate.new_frame_ready.get());
-    let inline_caret_pixels = wait_for_blue_caret_pixels();
+    let inline_caret_pixels = wait_for_blue_caret_pixels(&count_blue_caret_pixels);
     assert!(
         inline_caret_pixels > 10,
         "empty inline contenteditable host should paint a visible caret, got {inline_caret_pixels} blue pixels"
+    );
+
+    delegate.reset();
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "const normalEditable = document.getElementById('normal-editable'); normalEditable.focus(); getSelection().collapse(normalEditable, 0);",
+    );
+    servo_test.spin(|| !delegate.new_frame_ready.get());
+    let count_normal_line_height_caret_pixels = || {
+        count_blue_caret_pixels_in_area(150, 0, 350, 100)
+    };
+    let normal_line_height_caret_pixels =
+        wait_for_blue_caret_pixels(&count_normal_line_height_caret_pixels);
+    assert!(
+        normal_line_height_caret_pixels > 42,
+        "normal line height should use font metrics taller than the 40px font size, got {normal_line_height_caret_pixels} blue pixels"
     );
 }

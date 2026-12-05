@@ -3093,18 +3093,25 @@ fn place_pending_floats(ifc: &mut InlineFormattingContextLayout, line_items: &mu
     }
 }
 
+pub(crate) fn line_height_for_style(
+    parent_style: &ComputedValues,
+    font_metrics: &FontMetrics,
+) -> Au {
+    let font = parent_style.get_font();
+    let font_size = font.font_size.computed_size();
+    match font.line_height {
+        LineHeight::Normal => font_metrics.line_gap,
+        LineHeight::Number(number) => (font_size * number.0).into(),
+        LineHeight::Length(length) => length.0.into(),
+    }
+}
+
 pub(super) fn line_height(
     parent_style: &ComputedValues,
     font_metrics: &FontMetrics,
     flags: &InlineContainerStateFlags,
 ) -> Au {
-    let font = parent_style.get_font();
-    let font_size = font.font_size.computed_size();
-    let mut line_height = match font.line_height {
-        LineHeight::Normal => font_metrics.line_gap,
-        LineHeight::Number(number) => (font_size * number.0).into(),
-        LineHeight::Length(length) => length.0.into(),
-    };
+    let mut line_height = line_height_for_style(parent_style, font_metrics);
 
     // The line height of a single-line text input's inner text container is clamped to
     // the size of `normal`.

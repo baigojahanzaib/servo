@@ -2099,6 +2099,7 @@ impl LayoutThread {
             reflow_statistics,
             reflow_request.frame_focused,
             &reflow_request.non_passive_wheel_nodes,
+            &self.font_context,
         );
         *self.culled_display_list_origins.borrow_mut() = culled_origins;
 

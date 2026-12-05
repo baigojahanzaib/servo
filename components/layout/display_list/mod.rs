@@ -10,7 +10,7 @@ use app_units::{AU_PER_PX, Au};
 use clip::Clip;
 pub(crate) use clip::ClipId;
 use euclid::{Box2D, Point2D, Rect, Scale, SideOffsets2D, Size2D, UnknownUnit, Vector2D};
-use fonts::{FontMetrics, ShapedTextSlice};
+use fonts::{FontContext, FontMetrics, ShapedTextSlice};
 use gradient::WebRenderGradient;
 use layout_api::ReflowStatistics;
 use paint_api::HIT_TEST_FLAG_NON_PASSIVE_WHEEL;
@@ -41,7 +41,6 @@ use style::values::computed::{
 };
 use style::values::generics::NonNegative;
 use style::values::generics::color::ColorOrAuto;
-use style::values::generics::font::LineHeight;
 use style::values::generics::rect::Rect as StyleRect;
 use style::values::specified::TextAlignLast;
 use style::values::specified::text::{TextAlignKeyword, TextDecorationLine};
@@ -63,6 +62,8 @@ use crate::display_list::background::BackgroundPainter;
 use crate::display_list::conversions::FilterToWebRender;
 pub(crate) use crate::display_list::conversions::ToWebRender;
 use crate::display_list::paint_traversal::{PaintTraversal, PaintTraversalHandler, TraversalState};
+use crate::flow::inline::line_height_for_style;
+use crate::flow::inline::text_run::get_font_for_first_font_for_style;
 use crate::fragment_tree::{
     BackgroundMode, BaseFragment, BoxFragment, BoxFragmentWithStyle,
     CumulativeContentRectCalculation, Fragment, FragmentFlags, FragmentStatus, FragmentTree,
@@ -162,6 +163,10 @@ pub(crate) struct DisplayListBuilder<'a> {
     /// Connected DOM nodes with non-passive `wheel` listeners whose hit-test
     /// items should be tagged with `HIT_TEST_FLAG_NON_PASSIVE_WHEEL`.
     non_passive_wheel_nodes: &'a FxHashSet<OpaqueNode>,
+
+    /// The font context used to resolve font metrics for caret geometry that is
+    /// not attached to a text fragment.
+    font_context: &'a FontContext,
 }
 
 struct InspectorHighlight {
@@ -215,6 +220,7 @@ impl DisplayListBuilder<'_> {
         reflow_statistics: &mut ReflowStatistics,
         frame_focused: bool,
         non_passive_wheel_nodes: &FxHashSet<OpaqueNode>,
+        font_context: &FontContext,
     ) -> (
         BuiltDisplayList,
         Option<(Vec<(ScrollTreeNodeId, LayoutVector2D)>, f32, f32)>,
@@ -265,6 +271,7 @@ impl DisplayListBuilder<'_> {
             frame_focused,
             glyph_buffer: Vec::new(),
             non_passive_wheel_nodes,
+            font_context,
         };
 
         // Clear any caret color from previous display list constructions.
@@ -2039,14 +2046,13 @@ impl<'a> BuilderForBoxFragment<'a> {
         }
 
         let style = self.fragment.style();
-        let font = style.get_font();
-        let mut line_height: Au = match font.line_height {
-            LineHeight::Normal => font.font_size.computed_size().into(),
-            LineHeight::Number(number) => (font.font_size.computed_size() * number.0).into(),
-            LineHeight::Length(length) => length.0.into(),
-        };
+        let font_metrics = get_font_for_first_font_for_style(&style, builder.font_context);
+        let mut line_height = font_metrics.as_ref().map_or_else(
+            || line_height_for_style(&style, &FontMetrics::default()),
+            |font| line_height_for_style(&style, font.metrics()),
+        );
         if line_height <= Au::zero() {
-            line_height = font.font_size.computed_size().into();
+            line_height = style.get_font().font_size.computed_size().into();
         }
         let line_height = line_height.to_f32_px();
 
