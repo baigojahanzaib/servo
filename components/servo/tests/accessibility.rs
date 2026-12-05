@@ -6312,6 +6312,23 @@ fn test_accessibility_predefined_additive_counter_styles() {
     assert_eq!(values, vec!["טז", "א׳רלד", "ՌՄԼԴ", "ռմլդ", "ჩსლდ", "20000"]);
 }
 
+
+#[test]
+fn test_accessibility_ethiopic_numeric_counter_style() {
+    let url = "data:text/html,<!DOCTYPE html><style>.a{counter-reset:n 1}.a::before{content:counter(n,ethiopic-numeric)}.b{counter-reset:n 100}.b::before{content:counter(n,ethiopic-numeric)}.c{counter-reset:n 111}.c::before{content:counter(n,ethiopic-numeric)}.d{counter-reset:n 1000}.d::before{content:counter(n,ethiopic-numeric)}.e{counter-reset:n 78010092}.e::before{content:counter(n,ethiopic-numeric)}</style><div class='a'>ra</div><div class='b'>rb</div><div class='c'>rc</div><div class='d'>rd</div><div class='e'>re</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| {
+            matches!(value, "፩" | "፻" | "፻፲፩" | "፲፻" | "፸፰፻፩፼፺፪")
+        })
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["፩", "፻", "፻፲፩", "፲፻", "፸፰፻፩፼፺፪"]);
+}
+
 #[test]
 fn test_accessibility_generated_content_counter_values() {
     let url = "data:text/html,<!DOCTYPE html><style>div{counter-increment:n 2}div::before{content:counter(n)}</style><div>one</div><div>two</div>";
