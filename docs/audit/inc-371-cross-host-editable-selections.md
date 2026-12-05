@@ -23,7 +23,7 @@ Script-side accessibility damage now tracks every editing host intersected by th
 Linux validation, not native macOS VoiceOver validation:
 
 - `cargo check` compilation of the `servo` accessibility test target passes;
-- `test_accessibility_contenteditable_selection_crossing_host_is_clamped` passes in about 0.2 seconds, covering before→inside `(0,2)`, inside→after `(2,6)`, before→after `(0,6)`, and disjoint after→after removal;
+- `test_accessibility_contenteditable_selection_crossing_host_is_clamped` passes in about 0.2 seconds, covering before→inside `(0,2)`, inside→after `(2,6)`, before→after `(0,6)`, backward inside→before `(2,0)`, and disjoint after→after removal;
 - focused embedded-object forward and reverse selection tests pass;
 - `test_accessibility_contenteditable_selection_spanning_multiple_hosts` passes in about 0.24 seconds, covering two sibling hosts fully contained in one selection and subsequent stale-state removal from both;
 - the full isolated accessibility suite passes 165/165.

@@ -3916,6 +3916,10 @@ fn test_accessibility_contenteditable_selection_crossing_host_is_clamped() {
             Some((0, 6)),
         ),
         (
+            "editable.firstChild,2,before.firstChild,1",
+            Some((2, 0)),
+        ),
+        (
             "after.firstChild,1,after.firstChild,2",
             None,
         ),
