@@ -48,7 +48,10 @@ use crate::cell::WeakRefCell;
 use crate::dom::NodeExt;
 use crate::fragment_tree::{Fragment, FragmentFlags};
 use crate::style_ext::ComputedValuesExt;
-use crate::query::{BoxAreaInclusion, process_box_area_request, process_text_character_geometry_request};
+use crate::query::{
+    BoxAreaInclusion, process_box_area_request,
+    process_generated_text_character_geometry_request, process_text_character_geometry_request,
+};
 
 /// Convert a rectangle as layout reports it into the one [`accesskit`] wants.
 fn au_rect_to_accesskit_rect(rect: Rect<Au, CSSPixel>) -> accesskit::Rect {
@@ -404,6 +407,7 @@ pub(super) type RadioGroupKey = (Option<String>, Option<OpaqueNode>, OpaqueNode)
 struct GeneratedTextContent {
     text: String,
     bounds: Option<accesskit::Rect>,
+    character_geometry: Option<crate::query::TextCharacterGeometry>,
 }
 
 fn text_for_generated_text_fragment(
@@ -462,7 +466,14 @@ fn generated_content_for_pseudo(
         })
         .reduce(|unioned_rect, rect| unioned_rect.union(&rect))
         .map(au_rect_to_accesskit_rect);
-    Some(GeneratedTextContent { text, bounds })
+    let character_geometry = dom_node.with_pseudo(pseudo).and_then(|pseudo_node| {
+        process_generated_text_character_geometry_request(context.layout_thread, pseudo_node, &text)
+    });
+    Some(GeneratedTextContent {
+        text,
+        bounds,
+        character_geometry,
+    })
 }
 
 
@@ -880,7 +891,13 @@ impl AccessibilityNode {
 
         if let Some(content) = generated_marker.as_ref() {
             let (id, node) = self.generated_child_node(PseudoElement::Marker, tree, update);
-            Self::update_generated_text_node(&node, content, weak_self.clone(), Role::ListMarker);
+            Self::update_generated_text_node(
+                &node,
+                content,
+                weak_self.clone(),
+                Role::ListMarker,
+                update,
+            );
             desired_children.push(DesiredChild {
                 id,
                 node,
@@ -892,7 +909,13 @@ impl AccessibilityNode {
 
         if let Some(content) = generated_before.as_ref() {
             let (id, node) = self.generated_child_node(PseudoElement::Before, tree, update);
-            Self::update_generated_text_node(&node, content, weak_self.clone(), Role::Label);
+            Self::update_generated_text_node(
+                &node,
+                content,
+                weak_self.clone(),
+                Role::Label,
+                update,
+            );
             desired_children.push(DesiredChild {
                 id,
                 node,
@@ -918,7 +941,13 @@ impl AccessibilityNode {
 
         if let Some(content) = generated_after.as_ref() {
             let (id, node) = self.generated_child_node(PseudoElement::After, tree, update);
-            Self::update_generated_text_node(&node, content, weak_self.clone(), Role::Label);
+            Self::update_generated_text_node(
+                &node,
+                content,
+                weak_self.clone(),
+                Role::Label,
+                update,
+            );
             desired_children.push(DesiredChild {
                 id,
                 node,
@@ -1003,6 +1032,7 @@ impl AccessibilityNode {
         content: &GeneratedTextContent,
         parent: WeakRefCell<AccessibilityNode>,
         role: Role,
+        update: &mut AccessibilityUpdate,
     ) {
         let mut node = node.borrow_mut();
         node.parent_node = Some(parent);
@@ -1013,6 +1043,33 @@ impl AccessibilityNode {
         match content.bounds {
             Some(bounds) => node.set_bounds(bounds),
             None => node.clear_bounds(),
+        }
+        match content.character_geometry.as_ref() {
+            Some(geometry) => {
+                if node.accesskit_node.character_positions() != Some(&geometry.positions[..]) {
+                    node.accesskit_node
+                        .set_character_positions(geometry.positions.clone());
+                    node.dirty_state |= DirtyState::Updated;
+                }
+                if node.accesskit_node.character_widths() != Some(&geometry.widths[..]) {
+                    node.accesskit_node
+                        .set_character_widths(geometry.widths.clone());
+                    node.dirty_state |= DirtyState::Updated;
+                }
+            },
+            None => {
+                if node.accesskit_node.character_positions().is_some() {
+                    node.accesskit_node.clear_character_positions();
+                    node.dirty_state |= DirtyState::Updated;
+                }
+                if node.accesskit_node.character_widths().is_some() {
+                    node.accesskit_node.clear_character_widths();
+                    node.dirty_state |= DirtyState::Updated;
+                }
+            },
+        }
+        if node.dirty_state.updated() {
+            update.add(&mut node);
         }
     }
 
