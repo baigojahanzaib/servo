@@ -16,6 +16,7 @@ use layout_api::{
     AccessibilityDocumentSelectionEndpoint, BoxAreaType, Layout, LayoutElement, LayoutNode,
     LayoutNodeType, SUPPORTED_ARIA_ROLES,
 };
+use paint_api::display_list::SpatialTreeNodeInfo;
 use log::trace;
 use num_traits::ToPrimitive;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -24,6 +25,7 @@ use servo_arc::Arc as ServoArc;
 use servo_base::print_tree::PrintTree;
 use servo_base::text::{AssumeUnder4GB, RangeAny, Utf32CodeUnits};
 use servo_config::pref;
+use servo_geometry::FastLayoutTransform;
 use style::Zero;
 use style::counter_style::CounterStyle;
 use style::computed_values::overflow_x::T as ComputedOverflow;
@@ -40,6 +42,7 @@ use style::values::specified::text::{TextAlignKeyword, TextDecorationStyle};
 use style_traits::{CSSPixel, ToCss};
 use stylo_atoms::atom;
 use web_atoms::{LocalName, local_name, ns};
+use webrender_api::ReferenceFrameKind;
 use webrender_api::units::LayoutVector2D;
 
 use super::accessibility_tree::{AccessibilityTree, AccessibilityUpdate, TreeChange};
@@ -257,6 +260,67 @@ fn scroll_offset_to_affine(layout_vector: LayoutVector2D) -> Affine {
         -layout_vector.x.to_f64().unwrap_or(0.),
         -layout_vector.y.to_f64().unwrap_or(0.),
     ))
+}
+
+fn affine_for_fast_layout_transform(transform: FastLayoutTransform) -> Option<Affine> {
+    match transform {
+        FastLayoutTransform::Offset(offset) => Some(Affine::translate((
+            offset.x as f64,
+            offset.y as f64,
+        ))),
+        FastLayoutTransform::Transform {
+            transform, is_2d, ..
+        } if is_2d => Some(Affine::new([
+            transform.m11 as f64,
+            transform.m12 as f64,
+            transform.m21 as f64,
+            transform.m22 as f64,
+            transform.m41 as f64,
+            transform.m42 as f64,
+        ])),
+        FastLayoutTransform::Transform { .. } => None,
+    }
+}
+
+fn css_transform_for_dom_node(
+    dom_node: &ServoLayoutNode<'_>,
+    context: &AccessibilityContext,
+) -> Option<Affine> {
+    let fragments = dom_node.fragments_for_pseudo(None);
+    let fragment = fragments.first()?;
+    let spatial_tree_node_id = fragment.spatial_tree_node()?;
+    let scroll_tree_node = context
+        .stacking_context_tree
+        .paint_info
+        .scroll_tree
+        .get_node(spatial_tree_node_id);
+    let SpatialTreeNodeInfo::ReferenceFrame(info) = &scroll_tree_node.info else {
+        return None;
+    };
+    if !matches!(info.kind, ReferenceFrameKind::Transform { .. }) {
+        return None;
+    }
+
+    // A descendant fragment can share this reference-frame spatial node. Only use the
+    // transform when this element's own box is the transformable box that created it.
+    let box_fragment = fragment.retrieve_box_fragment()?;
+    if !box_fragment
+        .style()
+        .has_effective_transform(box_fragment.base.flags)
+    {
+        return None;
+    }
+
+    // Spatial-tree transforms are local to their parent spatial node. This is exactly the
+    // coordinate-space composition AccessKit performs across the accessibility tree. The
+    // frame origin compensation converts the element-local transform-origin matrix into
+    // the untransformed document coordinate space used for accessibility bounds.
+    let offset = info.frame_origin_for_query.to_vector();
+    let transform = info
+        .transform
+        .pre_translate(-offset)
+        .then_translate(offset);
+    affine_for_fast_layout_transform(transform)
 }
 
 fn split_aria_idrefs(value: Option<&str>) -> Vec<String> {
@@ -778,6 +842,11 @@ pub(super) struct AccessibilityNode {
     /// translate this node's children.
     scroll_offset: Option<LayoutVector2D>,
     scroll_range: Option<(LayoutVector2D, LayoutVector2D)>,
+    /// The CSS transform owned by this node, represented in the coordinate space of its
+    /// nearest transformed accessibility ancestor.
+    css_transform: Option<Affine>,
+    /// The scroll translation inherited from a direct scrolling accessibility parent.
+    inherited_scroll_transform: Option<Affine>,
     /// The current text-control selection for this element, if any. This is resolved
     /// against this node's text-run descendants after they have been updated.
     text_control_selection: Option<RangeAny<Utf32CodeUnits>>,
@@ -836,6 +905,8 @@ impl AccessibilityNode {
             opaque_node: None,
             scroll_offset: None,
             scroll_range: None,
+            css_transform: None,
+            inherited_scroll_transform: None,
             text_control_selection: None,
             contenteditable_selection: None,
             empty_editable_text_run: None,
@@ -2782,6 +2853,7 @@ impl AccessibilityNode {
                 accesskit::Node::clear_clips_children,
             ));
             local_damage.insert(self.update_modal_from_dom_element(&dom_element));
+            self.set_css_transform(css_transform_for_dom_node(dom_node, context));
         } else if dom_node.is_text_node() {
             let rendered_text = dom_node.layout_data().and_then(|layout_data| {
                 layout_data.rendered_text(RangeAny::new(None, None))
@@ -3557,7 +3629,8 @@ impl AccessibilityNode {
             if child.is_hidden() {
                 continue;
             }
-            child.set_transform(transform);
+            child.inherited_scroll_transform = Some(transform);
+            child.update_combined_transform();
             if child.dirty_state.updated() {
                 update.add(&mut child);
             }
@@ -4011,10 +4084,25 @@ impl AccessibilityNode {
         self.dirty_state |= DirtyState::Updated;
     }
 
+    fn set_css_transform(&mut self, transform: Option<Affine>) {
+        if self.css_transform == transform {
+            return;
+        }
+        self.css_transform = transform;
+        self.update_combined_transform();
+    }
+
+    fn update_combined_transform(&mut self) {
+        let transform = match (self.inherited_scroll_transform, self.css_transform) {
+            (Some(scroll), Some(css)) => scroll * css,
+            (Some(scroll), None) => scroll,
+            (None, Some(css)) => css,
+            (None, None) => Affine::IDENTITY,
+        };
+        self.set_transform(transform);
+    }
+
     fn set_transform(&mut self, transform: Affine) {
-        // TODO(#47166): Right now a node will only ever have a single transform from a scroll
-        // container, if any. Once we correctly support CSS transforms, a node may have multiple
-        // transforms, which we'll need to be able to combine.
         if self.accesskit_node.transform() == Some(&transform) {
             return;
         }
