@@ -693,6 +693,78 @@ fn test_accessibility_display_contents_generated_only_host_is_exposed() {
 }
 
 #[test]
+fn test_accessibility_display_contents_bounds_include_nested_generated_content() {
+    let url = "data:text/html,<!DOCTYPE html>               <style>%23inner::before{content:'x';position:absolute;left:100px;top:100px;width:20px;height:30px}</style>               <body style='margin:0'>                 <div id='outer' style='display:contents'>                   <div id='inner' style='position:absolute;left:0;top:0;width:10px;height:10px'></div>                 </div>               </body>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let host = find_first_matching_node(root, |node| node.data().html_tag() == Some("div"))
+        .expect("outer display contents host should be exposed");
+
+    assert_rect_eq(
+        host.bounding_box()
+            .expect("outer host should include nested generated geometry"),
+        Rect::new(0.0, 0.0, 120.0, 130.0),
+    );
+}
+
+#[test]
+fn test_accessibility_display_contents_bounds_include_nested_out_of_flow_descendants() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div id='outer' style='display:contents'>                   <div id='inner' style='position:absolute;left:0;top:0;width:10px;height:10px'>                     <div style='position:absolute;left:100px;top:100px;width:20px;height:30px'></div>                   </div>                 </div>               </body>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let host = find_first_matching_node(root, |node| node.data().html_tag() == Some("div"))
+        .expect("outer display contents host should be exposed");
+
+    assert_rect_eq(
+        host.bounding_box()
+            .expect("outer host should include nested out-of-flow descendants"),
+        Rect::new(0.0, 0.0, 120.0, 130.0),
+    );
+}
+
+#[test]
+fn test_accessibility_display_contents_bounds_update_for_descendant_geometry() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div id='outer' style='display:contents'>                   <div id='inner' style='position:absolute;left:0;top:0;width:10px;height:10px'>                     <div id='grandchild' style='position:absolute;left:0;top:0;width:10px;height:10px'></div>                   </div>                 </div>               </body>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "(()=>{const grandchild=document.getElementById('grandchild');grandchild.style.left='100px';grandchild.style.top='100px';grandchild.style.width='20px';grandchild.style.height='30px'})()",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let host = find_first_matching_node(root, |node| node.data().html_tag() == Some("div"))
+        .expect("outer display contents host should be exposed");
+
+    assert_rect_eq(
+        host.bounding_box()
+            .expect("outer host should update for descendant geometry"),
+        Rect::new(0.0, 0.0, 120.0, 130.0),
+    );
+}
+
+#[test]
+fn test_accessibility_display_contents_bounds_update_for_generated_geometry() {
+    let url = "data:text/html,<!DOCTYPE html>               <style>.one::before{content:'x';position:absolute;left:0;top:0;width:10px;height:10px}.two::before{content:'x';position:absolute;left:100px;top:100px;width:20px;height:30px}</style>               <body style='margin:0'>                 <div id='outer' style='display:contents'>                   <div id='inner' class='one' style='position:absolute;left:0;top:0;width:10px;height:10px'></div>                 </div>               </body>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('inner').className='two';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let host = find_first_matching_node(root, |node| node.data().html_tag() == Some("div"))
+        .expect("outer display contents host should be exposed");
+
+    assert_rect_eq(
+        host.bounding_box()
+            .expect("outer host should update for generated geometry"),
+        Rect::new(0.0, 0.0, 120.0, 130.0),
+    );
+}
+
+#[test]
 fn test_accessibility_css_transform_translation() {
     let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div id='box' style='position:absolute;left:10px;top:20px;                 width:100px;height:50px;transform:translate(30px, 40px)'></div>               </body>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
