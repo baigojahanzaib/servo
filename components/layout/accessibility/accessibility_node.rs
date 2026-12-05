@@ -4189,7 +4189,10 @@ impl AccessibilityNode {
 
     fn update_combined_transform(&mut self) {
         let owned_transform = match (self.css_transform, self.sticky_transform) {
-            (Some(css), Some(sticky)) => css * sticky,
+            // Sticky compensation is a position adjustment in the element's containing
+            // chain coordinate space. The element's own CSS transform applies first,
+            // with sticky compensation composed outside it.
+            (Some(css), Some(sticky)) => sticky * css,
             (Some(css), None) => css,
             (None, Some(sticky)) => sticky,
             (None, None) => Affine::IDENTITY,
