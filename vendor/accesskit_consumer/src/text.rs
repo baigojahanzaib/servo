@@ -24,9 +24,19 @@ pub(crate) struct InnerPosition<'a> {
 fn is_text_run_like(node: &NodeRef) -> bool {
     // Servo exposes ordinary web text as Label so platform adapters can surface
     // it as static text. Within this fork those labels are also text runs when
-    // a text container assembles ranges over them.
+    // a text container assembles ranges over them. Separately marked embedded
+    // objects participate as one U+FFFC character while keeping their semantic role.
     node.role() == Role::TextRun ||
-        (node.role() == Role::Label && node.data().value().is_some())
+        (node.role() == Role::Label && node.data().value().is_some()) ||
+        node.data().is_embedded_object_text_unit() == Some(true)
+}
+
+fn text_unit_value<'a>(node: NodeRef<'a>) -> &'a str {
+    if node.data().is_embedded_object_text_unit() == Some(true) {
+        "\u{fffc}"
+    } else {
+        node.data().value().unwrap_or_default()
+    }
 }
 
 impl<'a> InnerPosition<'a> {
@@ -80,7 +90,7 @@ impl<'a> InnerPosition<'a> {
     }
 
     fn is_paragraph_end(&self) -> bool {
-        self.is_line_end() && self.node.data().value().unwrap().ends_with('\n')
+        self.is_line_end() && text_unit_value(self.node).ends_with('\n')
     }
 
     fn is_document_start(&self, root_node: &NodeRef) -> bool {
@@ -265,7 +275,7 @@ impl<'a> Position<'a> {
                 total_length += node.data().character_lengths().len();
                 continue;
             }
-            let node_text = node.data().value().unwrap();
+            let node_text = text_unit_value(node);
             if node.id() == self.inner.node.id() {
                 let character_lengths = node.data().character_lengths();
                 let slice_end = character_lengths[..self.inner.character_index]
@@ -293,7 +303,7 @@ impl<'a> Position<'a> {
                     node.data().character_lengths().len() * PASSWORD_MASKING_CHARACTER.len_utf16();
                 continue;
             }
-            let node_text = node.data().value().unwrap();
+            let node_text = text_unit_value(node);
             if node.id() == self.inner.node.id() {
                 let character_lengths = node.data().character_lengths();
                 let slice_end = character_lengths[..self.inner.character_index]
@@ -737,7 +747,7 @@ impl<'a> Range<'a> {
                 ));
                 return f(node, &masked_text);
             }
-            let value = node.data().value().unwrap();
+            let value = text_unit_value(*node);
             let s = if start_index == end_index {
                 ""
             } else if start_index == 0 && end_index == character_lengths.len() {
@@ -967,7 +977,26 @@ impl WeakRange {
     }
 }
 
+fn is_inside_embedded_object_text_unit(root_id: FullNodeId, node: &NodeRef) -> bool {
+    let mut ancestor = node.parent();
+    while let Some(current) = ancestor {
+        if current.id() == root_id {
+            return false;
+        }
+        if current.data().is_embedded_object_text_unit() == Some(true) {
+            return true;
+        }
+        ancestor = current.parent();
+    }
+    false
+}
+
 fn text_node_filter(root_id: FullNodeId, node: &NodeRef) -> FilterResult {
+    // The object itself contributes U+FFFC, while descendant text must not be
+    // counted again. Those descendants remain ordinary accessibility children.
+    if is_inside_embedded_object_text_unit(root_id, node) {
+        return FilterResult::ExcludeSubtree;
+    }
     if node.id() == root_id || is_text_run_like(node) {
         FilterResult::Include
     } else {
@@ -1461,7 +1490,7 @@ impl<'a> NodeRef<'a> {
     }
 
     fn characters(&self) -> impl Iterator<Item = &'a str> + use<'a> {
-        let value = self.data().value().unwrap_or_default();
+        let value = text_unit_value(*self);
         let mut end = 0;
         self.data().character_lengths().iter().map(move |length| {
             let start = end;
@@ -1679,7 +1708,7 @@ impl<'a> NodeRef<'a> {
                 total_length = new_total_length;
                 continue;
             }
-            let node_text = node.data().value().unwrap();
+            let node_text = text_unit_value(node);
             let node_text_length = node_text.chars().count();
             let new_total_length = total_length + node_text_length;
             if index >= total_length && index < new_total_length {
@@ -1736,7 +1765,7 @@ impl<'a> NodeRef<'a> {
                 total_length = new_total_length;
                 continue;
             }
-            let node_text = node.data().value().unwrap();
+            let node_text = text_unit_value(node);
             let node_text_length = node_text.chars().map(char::len_utf16).sum::<usize>();
             let new_total_length = total_length + node_text_length;
             if index >= total_length && index < new_total_length {
@@ -2172,6 +2201,68 @@ mod tests {
         assert!(editable.is_multiline());
         assert!(editable.supports_text_ranges());
         assert_eq!(editable.document_range().text(), "editable");
+    }
+
+    #[test]
+    fn embedded_object_text_unit_participates_in_ranges() {
+        use accesskit::{Node, TreeId, TreeInfo, TreeUpdate};
+
+        const ROOT_ID: NodeId = NodeId(40);
+        const EDITABLE_ID: NodeId = NodeId(41);
+        const BEFORE_ID: NodeId = NodeId(42);
+        const OBJECT_ID: NodeId = NodeId(43);
+        const AFTER_ID: NodeId = NodeId(44);
+
+        let text_run = |id, value: &str| {
+            let mut node = Node::new(Role::Label);
+            node.set_value(value);
+            node.set_character_lengths([1]);
+            node.set_character_positions([0.0]);
+            node.set_character_widths([1.0]);
+            (id, node)
+        };
+        let update = TreeUpdate {
+            nodes: vec![
+                (ROOT_ID, {
+                    let mut node = Node::new(Role::Window);
+                    node.set_children(vec![EDITABLE_ID]);
+                    node
+                }),
+                (EDITABLE_ID, {
+                    let mut node = Node::new(Role::Group);
+                    node.set_content_editable(true);
+                    node.set_children(vec![BEFORE_ID, OBJECT_ID, AFTER_ID]);
+                    node
+                }),
+                text_run(BEFORE_ID, "a"),
+                (OBJECT_ID, {
+                    let mut node = Node::new(Role::Canvas);
+                    node.set_embedded_object_text_unit(true);
+                    node.set_character_lengths([3]);
+                    node.set_character_positions([0.0]);
+                    node.set_character_widths([10.0]);
+                    node
+                }),
+                text_run(AFTER_ID, "b"),
+            ],
+            tree: Some(TreeInfo::new(ROOT_ID)),
+            tree_id: TreeId::ROOT,
+            focus: EDITABLE_ID,
+        };
+        let tree = crate::Tree::new(update, false);
+        let state = tree.state();
+        let editable = state.node_by_id(nid(EDITABLE_ID)).unwrap();
+        assert!(editable.supports_text_ranges());
+        assert_eq!(editable.document_range().text(), "a\u{fffc}b");
+        assert_eq!(
+            editable
+                .text_position_from_global_usv_index(1)
+                .unwrap()
+                .inner
+                .node
+                .id(),
+            nid(OBJECT_ID)
+        );
     }
 
     #[test]

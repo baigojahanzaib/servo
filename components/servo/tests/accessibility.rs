@@ -3757,6 +3757,141 @@ fn test_accessibility_nested_contenteditable_line_break_selection() {
 }
 
 #[test]
+fn test_accessibility_contenteditable_embedded_object_selection_endpoints() {
+    let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'>one<canvas id='object' width='20' height='10'></canvas>two</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('editable').focus();",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+
+    for (dom_offset, expected_character_index) in [(1, 0), (2, 1)] {
+        let _ = evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            &format!(
+                "(()=>{{const editable=document.getElementById('editable'); getSelection().collapse(editable,{dom_offset})}})()",
+            ),
+        );
+        update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+        let root = assert_tree_structure_and_get_root_web_area(&tree);
+        let object = find_first_matching_node(root.clone(), |node| {
+            node.role() == Role::Canvas &&
+                node.data().is_embedded_object_text_unit() == Some(true)
+        })
+        .expect("Editable canvas should be exposed as an embedded object text unit");
+        assert_eq!(object.data().character_lengths(), &[3]);
+        let editable = find_first_matching_node(root, |node| {
+            node.data().is_content_editable() == Some(true)
+        })
+        .expect("Contenteditable host should be exposed");
+        let selection = editable.data().text_selection().expect("Caret should be exposed");
+        assert_eq!(selection.anchor.node, object.locate().0);
+        assert_eq!(selection.focus.node, object.locate().0);
+        assert_eq!(selection.anchor.character_index, expected_character_index);
+        assert_eq!(selection.focus.character_index, expected_character_index);
+    }
+}
+
+#[test]
+fn test_accessibility_contenteditable_embedded_object_set_text_selection_action() {
+    let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'>one<canvas id='object' width='20' height='10'></canvas>two</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('editable').focus();",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let (target_node, target_tree, object_node) = {
+        let root = assert_tree_structure_and_get_root_web_area(&tree);
+        let editable = find_first_matching_node(root.clone(), |node| {
+            node.data().is_content_editable() == Some(true)
+        })
+        .expect("Contenteditable host should be exposed");
+        let object = find_first_matching_node(root, |node| {
+            node.role() == Role::Canvas &&
+                node.data().is_embedded_object_text_unit() == Some(true)
+        })
+        .expect("Editable canvas should be exposed as an embedded object text unit");
+        let (target_node, target_tree) = editable.locate();
+        (target_node, target_tree, object.locate().0)
+    };
+    for (character_index, expected) in [(0, 1), (1, 2)] {
+        let position = TextPosition { node: object_node, character_index };
+        servo_test.servo.forward_accessibility_action(ActionRequest {
+            action: Action::SetTextSelection,
+            target_tree,
+            target_node,
+            data: Some(ActionData::SetTextSelection(TextSelection { anchor: position, focus: position })),
+        });
+        let expected = Ok(JSValue::String(format!("true,{expected},true")));
+        let mut actual = None;
+        // Forwarding an action only schedules the layout pass that translates it into a
+        // script selection action. Wait for the resulting selection across the small
+        // layout/script round trip rather than assuming that one accessibility update
+        // is already the post-action update.
+        for _ in 0..8 {
+            update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+            actual = Some(evaluate_javascript(
+                &servo_test,
+                webview.clone(),
+                "(()=>{const selection=getSelection(); return [selection.anchorNode===document.getElementById('editable'),selection.anchorOffset,selection.isCollapsed].join(',')})()",
+            ));
+            if actual == Some(expected.clone()) {
+                break;
+            }
+        }
+        assert_eq!(actual, Some(expected));
+    }
+}
+
+#[test]
+fn test_accessibility_contenteditable_block_replaced_object_is_text_unit() {
+    let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'>one<canvas id='object' width='20' height='10' style='display:block'></canvas>two</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('editable').focus();",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let object = find_first_matching_node(root, |node| {
+        node.role() == Role::Canvas &&
+            node.data().is_embedded_object_text_unit() == Some(true)
+    })
+    .expect("Block-level canvas should still be exposed as an embedded object text unit");
+    assert_eq!(object.data().character_lengths(), &[3]);
+}
+
+#[test]
+fn test_accessibility_contenteditable_form_control_is_platform_leaf_text_unit() {
+    let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'>a<button id='object'>label</button>b</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('editable').focus();",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let object = find_first_matching_node(root.clone(), |node| {
+        node.role() == Role::Button &&
+            node.data().is_embedded_object_text_unit() == Some(true)
+    })
+    .expect("Editable button should be exposed as an embedded object text unit");
+    assert_eq!(object.data().character_lengths(), &[3]);
+    let editable = find_first_matching_node(root, |node| {
+        node.data().is_content_editable() == Some(true)
+    })
+    .expect("Contenteditable host should be exposed");
+    assert_eq!(editable.document_range().text(), "a\u{fffc}b");
+}
+
+#[test]
 fn test_accessibility_contenteditable_collapsed_whitespace_caret() {
     let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'>one  two</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
