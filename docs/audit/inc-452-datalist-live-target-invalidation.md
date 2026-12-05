@@ -22,7 +22,7 @@ document.getElementById('missing').insertAdjacentHTML(
 );
 ```
 
-The input is asserted as `Role::ComboBox` with `AutoComplete::List` after the tree update.
+The input is asserted as `Role::ComboBox` with `AutoComplete::List` after the tree update. The test then removes the target and asserts that the input reverts to `Role::TextInput` with no native autocomplete state.
 
 Validation command:
 

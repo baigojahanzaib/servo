@@ -2583,6 +2583,16 @@ fn test_accessibility_datalist_combobox() {
     let input = input_node(&tree, "missing");
     assert_eq!(input.role(), Role::ComboBox);
     assert_eq!(input.data().auto_complete(), Some(AutoComplete::List));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('late').remove();",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let input = input_node(&tree, "missing");
+    assert_eq!(input.role(), Role::TextInput);
+    assert_eq!(input.data().auto_complete(), None);
 }
 
 #[test]
