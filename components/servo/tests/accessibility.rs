@@ -6361,6 +6361,38 @@ fn test_accessibility_cjk_limited_counter_styles() {
     );
 }
 
+
+#[test]
+fn test_accessibility_chinese_counter_styles() {
+    let url = "data:text/html,<!DOCTYPE html><style>.a{counter-reset:n 101}.a::before{content:counter(n,simp-chinese-informal)}.b{counter-reset:n 1010}.b::before{content:counter(n,simp-chinese-informal)}.c{counter-reset:n 100010001}.c::before{content:counter(n,simp-chinese-informal)}.d{counter-reset:n -1111}.d::before{content:counter(n,simp-chinese-formal)}.e{counter-reset:n 101}.e::before{content:counter(n,trad-chinese-formal)}.f{counter-reset:n 10000}.f::before{content:counter(n,cjk-ideographic)}.g{counter-reset:n 10}.g::before{content:counter(n,trad-chinese-informal)}</style><div class='a'>ra</div><div class='b'>rb</div><div class='c'>rc</div><div class='d'>rd</div><div class='e'>re</div><div class='f'>rf</div><div class='g'>rg</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| {
+            matches!(
+                value,
+                "一百零一" | "一千零一十" | "一亿零一万零一" | "负壹仟壹佰壹拾壹" |
+                    "壹佰零壹" | "一萬" | "十"
+            )
+        })
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(
+        values,
+        vec![
+            "一百零一",
+            "一千零一十",
+            "一亿零一万零一",
+            "负壹仟壹佰壹拾壹",
+            "壹佰零壹",
+            "一萬",
+            "十",
+        ]
+    );
+}
+
 #[test]
 fn test_accessibility_generated_content_counter_values() {
     let url = "data:text/html,<!DOCTYPE html><style>div{counter-increment:n 2}div::before{content:counter(n)}</style><div>one</div><div>two</div>";

@@ -836,6 +836,138 @@ const HEBREW_ADDITIVE_SYMBOLS: &[(i32, &str)] = &[
 
 
 
+
+struct ChineseCounterStyle {
+    digits: [&'static str; 10],
+    ten: &'static str,
+    hundred: &'static str,
+    thousand: &'static str,
+    ten_thousand: &'static str,
+    hundred_million: &'static str,
+    trillion: &'static str,
+    negative: &'static str,
+    informal: bool,
+}
+
+fn chinese_group_representation(group: i64, style: &ChineseCounterStyle) -> String {
+    let mut representation = String::new();
+    let mut previous_place = None;
+    for (place, marker) in [
+        (1000, style.thousand),
+        (100, style.hundred),
+        (10, style.ten),
+        (1, ""),
+    ] {
+        let digit = (group / place) % 10;
+        if digit == 0 {
+            continue;
+        }
+        if previous_place.is_some_and(|previous| previous / place > 10) {
+            representation.push_str(style.digits[0]);
+        }
+        let omit_leading_one = style.informal && (10..=19).contains(&group) && place == 10 && digit == 1;
+        if !omit_leading_one {
+            representation.push_str(style.digits[digit as usize]);
+        }
+        representation.push_str(marker);
+        previous_place = Some(place);
+    }
+    representation
+}
+
+fn chinese_counter_representation(value: i32, style: &ChineseCounterStyle) -> String {
+    if value == 0 {
+        return style.digits[0].to_string();
+    }
+    let mut magnitude = (value as i64).abs();
+    let mut groups = Vec::new();
+    while magnitude > 0 {
+        groups.push(magnitude % 10000);
+        magnitude /= 10000;
+    }
+    let group_markers = [
+        "",
+        style.ten_thousand,
+        style.hundred_million,
+        style.trillion,
+    ];
+    let mut representation = String::new();
+    let mut previous_group_index = None;
+    for index in (0..groups.len()).rev() {
+        let group = groups[index];
+        if group == 0 {
+            continue;
+        }
+        if previous_group_index.is_some_and(|previous| previous - index > 1 || group < 1000) {
+            representation.push_str(style.digits[0]);
+        }
+        representation.push_str(&chinese_group_representation(group, style));
+        representation.push_str(group_markers[index]);
+        previous_group_index = Some(index);
+    }
+    if value < 0 {
+        format!("{}{}", style.negative, representation)
+    } else {
+        representation
+    }
+}
+
+const SIMP_CHINESE_INFORMAL_COUNTER_STYLE: ChineseCounterStyle = ChineseCounterStyle {
+    digits: ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"],
+    ten: "十",
+    hundred: "百",
+    thousand: "千",
+    ten_thousand: "万",
+    hundred_million: "亿",
+    trillion: "万亿",
+    negative: "负",
+    informal: true,
+};
+
+const SIMP_CHINESE_FORMAL_COUNTER_STYLE: ChineseCounterStyle = ChineseCounterStyle {
+    digits: ["零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖"],
+    ten: "拾",
+    hundred: "佰",
+    thousand: "仟",
+    ten_thousand: "万",
+    hundred_million: "亿",
+    trillion: "万亿",
+    negative: "负",
+    informal: false,
+};
+
+const TRAD_CHINESE_INFORMAL_COUNTER_STYLE: ChineseCounterStyle = ChineseCounterStyle {
+    ten_thousand: "萬",
+    hundred_million: "億",
+    trillion: "兆",
+    negative: "負",
+    ..SIMP_CHINESE_INFORMAL_COUNTER_STYLE
+};
+
+const TRAD_CHINESE_FORMAL_COUNTER_STYLE: ChineseCounterStyle = ChineseCounterStyle {
+    digits: ["零", "壹", "貳", "參", "肆", "伍", "陸", "柒", "捌", "玖"],
+    ten: "拾",
+    hundred: "佰",
+    thousand: "仟",
+    ten_thousand: "萬",
+    hundred_million: "億",
+    trillion: "兆",
+    negative: "負",
+    informal: false,
+};
+
+fn predefined_chinese_counter_style(name: &style::Atom) -> Option<&'static ChineseCounterStyle> {
+    match *name {
+        atom!("simp-chinese-informal") => Some(&SIMP_CHINESE_INFORMAL_COUNTER_STYLE),
+        atom!("simp-chinese-formal") => Some(&SIMP_CHINESE_FORMAL_COUNTER_STYLE),
+        atom!("trad-chinese-informal") | atom!("cjk-ideographic") => {
+            Some(&TRAD_CHINESE_INFORMAL_COUNTER_STYLE)
+        },
+        atom!("trad-chinese-formal") => Some(&TRAD_CHINESE_FORMAL_COUNTER_STYLE),
+        _ => None,
+    }
+}
+
 struct CjkLimitedCounterStyle {
     digits: [&'static str; 10],
     ten: &'static str,
@@ -1055,6 +1187,9 @@ fn generate_predefined_counter_representation(
                 return representation;
             }
             return value.to_string();
+        }
+        if let Some(style) = predefined_chinese_counter_style(&name.0) {
+            return chinese_counter_representation(value, style);
         }
         if let Some(style) = predefined_cjk_limited_counter_style(&name.0) {
             return cjk_limited_counter_representation(value, style);
