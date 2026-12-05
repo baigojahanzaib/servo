@@ -6248,6 +6248,22 @@ fn test_accessibility_custom_counter_style_marker_descriptors() {
 }
 
 #[test]
+fn test_accessibility_predefined_numeric_counter_styles() {
+    let url = "data:text/html,<!DOCTYPE html><style>.a{counter-reset:n 102}.a::before{content:counter(n,arabic-indic)}.b{counter-reset:n -12}.b::before{content:counter(n,persian)}.c{counter-reset:n 102}.c::before{content:counter(n,cjk-decimal)}.d{counter-reset:n 102}.d::before{content:counter(n,thai)}</style><div class='a'>ra</div><div class='b'>rb</div><div class='c'>rc</div><div class='d'>rd</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| {
+            matches!(value, "١٠٢" | "-۱۲" | "一〇二" | "๑๐๒")
+        })
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["١٠٢", "-۱۲", "一〇二", "๑๐๒"]);
+}
+
+#[test]
 fn test_accessibility_generated_content_counter_values() {
     let url = "data:text/html,<!DOCTYPE html><style>div{counter-increment:n 2}div::before{content:counter(n)}</style><div>one</div><div>two</div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);

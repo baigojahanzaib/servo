@@ -665,6 +665,41 @@ fn roman_representation(mut value: i32, uppercase: bool) -> Option<String> {
     Some(result)
 }
 
+fn decimal_digit_counter_representation(value: i32, digits: &[&str; 10]) -> String {
+    let sign = if value < 0 { "-" } else { "" };
+    let magnitude = (value as i64)
+        .abs()
+        .to_string()
+        .chars()
+        .map(|digit| digits[digit.to_digit(10).expect("decimal digit") as usize])
+        .collect::<String>();
+    format!("{sign}{magnitude}")
+}
+
+fn predefined_decimal_digits(name: &style::Atom) -> Option<[&'static str; 10]> {
+    match *name {
+        atom!("arabic-indic") => Some(["٠", "١", "٢", "٣", "٤", "٥", "٦", "٧", "٨", "٩"]),
+        atom!("bengali") => Some(["০", "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯"]),
+        atom!("cambodian") | atom!("khmer") => Some(["០", "១", "២", "៣", "៤", "៥", "៦", "៧", "៨", "៩"]),
+        atom!("cjk-decimal") => Some(["〇", "一", "二", "三", "四", "五", "六", "七", "八", "九"]),
+        atom!("devanagari") => Some(["०", "१", "२", "३", "४", "५", "६", "७", "८", "९"]),
+        atom!("gujarati") => Some(["૦", "૧", "૨", "૩", "૪", "૫", "૬", "૭", "૮", "૯"]),
+        atom!("gurmukhi") => Some(["੦", "੧", "੨", "੩", "੪", "੫", "੬", "੭", "੮", "੯"]),
+        atom!("kannada") => Some(["೦", "೧", "೨", "೩", "೪", "೫", "೬", "೭", "೮", "೯"]),
+        atom!("lao") => Some(["໐", "໑", "໒", "໓", "໔", "໕", "໖", "໗", "໘", "໙"]),
+        atom!("malayalam") => Some(["൦", "൧", "൨", "൩", "൪", "൫", "൬", "൭", "൮", "൯"]),
+        atom!("mongolian") => Some(["᠐", "᠑", "᠒", "᠓", "᠔", "᠕", "᠖", "᠗", "᠘", "᠙"]),
+        atom!("myanmar") => Some(["၀", "၁", "၂", "၃", "၄", "၅", "၆", "၇", "၈", "၉"]),
+        atom!("oriya") => Some(["୦", "୧", "୨", "୩", "୪", "୫", "୬", "୭", "୮", "୯"]),
+        atom!("persian") => Some(["۰", "۱", "۲", "۳", "۴", "۵", "۶", "۷", "۸", "۹"]),
+        atom!("tamil") => Some(["௦", "௧", "௨", "௩", "௪", "௫", "௬", "௭", "௮", "௯"]),
+        atom!("telugu") => Some(["౦", "౧", "౨", "౩", "౪", "౫", "౬", "౭", "౮", "౯"]),
+        atom!("thai") => Some(["๐", "๑", "๒", "๓", "๔", "๕", "๖", "๗", "๘", "๙"]),
+        atom!("tibetan") => Some(["༠", "༡", "༢", "༣", "༤", "༥", "༦", "༧", "༨", "༩"]),
+        _ => None,
+    }
+}
+
 /// <https://drafts.csswg.org/css-counter-styles-3/#generate-a-counter>
 pub(crate) fn generate_counter_representation(
     context: &LayoutContext,
@@ -716,6 +751,9 @@ fn generate_predefined_counter_representation(
                 return representation;
             }
             return value.to_string();
+        }
+        if let Some(digits) = predefined_decimal_digits(&name.0) {
+            return decimal_digit_counter_representation(value, &digits);
         }
     }
     // TODO: Most predefined counter styles still need value-dependent algorithms.
