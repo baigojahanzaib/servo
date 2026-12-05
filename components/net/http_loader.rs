@@ -2820,6 +2820,29 @@ async fn http_network_fetch(
         }
     };
 
+    let prealloc_size: usize = if let Some(possible_length) = response_stream
+        .headers()
+        .get(http::header::CONTENT_LENGTH)
+        .and_then(|header_value| header_value.to_str().ok())
+        .and_then(|s| s.parse::<usize>().ok())
+    {
+        // For compressed content, we pre-allocate a multiple of the
+        // compressed size, assuming typical content will be highly compressed.
+        let multiplier: usize = if response_stream.body().is_encoded() {
+            5
+        } else {
+            1
+        };
+        possible_length.saturating_mul(multiplier)
+    } else {
+        // We don't know the length, so we fallback to something to still
+        // avoid some reallocs.
+        4096
+    }
+    .min(pref!(network_max_content_length) as usize);
+    let _ = done_sender.send(Data::ContentLength(prealloc_size));
+    *response_body.lock() = ResponseBody::Receiving(Vec::with_capacity(prealloc_size));
+
     let backpressure_state: Option<BackpressureState> =
         if let (Some(backpressure_receiver), BackpressureMode::Controlled { initial_bytes }) = (
             context.backpressure_listener.as_ref(),
