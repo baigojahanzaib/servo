@@ -299,20 +299,51 @@ struct OwnedSpatialTransforms {
     sticky_owner_fragment_id: Option<u64>,
 }
 
-fn affine_for_reference_frame(info: &ReferenceFrameNodeInfo) -> Option<Affine> {
+fn adjusted_reference_frame_transform(info: &ReferenceFrameNodeInfo) -> FastLayoutTransform {
+    // Spatial-tree transforms are local to their parent spatial node. The frame origin
+    // compensation converts the element-local transform-origin matrix into the
+    // untransformed document coordinate space used for accessibility bounds.
+    let offset = info.frame_origin_for_query.to_vector();
+    info.transform
+        .pre_translate(-offset)
+        .then_translate(offset)
+}
+
+fn affine_for_reference_frame(
+    scroll_tree: &ScrollTree,
+    spatial_tree_node_id: ScrollTreeNodeId,
+    info: &ReferenceFrameNodeInfo,
+) -> Option<Affine> {
     if !matches!(info.kind, ReferenceFrameKind::Transform { .. }) {
         return None;
     }
 
-    // Spatial-tree transforms are local to their parent spatial node. This is exactly the
-    // coordinate-space composition AccessKit performs across the accessibility tree. The
-    // frame origin compensation converts the element-local transform-origin matrix into
-    // the untransformed document coordinate space used for accessibility bounds.
-    let offset = info.frame_origin_for_query.to_vector();
-    let transform = info
-        .transform
-        .pre_translate(-offset)
-        .then_translate(offset);
+    let mut transform = adjusted_reference_frame_transform(info);
+
+    // Parent perspective is not an element-owned transform, so it has no accessibility
+    // node of its own. Fold spatially enclosing perspective frames into the outermost
+    // transformed element they affect. Stop at an enclosing element transform: that
+    // outer element already received the perspective fold, and folding it again here
+    // would double-apply it through AccessKit ancestor composition.
+    let mut ancestor_id = scroll_tree.get_node(spatial_tree_node_id).parent;
+    while let Some(node_id) = ancestor_id {
+        let node = scroll_tree.get_node(node_id);
+        match &node.info {
+            SpatialTreeNodeInfo::ReferenceFrame(parent_info)
+                if matches!(parent_info.kind, ReferenceFrameKind::Transform { .. }) =>
+            {
+                break;
+            },
+            SpatialTreeNodeInfo::ReferenceFrame(parent_info)
+                if matches!(parent_info.kind, ReferenceFrameKind::Perspective { .. }) =>
+            {
+                transform = transform.then(&adjusted_reference_frame_transform(parent_info));
+            },
+            _ => {},
+        }
+        ancestor_id = node.parent;
+    }
+
     affine_for_fast_layout_transform(transform)
 }
 
@@ -360,7 +391,8 @@ fn spatial_transforms_for_dom_node(
 
     match &scroll_tree_node.info {
         SpatialTreeNodeInfo::ReferenceFrame(info) if has_transform => {
-            result.css_transform = affine_for_reference_frame(info);
+            result.css_transform =
+                affine_for_reference_frame(scroll_tree, spatial_tree_node_id, info);
             if is_sticky &&
                 owner_fragment_id.is_some() &&
                 let Some(parent) = scroll_tree_node.parent &&
@@ -385,7 +417,7 @@ fn spatial_transforms_for_dom_node(
                 let SpatialTreeNodeInfo::ReferenceFrame(info) =
                     &scroll_tree.get_node(parent).info
             {
-                result.css_transform = affine_for_reference_frame(info);
+                result.css_transform = affine_for_reference_frame(scroll_tree, parent, info);
             }
         },
         _ => {},
