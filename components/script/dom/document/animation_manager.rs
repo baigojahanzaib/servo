@@ -216,6 +216,7 @@ impl AnimationManager {
             for input in set.script_inputs.iter_mut() {
                 if input.id == script_animation_id {
                     input.started_at = started_at;
+                    input.paused_progress = None;
                     set.dirty = true;
                     found = true;
                 }
@@ -223,6 +224,9 @@ impl AnimationManager {
             for entry in set.animations.iter_mut() {
                 if AsRef::<str>::as_ref(&entry.name) == name.as_str() {
                     entry.started_at = started_at;
+                    if matches!(entry.state, AnimationState::Paused(_)) {
+                        entry.state = AnimationState::Running;
+                    }
                     set.dirty = true;
                     found = true;
                 }
