@@ -10,10 +10,11 @@ use std::hash::Hash;
 
 use html5ever::{LocalName, Namespace, local_name, ns};
 use layout_api::{
-    LayoutDataTrait, LayoutElement, LayoutNode, LayoutNodeType, PseudoElementChain, StyleData,
+    AccessibilityDocumentSelection, AccessibilityDocumentSelectionEndpoint, LayoutDataTrait,
+    LayoutElement, LayoutNode, LayoutNodeType, PseudoElementChain, StyleData,
 };
 use servo_arc::Arc;
-use servo_base::text::{RangeAny, Utf32CodeUnits};
+use servo_base::text::{AssumeUnder4GB, RangeAny, Utf16CodeUnits, Utf32CodeUnits};
 use style::attr::AttrValue;
 use style::context::SharedStyleContext;
 use style::dom::OpaqueNode;
@@ -23,7 +24,7 @@ use style::selector_parser::{PseudoElement, PseudoElementCascadeType};
 use style::stylist::RuleInclusion;
 use stylo_dom::ElementState;
 
-use crate::dom::bindings::root::LayoutDom;
+use crate::dom::bindings::root::{LayoutDom, ToLayout};
 use crate::dom::element::Element;
 use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
 use crate::dom::html::form_controls::htmloptionelement::HTMLOptionElement;
@@ -33,6 +34,105 @@ use crate::layout_dom::{
     ServoDangerousStyleElement, ServoDangerousStyleShadowRoot, ServoLayoutDomTypeBundle,
     ServoLayoutNode,
 };
+
+
+fn layout_node_is_within(node: LayoutDom<'_, Node>, ancestor: LayoutDom<'_, Node>) -> bool {
+    let mut current = Some(node);
+    while let Some(candidate) = current {
+        if candidate == ancestor {
+            return true;
+        }
+        current = candidate.parent_node_ref();
+    }
+    false
+}
+
+fn first_text_node_in_subtree(node: LayoutDom<'_, Node>) -> Option<LayoutDom<'_, Node>> {
+    if node.is_text_node_for_layout() {
+        return Some(node);
+    }
+    let mut child = node.first_child_ref();
+    while let Some(current) = child {
+        if let Some(found) = first_text_node_in_subtree(current) {
+            return Some(found);
+        }
+        child = current.next_sibling_ref();
+    }
+    None
+}
+
+fn last_text_node_in_subtree(node: LayoutDom<'_, Node>) -> Option<LayoutDom<'_, Node>> {
+    if node.is_text_node_for_layout() {
+        return Some(node);
+    }
+    let mut child = node.last_child_ref();
+    while let Some(current) = child {
+        if let Some(found) = last_text_node_in_subtree(current) {
+            return Some(found);
+        }
+        child = current.prev_sibling_ref();
+    }
+    None
+}
+
+fn text_selection_endpoint(
+    node: LayoutDom<'_, Node>,
+    utf16_offset: u32,
+) -> Option<AccessibilityDocumentSelectionEndpoint> {
+    if !node.is_text_node_for_layout() {
+        return None;
+    }
+    let text = node.text_content();
+    Some(AccessibilityDocumentSelectionEndpoint {
+        node: node.opaque(),
+        offset: Utf16CodeUnits(utf16_offset).to_utf32_code_units_in(&text),
+    })
+}
+
+fn text_selection_endpoint_at_text_end(
+    node: LayoutDom<'_, Node>,
+) -> Option<AccessibilityDocumentSelectionEndpoint> {
+    if !node.is_text_node_for_layout() {
+        return None;
+    }
+    let text = node.text_content();
+    Some(AccessibilityDocumentSelectionEndpoint {
+        node: node.opaque(),
+        offset: Utf32CodeUnits::length_of(AssumeUnder4GB, &text),
+    })
+}
+
+fn resolve_document_selection_endpoint(
+    container: LayoutDom<'_, Node>,
+    offset: u32,
+) -> Option<AccessibilityDocumentSelectionEndpoint> {
+    if let Some(endpoint) = text_selection_endpoint(container, offset) {
+        return Some(endpoint);
+    }
+
+    let mut child_at_offset = container.first_child_ref();
+    for _ in 0..offset {
+        child_at_offset = child_at_offset.and_then(|child| child.next_sibling_ref());
+    }
+    if let Some(child) = child_at_offset &&
+        let Some(text_node) = first_text_node_in_subtree(child)
+    {
+        return text_selection_endpoint(text_node, 0);
+    }
+
+    if offset > 0 {
+        let mut child_before_offset = container.first_child_ref();
+        for _ in 0..offset - 1 {
+            child_before_offset = child_before_offset.and_then(|child| child.next_sibling_ref());
+        }
+        if let Some(child) = child_before_offset &&
+            let Some(text_node) = last_text_node_in_subtree(child)
+        {
+            return text_selection_endpoint_at_text_end(text_node);
+        }
+    }
+    None
+}
 
 fn append_layout_text_content(node: LayoutDom<'_, Node>, text: &mut String) {
     if node.is_text_node_for_layout() {
@@ -542,6 +642,32 @@ impl<'dom> ServoLayoutElement<'dom> {
             return input.is_textual_or_password_for_layout();
         }
         self.element.downcast::<HTMLTextAreaElement>().is_some()
+    }
+
+    /// The current document selection inside this contenteditable editing host,
+    /// resolved to text nodes and UTF-32 offsets where possible.
+    pub fn accessibility_contenteditable_selection(
+        &self,
+    ) -> Option<AccessibilityDocumentSelection> {
+        let host = self.element.upcast::<Node>();
+        let document = host.owner_doc_for_layout();
+        let selection = document.visible_selection_for_layout()?;
+        let range = selection.range_for_layout()?;
+
+        let start_container = unsafe { range.start.container.to_layout() };
+        let end_container = unsafe { range.end.container.to_layout() };
+        if !layout_node_is_within(start_container, host) ||
+            !layout_node_is_within(end_container, host)
+        {
+            return None;
+        }
+        let start = resolve_document_selection_endpoint(start_container, range.start.offset)?;
+        let end = resolve_document_selection_endpoint(end_container, range.end.offset)?;
+        Some(AccessibilityDocumentSelection {
+            start,
+            end,
+            backward: selection.is_backward_for_layout(),
+        })
     }
 
     /// The current text-control selection, if this element is a focused textual control.

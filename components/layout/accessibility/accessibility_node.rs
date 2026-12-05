@@ -12,7 +12,8 @@ use bitflags::bitflags;
 use euclid::Rect;
 use icu_segmenter::{GraphemeClusterSegmenter, WordSegmenter};
 use layout_api::{
-    ARIA_ROLE_TO_ACCESSKIT_ROLE, AccessibilityDamage, BoxAreaType, LayoutElement, LayoutNode,
+    ARIA_ROLE_TO_ACCESSKIT_ROLE, AccessibilityDamage, AccessibilityDocumentSelection,
+    AccessibilityDocumentSelectionEndpoint, BoxAreaType, LayoutElement, LayoutNode,
     LayoutNodeType, SUPPORTED_ARIA_ROLES,
 };
 use log::trace;
@@ -158,6 +159,9 @@ pub(super) struct AccessibilityNode {
     /// The current text-control selection for this element, if any. This is resolved
     /// against this node's text-run descendants after they have been updated.
     text_control_selection: Option<RangeAny<Utf32CodeUnits>>,
+    /// The document selection in this contenteditable editing host, if any. This is resolved
+    /// against this node's text-run descendants after they have been updated.
+    contenteditable_selection: Option<AccessibilityDocumentSelection>,
     /// The DOM id of this element, used to resolve accessibility relationships.
     dom_id: Option<String>,
     /// Unresolved DOM-id relationship targets declared by this element.
@@ -203,6 +207,7 @@ impl AccessibilityNode {
             scroll_offset: None,
             scroll_range: None,
             text_control_selection: None,
+            contenteditable_selection: None,
             dom_id: None,
             aria_controls_ids: Vec::new(),
             aria_details_id: None,
@@ -1762,6 +1767,13 @@ impl AccessibilityNode {
             self.text_control_selection = text_control_selection;
             local_damage.insert(LocalAccessibilityDamage::StateChanged);
         }
+        let contenteditable_selection = contenteditable_host
+            .then(|| dom_element.accessibility_contenteditable_selection())
+            .flatten();
+        if self.contenteditable_selection != contenteditable_selection {
+            self.contenteditable_selection = contenteditable_selection;
+            local_damage.insert(LocalAccessibilityDamage::StateChanged);
+        }
         self.radio_group_key = if self.role() == Role::RadioButton {
             dom_element.accessibility_radio_group_key()
         } else {
@@ -2217,6 +2229,9 @@ impl AccessibilityNode {
         ) {
             new_damage.insert(self.update_text_selection_from_children());
         }
+        if self.accesskit_node.is_content_editable() == Some(true) {
+            new_damage.insert(self.update_contenteditable_selection_from_children());
+        }
 
         new_damage
     }
@@ -2266,6 +2281,54 @@ impl AccessibilityNode {
             }
         }
         found
+    }
+
+
+    fn update_contenteditable_selection_from_children(&mut self) -> LocalAccessibilityDamage {
+        let Some(selection) = self.contenteditable_selection else {
+            return self.set_or_clear_text_selection(None);
+        };
+        let Some(start) = self.contenteditable_text_position(selection.start) else {
+            return self.set_or_clear_text_selection(None);
+        };
+        let Some(end) = self.contenteditable_text_position(selection.end) else {
+            return self.set_or_clear_text_selection(None);
+        };
+        let (anchor, focus) = if selection.backward {
+            (end, start)
+        } else {
+            (start, end)
+        };
+        self.set_or_clear_text_selection(Some(TextSelection { anchor, focus }))
+    }
+
+    fn contenteditable_text_position(
+        &self,
+        endpoint: AccessibilityDocumentSelectionEndpoint,
+    ) -> Option<TextPosition> {
+        let (node, text) = self.text_run_for_opaque(endpoint.node)?;
+        let character_index = utf32_offset_to_grapheme_index(&text, endpoint.offset);
+        Some(TextPosition {
+            node,
+            character_index,
+        })
+    }
+
+    fn text_run_for_opaque(&self, opaque: OpaqueNode) -> Option<(NodeId, String)> {
+        let mut children = VecDeque::from_iter(self.children().cloned());
+        while let Some(child) = children.pop_front() {
+            let child = child.borrow();
+            if child.opaque_node == Some(opaque) && child.role() == Role::TextRun {
+                return child
+                    .accesskit_node
+                    .value()
+                    .map(|value| (child.id, value.to_owned()));
+            }
+            for node in child.children().rev() {
+                children.push_front(node.clone());
+            }
+        }
+        None
     }
 
     fn set_or_clear_text_selection(
@@ -3225,12 +3288,18 @@ fn role_from_dom_node(dom_node: &ServoLayoutNode<'_>) -> Role {
             {
                 return Role::GenericContainer;
             }
+            if contenteditable_state(&dom_element) == Some(true) {
+                return Role::MultilineTextInput;
+            }
             *HTML_ELEMENT_ROLE_MAPPINGS
                 .get(&local_name)
                 .unwrap_or(&Role::GenericContainer)
         })
     } else if dom_node.type_id() == Some(LayoutNodeType::Text) {
-        if dom_node.is_in_ua_widget() || dom_node.text_content().trim().is_empty() {
+        if dom_node.is_in_ua_widget() ||
+            dom_node.is_editable_or_editing_host() ||
+            dom_node.text_content().trim().is_empty()
+        {
             Role::TextRun
         } else {
             Role::Label

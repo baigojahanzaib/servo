@@ -263,6 +263,19 @@ pub struct HTMLMediaData {
     pub poster_or_src_url: Option<ServoUrl>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AccessibilityDocumentSelectionEndpoint {
+    pub node: OpaqueNode,
+    pub offset: Utf32CodeUnits,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AccessibilityDocumentSelection {
+    pub start: AccessibilityDocumentSelectionEndpoint,
+    pub end: AccessibilityDocumentSelectionEndpoint,
+    pub backward: bool,
+}
+
 #[derive(Debug)]
 pub struct AccessibilityActionRequest {
     pub action: Action,
