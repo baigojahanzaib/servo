@@ -458,10 +458,14 @@ impl Animation {
         self.zero_rate_frozen.set(false);
         self.finished.set(false);
         self.pending.set(false);
-        self.mutate_stylo_entry(|entry| {
-            entry.state = style::animation::AnimationState::Canceled;
-        });
         if let Some(effect) = self.associated_effect.get() {
+            let window = effect.window();
+            let document = window.Document();
+            document.animation_manager().mutate_script_animation_lifecycle(
+                self.script_animation_id.get(),
+                |input| input.cancelled = true,
+                |entry| entry.state = style::animation::AnimationState::Canceled,
+            );
             if was_active {
                 // Queue the cancel event; the unregistration is deferred to the
                 // event flush so the tick machinery stays armed until delivery.
@@ -630,13 +634,20 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-currenttime>
     fn SetCurrentTime(&self, current_time: Option<Finite<f64>>) -> script_bindings::error::Fallible<()> {
         // Seek: set the hold time to the given time and recompute the start time.
+        let was_idle = self.start_time.get().is_none() && self.hold_time.get().is_none();
         match current_time {
             Some(time) => {
+                if was_idle {
+                    if let Some(effect) = self.associated_effect.get() {
+                        effect.register_with_animation_manager(&self);
+                    }
+                }
                 let was_paused = self.hold_time.get().is_some() && self.start_time.get().is_none();
-                if was_paused {
-                    // Paused animations remain held at the seek position. The compiled
-                    // stylo entry is a static snapshot while paused, so update it too;
-                    // otherwise computed style keeps reflecting the pre-seek position.
+                if was_idle || was_paused {
+                    // Idle and paused animations remain held at the seek position.
+                    // The compiled stylo entry is a static snapshot while held, so
+                    // update it too; otherwise computed style keeps reflecting the
+                    // pre-seek position.
                     self.hold_time.set(Some(*time));
                     self.set_compiled_paused_progress(*time);
                 } else {

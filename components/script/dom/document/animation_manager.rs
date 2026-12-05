@@ -485,6 +485,7 @@ impl AnimationManager {
                     } else {
                         input.started_at = started_at;
                     }
+                    input.cancelled = false;
                     input.paused_progress = None;
                     set.dirty = true;
                     found = true;
@@ -508,7 +509,10 @@ impl AnimationManager {
                     } else {
                         entry.started_at = started_at;
                     }
-                    if matches!(entry.state, AnimationState::Paused(_)) {
+                    if matches!(
+                        entry.state,
+                        AnimationState::Paused(_) | AnimationState::Finished | AnimationState::Canceled
+                    ) {
                         entry.state = AnimationState::Running;
                     }
                     set.dirty = true;
