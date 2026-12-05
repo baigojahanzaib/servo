@@ -2601,7 +2601,11 @@ impl AccessibilityNode {
     ) -> LocalAccessibilityDamage {
         let enabled = dom_element
             .attribute_as_str(&ns!(), &local_name!("aria-multiselectable"))
-            .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"));
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("true")) ||
+            (dom_element.local_name() == &local_name!("select") &&
+                dom_element
+                    .attribute(&ns!(), &local_name!("multiple"))
+                    .is_some());
         if self.accesskit_node.is_multiselectable() == enabled {
             return LocalAccessibilityDamage::empty();
         }
@@ -4835,7 +4839,19 @@ fn role_from_dom_node(dom_node: &ServoLayoutNode<'_>) -> Role {
                 return Role::MultilineTextInput;
             }
             if local_name == local_name!("select") {
-                return Role::ComboBox;
+                let multiple = dom_element
+                    .attribute(&ns!(), &local_name!("multiple"))
+                    .is_some();
+                let display_size = dom_element
+                    .attribute_as_str(&ns!(), &local_name!("size"))
+                    .and_then(|size| size.trim().parse::<u32>().ok())
+                    .filter(|size| *size > 0)
+                    .unwrap_or(1);
+                return if multiple || display_size > 1 {
+                    Role::ListBox
+                } else {
+                    Role::ComboBox
+                };
             }
             if local_name == local_name!("section") {
                 let has_author_name = [

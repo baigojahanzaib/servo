@@ -5897,6 +5897,63 @@ fn test_accessibility_numeric_input_increment_decrement_actions() {
 }
 
 #[test]
+fn test_accessibility_select_listbox_semantics() {
+    let url = concat!(
+        "data:text/html,<!DOCTYPE html>",
+        "<select id='multiple' multiple aria-label='Choices'>",
+        "<option selected>One</option><option>Two</option>",
+        "</select>",
+        "<select id='sized' size='2' aria-label='More'>",
+        "<option selected>Three</option><option>Four</option>",
+        "</select>"
+    );
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let select = |id: &str| {
+        find_first_matching_node(root.clone(), |node| node.data().html_id() == Some(id))
+            .expect("select should be exposed")
+    };
+    let multiple = select("multiple");
+    assert_eq!(multiple.role(), Role::ListBox);
+    assert_eq!(multiple.data().is_multiselectable(), true);
+    assert_eq!(multiple.data().has_popup(), None);
+    let sized = select("sized");
+    assert_eq!(sized.role(), Role::ListBox);
+    assert_eq!(sized.data().is_multiselectable(), false);
+    assert_eq!(sized.data().has_popup(), None);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('multiple').removeAttribute('multiple');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let select = find_first_matching_node(root.clone(), |node| {
+        node.data().html_id() == Some("multiple")
+    })
+    .expect("select should be exposed");
+    assert_eq!(select.role(), Role::ComboBox);
+    assert_eq!(select.data().is_multiselectable(), false);
+    assert_eq!(select.data().has_popup(), Some(HasPopup::Listbox));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('multiple').setAttribute('size', '2');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let select = find_first_matching_node(root.clone(), |node| {
+        node.data().html_id() == Some("multiple")
+    })
+    .expect("select should be exposed");
+    assert_eq!(select.role(), Role::ListBox);
+    assert_eq!(select.data().is_multiselectable(), false);
+    assert_eq!(select.data().has_popup(), None);
+}
+
+#[test]
 fn test_accessibility_select_value_and_mutation() {
     let url = "data:text/html,<!DOCTYPE html>               <select id='select' aria-label='Choices'><option>One</option><option selected>Two</option></select>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
