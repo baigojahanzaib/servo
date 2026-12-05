@@ -109,6 +109,34 @@ impl KeyframeEffect {
     }
 }
 
+fn clone_keyframes_for_copy_constructor(keyframes: &[Keyframe]) -> Vec<Keyframe> {
+    keyframes
+        .iter()
+        .map(|keyframe| {
+            let declarations = keyframe
+                .declarations
+                .iter()
+                .map(|declaration| {
+                    let mut block = PropertyDeclarationBlock::default();
+                    for longhand in declaration.block.normal_declaration_iter() {
+                        block.push(longhand.clone(), Importance::Normal);
+                    }
+                    KeyframePropertyDeclaration {
+                        property_id: declaration.property_id.clone(),
+                        block,
+                    }
+                })
+                .collect();
+            Keyframe {
+                offset: keyframe.offset,
+                easing_function: keyframe.easing_function.clone(),
+                composite: keyframe.composite,
+                declarations,
+            }
+        })
+        .collect()
+}
+
 /// Return the target element of a script-driven effect (downcasting the
 /// `AnimationEffect` to its `KeyframeEffect` implementation), if any.
 pub(crate) fn script_effect_target(
@@ -189,6 +217,25 @@ impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
         // passing keyframes as the input.
         effect.SetKeyframes(cx, keyframes);
 
+        Ok(effect)
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-keyframeeffect-source>
+    fn Constructor_(
+        cx: &mut JSContext,
+        window: &Window,
+        _: Option<HandleObject>,
+        source: &KeyframeEffect,
+    ) -> Fallible<DomRoot<KeyframeEffect>> {
+        let effect = KeyframeEffect::new(cx, window);
+        effect
+            .target_element
+            .set(source.target_element.get().as_deref());
+        effect
+            .upcast::<AnimationEffect>()
+            .copy_timing_properties_from(source.upcast::<AnimationEffect>());
+        *effect.keyframes.borrow_mut() =
+            clone_keyframes_for_copy_constructor(&source.keyframes.borrow());
         Ok(effect)
     }
 
