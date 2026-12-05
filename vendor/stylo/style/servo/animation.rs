@@ -591,6 +591,10 @@ pub struct Animation {
     /// The current iteration state for the animation.
     pub iteration_state: KeyframesIterationState,
 
+    /// The overall iteration index at which this animation started. This is
+    /// nonzero only for script-driven Web Animations using `iterationStart`.
+    pub iteration_start: f64,
+
     /// Whether this animation is paused.
     pub state: AnimationState,
 
@@ -1252,6 +1256,9 @@ pub struct ScriptAnimationInput {
     /// Iteration state: finite count or infinite.
     pub iteration_state: KeyframesIterationState,
 
+    /// The overall iteration index at which this script animation starts.
+    pub iteration_start: f64,
+
     /// The fill mode.
     pub fill_mode: AnimationFillMode,
 
@@ -1523,6 +1530,7 @@ impl ElementAnimationSet {
                 delay: input.delay,
                 fill_mode: input.fill_mode,
                 iteration_state: input.iteration_state,
+                iteration_start: input.iteration_start,
                 state: input
                     .paused_progress
                     .map_or(AnimationState::Pending, AnimationState::Paused),
@@ -2167,6 +2175,7 @@ pub fn maybe_start_animations<E>(
             fill_mode: style.animation_fill_mode_mod(i),
             delay,
             iteration_state,
+            iteration_start: 0.0,
             state,
             direction: animation_direction,
             current_direction: initial_direction,
