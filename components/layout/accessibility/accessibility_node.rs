@@ -503,14 +503,103 @@ fn generated_content_style(fragment: &Fragment) -> Option<GeneratedContentStyle>
     }
 }
 
+fn generated_single_content(
+    text: String,
+    bounds: Option<Rect<Au, CSSPixel>>,
+    character_geometry: Option<crate::query::TextCharacterGeometry>,
+    is_image: bool,
+) -> Vec<GeneratedTextContent> {
+    vec![GeneratedTextContent {
+        text,
+        bounds: bounds.map(au_rect_to_accesskit_rect),
+        character_geometry,
+        is_image,
+    }]
+}
+
+struct GeneratedContentSequenceBuilder<'a> {
+    context: &'a AccessibilityContext<'a>,
+    parts: Vec<GeneratedTextContent>,
+    pending_text: String,
+    pending_bounds: Option<Rect<Au, CSSPixel>>,
+}
+
+impl GeneratedContentSequenceBuilder<'_> {
+    fn add_bounds(&mut self, fragment: &Fragment) {
+        let Some(rect) = fragment.cumulative_box_area_rect(
+            BoxAreaType::Border,
+            self.context.layout_thread.into(),
+        ) else {
+            return;
+        };
+        self.pending_bounds = Some(match self.pending_bounds {
+            Some(existing) => existing.union(&rect),
+            None => rect,
+        });
+    }
+
+    fn flush_pending_text(&mut self) {
+        if self.pending_text.is_empty() {
+            self.pending_bounds = None;
+            return;
+        }
+        self.parts.push(GeneratedTextContent {
+            text: std::mem::take(&mut self.pending_text),
+            bounds: self.pending_bounds.take().map(au_rect_to_accesskit_rect),
+            // Mixed generated content is split at image boundaries. The per-fragment
+            // geometry concatenation used for a single generated text node cannot yet
+            // represent those split subranges, so leave exact geometry unexposed here.
+            character_geometry: None,
+            is_image: false,
+        });
+    }
+
+    fn push_image(&mut self, fragment: &Fragment) {
+        self.flush_pending_text();
+        let bounds = fragment
+            .cumulative_box_area_rect(BoxAreaType::Border, self.context.layout_thread.into())
+            .map(au_rect_to_accesskit_rect);
+        self.parts.push(GeneratedTextContent {
+            text: String::new(),
+            bounds,
+            character_geometry: None,
+            is_image: true,
+        });
+    }
+
+    fn collect_fragment(&mut self, fragment: &Fragment) {
+        match fragment {
+            Fragment::Text(text_fragment) => {
+                if let Some(fragment_text) = text_for_generated_text_fragment(text_fragment) {
+                    self.pending_text.push_str(&fragment_text);
+                    self.add_bounds(fragment);
+                }
+            },
+            Fragment::Image(_) => self.push_image(fragment),
+            _ => {
+                if let Some(children) = fragment.children() {
+                    for child in children.iter() {
+                        self.collect_fragment(child);
+                    }
+                }
+            },
+        }
+    }
+
+    fn finish(mut self) -> Vec<GeneratedTextContent> {
+        self.flush_pending_text();
+        self.parts
+    }
+}
+
 fn generated_content_for_pseudo(
     dom_node: &ServoLayoutNode<'_>,
     pseudo: PseudoElement,
     context: &AccessibilityContext,
-) -> Option<GeneratedTextContent> {
+) -> Vec<GeneratedTextContent> {
     let fragments = dom_node.fragments_for_pseudo(Some(pseudo));
     if fragments.is_empty() {
-        return None;
+        return Vec::new();
     }
 
     let mut rendered_text = String::new();
@@ -522,17 +611,7 @@ fn generated_content_for_pseudo(
         .as_ref()
         .and_then(|style| style.alternative_text.as_ref());
     if alternative_text.is_some_and(|text| text.is_empty()) {
-        return None;
-    }
-    let uses_alternative_text = alternative_text.is_some();
-    let is_image = generated_style.as_ref().is_some_and(|style| {
-        style.contains_image && (uses_alternative_text || !style.contains_textual_content)
-    });
-    let text = alternative_text
-        .cloned()
-        .unwrap_or(rendered_text);
-    if text.is_empty() && !is_image {
-        return None;
+        return Vec::new();
     }
 
     let bounds = fragments
@@ -540,25 +619,56 @@ fn generated_content_for_pseudo(
         .filter_map(|fragment| {
             fragment.cumulative_box_area_rect(BoxAreaType::Border, context.layout_thread.into())
         })
-        .reduce(|unioned_rect, rect| unioned_rect.union(&rect))
-        .map(au_rect_to_accesskit_rect);
-    let character_geometry = if uses_alternative_text || is_image {
-        None
-    } else {
-        dom_node.with_pseudo(pseudo).and_then(|pseudo_node| {
+        .reduce(|unioned_rect, rect| unioned_rect.union(&rect));
+
+    if let Some(alternative_text) = alternative_text {
+        let is_image = generated_style
+            .as_ref()
+            .is_some_and(|style| style.contains_image);
+        if alternative_text.is_empty() && !is_image {
+            return Vec::new();
+        }
+        return generated_single_content(
+            alternative_text.clone(),
+            bounds,
+            None,
+            is_image,
+        );
+    }
+
+    let contains_image = generated_style
+        .as_ref()
+        .is_some_and(|style| style.contains_image);
+    let contains_textual_content = generated_style
+        .as_ref()
+        .is_some_and(|style| style.contains_textual_content);
+    if contains_image && !contains_textual_content {
+        return generated_single_content(String::new(), bounds, None, true);
+    }
+    if rendered_text.is_empty() && !contains_image {
+        return Vec::new();
+    }
+    if !contains_image {
+        let character_geometry = dom_node.with_pseudo(pseudo).and_then(|pseudo_node| {
             process_generated_text_character_geometry_request(
                 context.layout_thread,
                 pseudo_node,
-                &text,
+                &rendered_text,
             )
-        })
+        });
+        return generated_single_content(rendered_text, bounds, character_geometry, false);
+    }
+
+    let mut builder = GeneratedContentSequenceBuilder {
+        context,
+        parts: Vec::new(),
+        pending_text: String::new(),
+        pending_bounds: None,
     };
-    Some(GeneratedTextContent {
-        text,
-        bounds,
-        character_geometry,
-        is_image,
-    })
+    for fragment in &fragments {
+        builder.collect_fragment(fragment);
+    }
+    builder.finish()
 }
 
 
@@ -591,11 +701,11 @@ pub(super) struct AccessibilityNode {
     /// Synthetic empty editable text run used when a contenteditable host has no DOM children.
     empty_editable_text_run: Option<NodeId>,
     /// Virtual text node for the CSS `::marker` pseudo-element, if any.
-    generated_marker_text_run: Option<NodeId>,
+    generated_marker_text_runs: Vec<NodeId>,
     /// Virtual text node for CSS `::before` generated content, if any.
-    generated_before_text_run: Option<NodeId>,
+    generated_before_text_runs: Vec<NodeId>,
     /// Virtual text node for CSS `::after` generated content, if any.
-    generated_after_text_run: Option<NodeId>,
+    generated_after_text_runs: Vec<NodeId>,
     /// The DOM id of this element, used to resolve accessibility relationships.
     dom_id: Option<String>,
     /// Unresolved DOM-id relationship targets declared by this element.
@@ -643,9 +753,9 @@ impl AccessibilityNode {
             text_control_selection: None,
             contenteditable_selection: None,
             empty_editable_text_run: None,
-            generated_marker_text_run: None,
-            generated_before_text_run: None,
-            generated_after_text_run: None,
+            generated_marker_text_runs: Vec::new(),
+            generated_before_text_runs: Vec::new(),
+            generated_after_text_runs: Vec::new(),
             dom_id: None,
             aria_controls_ids: Vec::new(),
             aria_details_id: None,
@@ -899,12 +1009,12 @@ impl AccessibilityNode {
         // Preserve the established prefix-preserving reconciliation for the overwhelmingly
         // common case with no generated-content children. The generalized path below is only
         // needed while a `::before` or `::after` virtual node participates in the child list.
-        if generated_marker.is_none() &&
-            generated_before.is_none() &&
-            generated_after.is_none() &&
-            self.generated_marker_text_run.is_none() &&
-            self.generated_before_text_run.is_none() &&
-            self.generated_after_text_run.is_none()
+        if generated_marker.is_empty() &&
+            generated_before.is_empty() &&
+            generated_after.is_empty() &&
+            self.generated_marker_text_runs.is_empty() &&
+            self.generated_before_text_runs.is_empty() &&
+            self.generated_after_text_runs.is_empty()
         {
             let mut remaining_dom_children = dom_children.into_iter().peekable();
             let mut old_child_ids = self.child_ids().iter().peekable();
@@ -974,8 +1084,8 @@ impl AccessibilityNode {
         let weak_self = ref_self.downgrade();
         let mut desired_children = Vec::new();
 
-        if let Some(content) = generated_marker.as_ref() {
-            let (id, node) = self.generated_child_node(PseudoElement::Marker, tree, update);
+        for (index, content) in generated_marker.iter().enumerate() {
+            let (id, node) = self.generated_child_node(PseudoElement::Marker, index, tree, update);
             Self::update_generated_text_node(
                 &node,
                 content,
@@ -988,12 +1098,11 @@ impl AccessibilityNode {
                 node,
                 source: ChildSource::Generated,
             });
-        } else {
-            self.generated_marker_text_run = None;
         }
+        self.generated_marker_text_runs.truncate(generated_marker.len());
 
-        if let Some(content) = generated_before.as_ref() {
-            let (id, node) = self.generated_child_node(PseudoElement::Before, tree, update);
+        for (index, content) in generated_before.iter().enumerate() {
+            let (id, node) = self.generated_child_node(PseudoElement::Before, index, tree, update);
             Self::update_generated_text_node(
                 &node,
                 content,
@@ -1006,9 +1115,8 @@ impl AccessibilityNode {
                 node,
                 source: ChildSource::Generated,
             });
-        } else {
-            self.generated_before_text_run = None;
         }
+        self.generated_before_text_runs.truncate(generated_before.len());
 
         for dom_child in dom_children {
             let (child_id, child_ref) = tree.get_or_create_node(&dom_child, update);
@@ -1024,8 +1132,8 @@ impl AccessibilityNode {
             });
         }
 
-        if let Some(content) = generated_after.as_ref() {
-            let (id, node) = self.generated_child_node(PseudoElement::After, tree, update);
+        for (index, content) in generated_after.iter().enumerate() {
+            let (id, node) = self.generated_child_node(PseudoElement::After, index, tree, update);
             Self::update_generated_text_node(
                 &node,
                 content,
@@ -1038,9 +1146,8 @@ impl AccessibilityNode {
                 node,
                 source: ChildSource::Generated,
             });
-        } else {
-            self.generated_after_text_run = None;
         }
+        self.generated_after_text_runs.truncate(generated_after.len());
 
         let desired_child_ids: Vec<_> = desired_children.iter().map(|child| child.id).collect();
         let old_child_ids: Vec<_> = Vec::from(self.child_ids());
@@ -1088,16 +1195,17 @@ impl AccessibilityNode {
     fn generated_child_node(
         &mut self,
         pseudo: PseudoElement,
+        index: usize,
         tree: &mut AccessibilityTree,
         update: &mut AccessibilityUpdate,
     ) -> (NodeId, ArcRefCell<AccessibilityNode>) {
-        let slot = match pseudo {
-            PseudoElement::Marker => &mut self.generated_marker_text_run,
-            PseudoElement::Before => &mut self.generated_before_text_run,
-            PseudoElement::After => &mut self.generated_after_text_run,
+        let slots = match pseudo {
+            PseudoElement::Marker => &mut self.generated_marker_text_runs,
+            PseudoElement::Before => &mut self.generated_before_text_runs,
+            PseudoElement::After => &mut self.generated_after_text_runs,
             _ => unreachable!("Only marker, before, and after generated content are exposed"),
         };
-        if let Some(id) = *slot &&
+        if let Some(id) = slots.get(index).copied() &&
             let Some(node) = self
                 .child_nodes
                 .iter()
@@ -1108,7 +1216,11 @@ impl AccessibilityNode {
         }
 
         let (id, node) = tree.create_virtual_node(update);
-        *slot = Some(id);
+        if slots.len() == index {
+            slots.push(id);
+        } else {
+            slots.insert(index, id);
+        }
         (id, node)
     }
 
