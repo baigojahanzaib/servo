@@ -22,7 +22,7 @@ semantic ownership remains the list item.
 
 ## Validation
 
-Linux validation on the implementation branch: compile check passes; outside and inside marker tests expose `ListMarker` with the rendered `"• "` value and correct placement-dependent bounds.
+Linux validation on the implementation branch: compile check passes; outside and inside marker tests expose `ListMarker` with the rendered `"• "` value and correct placement-dependent bounds; a dynamic list-style mutation test verifies updates to decimal and removal for `none`.
 
 ## Remaining limitations
 
