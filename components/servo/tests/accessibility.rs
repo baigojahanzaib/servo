@@ -3421,6 +3421,56 @@ fn test_accessibility_empty_contenteditable_caret() {
     assert_eq!(selection.focus.node, empty_text_run.locate().0);
     assert_eq!(selection.anchor.character_index, 0);
     assert_eq!(selection.focus.character_index, 0);
+    let bounds = empty_text_run
+        .data()
+        .bounds()
+        .expect("Empty editable text run should expose insertion-point bounds");
+    assert_eq!(bounds.width(), 0.0);
+    assert!(bounds.height() > 0.0);
+    assert_eq!(empty_text_run.data().character_positions(), Some(&[][..]));
+    assert_eq!(empty_text_run.data().character_widths(), Some(&[][..]));
+}
+
+#[test]
+fn test_accessibility_empty_contenteditable_insertion_point_geometry() {
+    let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only' style='border:5px solid black;padding:10px 20px;font-size:20px;line-height:30px'></div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "const editable = document.getElementById('editable'); editable.focus(); getSelection().collapse(editable, 0);",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+
+    let assert_geometry = |tree: &accesskit_consumer::Tree, expected_x_offset: f64, expected_height: f64| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let editable = find_first_matching_node(root.clone(), |node| {
+            node.data().is_content_editable() == Some(true)
+        })
+        .expect("Empty contenteditable host should be exposed");
+        let empty_text_run = find_first_matching_node(root, |node| {
+            node.role() == Role::TextRun && node.value().as_deref() == Some("")
+        })
+        .expect("Empty contenteditable host should expose an empty editable text run");
+        let host_bounds = editable.data().bounds().expect("Host should have bounds");
+        let caret_bounds = empty_text_run
+            .data()
+            .bounds()
+            .expect("Empty editable text run should have insertion-point bounds");
+        assert_eq!(caret_bounds.width(), 0.0);
+        assert_eq!(caret_bounds.height(), expected_height);
+        assert_eq!(caret_bounds.x0, host_bounds.x0 + expected_x_offset);
+        assert_eq!(caret_bounds.y0, host_bounds.y0 + 15.0);
+    };
+    assert_geometry(&tree, 25.0, 30.0);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "(()=>{const editable=document.getElementById('editable'); editable.style.paddingLeft='40px'; editable.style.lineHeight='40px'})()",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_geometry(&tree, 45.0, 40.0);
 }
 
 #[test]
