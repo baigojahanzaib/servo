@@ -609,6 +609,12 @@ pub(crate) struct Document {
     /// It is safe to use FxBuildHasher here as Atoms are in the string_cache
     form_id_listener_map:
         DomRefCell<HashMapTracedValues<Atom, HashSet<Dom<Element>>, FxBuildHasher>>,
+    /// Map from ID to input elements whose `list` content attribute references
+    /// that ID. Datalist accessibility semantics depend on the target element's
+    /// identity and type, so registration changes must damage those inputs even
+    /// though the input itself did not mutate.
+    datalist_id_listener_map:
+        DomRefCell<HashMapTracedValues<Atom, HashSet<Dom<Element>>, FxBuildHasher>>,
     #[no_trace]
     interactive_time: DomRefCell<ProgressiveWebMetrics>,
     #[no_trace]
@@ -1548,12 +1554,14 @@ impl Document {
     pub(crate) fn unregister_element_id(&self, cx: &mut JSContext, id: &Atom) {
         self.id_map.remove(id);
         self.reset_form_owner_for_listeners(cx, id);
+        self.damage_datalist_id_listeners(id);
     }
 
     /// Associate an element present in this document with the provided id.
     pub(crate) fn register_element_id(&self, cx: &mut JSContext, element: &Element, id: &Atom) {
         self.id_map.add(id, element);
         self.reset_form_owner_for_listeners(cx, id);
+        self.damage_datalist_id_listeners(id);
     }
 
     /// Remove any existing association between the provided name and any elements in this document.
@@ -1587,6 +1595,23 @@ impl Document {
             entry
                 .get_mut()
                 .remove(&Dom::from_ref(listener.to_element()));
+            if entry.get().is_empty() {
+                entry.remove();
+            }
+        }
+    }
+
+    pub(crate) fn register_datalist_id_listener(&self, id: DOMString, element: &Element) {
+        let mut map = self.datalist_id_listener_map.borrow_mut();
+        map.entry(Atom::from(id))
+            .or_default()
+            .insert(Dom::from_ref(element));
+    }
+
+    pub(crate) fn unregister_datalist_id_listener(&self, id: DOMString, element: &Element) {
+        let mut map = self.datalist_id_listener_map.borrow_mut();
+        if let Occupied(mut entry) = map.entry(Atom::from(id)) {
+            entry.get_mut().remove(&Dom::from_ref(element));
             if entry.get().is_empty() {
                 entry.remove();
             }
@@ -5024,6 +5049,7 @@ impl Document {
             ignore_opens_during_unload_counter: Default::default(),
             spurious_animation_frames: Cell::new(0),
             form_id_listener_map: Default::default(),
+            datalist_id_listener_map: Default::default(),
             interactive_time: DomRefCell::new(interactive_time),
             tti_window: DomRefCell::new(InteractiveWindow::default()),
             throw_on_dynamic_markup_insertion_counter: Cell::new(0),
@@ -5667,6 +5693,20 @@ impl Document {
                     .as_maybe_form_control()
                     .expect("Element must be a form control")
                     .reset_form_owner(cx);
+            }
+        }
+    }
+
+    fn damage_datalist_id_listeners(&self, id: &Atom) {
+        if !self.accessibility_active() {
+            return;
+        }
+        let map = self.datalist_id_listener_map.borrow();
+        if let Some(listeners) = map.get(id) {
+            for listener in listeners {
+                listener
+                    .upcast::<Node>()
+                    .add_pending_accessibility_damage_for_rooted_node(AccessibilityDamage::Node);
             }
         }
     }

@@ -2512,7 +2512,7 @@ fn test_accessibility_aria_autocomplete() {
 
 #[test]
 fn test_accessibility_datalist_combobox() {
-    let url = "data:text/html,<!DOCTYPE html><datalist id='cities'><option value='Paris'></option></datalist><div id='notdatalist'></div><input id='text' type='text' list='cities'><input id='search' type='search' list='cities'><input id='tel' type='tel' list='cities'><input id='url' type='url' list='cities'><input id='email' type='email' list='cities'><input id='bogus' type='bogus' list='cities'><input id='number' type='number' list='cities'><input id='missing' type='text' list='missing'><input id='nondata' type='text' list='notdatalist'><input id='plain' type='text'><input id='explicit' type='text' list='cities' aria-autocomplete='both'>";
+    let url = "data:text/html,<!DOCTYPE html><datalist id='cities'><option value='Paris'></option></datalist><div id='notdatalist'></div><input id='text' type='text' list='cities'><input id='search' type='search' list='cities'><input id='tel' type='tel' list='cities'><input id='url' type='url' list='cities'><input id='email' type='email' list='cities'><input id='bogus' type='bogus' list='cities'><input id='number' type='number' list='cities'><input id='missing' type='text' list='late'><input id='nondata' type='text' list='notdatalist'><input id='plain' type='text'><input id='explicit' type='text' list='cities' aria-autocomplete='both'>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
     fn input_node<'tree>(
         tree: &'tree accesskit_consumer::Tree,
@@ -2573,6 +2573,46 @@ fn test_accessibility_datalist_combobox() {
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
     assert_text_state(&tree, Role::ComboBox, Some(AutoComplete::List));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('missing').insertAdjacentHTML('afterend','<datalist id=\"late\"><option value=\"Oslo\"></option></datalist>');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let input = input_node(&tree, "missing");
+    assert_eq!(input.role(), Role::ComboBox);
+    assert_eq!(input.data().auto_complete(), Some(AutoComplete::List));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('late').setAttribute('id','renamed');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let input = input_node(&tree, "missing");
+    assert_eq!(input.role(), Role::TextInput);
+    assert_eq!(input.data().auto_complete(), None);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('renamed').setAttribute('id','late');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let input = input_node(&tree, "missing");
+    assert_eq!(input.role(), Role::ComboBox);
+    assert_eq!(input.data().auto_complete(), Some(AutoComplete::List));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('late').remove();",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let input = input_node(&tree, "missing");
+    assert_eq!(input.role(), Role::TextInput);
+    assert_eq!(input.data().auto_complete(), None);
 }
 
 #[test]
