@@ -508,6 +508,9 @@ impl Animation {
         self.zero_rate_frozen.set(false);
         self.finished.set(true);
         self.pending.set(false);
+        if let Some(hold_time) = self.hold_time.get().filter(|time| time.is_finite()) {
+            self.set_compiled_paused_progress(hold_time);
+        }
         if let Some(effect) = self.associated_effect.get() {
             effect.update_animation_manager_registration(&self);
             if !was_finished {
