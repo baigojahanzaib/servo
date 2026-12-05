@@ -21,7 +21,7 @@ use script_bindings::cell::DomRefCell;
 
 use crate::dom::animationeffect::AnimationEffect;
 use crate::dom::bindings::codegen::Bindings::AnimationBinding::{
-    AnimationMethods, AnimationPlayState,
+    AnimationMethods, AnimationPlayState, AnimationReplaceState,
 };
 use crate::dom::bindings::root::MutNullableDom;
 use crate::dom::eventtarget::EventTarget;
@@ -65,6 +65,9 @@ pub(crate) struct Animation {
     /// Whether the finished state has been reached and latched.
     finished: Cell<bool>,
 
+    /// <https://drafts.csswg.org/web-animations-1/#replace-state>
+    replace_state: Cell<AnimationReplaceState>,
+
     /// The identity of this animation's compiled stylo entry, assigned at
     /// registration time. Zero when unregistered.
     script_animation_id: Cell<u64>,
@@ -102,6 +105,7 @@ impl Animation {
             zero_rate_frozen: Cell::new(false),
             pending: Cell::new(false),
             finished: Cell::new(false),
+            replace_state: Cell::new(AnimationReplaceState::Active),
             script_animation_id: Cell::new(0),
             finished_promise: Default::default(),
             ready_promise: Default::default(),
@@ -605,6 +609,18 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
                 }
             }
         }
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-replacestate>
+    fn ReplaceState(&self) -> AnimationReplaceState {
+        self.replace_state.get()
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-persist>
+    fn Persist(&self) {
+        // Servo does not automatically replace script animations, so marking
+        // the state is currently the entire observable behavior of persist().
+        self.replace_state.set(AnimationReplaceState::Persisted);
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-updateplaybackrate>
