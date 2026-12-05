@@ -145,9 +145,19 @@ impl RulesForUpdatingTheTextTrackRendering {
             // rather than the fragment itself. That's why we use this wrapper `boxes` to keep
             // track of cues so that we can later remove it.
             let boxes = document.create_element(cx, "span");
+            let automatic_line = cue
+                .get_text_track()
+                .and_then(|cue_track| {
+                    tracks
+                        .iter()
+                        .position(|track| std::ptr::eq(&**track, &*cue_track))
+                })
+                .map(|track_index| -(track_index as f64 + 1.0));
             if let Some(style) = cue
                 .downcast::<VTTCue>()
-                .and_then(|vtt_cue| vtt_cue.horizontal_percentage_positioning_style())
+                .and_then(|vtt_cue| {
+                    vtt_cue.horizontal_percentage_positioning_style(automatic_line)
+                })
             {
                 boxes.set_string_attribute(cx, &local_name!("style"), style.into());
             }

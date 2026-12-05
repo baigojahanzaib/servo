@@ -165,8 +165,12 @@ impl VTTCue {
 
     /// Inline positioning style for the ordinary horizontal percentage-line
     /// cue case. Integer snap-to-lines positioning, vertical writing modes,
-    /// regions, and overlap avoidance are outside this scoped implementation.
-    pub(crate) fn horizontal_percentage_positioning_style(&self) -> Option<String> {
+    /// regions, and overlap avoidance beyond automatic per-track line selection
+    /// are outside this scoped implementation.
+    pub(crate) fn horizontal_percentage_positioning_style(
+        &self,
+        automatic_line: Option<f64>,
+    ) -> Option<String> {
         if !matches!(self.vertical.get(), DirectionSetting::_empty) {
             return None;
         }
@@ -212,7 +216,7 @@ impl VTTCue {
         let (top, translate_y) = if self.snap_to_lines.get() {
             let line = match &*self.line.borrow() {
                 LineAndPositionSetting::Double(line) => (*line + 0.5).floor(),
-                LineAndPositionSetting::Auto => return None,
+                LineAndPositionSetting::Auto => automatic_line?,
             };
             let top = if line < 0.0 {
                 format!("calc(100% - {}lh)", -line)
