@@ -202,6 +202,9 @@ pub struct LayoutThread {
     /// to preserve scroll offsets from the old tree to the new one.
     need_new_stacking_context_tree: Cell<bool>,
 
+    /// Whether the previous stylesheet flush observed any custom counter-style rules.
+    had_counter_style_rules: Cell<bool>,
+
     /// The box tree.
     box_tree: RefCell<Option<Arc<BoxTree>>>,
 
@@ -1017,6 +1020,7 @@ impl LayoutThread {
             need_new_display_list: Cell::new(false),
             culled_display_list_origins: RefCell::new(None),
             need_new_stacking_context_tree: Cell::new(false),
+            had_counter_style_rules: Cell::new(false),
             box_tree: Default::default(),
             fragment_tree: Default::default(),
             stacking_context_tree: Default::default(),
@@ -1695,6 +1699,23 @@ impl LayoutThread {
             &guards,
             &user_agent_stylesheets,
         );
+        let has_counter_style_rules = self
+            .stylist
+            .iter_extra_data_origins()
+            .any(|(data, _)| !data.counter_styles.is_empty());
+        let counter_styles_may_have_changed = (reflow_request.stylesheets_changed() ||
+            reflow_request.stylesheets_force_invalidated()) &&
+            (self.had_counter_style_rules.get() || has_counter_style_rules);
+        self.had_counter_style_rules.set(has_counter_style_rules);
+        if counter_styles_may_have_changed &&
+            let Some(mut data) = dangerous_root_element.mutate_data()
+        {
+            // Counter-style rules format generated-content and list-marker text during box-tree
+            // construction. Their changes do not alter element computed styles, so normal
+            // stylesheet invalidation can leave every element clean. Force a restyle; box damage is
+            // added below so cached pseudo-element boxes cannot survive reconstruction.
+            data.hint.insert(RestyleHint::restyle_subtree());
+        }
         stylist_update
             .invalidation_set
             .process_style(dangerous_root_element, Some(&snapshot_map));
@@ -1773,11 +1794,17 @@ impl LayoutThread {
         }
 
         let root_node = root_element.as_node();
-        let damage_from_environment = if device_has_changed {
+        let mut damage_from_environment = if device_has_changed {
             LayoutDamage::Relayout
         } else {
             LayoutDamage::empty()
         };
+        if counter_styles_may_have_changed {
+            // Counter-style changes do not necessarily change any element's computed style, but
+            // generated-content and marker text is baked into boxes. Force box damage so cached
+            // pseudo-element boxes cannot be reused during box-tree reconstruction.
+            damage_from_environment.insert(LayoutDamage::BoxDamage);
+        }
 
         let mut box_tree = self.box_tree.borrow_mut();
         let mut layout_roots = Vec::new();

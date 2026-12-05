@@ -2286,6 +2286,11 @@ impl<T: 'static> LayerOrderedMap<T> {
             })
         }
     }
+    /// Returns whether this map contains no entries.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// Get an entry on the LayerOrderedMap by name.
     pub fn get(&self, name: &Atom) -> Option<&T> {
         let vec = self.0.get(name)?;

@@ -6143,6 +6143,31 @@ fn test_accessibility_generated_content_custom_counter_styles() {
 }
 
 #[test]
+fn test_accessibility_custom_counter_style_dynamic_update() {
+    let url = "data:text/html,<!DOCTYPE html><style id='style'>@counter-style x{system:numeric;symbols:'0' '1'}div{counter-reset:n 1}div::before{content:counter(n,x)}</style><div>real</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let generated_value = |tree: &accesskit_consumer::Tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_first_matching_node(root, |node| {
+            node.role() == Role::Label && node.value().as_deref() != Some("real")
+        })
+        .and_then(|node| node.value())
+    };
+    assert_eq!(generated_value(&tree).as_deref(), Some("1"));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('style').textContent=\"@counter-style x{system:alphabetic;symbols:'a' 'b'}div{counter-reset:n 1}div::before{content:counter(n,x)}\";",
+    );
+    update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_first_matching_node(root, |node| node.value().as_deref() == Some("a")).is_some()
+    });
+    assert_eq!(generated_value(&tree).as_deref(), Some("a"));
+}
+
+#[test]
 fn test_accessibility_custom_counter_style_list_markers() {
     let url = "data:text/html,<!DOCTYPE html><style>@counter-style binary{system:numeric;symbols:'0' '1'}ol{list-style-type:binary}</style><ol><li>one</li><li>two</li></ol>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
