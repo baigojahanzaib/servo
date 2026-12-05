@@ -48,6 +48,7 @@ use style::properties::{
     SourcePropertyDeclaration,
 };
 use style::stylesheets::CssRuleType;
+use style::values::specified::Number as CssNumber;
 use style_traits::{CssWriter, ParsingMode, ToCss};
 
 use crate::css::css::parser_context_for_document;
@@ -850,6 +851,52 @@ fn scalar_or_sequence_f64(cx: &mut JSContext, value: HandleValue) -> Vec<Option<
     result
 }
 
+/// Convert the manually represented keyframe offset member.
+#[expect(unsafe_code)]
+fn convert_keyframe_offset(
+    cx: &mut JSContext,
+    raw_value: HandleValue,
+    parser_context: &ParserContext<'_>,
+) -> Fallible<Option<Finite<f64>>> {
+    if raw_value.is_null_or_undefined() {
+        return Ok(None);
+    }
+
+    // Numeric offsets follow the WebIDL double conversion, including numeric
+    // strings such as "0.5" and object coercions.
+    let number = match f64::from_jsval(cx, raw_value, ()) {
+        Ok(ConversionResult::Success(number)) => number,
+        Ok(ConversionResult::Failure(_)) => f64::NAN,
+        Err(()) => return Err(Error::JSFailed),
+    };
+    if number.is_finite() {
+        return Ok(Some(Finite::wrap(number)));
+    }
+
+    // CSS numeric calc() strings are not numbers after ordinary WebIDL
+    // conversion. Parse them as CSS <number> values and accept only calc
+    // expressions that resolve without layout context.
+    if raw_value.is_string() {
+        rooted!(&in(cx) let js_string = raw_value.to_string());
+        if let Some(js_string) = NonNull::new(js_string.get()) {
+            let input = unsafe { jsstr_to_string(cx, js_string) };
+            let mut parser = Parser::new(&input);
+            if let Some(number) = parser
+                .parse_entirely(|input| CssNumber::parse(parser_context, input))
+                .ok()
+                .and_then(|number| number.resolve())
+                .filter(|number| number.is_finite())
+            {
+                return Ok(Some(Finite::wrap(number as f64)));
+            }
+        }
+    }
+
+    Err(Error::Type(
+        c"Keyframe offsets must be finite numbers or resolvable numeric calc() values".to_owned(),
+    ))
+}
+
 /// <https://drafts.csswg.org/web-animations-1/#process-a-keyframe-like-object>
 fn process_a_keyframe_like_object(
     cx: &mut JSContext,
@@ -880,15 +927,24 @@ fn process_a_keyframe_like_object(
     //
     // Note: 'allow lists' is currently never true.
     // Use the following dictionary type:
-    let Ok(keyframe_output) = BaseKeyframe::from_jsval(cx, keyframe_input, ()) else {
+    let Ok(keyframe_output) = BaseKeyframe::new(cx, keyframe_input) else {
         return Err(Error::JSFailed);
     };
     let ConversionResult::Success(keyframe_output) = keyframe_output else {
         return Err(Error::Operation(None));
     };
+    let urlextradata = document.url().into_url().into();
+    let mut parser_context = parser_context_for_document(
+        document,
+        CssRuleType::Style,
+        ParsingMode::DEFAULT,
+        &urlextradata,
+    );
+    rooted!(&in(cx) let raw_offset = keyframe_output.offset.get());
+    let offset = convert_keyframe_offset(cx, raw_offset.handle(), &parser_context)?;
     let mut keyframe_output = Keyframe {
-        offset: keyframe_output.offset,
-        easing_function: keyframe_output.easing,
+        offset,
+        easing_function: keyframe_output.easing.clone(),
         composite: keyframe_output.composite,
         declarations: Vec::new(),
     };
@@ -904,13 +960,6 @@ fn process_a_keyframe_like_object(
     //
     // Instead, we iterate over all properties on the object and then check if they correspond
     // to an animatable property.
-    let urlextradata = document.url().into_url().into();
-    let mut parser_context = parser_context_for_document(
-        document,
-        CssRuleType::Style,
-        ParsingMode::DEFAULT,
-        &urlextradata,
-    );
     rooted!(&in(cx) let object = keyframe_input.to_object());
 
     // Steps 2 - 6 are in get_property_declarations
