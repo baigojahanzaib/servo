@@ -298,11 +298,15 @@ impl ShadowRoot {
     /// in this shadow tree.
     pub(crate) fn unregister_element_id(&self, id: &Atom) {
         self.document_fragment.id_map().remove(id);
+        self.document
+            .damage_datalist_id_listeners_in_shadow_root(id, self);
     }
 
     /// Associate an element present in this shadow tree with the provided id.
     pub(crate) fn register_element_id(&self, element: &Element, id: &Atom) {
-        self.document_fragment.id_map().add(id, element)
+        self.document_fragment.id_map().add(id, element);
+        self.document
+            .damage_datalist_id_listeners_in_shadow_root(id, self);
     }
 
     pub(crate) fn register_slot(&self, slot: &HTMLSlotElement) {

@@ -2963,7 +2963,8 @@ impl VirtualMethods for HTMLInputElement {
                 }
             },
             local_name!("list") => {
-                if self.upcast::<Node>().is_in_a_document_tree() {
+                let node = self.upcast::<Node>();
+                if node.is_in_a_document_tree() || node.containing_shadow_root().is_some() {
                     if let Some(old_value) = mutation.old_value(attr) {
                         self.unregister_datalist_id_listener(old_value.into());
                     }
@@ -3020,7 +3021,7 @@ impl VirtualMethods for HTMLInputElement {
         if let Some(super_type) = self.super_type() {
             super_type.bind_to_tree(cx, context);
         }
-        if context.tree_is_in_a_document_tree {
+        if context.is_in_tree() {
             self.register_datalist_id_listener();
         }
         self.input_type()

@@ -5698,15 +5698,40 @@ impl Document {
     }
 
     fn damage_datalist_id_listeners(&self, id: &Atom) {
+        self.damage_datalist_id_listeners_in_scope(id, None);
+    }
+
+    pub(crate) fn damage_datalist_id_listeners_in_shadow_root(
+        &self,
+        id: &Atom,
+        shadow_root: &ShadowRoot,
+    ) {
+        self.damage_datalist_id_listeners_in_scope(id, Some(shadow_root));
+    }
+
+    fn damage_datalist_id_listeners_in_scope(
+        &self,
+        id: &Atom,
+        shadow_root: Option<&ShadowRoot>,
+    ) {
         if !self.accessibility_active() {
             return;
         }
         let map = self.datalist_id_listener_map.borrow();
         if let Some(listeners) = map.get(id) {
             for listener in listeners {
-                listener
-                    .upcast::<Node>()
-                    .add_pending_accessibility_damage_for_rooted_node(AccessibilityDamage::Node);
+                let listener_shadow_root = listener.upcast::<Node>().containing_shadow_root();
+                let in_scope = match shadow_root {
+                    Some(shadow_root) => listener_shadow_root.is_some_and(|listener_root| {
+                        std::ptr::eq(&*listener_root, shadow_root)
+                    }),
+                    None => listener_shadow_root.is_none(),
+                };
+                if in_scope {
+                    listener
+                        .upcast::<Node>()
+                        .add_pending_accessibility_damage_for_rooted_node(AccessibilityDamage::Node);
+                }
             }
         }
     }

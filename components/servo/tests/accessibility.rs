@@ -2616,6 +2616,36 @@ fn test_accessibility_datalist_combobox() {
 }
 
 #[test]
+fn test_accessibility_datalist_combobox_shadow_root() {
+    let url = "data:text/html,<!DOCTYPE html><datalist id='late'><option value='Light'></option></datalist><div id='host'></div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    fn input_node<'tree>(
+        tree: &'tree accesskit_consumer::Tree,
+    ) -> accesskit_consumer::NodeRef<'tree> {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_first_matching_node(root, |node| node.data().html_id() == Some("shadow-input"))
+            .expect("shadow input should be exposed")
+    }
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('host').attachShadow({mode:'open'}).innerHTML = '<input id=shadow-input type=text list=late>';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_eq!(input_node(&tree).role(), Role::TextInput);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('host').shadowRoot.getElementById('shadow-input').insertAdjacentHTML('afterend','<datalist id=\"late\"><option value=\"Oslo\"></option></datalist>');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let input = input_node(&tree);
+    assert_eq!(input.role(), Role::ComboBox);
+    assert_eq!(input.data().auto_complete(), Some(AutoComplete::List));
+}
+
+#[test]
 fn test_accessibility_aria_multiselectable() {
     let url = "data:text/html,<!DOCTYPE html><div id='list' role='listbox' aria-multiselectable='true'><div role='option'>One</div></div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
