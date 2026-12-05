@@ -37,13 +37,14 @@ The implementation does not mutate the DOM and does not insert `<br>` into the w
 Linux compile validation passes with `cargo check -p servo --no-default-features --features
 harfrust`. The `test_empty_contenteditable_paints_visual_caret` webview pixel test verifies that a
 blue caret is painted in an absolutely positioned childless host after focus and selection collapse,
-and that it disappears after the selection is removed. The test uses a painted host background to
-ensure that caret paint order is visible above the host background.
+that it disappears after the selection is removed, and that a childless inline-level editing host in
+a non-empty line also paints a caret. The block-level case uses a painted host background to ensure
+that caret paint order is visible above the host background. The inline case disables the focus
+outline because a zero-width inline host's outline would otherwise cover the caret being measured;
+whether focus outlines should be adjusted for empty inline editing hosts is a separate UX question.
 
 ## Remaining limitation
 
 Caret height for `line-height: normal` currently uses the computed font size rather than the first
 font's line-gap metric because box-fragment display-list construction does not have access to font
-metrics. Explicit numeric and length line heights are honored. Empty inline-level editing hosts use
-the same box-fragment mechanism when inline layout creates a fragment for them, but they do not yet
-have dedicated pixel coverage.
+metrics. Explicit numeric and length line heights are honored.
