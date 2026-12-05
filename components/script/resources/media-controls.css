@@ -244,6 +244,7 @@
   overflow-wrap: break-word;
   text-wrap: balance;
   font: 5vh sans-serif;
+  line-height: 1.15;
 }
 
 .cue-container > span > span {
