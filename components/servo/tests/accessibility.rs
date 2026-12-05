@@ -6393,6 +6393,29 @@ fn test_accessibility_chinese_counter_styles() {
     );
 }
 
+
+#[test]
+fn test_accessibility_canonical_cjk_counter_style_names() {
+    let url = "data:text/html,<!DOCTYPE html><style>.a{counter-reset:n 1111}.a::before{content:counter(n,japanese)}.b{counter-reset:n 1111}.b::before{content:counter(n,korean-hangul)}.c{counter-reset:n 1111}.c::before{content:counter(n,korean-hanja)}.d{counter-reset:n 101}.d::before{content:counter(n,simp-chinese)}.e{counter-reset:n 10000}.e::before{content:counter(n,trad-chinese)}</style><div class='a'>ra</div><div class='b'>rb</div><div class='c'>rc</div><div class='d'>rd</div><div class='e'>re</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| {
+            matches!(
+                value,
+                "千百十一" | "일천일백일십일" | "一千零一" | "一百零一" | "一萬"
+            )
+        })
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(
+        values,
+        vec!["千百十一", "일천일백일십일", "千百十一", "一百零一", "一萬"]
+    );
+}
+
 #[test]
 fn test_accessibility_generated_content_counter_values() {
     let url = "data:text/html,<!DOCTYPE html><style>div{counter-increment:n 2}div::before{content:counter(n)}</style><div>one</div><div>two</div>";
