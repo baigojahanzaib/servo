@@ -6168,6 +6168,16 @@ fn test_accessibility_generated_content_alt_attr() {
     );
 }
 
+
+#[test]
+fn test_accessibility_generated_content_attr_fallback() {
+    let url = "data:text/html,<!DOCTYPE html><style>.missing::before{content:attr(nope, 'fallback')}.present::before{content:attr(data-label, 'fallback')}</style><div class='missing'>one</div><div class='present' data-label='actual'>two</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    assert!(find_first_matching_node(root.clone(), |node| node.value().as_deref() == Some("fallback")).is_some());
+    assert!(find_first_matching_node(root, |node| node.value().as_deref() == Some("actual")).is_some());
+}
+
 #[test]
 fn test_accessibility_generated_content_attr() {
     let url = "data:text/html,<!DOCTYPE html><style>div::before{content:attr(data-label)}</style><div id='target' data-label='hello'>real</div>";

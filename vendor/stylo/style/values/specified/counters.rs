@@ -184,7 +184,15 @@ impl Parse for Content {
                     let result = match_ignore_ascii_case! { &name,
                         "attr" => input.parse_nested_block(|input| {
                             let name = CustomIdent::parse(input, &[])?;
-                            Ok(generics::ContentItem::Attr(name))
+                            let fallback = input
+                                .try_parse(|input| {
+                                    input.expect_comma()?;
+                                    input.expect_string().map(|string| {
+                                        string.as_ref().to_owned().into()
+                                    })
+                                })
+                                .ok();
+                            Ok(generics::ContentItem::Attr(name, fallback))
                         }),
                         "counter" if alt_start.is_none() => input.parse_nested_block(|input| {
                             let name = CustomIdent::parse(input, &[])?;

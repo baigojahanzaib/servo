@@ -463,7 +463,7 @@ fn generated_content_style_from_style(
     let contains_textual_content = visual_items.iter().any(|item| {
         match item {
             ContentItem::String(string) => !string.trim().is_empty(),
-            ContentItem::Attr(_) |
+            ContentItem::Attr(..) |
             ContentItem::Counter(..) |
             ContentItem::Counters(..) |
             ContentItem::OpenQuote |
@@ -476,14 +476,17 @@ fn generated_content_style_from_style(
             .iter()
             .filter_map(|item| match item {
                 ContentItem::String(string) => Some(string.to_string()),
-                ContentItem::Attr(name) => dom_node.as_element().and_then(|element| {
-                    element
-                        .attribute_as_str(
-                            &ns!(),
-                            &web_atoms::LocalName::from(name.0.as_ref() as &str),
-                        )
-                        .map(str::to_owned)
-                }),
+                ContentItem::Attr(name, fallback) => {
+                    let attribute_value = dom_node.as_element().and_then(|element| {
+                        element
+                            .attribute_as_str(
+                                &ns!(),
+                                &web_atoms::LocalName::from(name.0.as_ref() as &str),
+                            )
+                            .map(str::to_owned)
+                    });
+                    attribute_value.or_else(|| fallback.as_ref().map(|value| value.to_string()))
+                },
                 _ => None,
             })
             .collect::<Vec<_>>()
