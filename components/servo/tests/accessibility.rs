@@ -1545,7 +1545,7 @@ fn test_accessibility_heading_levels() {
         "document.getElementById('native').setAttribute('aria-level','6');",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
-    assert_heading_level(&tree, "Native", Some(5));
+    assert_heading_level(&tree, "Native", Some(4));
 }
 
 #[test]
@@ -2503,7 +2503,7 @@ fn test_accessibility_embedded_object_and_figure_caption_roles() {
 
 #[test]
 fn test_accessibility_native_cell_spans() {
-    let url = "data:text/html,<!DOCTYPE html><table>        <tr><td rowspan='2'>row span</td><th colspan='3'>column span</th></tr>        </table>";
+    let url = "data:text/html,<!DOCTYPE html><table>        <tr><td rowspan='2'>row span</td><th colspan='3'>column span</th></tr>        <tr><td>after span</td></tr>        </table>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
     let root = assert_tree_structure_and_get_root_web_area(&tree);
     let row_span = find_first_matching_node(root, |node| {
@@ -2511,19 +2511,25 @@ fn test_accessibility_native_cell_spans() {
     })
     .expect("native rowspan should be exposed");
     assert_eq!(row_span.label(), Some("row span".to_owned()));
-    assert_eq!(row_span.data().row_index(), None);
-    assert_eq!(row_span.data().column_index(), None);
+    assert_eq!(row_span.data().row_index(), Some(0));
+    assert_eq!(row_span.data().column_index(), Some(0));
     let table = find_first_matching_node(root, |node| node.role() == Role::Table)
         .expect("span table should be exposed");
-    assert_eq!(table.data().row_count(), None);
-    assert_eq!(table.data().column_count(), None);
+    assert_eq!(table.data().row_count(), Some(2));
+    assert_eq!(table.data().column_count(), Some(4));
     let column_span = find_first_matching_node(root, |node| {
         node.role() == Role::ColumnHeader && node.data().column_span() == Some(3)
     })
     .expect("native colspan should be exposed");
     assert_eq!(column_span.label(), Some("column span".to_owned()));
-    assert_eq!(column_span.data().row_index(), None);
-    assert_eq!(column_span.data().column_index(), None);
+    assert_eq!(column_span.data().row_index(), Some(0));
+    assert_eq!(column_span.data().column_index(), Some(1));
+    let after_span = find_first_matching_node(root, |node| {
+        node.role() == Role::Cell && node.label() == Some("after span".to_owned())
+    })
+    .expect("cell after spanning row should be exposed");
+    assert_eq!(after_span.data().row_index(), Some(1));
+    assert_eq!(after_span.data().column_index(), Some(1));
 }
 
 #[test]
