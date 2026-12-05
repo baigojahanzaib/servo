@@ -1,4 +1,4 @@
-# Increment 374: Replaced-object platform-leaf text emission
+# Increment 383: Replaced-object platform-leaf text emission
 
 ## Finding
 
