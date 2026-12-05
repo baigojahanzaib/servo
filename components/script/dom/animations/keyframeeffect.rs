@@ -192,6 +192,19 @@ impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
         Ok(effect)
     }
 
+    /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-target>
+    fn GetTarget(&self) -> Option<DomRoot<Element>> {
+        self.target_element.get()
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-target>
+    fn SetTarget(&self, target: Option<&Element>) {
+        self.target_element.set(target);
+        crate::dom::document::animation_manager::replace_script_animation_keyframes(
+            self.upcast::<AnimationEffect>(),
+        );
+    }
+
     /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-getkeyframes>
     fn GetKeyframes(
         &self,
