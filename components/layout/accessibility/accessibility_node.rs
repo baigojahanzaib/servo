@@ -13,20 +13,23 @@ use euclid::Rect;
 use icu_segmenter::{GraphemeClusterSegmenter, WordSegmenter};
 use layout_api::{
     ARIA_ROLE_TO_ACCESSKIT_ROLE, AccessibilityDamage, AccessibilityDocumentSelection,
-    AccessibilityDocumentSelectionEndpoint, BoxAreaType, LayoutElement, LayoutNode,
+    AccessibilityDocumentSelectionEndpoint, BoxAreaType, Layout, LayoutElement, LayoutNode,
     LayoutNodeType, SUPPORTED_ARIA_ROLES,
 };
 use log::trace;
 use num_traits::ToPrimitive;
 use rustc_hash::{FxHashMap, FxHashSet};
 use script::layout_dom::{ServoLayoutElement, ServoLayoutNode};
+use servo_arc::Arc as ServoArc;
 use servo_base::print_tree::PrintTree;
 use servo_base::text::{AssumeUnder4GB, RangeAny, Utf32CodeUnits};
 use servo_config::pref;
+use style::Zero;
 use style::counter_style::CounterStyle;
 use style::computed_values::overflow_x::T as ComputedOverflow;
 use style::dom::{NodeInfo, OpaqueNode};
 use style::values::computed::{BaselineShift, Image, TextDecorationLine};
+use style::values::generics::font::LineHeight;
 
 use style::values::computed::font::SingleFontFamily;
 use style::values::generics::box_::BaselineShiftKeyword;
@@ -52,6 +55,66 @@ fn au_rect_to_accesskit_rect(rect: Rect<Au, CSSPixel>) -> accesskit::Rect {
         rect.max_x().to_f64_px(),
         rect.max_y().to_f64_px(),
     )
+}
+
+/// Compute the logical insertion-point rectangle for an empty editable host.
+///
+/// Empty hosts have no DOM text node from which layout can derive text fragment geometry,
+/// so the synthetic empty editable text run uses the host content-box start edge and the
+/// host's font line height. This matches AccessKit's empty-text-run geometry contract:
+/// the run bounds are already the zero-width caret rectangle, while its character metrics
+/// are explicitly empty.
+fn empty_editable_insertion_bounds(
+    dom_node: &ServoLayoutNode<'_>,
+    context: &AccessibilityContext,
+) -> Option<accesskit::Rect> {
+    let dom_element = dom_node.as_element()?;
+    let data = dom_element.element_data();
+    let style = data.styles.primary();
+    let font = style.get_font();
+    let font_context = context.layout_thread.font_context();
+    let font_group = font_context.font_group_with_size(
+        ServoArc::new(font.clone()),
+        font.font_size.computed_size().into(),
+    );
+    let font_metrics = font_group
+        .first(font_context)
+        .map(|font| font.metrics().clone())
+        .unwrap_or_default();
+    let mut line_height = match font.line_height {
+        LineHeight::Normal => font_metrics.line_gap,
+        LineHeight::Number(number) => (font.font_size.computed_size() * number.0).into(),
+        LineHeight::Length(length) => length.0.into(),
+    };
+    if line_height <= Au::zero() {
+        line_height = font.font_size.computed_size().into();
+    }
+
+    let content_rect = process_box_area_request(
+        context.layout_thread,
+        context.stacking_context_tree,
+        *dom_node,
+        BoxAreaType::Content,
+        BoxAreaInclusion::Inlines,
+    )?;
+    let min_x = content_rect.min_x().to_f64_px();
+    let max_x = content_rect.max_x().to_f64_px();
+    let min_y = content_rect.min_y().to_f64_px();
+    let max_y = content_rect.max_y().to_f64_px();
+    let line_height = line_height.to_f64_px();
+
+    if style.writing_mode.is_vertical() {
+        let y = if style.writing_mode.is_inline_tb() { min_y } else { max_y };
+        let (x0, x1) = if style.writing_mode.is_vertical_lr() {
+            (min_x, min_x + line_height)
+        } else {
+            (max_x - line_height, max_x)
+        };
+        Some(accesskit::Rect::new(x0, y, x1, y))
+    } else {
+        let x = if style.writing_mode.is_bidi_ltr() { min_x } else { max_x };
+        Some(accesskit::Rect::new(x, min_y, x, min_y + line_height))
+    }
 }
 
 fn accesskit_simple_color(value: &str) -> Option<accesskit::Color> {
@@ -566,6 +629,8 @@ impl AccessibilityNode {
                 synthetic.set_role(Role::TextRun);
                 synthetic.set_value("");
                 synthetic.set_text_segmentation_for_text("");
+                synthetic.accesskit_node.set_character_positions([]);
+                synthetic.accesskit_node.set_character_widths([]);
                 synthetic.parent_node = Some(ref_self.downgrade());
             }
             self.child_nodes.push(synthetic_ref);
@@ -2138,6 +2203,7 @@ impl AccessibilityNode {
             Some(bounds) => self.set_bounds(bounds),
             None => self.clear_bounds(),
         }
+        local_damage.insert(self.update_empty_editable_text_run_geometry(dom_node, context));
         local_damage
     }
 
@@ -2182,6 +2248,36 @@ impl AccessibilityNode {
             },
         }
         local_damage
+    }
+
+    /// Keep the synthetic empty editable text run aligned with the host's insertion point.
+    fn update_empty_editable_text_run_geometry(
+        &mut self,
+        dom_node: &ServoLayoutNode<'_>,
+        context: &AccessibilityContext,
+    ) -> LocalAccessibilityDamage {
+        let Some(synthetic_id) = self.empty_editable_text_run else {
+            return LocalAccessibilityDamage::empty();
+        };
+        let Some(synthetic_ref) = self
+            .child_nodes
+            .iter()
+            .find(|child| child.borrow().id() == synthetic_id)
+        else {
+            return LocalAccessibilityDamage::empty();
+        };
+        let mut synthetic = synthetic_ref.borrow_mut();
+        let old_bounds = synthetic.bounds();
+        match empty_editable_insertion_bounds(dom_node, context) {
+            Some(bounds) => synthetic.set_bounds(bounds),
+            None => synthetic.clear_bounds(),
+        }
+        if synthetic.bounds() == old_bounds {
+            LocalAccessibilityDamage::empty()
+        } else {
+            self.dirty_state |= DirtyState::DescendantHasDamage;
+            LocalAccessibilityDamage::StateChanged
+        }
     }
 
     /// Update the element's own definitive `contenteditable` state. Inherited
