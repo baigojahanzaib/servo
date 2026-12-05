@@ -638,6 +638,201 @@ fn test_accessibility_bounds() {
 }
 
 #[test]
+fn test_accessibility_css_transform_translation() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div id='box' style='position:absolute;left:10px;top:20px;                 width:100px;height:50px;transform:translate(30px, 40px)'></div>               </body>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let div = find_first_matching_node(root, |node| node.data().html_tag() == Some("div"))
+        .expect("Document should contain a div");
+
+    assert_rect_eq(
+        div.raw_bounds().expect("div should have raw bounds"),
+        Rect::new(10.0, 20.0, 110.0, 70.0),
+    );
+    assert_eq!(
+        div.direct_transform(),
+        Affine::translate((30.0, 40.0))
+    );
+    assert_rect_eq(
+        div.bounding_box().expect("div should have transformed bounds"),
+        Rect::new(40.0, 60.0, 140.0, 110.0),
+    );
+}
+
+#[test]
+fn test_accessibility_css_transform_origin() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div id='box' style='position:absolute;left:100px;top:200px;                 width:100px;height:50px;transform:rotate(90deg)'></div>               </body>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let div = find_first_matching_node(root, |node| node.data().html_tag() == Some("div"))
+        .expect("Document should contain a div");
+
+    assert_rect_eq(
+        div.raw_bounds().expect("div should have raw bounds"),
+        Rect::new(100.0, 200.0, 200.0, 250.0),
+    );
+    assert_rect_eq(
+        div.bounding_box().expect("div should have rotated bounds"),
+        Rect::new(125.0, 175.0, 175.0, 275.0),
+    );
+}
+
+#[test]
+fn test_accessibility_nested_css_transforms_compose() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div id='outer' style='position:absolute;left:100px;top:100px;                 width:100px;height:100px;transform:translate(10px, 20px)'>                   <div id='inner' style='width:50px;height:50px;                   transform:translate(5px, 7px)'></div>                 </div>               </body>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let containers = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.role() == Role::GenericContainer
+    });
+    let outer = containers.first().expect("outer container should be exposed");
+    let inner = containers.get(1).expect("inner container should be exposed");
+
+    assert_rect_eq(
+        outer
+            .bounding_box()
+            .expect("outer should have transformed bounds"),
+        Rect::new(110.0, 120.0, 210.0, 220.0),
+    );
+    assert_eq!(inner.direct_transform(), Affine::translate((5.0, 7.0)));
+    assert_rect_eq(
+        inner
+            .bounding_box()
+            .expect("inner should have transformed bounds"),
+        Rect::new(115.0, 127.0, 165.0, 177.0),
+    );
+}
+
+#[test]
+fn test_accessibility_untransformed_child_does_not_reapply_parent_transform() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div id='outer' style='position:absolute;left:100px;top:100px;                 width:100px;height:100px;transform:translate(10px, 20px)'>                   <div id='inner' style='width:50px;height:50px'></div>                 </div>               </body>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let containers = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.role() == Role::GenericContainer
+    });
+    let inner = containers.get(1).expect("inner container should be exposed");
+
+    assert_eq!(inner.direct_transform(), Affine::IDENTITY);
+    assert_rect_eq(
+        inner
+            .bounding_box()
+            .expect("inner should inherit only its parent's transform"),
+        Rect::new(110.0, 120.0, 160.0, 170.0),
+    );
+}
+
+#[test]
+fn test_accessibility_inline_transform_does_not_apply() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <span id='inline' style='transform:translate(30px, 40px)'>text</span>               </body>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let span = find_first_matching_node(root, |node| node.data().html_tag() == Some("span"))
+        .expect("Document should contain a span");
+
+    assert_eq!(span.direct_transform(), Affine::IDENTITY);
+}
+
+#[test]
+fn test_accessibility_individual_transform_properties() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div id='box' style='width:100px;height:50px;                 translate:30px 40px'></div>               </body>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let div = find_first_matching_node(root, |node| node.data().html_tag() == Some("div"))
+        .expect("Document should contain a div");
+
+    assert_eq!(div.direct_transform(), Affine::translate((30.0, 40.0)));
+    assert_rect_eq(
+        div.bounding_box().expect("div should have translated bounds"),
+        Rect::new(30.0, 40.0, 130.0, 90.0),
+    );
+}
+
+#[test]
+fn test_accessibility_nested_rotation_and_translation_compose() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div id='outer' style='position:absolute;left:100px;top:100px;                 width:100px;height:100px;transform:rotate(90deg);transform-origin:0 0'>                   <div id='inner' style='width:50px;height:50px;                   transform:translate(10px, 20px)'></div>                 </div>               </body>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let containers = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.role() == Role::GenericContainer
+    });
+    let inner = containers.get(1).expect("inner container should be exposed");
+
+    assert_rect_eq(
+        inner
+            .bounding_box()
+            .expect("inner should compose parent rotation and local translation"),
+        Rect::new(30.0, 110.0, 80.0, 160.0),
+    );
+}
+
+#[test]
+fn test_accessibility_dynamic_css_transform_updates() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div id='box' style='width:100px;height:50px'></div>               </body>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "box.style.transform = 'translate(30px, 40px)'",
+    );
+    let update = expect_single_update(&servo_test, delegate.clone());
+    tree.update_and_process_changes(update, &mut NoOpChangeHandler);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let div = find_first_matching_node(root, |node| node.data().html_tag() == Some("div"))
+        .expect("Document should contain a div");
+    assert_rect_eq(
+        div.bounding_box().expect("div should have translated bounds"),
+        Rect::new(30.0, 40.0, 130.0, 90.0),
+    );
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "box.style.transform = 'none'",
+    );
+    let update = expect_single_update(&servo_test, delegate);
+    tree.update_and_process_changes(update, &mut NoOpChangeHandler);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let div = find_first_matching_node(root, |node| node.data().html_tag() == Some("div"))
+        .expect("Document should contain a div");
+    assert_eq!(div.direct_transform(), Affine::IDENTITY);
+    assert_rect_eq(
+        div.bounding_box().expect("div should have untransformed bounds"),
+        Rect::new(0.0, 0.0, 100.0, 50.0),
+    );
+}
+
+#[test]
+fn test_accessibility_css_transform_composes_with_scroll() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <main id='main' style='width:100px;height:100px;overflow:scroll'>                   <article style='width:80px;height:50px;transform:scale(2);transform-origin:0 0'></article>                   <div style='height:1000px'></div>                 </main>               </body>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let article = find_first_matching_node(root, |node| node.role() == Role::Article)
+        .expect("Document should contain an article");
+    assert_rect_eq(
+        article
+            .bounding_box()
+            .expect("article should have transformed bounds"),
+        Rect::new(0.0, 0.0, 160.0, 100.0),
+    );
+
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "main.scrollTo(0, 500);");
+    let update = expect_single_update(&servo_test, delegate);
+    tree.update_and_process_changes(update, &mut NoOpChangeHandler);
+
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let article = find_first_matching_node(root, |node| node.role() == Role::Article)
+        .expect("Document should contain an article");
+    assert_rect_eq(
+        article
+            .bounding_box()
+            .expect("article should compose CSS and scroll transforms"),
+        Rect::new(0.0, -500.0, 160.0, -400.0),
+    );
+}
+
+#[test]
 fn test_accessibility_webview_bounds_updated_after_hidpi_change() {
     let (servo_test, delegate, webview, mut tree) =
         build_webview_and_tree("data:text/html,<!DOCTYPE html>");
