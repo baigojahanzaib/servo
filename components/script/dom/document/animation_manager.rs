@@ -45,10 +45,12 @@ use webrender_api::units::LayoutTransform;
 
 use crate::dom::NodeFlags;
 use crate::dom::animationevent::AnimationEvent;
+use crate::dom::animationplaybackevent::AnimationPlaybackEvent;
 use crate::dom::bindings::codegen::Bindings::AnimationBinding::{
     AnimationPlayState, AnimationReplaceState,
 };
 use crate::dom::bindings::codegen::Bindings::AnimationEventBinding::AnimationEventInit;
+use crate::dom::bindings::codegen::Bindings::AnimationPlaybackEventBinding::AnimationPlaybackEventInit;
 use crate::dom::bindings::codegen::Bindings::EventBinding::EventInit;
 use crate::dom::bindings::codegen::Bindings::TransitionEventBinding::TransitionEventInit;
 use crate::dom::bindings::inheritance::Castable;
@@ -220,6 +222,26 @@ impl AnimationManager {
         found
     }
 
+    fn fire_script_playback_event(
+        window: &Window,
+        cx: &mut js::context::JSContext,
+        animation: &crate::dom::types::Animation,
+        type_: Atom,
+    ) {
+        let init = AnimationPlaybackEventInit {
+            parent: EventInit {
+                bubbles: false,
+                cancelable: false,
+                composed: false,
+            },
+            currentTime: animation.current_time_ms().and_then(Finite::new),
+            timelineTime: Finite::new(window.Document().current_animation_timeline_value() * 1000.0),
+        };
+        AnimationPlaybackEvent::new(cx, window, type_, &init)
+            .upcast::<Event>()
+            .fire(cx, animation.upcast());
+    }
+
     fn script_effect_replacement_signature(
         effect: &crate::dom::types::AnimationEffect,
     ) -> Option<(OpaqueNode, Vec<PropertyId>)> {
@@ -272,7 +294,11 @@ impl AnimationManager {
     /// covered by higher-composite-order replaceable animations. Matching is
     /// deliberately conservative: only exact property ids on the same target
     /// count as coverage, so shorthand/longhand overlap never causes removal.
-    fn remove_replaced_script_animations(&self, cx: &mut js::context::JSContext) {
+    fn remove_replaced_script_animations(
+        &self,
+        window: &Window,
+        cx: &mut js::context::JSContext,
+    ) {
         let mut removed_animations = Vec::new();
         {
             let animations = self.script_animations.borrow();
@@ -312,10 +338,7 @@ impl AnimationManager {
                 |input| input.replaced_removed = true,
                 |entry| entry.replaced_removed = true,
             );
-            use crate::dom::bindings::inheritance::Castable;
-            animation
-                .upcast::<crate::dom::eventtarget::EventTarget>()
-                .fire_event(cx, stylo_atoms::atom!("remove"));
+            Self::fire_script_playback_event(window, cx, &animation, stylo_atoms::atom!("remove"));
         }
     }
 
@@ -1423,19 +1446,15 @@ impl AnimationManager {
         for animation in script_finishes {
             use crate::dom::bindings::inheritance::Castable;
             animation.resolve_finished_promise(cx);
-            animation
-                .upcast::<crate::dom::eventtarget::EventTarget>()
-                .fire_event(cx, stylo_atoms::atom!("finish"));
+            Self::fire_script_playback_event(window, cx, &animation, stylo_atoms::atom!("finish"));
         }
-        self.remove_replaced_script_animations(cx);
+        self.remove_replaced_script_animations(window, cx);
 
         let script_cancels = std::mem::take(&mut *self.pending_script_cancels.safe_borrow_mut(cx.no_gc()));
         for (animation, effect) in script_cancels {
             use crate::dom::bindings::inheritance::Castable;
             animation.reject_finished_promise(cx);
-            animation
-                .upcast::<crate::dom::eventtarget::EventTarget>()
-                .fire_event(cx, stylo_atoms::atom!("cancel"));
+            Self::fire_script_playback_event(window, cx, &animation, stylo_atoms::atom!("cancel"));
             unregister_script_animation(&effect, &animation);
         }
 
