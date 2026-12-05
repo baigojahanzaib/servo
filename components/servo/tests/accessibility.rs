@@ -1977,6 +1977,25 @@ fn test_accessibility_basic_table_structure() {
 }
 
 #[test]
+fn test_accessibility_native_table_counts() {
+    let url = "data:text/html,<!DOCTYPE html><table><tr><th>A</th><th>B</th></tr><tr><td>C</td><td>D</td></tr></table><table aria-rowcount='9' aria-colcount='7' aria-label='explicit'><tr><td>E</td></tr></table>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let native = find_first_matching_node(root, |node| {
+        node.role() == Role::Table && node.label() == None
+    })
+    .expect("native table should be exposed");
+    assert_eq!(native.data().row_count(), Some(2));
+    assert_eq!(native.data().column_count(), Some(2));
+    let explicit = find_first_matching_node(root, |node| {
+        node.role() == Role::Table && node.label() == Some("explicit".to_owned())
+    })
+    .expect("explicit-count table should be exposed");
+    assert_eq!(explicit.data().row_count(), Some(9));
+    assert_eq!(explicit.data().column_count(), Some(7));
+}
+
+#[test]
 fn test_accessibility_native_table_cell_indexes() {
     let url = "data:text/html,<!DOCTYPE html><table><tr><th>A</th><th>B</th></tr><tr><td>C</td><td>D</td></tr><tr><td aria-rowindex='5' aria-colindex='3'>E</td></tr></table>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
@@ -2494,6 +2513,10 @@ fn test_accessibility_native_cell_spans() {
     assert_eq!(row_span.label(), Some("row span".to_owned()));
     assert_eq!(row_span.data().row_index(), None);
     assert_eq!(row_span.data().column_index(), None);
+    let table = find_first_matching_node(root, |node| node.role() == Role::Table)
+        .expect("span table should be exposed");
+    assert_eq!(table.data().row_count(), None);
+    assert_eq!(table.data().column_count(), None);
     let column_span = find_first_matching_node(root, |node| {
         node.role() == Role::ColumnHeader && node.data().column_span() == Some(3)
     })

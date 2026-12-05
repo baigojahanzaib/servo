@@ -150,6 +150,47 @@ fn collect_table_rows<'dom>(
     }
 }
 
+
+/// Infer simple native table dimensions in tree order. As with cell indexes,
+/// span-using tables are skipped rather than exposing incorrect dimensions.
+fn native_table_counts(dom_element: &ServoLayoutElement<'_>) -> Option<(usize, usize)> {
+    if dom_element.local_name() != &local_name!("table") {
+        return None;
+    }
+    let table_node = dom_element.as_node();
+    let mut rows = Vec::new();
+    collect_table_rows(table_node, &mut rows);
+    let mut column_count = 0;
+    for row in &rows {
+        let mut row_column_count = 0;
+        for child in row.dom_children() {
+            let Some(element) = child.as_html_element() else {
+                continue;
+            };
+            if !matches!(
+                element.local_name(),
+                &local_name!("td") | &local_name!("th")
+            ) {
+                continue;
+            }
+            let has_span = [&local_name!("rowspan"), &local_name!("colspan")]
+                .into_iter()
+                .any(|name| {
+                    element
+                        .attribute_as_str(&ns!(), name)
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                        .is_some_and(|value| value > 1)
+                });
+            if has_span {
+                return None;
+            }
+            row_column_count += 1;
+        }
+        column_count = column_count.max(row_column_count);
+    }
+    (column_count > 0).then(|| (rows.len(), column_count))
+}
+
 /// Infer simple native table cell indexes in tree order. Tables using spans are
 /// intentionally skipped rather than exposing incorrect grid coordinates; full
 /// table-grid span placement is a separate increment.
@@ -1478,6 +1519,7 @@ impl AccessibilityNode {
             .flatten()
         };
         let native_table_cell_indexes = native_table_cell_indexes(dom_element);
+        let native_table_counts = native_table_counts(dom_element);
         let mut local_damage = LocalAccessibilityDamage::empty();
         local_damage.insert(self.set_or_clear_usize_property(
             positive_integer(&local_name!("aria-rowindex"))
@@ -1519,13 +1561,15 @@ impl AccessibilityNode {
             accesskit::Node::clear_position_in_set,
         ));
         local_damage.insert(self.set_or_clear_usize_property(
-            positive_integer(&local_name!("aria-rowcount")),
+            positive_integer(&local_name!("aria-rowcount"))
+                .or_else(|| native_table_counts.map(|(row_count, _)| row_count)),
             self.accesskit_node.row_count(),
             accesskit::Node::set_row_count,
             accesskit::Node::clear_row_count,
         ));
         local_damage.insert(self.set_or_clear_usize_property(
-            positive_integer(&local_name!("aria-colcount")),
+            positive_integer(&local_name!("aria-colcount"))
+                .or_else(|| native_table_counts.map(|(_, column_count)| column_count)),
             self.accesskit_node.column_count(),
             accesskit::Node::set_column_count,
             accesskit::Node::clear_column_count,
