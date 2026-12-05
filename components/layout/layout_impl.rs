@@ -1663,13 +1663,15 @@ impl LayoutThread {
         image_resolver: &Arc<ImageResolver>,
         mut accessibility_damage: Option<&mut AccessibilityDamageMap<'dom>>,
     ) -> (ReflowPhasesRun, IFrameSizes, WebFontSetDifference) {
-        let structural_damage_pending = reflow_request.restyle.as_ref().is_some_and(|restyle| {
-            restyle.pending_restyles.iter().any(|(_, pending_restyle)| {
-                LayoutDamage::from(pending_restyle.damage).intersects(
-                    LayoutDamage::BoxDamage | LayoutDamage::DescendantHasBoxDamage,
-                )
-            })
-        });
+        // Generated counters and quote depth are document-order state. Even a style-only
+        // counter/content mutation can invalidate clean following siblings, while structural
+        // damage can remove the element that used to establish that state. Pending restyles do
+        // not record which property changed, so any restyle in a document using this state is
+        // conservatively treated as potentially document-order-significant.
+        let document_order_damage_pending = reflow_request
+            .restyle
+            .as_ref()
+            .is_some_and(|restyle| !restyle.pending_restyles.is_empty());
         let mut snapshot_map = SnapshotMap::new();
         let _snapshot_setter = match reflow_request.restyle.as_mut() {
             Some(restyle) => SnapshotSetter::new(restyle, &mut snapshot_map),
@@ -1758,11 +1760,11 @@ impl LayoutThread {
             quote_states: Mutex::default(),
         };
 
-        // Generated quote depth and counter values are document-order state, so structural damage
-        // can invalidate generated text in later siblings that remain otherwise clean. When
-        // structural damage is pending in a document using that state, start damage propagation at
+        // Generated quote depth and counter values are document-order state, so restyle or
+        // structural damage can invalidate generated text in later siblings that remain otherwise
+        // clean. When damage is pending in a document using that state, start damage propagation at
         // the root with full box damage so reused per-DOM boxes cannot preserve stale text.
-        let invalidates_generated_document_order_state = structural_damage_pending &&
+        let invalidates_generated_document_order_state = document_order_damage_pending &&
             subtree_uses_generated_document_order_state(&layout_context, root_element.as_node());
         if invalidates_generated_document_order_state {
             if let Some(mut data) = dangerous_root_element.mutate_data() {
