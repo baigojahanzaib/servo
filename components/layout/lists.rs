@@ -60,6 +60,7 @@ pub(crate) fn make_marker<'dom>(
                     "list-item",
                 )
                 .unwrap_or(0),
+                marker_info.style.writing_mode.is_bidi_ltr(),
             )?)])
         })?,
     };
@@ -411,6 +412,7 @@ fn fallback_counter_representation(
     fallback: Option<&Fallback>,
     value: i32,
     depth: usize,
+    is_ltr: bool,
 ) -> CustomCounterRepresentation {
     if depth >= 16 {
         return decimal_counter_representation(value);
@@ -418,7 +420,7 @@ fn fallback_counter_representation(
     let Some(fallback) = fallback else {
         return decimal_counter_representation(value);
     };
-    generate_named_counter_representation_parts(context, &fallback.0.0, value, depth + 1)
+    generate_named_counter_representation_parts(context, &fallback.0.0, value, depth + 1, is_ltr)
 }
 
 fn counter_style_metadata(
@@ -440,6 +442,7 @@ fn generate_effective_counter_representation_parts(
     style: &EffectiveCounterStyle,
     value: i32,
     depth: usize,
+    is_ltr: bool,
 ) -> CustomCounterRepresentation {
     if depth >= 16 {
         return decimal_counter_representation(value);
@@ -447,7 +450,7 @@ fn generate_effective_counter_representation_parts(
     if let Some(ranges) = style.range.as_ref() &&
         !counter_value_in_ranges(value, ranges)
     {
-        return fallback_counter_representation(context, style.fallback.as_ref(), value, depth);
+        return fallback_counter_representation(context, style.fallback.as_ref(), value, depth, is_ltr);
     }
 
     let mut negative_prefix = String::new();
@@ -484,6 +487,7 @@ fn generate_effective_counter_representation_parts(
         EffectiveCounterAlgorithm::Predefined(name) => Some(generate_predefined_counter_representation(
             &CounterStyle::Name(style::values::CustomIdent(name.clone())),
             value,
+            is_ltr,
         )),
         EffectiveCounterAlgorithm::System {
             system,
@@ -543,7 +547,7 @@ fn generate_effective_counter_representation_parts(
     };
 
     let Some(magnitude) = magnitude else {
-        return fallback_counter_representation(context, style.fallback.as_ref(), value, depth);
+        return fallback_counter_representation(context, style.fallback.as_ref(), value, depth, is_ltr);
     };
     let (prefix, suffix, pad) = counter_style_metadata(style);
     CustomCounterRepresentation {
@@ -561,11 +565,12 @@ fn generate_custom_counter_representation_parts(
     rule: &CounterStyleRule,
     value: i32,
     depth: usize,
+    is_ltr: bool,
 ) -> CustomCounterRepresentation {
     let Some(style) = resolve_effective_counter_style(context, rule, depth) else {
         return decimal_counter_representation(value);
     };
-    generate_effective_counter_representation_parts(context, &style, value, depth)
+    generate_effective_counter_representation_parts(context, &style, value, depth, is_ltr)
 }
 
 fn generate_custom_counter_representation(
@@ -573,8 +578,9 @@ fn generate_custom_counter_representation(
     rule: &CounterStyleRule,
     value: i32,
     depth: usize,
+    is_ltr: bool,
 ) -> String {
-    generate_custom_counter_representation_parts(context, rule, value, depth).counter_text()
+    generate_custom_counter_representation_parts(context, rule, value, depth, is_ltr).counter_text()
 }
 
 fn generate_named_counter_representation_parts(
@@ -582,14 +588,16 @@ fn generate_named_counter_representation_parts(
     name: &style::Atom,
     value: i32,
     depth: usize,
+    is_ltr: bool,
 ) -> CustomCounterRepresentation {
     if let Some(rule) = lookup_counter_style_rule(context, name) {
-        return generate_custom_counter_representation_parts(context, &rule, value, depth);
+        return generate_custom_counter_representation_parts(context, &rule, value, depth, is_ltr);
     }
     CustomCounterRepresentation {
         magnitude: generate_predefined_counter_representation(
             &CounterStyle::Name(style::values::CustomIdent(name.clone())),
             value,
+            is_ltr,
         ),
         negative_prefix: String::new(),
         negative_suffix: String::new(),
@@ -1156,18 +1164,20 @@ pub(crate) fn generate_counter_representation(
     context: &LayoutContext,
     counter_style: &CounterStyle,
     value: i32,
+    is_ltr: bool,
 ) -> String {
     if let CounterStyle::Name(name) = counter_style &&
         let Some(rule) = lookup_counter_style_rule(context, &name.0)
     {
-        return generate_custom_counter_representation(context, &rule, value, 0);
+        return generate_custom_counter_representation(context, &rule, value, 0, is_ltr);
     }
-    generate_predefined_counter_representation(counter_style, value)
+    generate_predefined_counter_representation(counter_style, value, is_ltr)
 }
 
 fn generate_predefined_counter_representation(
     counter_style: &CounterStyle,
     value: i32,
+    is_ltr: bool,
 ) -> String {
     if let CounterStyle::Name(name) = counter_style {
         if name.0 == atom!("decimal") {
@@ -1264,8 +1274,8 @@ fn generate_predefined_counter_representation(
             atom!("circle") => "\u{25E6}",          /* "◦" */
             atom!("square") => "\u{25AA}",          /* "▪" */
             atom!("disclosure-open") => "\u{25BE}", /* "▾" */
-            // TODO: Use U+25C2 "◂" depending on the direction.
-            atom!("disclosure-closed") => "\u{25B8}", /* "▸" */
+            atom!("disclosure-closed") if is_ltr => "\u{25B8}", /* "▸" */
+            atom!("disclosure-closed") => "\u{25C2}", /* "◂" */
             atom!("decimal-leading-zero") => "00",
             atom!("arabic-indic") => "\u{660}", /* "٠" */
             atom!("bengali") => "\u{9E6}",      /* "০" */
@@ -1314,6 +1324,7 @@ pub(crate) fn marker_string(
     context: &LayoutContext,
     list_style_type: &ListStyleType,
     counter_value: i32,
+    is_ltr: bool,
 ) -> Option<String> {
     let suffix = match &list_style_type.0 {
         CounterStyle::None => return None,
@@ -1356,13 +1367,13 @@ pub(crate) fn marker_string(
         let Some(rule) = lookup_counter_style_rule(context, &name.0)
     {
         return Some(
-            generate_custom_counter_representation_parts(context, &rule, counter_value, 0)
+            generate_custom_counter_representation_parts(context, &rule, counter_value, 0, is_ltr)
                 .marker_text(suffix),
         );
     }
     Some(format!(
         "{}{}",
-        generate_counter_representation(context, &list_style_type.0, counter_value),
+        generate_counter_representation(context, &list_style_type.0, counter_value, is_ltr),
         suffix
     ))
 }
