@@ -27,7 +27,7 @@ Without a shared perspective node, the previously implemented chain remains `scr
 
 ## Validation
 
-Focused Linux webview integration tests reproduce the Chromium-measured offsets above and pass for all three cases. Regression coverage for ordinary transformed sticky geometry and transformed-sticky hit testing also passes.
+Focused Linux webview integration tests reproduce the Chromium-measured offsets above and pass for all three cases. Regression coverage for ordinary transformed sticky geometry and transformed-sticky hit testing also passes. A separate real-input test verifies that the center of the perspective-projected stuck article remains hit-testable through the perspective → sticky → element-transform chain.
 
 The existing `3dtransform-and-position-sticky` WPTs are reftests without a scroll container; they exercise 3D scene intersection, not dynamic sticky compensation. Direct WPT execution remains blocked by the servoshell `accesskit_atspi_common` incompatibility documented in `inc-439-transformed-sticky-layout.md`, so WPT metadata is unchanged.
 

@@ -832,6 +832,51 @@ fn test_perspective_translate_z_zero_sticky_transform_applies_after_sticking() {
 }
 
 #[test]
+fn test_perspective_transformed_sticky_hit_testing_after_scroll() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(
+            Url::parse(
+                "data:text/html,<!DOCTYPE html> \
+                <body style='margin:0'> \
+                  <main id='scroller' style='width:100px;height:200px;overflow:hidden'> \
+                    <div style='height:500px;width:100%25'> \
+                      <div style='height:100px'></div> \
+                      <div style='height:300px;width:100%25;perspective:300px'> \
+                        <div style='height:100px'></div> \
+                        <article style='top:50px;position:sticky;height:100px;width:100%25; \
+                          transform:rotateX(60deg)' \
+                          onclick='window.clicks=(window.clicks||0)+1'></article> \
+                      </div> \
+                    </div> \
+                  </main> \
+                </body>",
+            )
+            .unwrap(),
+        )
+        .build();
+
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('scroller').scrollTo(0, 200);",
+    );
+    wait_for_webview_scene_to_be_up_to_date(&servo_test, &webview);
+
+    // Chromium and Servo both project the stuck rotated article to a quadrilateral
+    // centered around the scrollport midpoint. A real input event there must hit the
+    // article through the perspective → sticky → element-transform spatial chain.
+    click_at_point(&webview, Point2D::new(50., 100.), MouseButton::Primary);
+    assert_eq!(
+        Ok(JSValue::Number(1.0)),
+        evaluate_javascript(&servo_test, webview.clone(), "window.clicks || 0")
+    );
+}
+
+#[test]
 fn test_transformed_sticky_hit_testing_after_scroll() {
     let servo_test = ServoTest::new();
     let delegate = Rc::new(WebViewDelegateImpl::default());
