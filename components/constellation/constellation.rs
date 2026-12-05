@@ -1261,7 +1261,21 @@ where
                 self.handle_request_from_background_hang_monitor(message);
             },
             #[cfg(feature = "multiprocess")]
-            Request::RemoveProcess(index) => self.process_manager.remove(index),
+            Request::RemoveProcess(index) => {
+                let dead_event_loop = self.process_manager.remove(index);
+                if let Some(event_loop_id) = dead_event_loop {
+                    // Active recovery: the lifeline channel closing means the
+                    // content process hosting this event loop died. Trigger the
+                    // panic/recovery path now rather than waiting for a future
+                    // send-error — the passive path leaves dead tabs sitting
+                    // silent indefinitely when no interaction occurs.
+                    self.handle_panic(
+                        Some(event_loop_id),
+                        "content process died".to_owned(),
+                        None,
+                    );
+                }
+            },
             #[cfg(not(feature = "multiprocess"))]
             Request::RemoveProcess(_) => {},
         }
