@@ -450,10 +450,12 @@ impl StackingContextTree {
         margins: SideOffsets2D<Option<f32>, LayoutPixel>,
         vertical_offset_bounds: StickyOffsetBounds,
         horizontal_offset_bounds: StickyOffsetBounds,
+        owner_fragment_id: Option<u64>,
     ) -> ScrollTreeNodeId {
         self.paint_info.scroll_tree.add_scroll_tree_node(
             Some(parent_scroll_node_id),
             SpatialTreeNodeInfo::Sticky(StickyNodeInfo {
+                owner_fragment_id,
                 frame_rect,
                 margins,
                 vertical_offset_bounds,
@@ -1526,12 +1528,17 @@ impl BoxFragment {
             offsets.left.non_auto().map(|v| v.to_f32_px()),
         );
 
+        let owner_fragment_id = self
+            .base
+            .tag
+            .map(|tag| tag.to_display_list_fragment_id());
         let sticky_node_id = stacking_context_tree.define_sticky_frame(
             parent_scroll_node_id,
             frame_rect,
             margins,
             vertical_offset_bounds,
             horizontal_offset_bounds,
+            owner_fragment_id,
         );
 
         Some(sticky_node_id)

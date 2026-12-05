@@ -118,6 +118,10 @@ pub enum SpatialTreeNodeInfo {
 
 #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
 pub struct StickyNodeInfo {
+    /// The stable fragment identity of the layout object which created this sticky node.
+    /// Spatial tree node indices are only valid for one display-list epoch, so consumers
+    /// which outlive a layout rebuild need this owner identity to re-resolve the node.
+    pub owner_fragment_id: Option<u64>,
     pub frame_rect: LayoutRect,
     pub margins: SideOffsets2D<Option<f32>, LayoutPixel>,
     pub vertical_offset_bounds: StickyOffsetBounds,
@@ -540,6 +544,22 @@ impl ScrollTree {
     /// panic if [`ScrollTree::build_display_list`] has not been called yet.
     pub fn webrender_id(&self, id: ScrollTreeNodeId) -> SpatialId {
         self.get_node(id).webrender_id()
+    }
+
+    /// Find the current spatial node for a sticky owner. Spatial node indices are
+    /// display-list-local, so consumers use stable owner identities to resolve nodes
+    /// in the current tree.
+    pub fn sticky_node_id_for_owner(
+        &self,
+        owner_fragment_id: u64,
+    ) -> Option<ScrollTreeNodeId> {
+        self.nodes.iter().enumerate().find_map(|(index, node)| {
+            let SpatialTreeNodeInfo::Sticky(info) = &node.info else {
+                return None;
+            };
+            (info.owner_fragment_id == Some(owner_fragment_id))
+                .then_some(ScrollTreeNodeId { index })
+        })
     }
 
     pub fn scroll_node_or_ancestor_inner(

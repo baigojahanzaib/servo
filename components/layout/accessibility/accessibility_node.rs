@@ -16,12 +16,13 @@ use layout_api::{
     AccessibilityDocumentSelectionEndpoint, BoxAreaType, Layout, LayoutElement, LayoutNode,
     LayoutNodeType, SUPPORTED_ARIA_ROLES,
 };
-use paint_api::display_list::SpatialTreeNodeInfo;
 use log::trace;
 use num_traits::ToPrimitive;
+use paint_api::display_list::{ReferenceFrameNodeInfo, ScrollTree, SpatialTreeNodeInfo};
 use rustc_hash::{FxHashMap, FxHashSet};
 use script::layout_dom::{ServoLayoutElement, ServoLayoutNode};
 use servo_arc::Arc as ServoArc;
+use servo_base::id::ScrollTreeNodeId;
 use servo_base::print_tree::PrintTree;
 use servo_base::text::{AssumeUnder4GB, RangeAny, Utf32CodeUnits};
 use servo_config::pref;
@@ -29,6 +30,7 @@ use servo_geometry::FastLayoutTransform;
 use style::Zero;
 use style::counter_style::CounterStyle;
 use style::computed_values::overflow_x::T as ComputedOverflow;
+use style::computed_values::position::T as ComputedPosition;
 use style::dom::{NodeInfo, OpaqueNode};
 use style::properties::ComputedValues;
 use style::selector_parser::PseudoElement;
@@ -282,32 +284,15 @@ fn affine_for_fast_layout_transform(transform: FastLayoutTransform) -> Option<Af
     }
 }
 
-fn css_transform_for_dom_node(
-    dom_node: &ServoLayoutNode<'_>,
-    context: &AccessibilityContext,
-) -> Option<Affine> {
-    let fragments = dom_node.fragments_for_pseudo(None);
-    let fragment = fragments.first()?;
-    let spatial_tree_node_id = fragment.spatial_tree_node()?;
-    let scroll_tree_node = context
-        .stacking_context_tree
-        .paint_info
-        .scroll_tree
-        .get_node(spatial_tree_node_id);
-    let SpatialTreeNodeInfo::ReferenceFrame(info) = &scroll_tree_node.info else {
-        return None;
-    };
-    if !matches!(info.kind, ReferenceFrameKind::Transform { .. }) {
-        return None;
-    }
+#[derive(Clone, Copy, Default)]
+struct OwnedSpatialTransforms {
+    css_transform: Option<Affine>,
+    sticky_transform: Option<Affine>,
+    sticky_owner_fragment_id: Option<u64>,
+}
 
-    // A descendant fragment can share this reference-frame spatial node. Only use the
-    // transform when this element's own box is the transformable box that created it.
-    let box_fragment = fragment.retrieve_box_fragment()?;
-    if !box_fragment
-        .style()
-        .has_effective_transform(box_fragment.base.flags)
-    {
+fn affine_for_reference_frame(info: &ReferenceFrameNodeInfo) -> Option<Affine> {
+    if !matches!(info.kind, ReferenceFrameKind::Transform { .. }) {
         return None;
     }
 
@@ -321,6 +306,73 @@ fn css_transform_for_dom_node(
         .pre_translate(-offset)
         .then_translate(offset);
     affine_for_fast_layout_transform(transform)
+}
+
+fn local_sticky_transform(
+    scroll_tree: &ScrollTree,
+    spatial_tree_node_id: ScrollTreeNodeId,
+) -> Option<Affine> {
+    let scroll_tree_node = scroll_tree.get_node(spatial_tree_node_id);
+    if !matches!(scroll_tree_node.info, SpatialTreeNodeInfo::Sticky(_)) {
+        return None;
+    }
+    let parent = scroll_tree_node.parent?;
+    let offset = scroll_tree.cumulative_sticky_offsets(spatial_tree_node_id) -
+        scroll_tree.cumulative_sticky_offsets(parent);
+    Some(Affine::translate((offset.x as f64, offset.y as f64)))
+}
+
+fn spatial_transforms_for_dom_node(
+    dom_node: &ServoLayoutNode<'_>,
+    context: &AccessibilityContext,
+) -> OwnedSpatialTransforms {
+    let mut result = OwnedSpatialTransforms::default();
+    let fragments = dom_node.fragments_for_pseudo(None);
+    let Some(fragment) = fragments.first() else {
+        return result;
+    };
+    let Some(spatial_tree_node_id) = fragment.spatial_tree_node() else {
+        return result;
+    };
+    let scroll_tree = &context.stacking_context_tree.paint_info.scroll_tree;
+    let scroll_tree_node = scroll_tree.get_node(spatial_tree_node_id);
+
+    // A descendant fragment can share these spatial nodes. Only use them when this
+    // element's own box has the style that created them.
+    let Some(box_fragment) = fragment.retrieve_box_fragment() else {
+        return result;
+    };
+    let style = box_fragment.style();
+    let has_transform = style.has_effective_transform(box_fragment.base.flags);
+    let is_sticky = style.get_box().position == ComputedPosition::Sticky;
+    let owner_fragment_id = box_fragment
+        .base
+        .tag
+        .map(|tag| tag.to_display_list_fragment_id());
+
+    match &scroll_tree_node.info {
+        SpatialTreeNodeInfo::ReferenceFrame(info) if has_transform => {
+            result.css_transform = affine_for_reference_frame(info);
+        },
+        SpatialTreeNodeInfo::Sticky(info)
+            if is_sticky &&
+                owner_fragment_id.is_some() &&
+                info.owner_fragment_id == owner_fragment_id =>
+        {
+            result.sticky_owner_fragment_id = owner_fragment_id;
+            result.sticky_transform =
+                local_sticky_transform(scroll_tree, spatial_tree_node_id);
+            if has_transform &&
+                let Some(parent) = scroll_tree_node.parent &&
+                let SpatialTreeNodeInfo::ReferenceFrame(info) =
+                    &scroll_tree.get_node(parent).info
+            {
+                result.css_transform = affine_for_reference_frame(info);
+            }
+        },
+        _ => {},
+    }
+    result
 }
 
 fn split_aria_idrefs(value: Option<&str>) -> Vec<String> {
@@ -845,6 +897,12 @@ pub(super) struct AccessibilityNode {
     /// The CSS transform owned by this node, represented in the coordinate space of its
     /// nearest transformed accessibility ancestor.
     css_transform: Option<Affine>,
+    /// The sticky-position compensation owned by this node, if any.
+    sticky_transform: Option<Affine>,
+    /// Stable fragment identity of the sticky layout object owned by this node. Spatial
+    /// node indices are display-list-local, so scroll-only updates re-resolve this owner
+    /// in the current scroll tree instead of retaining a dangling index.
+    sticky_owner_fragment_id: Option<u64>,
     /// The scroll translation inherited from a direct scrolling accessibility parent.
     inherited_scroll_transform: Option<Affine>,
     /// The current text-control selection for this element, if any. This is resolved
@@ -906,6 +964,8 @@ impl AccessibilityNode {
             scroll_offset: None,
             scroll_range: None,
             css_transform: None,
+            sticky_transform: None,
+            sticky_owner_fragment_id: None,
             inherited_scroll_transform: None,
             text_control_selection: None,
             contenteditable_selection: None,
@@ -963,7 +1023,9 @@ impl AccessibilityNode {
                 &ref_self, &dom_node, damage, tree, update, context,
             ));
             local_damage
-                .insert(self.update_node_from_layout(&dom_node, damage, hidden, context, update));
+                .insert(self.update_node_from_layout(
+                    &dom_node, damage, hidden, context, update, tree,
+                ));
 
             if local_damage.contains(LocalAccessibilityDamage::SubtreeChanged) {
                 children_changed = true;
@@ -2816,6 +2878,7 @@ impl AccessibilityNode {
         hidden: bool,
         context: &AccessibilityContext,
         update: &mut AccessibilityUpdate,
+        tree: &mut AccessibilityTree,
     ) -> LocalAccessibilityDamage {
         let mut local_damage = LocalAccessibilityDamage::empty();
 
@@ -2853,7 +2916,12 @@ impl AccessibilityNode {
                 accesskit::Node::clear_clips_children,
             ));
             local_damage.insert(self.update_modal_from_dom_element(&dom_element));
-            self.set_css_transform(css_transform_for_dom_node(dom_node, context));
+            let spatial_transforms = spatial_transforms_for_dom_node(dom_node, context);
+            tree.update_sticky_node_membership(
+                self.id,
+                spatial_transforms.sticky_owner_fragment_id,
+            );
+            self.set_owned_spatial_transforms(spatial_transforms);
         } else if dom_node.is_text_node() {
             let rendered_text = dom_node.layout_data().and_then(|layout_data| {
                 layout_data.rendered_text(RangeAny::new(None, None))
@@ -4092,12 +4160,43 @@ impl AccessibilityNode {
         self.update_combined_transform();
     }
 
+    fn set_owned_spatial_transforms(&mut self, transforms: OwnedSpatialTransforms) {
+        self.set_css_transform(transforms.css_transform);
+        self.set_sticky_transform(transforms.sticky_transform);
+        self.sticky_owner_fragment_id = transforms.sticky_owner_fragment_id;
+    }
+
+    fn set_sticky_transform(&mut self, transform: Option<Affine>) {
+        if self.sticky_transform == transform {
+            return;
+        }
+        self.sticky_transform = transform;
+        self.update_combined_transform();
+    }
+
+    pub(super) fn refresh_sticky_transform(&mut self, context: &AccessibilityContext) {
+        let Some(owner_fragment_id) = self.sticky_owner_fragment_id else {
+            return;
+        };
+        let scroll_tree = &context.stacking_context_tree.paint_info.scroll_tree;
+        let transform = scroll_tree
+            .sticky_node_id_for_owner(owner_fragment_id)
+            .and_then(|spatial_tree_node_id| {
+                local_sticky_transform(scroll_tree, spatial_tree_node_id)
+            });
+        self.set_sticky_transform(transform);
+    }
+
     fn update_combined_transform(&mut self) {
-        let transform = match (self.inherited_scroll_transform, self.css_transform) {
-            (Some(scroll), Some(css)) => scroll * css,
-            (Some(scroll), None) => scroll,
-            (None, Some(css)) => css,
+        let owned_transform = match (self.css_transform, self.sticky_transform) {
+            (Some(css), Some(sticky)) => css * sticky,
+            (Some(css), None) => css,
+            (None, Some(sticky)) => sticky,
             (None, None) => Affine::IDENTITY,
+        };
+        let transform = match self.inherited_scroll_transform {
+            Some(scroll) => scroll * owned_transform,
+            None => owned_transform,
         };
         self.set_transform(transform);
     }
