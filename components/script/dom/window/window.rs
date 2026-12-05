@@ -4402,7 +4402,12 @@ impl Window {
                                 from_untrusted_node_address(endpoints.focus.node.into())
                             };
                             let boundary_for_endpoint = |node: DomRoot<Node>, offset: u32| {
-                                if node.is::<HTMLBRElement>() &&
+                                let is_editable_embedded_object =
+                                    node.is_atomic_replaced_editing_element() ||
+                                    node.downcast::<Element>().is_some_and(|element| {
+                                        element.local_name() == &html5ever::local_name!("img")
+                                    });
+                                if (node.is::<HTMLBRElement>() || is_editable_embedded_object) &&
                                     let Some(parent) = node.GetParentNode()
                                 {
                                     return RootedSelectionBoundary::new_with_utf16_offset(

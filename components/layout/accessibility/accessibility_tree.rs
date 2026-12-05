@@ -57,7 +57,11 @@ fn translate_text_position(
     position: TextPosition,
 ) -> Option<AccessibilityDocumentSelectionEndpoint> {
     let node = tree.node_for_id(position.node)?.borrow().clone_accesskit_node();
-    let text = node.value()?;
+    let text = if node.is_embedded_object_text_unit() == Some(true) {
+        "\u{fffc}"
+    } else {
+        node.value()?
+    };
     let Some(opaque) = tree.id_to_opaque_node.get(&position.node) else {
         let is_empty_virtual_child = node.role() == Role::TextRun &&
             text.is_empty() &&

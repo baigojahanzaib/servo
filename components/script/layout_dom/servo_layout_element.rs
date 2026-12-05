@@ -54,8 +54,19 @@ fn is_editable_line_break(node: LayoutDom<'_, Node>) -> bool {
         node.is_editable_or_editing_host()
 }
 
+fn is_editable_embedded_object(node: LayoutDom<'_, Node>) -> bool {
+    let node = ServoLayoutNode::from(node);
+    node.is_editable_or_editing_host() &&
+        node
+            .as_element()
+            .is_some_and(|element| element.is_atomic_replaced_editing_element_for_layout())
+}
+
 fn first_text_node_in_subtree(node: LayoutDom<'_, Node>) -> Option<LayoutDom<'_, Node>> {
-    if node.is_text_node_for_layout() || is_editable_line_break(node) {
+    if node.is_text_node_for_layout() ||
+        is_editable_line_break(node) ||
+        is_editable_embedded_object(node)
+    {
         return Some(node);
     }
     let mut child = node.first_child_ref();
@@ -69,7 +80,10 @@ fn first_text_node_in_subtree(node: LayoutDom<'_, Node>) -> Option<LayoutDom<'_,
 }
 
 fn last_text_node_in_subtree(node: LayoutDom<'_, Node>) -> Option<LayoutDom<'_, Node>> {
-    if node.is_text_node_for_layout() || is_editable_line_break(node) {
+    if node.is_text_node_for_layout() ||
+        is_editable_line_break(node) ||
+        is_editable_embedded_object(node)
+    {
         return Some(node);
     }
     let mut child = node.last_child_ref();
@@ -103,6 +117,12 @@ fn text_selection_endpoint(
             offset: Utf32CodeUnits(utf16_offset.min(1)),
         });
     }
+    if is_editable_embedded_object(node) {
+        return Some(AccessibilityDocumentSelectionEndpoint {
+            node: node.opaque(),
+            offset: Utf32CodeUnits(utf16_offset.min(1)),
+        });
+    }
     if !node.is_text_node_for_layout() {
         return None;
     }
@@ -117,7 +137,7 @@ fn text_selection_endpoint(
 fn text_selection_endpoint_at_text_end(
     node: LayoutDom<'_, Node>,
 ) -> Option<AccessibilityDocumentSelectionEndpoint> {
-    if is_editable_line_break(node) {
+    if is_editable_line_break(node) || is_editable_embedded_object(node) {
         return Some(AccessibilityDocumentSelectionEndpoint {
             node: node.opaque(),
             offset: Utf32CodeUnits(1),
@@ -147,6 +167,21 @@ fn resolve_document_selection_endpoint(
     for _ in 0..offset {
         child_at_offset = child_at_offset.and_then(|child| child.next_sibling_ref());
     }
+    if offset > 0 {
+        let mut child_before_offset = container.first_child_ref();
+        for _ in 0..offset - 1 {
+            child_before_offset = child_before_offset.and_then(|child| child.next_sibling_ref());
+        }
+        // A child-index boundary after an atomic object has end-of-object affinity even
+        // when the following sibling is text. Those positions are visually adjacent, but
+        // the object replacement character is the faithful representation of this boundary.
+        if let Some(child) = child_before_offset &&
+            is_editable_embedded_object(child)
+        {
+            return text_selection_endpoint_at_text_end(child);
+        }
+    }
+
     if let Some(child) = child_at_offset &&
         let Some(text_node) = first_text_node_in_subtree(child)
     {
@@ -475,6 +510,36 @@ impl<'dom> ServoLayoutElement<'dom> {
     /// Note: This should *not* be exposed to layout as it allows access to an ancestor element.
     pub(super) fn shadow_root(&self) -> Option<ServoDangerousStyleShadowRoot<'dom>> {
         self.element.get_shadow_root_for_layout().map(Into::into)
+    }
+
+    /// Whether this element is one atomic replaced object for contentediting purposes.
+    ///
+    /// This mirrors script's editing-deletion classification, with `<img>` included because
+    /// the editing algorithms handle images atomically alongside that classification.
+    pub fn is_atomic_replaced_editing_element_for_layout(&self) -> bool {
+        let local_name = self.element.local_name();
+        if matches!(
+            local_name,
+            &local_name!("img") |
+                &local_name!("iframe") |
+                &local_name!("embed") |
+                &local_name!("canvas") |
+                &local_name!("meter") |
+                &local_name!("progress") |
+                &local_name!("video")
+        ) {
+            return true;
+        }
+        if local_name == &local_name!("audio") {
+            return self
+                .element
+                .get_attr_val_for_layout(&ns!(), &local_name!("controls"))
+                .is_some();
+        }
+        local_name == &local_name!("object") &&
+            self.element
+                .get_attr_val_for_layout(&ns!(), &local_name!("data"))
+                .is_some()
     }
 
     /// The explicit or label-derived accessible name for this element, if one is available.

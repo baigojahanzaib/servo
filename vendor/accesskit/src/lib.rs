@@ -985,6 +985,7 @@ enum PropertyId {
     Busy,
     LiveAtomic,
     ContentEditable,
+    EmbeddedObjectTextUnit,
 
     // Unique enums
     Invalid,
@@ -2473,7 +2474,13 @@ bool_property_methods! {
     /// Whether this element's own HTML `contenteditable` attribute is in a
     /// definitive true or false state. Absence means absent, inherit, or an
     /// invalid value; it does not indicate inherited editability.
-    (ContentEditable, is_content_editable, set_content_editable, clear_content_editable)
+    (ContentEditable, is_content_editable, set_content_editable, clear_content_editable),
+
+    /// Whether this non-text node represents one embedded object replacement
+    /// character in the text sequence of its editable container. This fork-only
+    /// marker lets embedded content keep its semantic role and ordinary value
+    /// while still participating in text positions and ranges as U+FFFC.
+    (EmbeddedObjectTextUnit, is_embedded_object_text_unit, set_embedded_object_text_unit, clear_embedded_object_text_unit)
 }
 
 unique_enum_property_methods! {
@@ -3011,7 +3018,8 @@ impl<'de> Visitor<'de> for PropertiesVisitor {
                     Selected,
                     Busy,
                     LiveAtomic,
-                    ContentEditable
+                    ContentEditable,
+                    EmbeddedObjectTextUnit
                 },
                 Invalid { Invalid },
                 Toggled { Toggled },

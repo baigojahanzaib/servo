@@ -739,6 +739,11 @@ impl AccessibilityNode {
                 local_damage.insert(self.set_value("\n"));
                 local_damage.insert(self.set_text_segmentation_for_text("\n"));
             }
+            let embedded_object_text_unit = dom_node.is_editable_or_editing_host() &&
+                dom_element.is_atomic_replaced_editing_element_for_layout();
+            local_damage.insert(
+                self.update_embedded_object_text_unit(embedded_object_text_unit),
+            );
             local_damage.insert(self.update_relationship_sources_from_dom_element(&dom_element));
             local_damage.insert(self.update_accessibility_name_from_dom_element(&dom_element));
             local_damage.insert(self.update_aria_hidden_from_dom_element(&dom_element));
@@ -2191,6 +2196,11 @@ impl AccessibilityNode {
             BoxAreaInclusion::Inlines,
         )
         .map(au_rect_to_accesskit_rect);
+        if let Some(dom_element) = dom_node.as_element() {
+            local_damage.insert(
+                self.update_embedded_object_character_geometry(&dom_element, bounds),
+            );
+        }
 
         // For now only nodes with a box of their own get bounds; anything else, including
         // `display: none` content, gets its bounds cleared. That leaves two kinds of nodes
@@ -2204,6 +2214,77 @@ impl AccessibilityNode {
             None => self.clear_bounds(),
         }
         local_damage.insert(self.update_empty_editable_text_run_geometry(dom_node, context));
+        local_damage
+    }
+
+    /// Represent an embedded object as one rendered character in its own inline direction.
+    fn update_embedded_object_character_geometry(
+        &mut self,
+        dom_element: &ServoLayoutElement<'_>,
+        bounds: Option<accesskit::Rect>,
+    ) -> LocalAccessibilityDamage {
+        let mut local_damage = LocalAccessibilityDamage::empty();
+        if self.accesskit_node.is_embedded_object_text_unit() != Some(true) {
+            if self.accesskit_node.character_positions().is_some() {
+                self.accesskit_node.clear_character_positions();
+                self.dirty_state |= DirtyState::Updated;
+                local_damage.insert(LocalAccessibilityDamage::StateChanged);
+            }
+            if self.accesskit_node.character_widths().is_some() {
+                self.accesskit_node.clear_character_widths();
+                self.dirty_state |= DirtyState::Updated;
+                local_damage.insert(LocalAccessibilityDamage::StateChanged);
+            }
+            return local_damage;
+        }
+
+        let data = dom_element.element_data();
+        let style = data.styles.primary();
+        let direction = if style.writing_mode.is_vertical() {
+            if style.writing_mode.is_inline_tb() {
+                accesskit::TextDirection::TopToBottom
+            } else {
+                accesskit::TextDirection::BottomToTop
+            }
+        } else if style.writing_mode.is_bidi_ltr() {
+            accesskit::TextDirection::LeftToRight
+        } else {
+            accesskit::TextDirection::RightToLeft
+        };
+        if self.accesskit_node.text_direction() != Some(direction) {
+            self.accesskit_node.set_text_direction(direction);
+            self.dirty_state |= DirtyState::Updated;
+            local_damage.insert(LocalAccessibilityDamage::StateChanged);
+        }
+
+        if let Some(bounds) = bounds {
+            let extent = if style.writing_mode.is_vertical() {
+                bounds.height()
+            } else {
+                bounds.width()
+            } as f32;
+            if self.accesskit_node.character_positions() != Some(&[0.0][..]) {
+                self.accesskit_node.set_character_positions(vec![0.0]);
+                self.dirty_state |= DirtyState::Updated;
+                local_damage.insert(LocalAccessibilityDamage::StateChanged);
+            }
+            if self.accesskit_node.character_widths() != Some(&[extent][..]) {
+                self.accesskit_node.set_character_widths(vec![extent]);
+                self.dirty_state |= DirtyState::Updated;
+                local_damage.insert(LocalAccessibilityDamage::StateChanged);
+            }
+        } else {
+            if self.accesskit_node.character_positions().is_some() {
+                self.accesskit_node.clear_character_positions();
+                self.dirty_state |= DirtyState::Updated;
+                local_damage.insert(LocalAccessibilityDamage::StateChanged);
+            }
+            if self.accesskit_node.character_widths().is_some() {
+                self.accesskit_node.clear_character_widths();
+                self.dirty_state |= DirtyState::Updated;
+                local_damage.insert(LocalAccessibilityDamage::StateChanged);
+            }
+        }
         local_damage
     }
 
@@ -2625,11 +2706,18 @@ impl AccessibilityNode {
         let mut children = VecDeque::from_iter(self.children().cloned());
         while let Some(child) = children.pop_front() {
             let child = child.borrow();
-            if child.opaque_node == Some(opaque) && child.role() == Role::TextRun {
-                return child
-                    .accesskit_node
-                    .value()
-                    .map(|value| (child.id, value.to_owned()));
+            if child.opaque_node == Some(opaque) &&
+                (child.role() == Role::TextRun ||
+                    child.accesskit_node.is_embedded_object_text_unit() == Some(true))
+            {
+                return if child.accesskit_node.is_embedded_object_text_unit() == Some(true) {
+                    Some((child.id, "\u{fffc}".to_owned()))
+                } else {
+                    child
+                        .accesskit_node
+                        .value()
+                        .map(|value| (child.id, value.to_owned()))
+                };
             }
             for node in child.children().rev() {
                 children.push_front(node.clone());
@@ -3117,6 +3205,34 @@ impl AccessibilityNode {
 
     fn value(&self) -> Option<&str> {
         self.accesskit_node.value()
+    }
+
+    fn update_embedded_object_text_unit(&mut self, enabled: bool) -> LocalAccessibilityDamage {
+        let mut local_damage = LocalAccessibilityDamage::empty();
+        let was_enabled = self.accesskit_node.is_embedded_object_text_unit() == Some(true);
+        let enabled_state = enabled.then_some(true);
+        if self.accesskit_node.is_embedded_object_text_unit() != enabled_state {
+            if enabled {
+                self.accesskit_node.set_embedded_object_text_unit(true);
+            } else {
+                self.accesskit_node.clear_embedded_object_text_unit();
+            }
+            self.dirty_state |= DirtyState::Updated;
+            local_damage.insert(LocalAccessibilityDamage::StateChanged);
+        }
+
+        if enabled {
+            local_damage.insert(self.set_text_segmentation_for_text("\u{fffc}"));
+        } else if was_enabled &&
+            (!self.accesskit_node.character_lengths().is_empty() ||
+                !self.accesskit_node.word_starts().is_empty())
+        {
+            self.accesskit_node.clear_character_lengths();
+            self.accesskit_node.clear_word_starts();
+            self.dirty_state |= DirtyState::Updated;
+            local_damage.insert(LocalAccessibilityDamage::StateChanged);
+        }
+        local_damage
     }
 
     fn set_text_segmentation_for_text(&mut self, text: &str) -> LocalAccessibilityDamage {
