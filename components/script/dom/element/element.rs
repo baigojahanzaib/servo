@@ -48,7 +48,7 @@ use selectors::matching::ElementSelectorFlags;
 use selectors::sink::Push;
 use servo_arc::{Arc as ServoArc, ArcBorrow as ServoArcBorrow};
 use style::applicable_declarations::ApplicableDeclarationBlock;
-use style::attr::{AttrValue, LengthOrPercentageOrAuto};
+use style::attr::{AttrValue, LengthOrPercentageOrAuto, parse_integer};
 use style::context::QuirksMode;
 use style::invalidation::element::restyle_hints::RestyleHint;
 use style::properties::longhands::{
@@ -154,8 +154,10 @@ use crate::dom::html::htmlimageelement::HTMLImageElement;
 use crate::dom::html::htmllabelelement::HTMLLabelElement;
 use crate::dom::html::htmllegendelement::HTMLLegendElement;
 use crate::dom::html::htmllinkelement::HTMLLinkElement;
+use crate::dom::html::htmllielement::HTMLLIElement;
 use crate::dom::html::htmlmarqueeelement::HTMLMarqueeElement;
 use crate::dom::html::htmlobjectelement::HTMLObjectElement;
+use crate::dom::html::htmlolistelement::HTMLOListElement;
 use crate::dom::html::htmloptgroupelement::HTMLOptGroupElement;
 use crate::dom::html::htmloptionelement::HTMLOptionElement;
 use crate::dom::html::htmloutputelement::HTMLOutputElement;
@@ -1452,6 +1454,49 @@ impl<'dom> LayoutDom<'dom, Element> {
             push(PropertyDeclaration::FontSize(
                 font_size::SpecifiedValue::from_html_size(font_size as u8),
             ));
+        }
+
+        // <https://html.spec.whatwg.org/multipage/#list-containers>
+        if self.downcast::<HTMLOListElement>().is_some() {
+            let start = self
+                .get_attr_val_for_layout(&ns!(), &local_name!("start"))
+                .and_then(|value| parse_integer(value.chars()).ok());
+            let reversed = self
+                .get_attr_for_layout(&ns!(), &local_name!("reversed"))
+                .is_some();
+            if reversed || start.is_some() {
+                let (value, is_reversed) = if reversed {
+                    (start.map(|value| value.saturating_add(1)), true)
+                } else {
+                    (start.map(|value| value.saturating_sub(1)), false)
+                };
+                if value.is_some() || is_reversed {
+                    push(PropertyDeclaration::CounterReset(
+                        specified::CounterReset::new(vec![
+                            style::values::generics::counters::CounterPair {
+                                name: style::values::CustomIdent(Atom::from("list-item")),
+                                value: specified::Integer::new(value.unwrap_or(i32::MIN)),
+                                is_reversed,
+                            },
+                        ]),
+                    ));
+                }
+            }
+        }
+
+        // <https://html.spec.whatwg.org/multipage/#list-items>
+        if self.downcast::<HTMLLIElement>().is_some() &&
+            let Some(value) = self
+                .get_attr_val_for_layout(&ns!(), &local_name!("value"))
+                .and_then(|value| parse_integer(value.chars()).ok())
+        {
+            push(PropertyDeclaration::CounterSet(specified::CounterSet::new(
+                vec![style::values::generics::counters::CounterPair {
+                    name: style::values::CustomIdent(Atom::from("list-item")),
+                    value: specified::Integer::new(value),
+                    is_reversed: false,
+                }],
+            )));
         }
 
         // Textual input, specifically text entry and domain specific input has

@@ -151,10 +151,6 @@ fn apply_counter_properties(
         counter_or_instantiate(counters, &name, origin, depth).value += increment.value;
     }
 
-    for set in counter_style.counter_set.iter() {
-        counter_or_instantiate(counters, &counter_name(&set.name), origin, depth).value = set.value;
-    }
-
     // CSS Lists gives every list item an implicit increment of the special
     // `list-item` counter unless counter-increment explicitly mentions it.
     if style.get_box().display.is_list_item()
@@ -166,6 +162,11 @@ fn apply_counter_properties(
         let counter = counter_or_instantiate(counters, "list-item", origin, depth);
         counter.value += if counter.reversed { -1 } else { 1 };
     }
+
+    for set in counter_style.counter_set.iter() {
+        counter_or_instantiate(counters, &counter_name(&set.name), origin, depth).value = set.value;
+    }
+
 }
 
 fn simulate_counters_for_node<'dom>(
