@@ -458,16 +458,10 @@ fn generated_quote_pseudo_element<'dom>(
 }
 
 
-pub(crate) fn element_generates_quote_content(
+fn generated_pseudo_element_uses_document_order_state(
     context: &LayoutContext<'_>,
     node: ServoLayoutNode<'_>,
 ) -> bool {
-    if node
-        .as_element()
-        .is_none_or(|element| element.style_data().is_none())
-    {
-        return false;
-    }
     [PseudoElement::Before, PseudoElement::After]
         .into_iter()
         .filter_map(|pseudo| generated_quote_pseudo_element(node, context, pseudo))
@@ -482,22 +476,46 @@ pub(crate) fn element_generates_quote_content(
                     ContentItem::OpenQuote |
                         ContentItem::CloseQuote |
                         ContentItem::NoOpenQuote |
-                        ContentItem::NoCloseQuote
+                        ContentItem::NoCloseQuote |
+                        ContentItem::Counter(..) |
+                        ContentItem::Counters(..)
                 )
             })
         })
 }
 
-pub(crate) fn subtree_generates_quote_content(
+pub(crate) fn element_uses_generated_document_order_state(
     context: &LayoutContext<'_>,
     node: ServoLayoutNode<'_>,
 ) -> bool {
-    if node.is_element() && element_generates_quote_content(context, node) {
+    if node
+        .as_element()
+        .is_none_or(|element| element.style_data().is_none())
+    {
+        return false;
+    }
+    let style = node.style(&context.style_context);
+    let counter_style = style.get_counters();
+    if style.get_box().display.is_list_item() ||
+        counter_style.counter_reset.iter().next().is_some() ||
+        counter_style.counter_increment.iter().next().is_some() ||
+        counter_style.counter_set.iter().next().is_some()
+    {
+        return true;
+    }
+    generated_pseudo_element_uses_document_order_state(context, node)
+}
+
+pub(crate) fn subtree_uses_generated_document_order_state(
+    context: &LayoutContext<'_>,
+    node: ServoLayoutNode<'_>,
+) -> bool {
+    if node.is_element() && element_uses_generated_document_order_state(context, node) {
         return true;
     }
     node.flat_tree_children()
         .filter(|child| child.is_element())
-        .any(|child| subtree_generates_quote_content(context, child))
+        .any(|child| subtree_uses_generated_document_order_state(context, child))
 }
 
 fn process_quote_content(

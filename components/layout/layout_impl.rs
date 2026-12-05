@@ -101,7 +101,7 @@ use crate::query::{
     process_resolved_font_style_query, process_resolved_style_request,
     process_scroll_container_query,
 };
-use crate::quotes::subtree_generates_quote_content;
+use crate::quotes::subtree_uses_generated_document_order_state;
 use crate::selection::PositionInInlineFormattingContext;
 use crate::traversal::{RecalcStyle, compute_damage_and_rebuild_box_tree};
 use crate::{BoxTree, FragmentTree};
@@ -1758,13 +1758,13 @@ impl LayoutThread {
             quote_states: Mutex::default(),
         };
 
-        // Generated quote depth is document-order state, so structural damage can invalidate
-        // quote text in later siblings that remain otherwise clean. When structural damage is
-        // pending in a document that uses generated quotes, start damage propagation at the root
-        // with full box damage so reused per-DOM boxes cannot preserve stale quote text.
-        let invalidates_generated_quotes = structural_damage_pending &&
-            subtree_generates_quote_content(&layout_context, root_element.as_node());
-        if invalidates_generated_quotes {
+        // Generated quote depth and counter values are document-order state, so structural damage
+        // can invalidate generated text in later siblings that remain otherwise clean. When
+        // structural damage is pending in a document using that state, start damage propagation at
+        // the root with full box damage so reused per-DOM boxes cannot preserve stale text.
+        let invalidates_generated_document_order_state = structural_damage_pending &&
+            subtree_uses_generated_document_order_state(&layout_context, root_element.as_node());
+        if invalidates_generated_document_order_state {
             if let Some(mut data) = dangerous_root_element.mutate_data() {
                 data.hint.insert(RestyleHint::restyle_subtree());
             }
@@ -1823,9 +1823,9 @@ impl LayoutThread {
         } else {
             LayoutDamage::empty()
         };
-        if counter_styles_may_have_changed || invalidates_generated_quotes {
+        if counter_styles_may_have_changed || invalidates_generated_document_order_state {
             // Counter-style changes do not necessarily change any element's computed style, and
-            // generated quote depth can depend on structurally dirty earlier siblings. In both
+            // generated document-order state can depend on structurally dirty earlier siblings. In both
             // cases text is baked into boxes, so force box damage to prevent reuse of stale
             // generated-content boxes during box-tree reconstruction.
             damage_from_environment.insert(LayoutDamage::BoxDamage);
