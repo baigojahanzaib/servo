@@ -12,7 +12,7 @@ use accesskit::{ActionRequest, HasPopup, NodeId, Role, TextPosition};
 use icu_segmenter::GraphemeClusterSegmenter;
 use layout_api::{
     AccessibilityActionRequest, AccessibilityDamage, AccessibilityDocumentSelectionEndpoint,
-    AccessibilityTextSelectionEndpoints, LayoutNode, node_id_from_scroll_id,
+    AccessibilityTextSelectionEndpoints, LayoutNode, NodeRenderingType, node_id_from_scroll_id,
 };
 use paint_api::display_list::SpatialTreeNodeInfo;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -29,6 +29,7 @@ use webrender_api::units::LayoutVector2D;
 use super::accessibility_node::{AccessibilityNode, DirtyState, RadioGroupKey};
 use crate::ArcRefCell;
 use crate::accessibility::{AccessibilityContext, AccessibilityDamageMap};
+use crate::dom::NodeExt;
 
 #[derive(Debug, Default)]
 pub struct UpdateCounters {
@@ -1129,8 +1130,32 @@ impl AccessibilityTree {
     }
 }
 
+#[expect(unsafe_code)]
+fn add_display_contents_layout_damage(dom_damage: &mut AccessibilityDamageMap<'_>) {
+    let layout_damaged_nodes: Vec<_> = dom_damage
+        .values()
+        .filter(|(_dom_node, damage)| damage.intersects(AccessibilityDamage::Layout))
+        .map(|(dom_node, _damage)| *dom_node)
+        .collect();
+
+    for dom_node in layout_damaged_nodes {
+        let mut parent = unsafe { dom_node.dangerous_flat_tree_parent() };
+        while let Some(node) = parent {
+            if matches!(node.rendering_type(), NodeRenderingType::DelegatesRendering) {
+                dom_damage
+                    .entry(node.opaque())
+                    .or_insert((node, AccessibilityDamage::empty()))
+                    .1
+                    .insert(AccessibilityDamage::Layout);
+            }
+            parent = unsafe { node.dangerous_flat_tree_parent() };
+        }
+    }
+}
+
 impl<'update> AccessibilityUpdate<'update> {
-    fn new(dom_damage: AccessibilityDamageMap<'update>, tree: &AccessibilityTree) -> Self {
+    fn new(mut dom_damage: AccessibilityDamageMap<'update>, tree: &AccessibilityTree) -> Self {
+        add_display_contents_layout_damage(&mut dom_damage);
         let damage_map = dom_damage
             .iter()
             .filter_map(|(&opaque, &(_dom_node, damage))| {

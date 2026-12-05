@@ -818,6 +818,65 @@ fn generated_fragments_for_pseudo(
     fragments
 }
 
+fn union_optional_accesskit_rect(
+    bounds: &mut Option<accesskit::Rect>,
+    rect: accesskit::Rect,
+) {
+    *bounds = Some(match bounds.take() {
+        Some(existing) => existing.union(rect),
+        None => rect,
+    });
+}
+
+fn union_generated_fragment_bounds(
+    dom_node: &ServoLayoutNode<'_>,
+    context: &AccessibilityContext,
+    bounds: &mut Option<accesskit::Rect>,
+) {
+    if dom_node.as_element().is_none() {
+        return;
+    }
+    for pseudo in [PseudoElement::Marker, PseudoElement::Before, PseudoElement::After] {
+        for fragment in generated_fragments_for_pseudo(dom_node, pseudo, context) {
+            if let Some(rect) = fragment
+                .cumulative_box_area_rect(BoxAreaType::Border, context.layout_thread.into())
+                .map(au_rect_to_accesskit_rect)
+            {
+                union_optional_accesskit_rect(bounds, rect);
+            }
+        }
+    }
+}
+
+fn union_rendered_descendant_bounds_in_subtree(
+    dom_node: &ServoLayoutNode<'_>,
+    context: &AccessibilityContext,
+    bounds: &mut Option<accesskit::Rect>,
+) {
+    union_generated_fragment_bounds(dom_node, context, bounds);
+
+    let mut pending: Vec<_> = dom_node.flat_tree_children().collect();
+    while let Some(node) = pending.pop() {
+        // A nested display-contents element delegates its geometry to its children. The
+        // iterative walk visits those children itself, so querying it here would only
+        // duplicate the same subtree repeatedly.
+        if !matches!(node.rendering_type(), NodeRenderingType::DelegatesRendering) &&
+            let Some(rect) = process_box_area_request(
+                context.layout_thread,
+                context.stacking_context_tree,
+                node,
+                BoxAreaType::Border,
+                BoxAreaInclusion::Inlines,
+            )
+            .map(au_rect_to_accesskit_rect)
+        {
+            union_optional_accesskit_rect(bounds, rect);
+        }
+        union_generated_fragment_bounds(&node, context, bounds);
+        pending.extend(node.flat_tree_children());
+    }
+}
+
 fn generated_content_for_pseudo(
     dom_node: &ServoLayoutNode<'_>,
     pseudo: PseudoElement,
@@ -3042,35 +3101,28 @@ impl AccessibilityNode {
         // "Coordinates" section of
         // <https://docs.rs/accesskit/latest/accesskit/struct.Node.html>).
         // TODO(#47166): This doesn't take any CSS transforms into account.
-        let mut bounds = process_box_area_request(
-            context.layout_thread,
-            context.stacking_context_tree,
-            *dom_node,
-            BoxAreaType::Border,
-            BoxAreaInclusion::Inlines,
-        )
-        .map(au_rect_to_accesskit_rect);
-        if matches!(dom_node.rendering_type(), NodeRenderingType::DelegatesRendering) {
-            // Generated pseudo-element fragments are not DOM children, so the recursive
-            // display-contents box-area query cannot include them. Union their rendered
-            // geometry explicitly; generated content participates in the accessibility
-            // subtree even though the principal display-contents box generates none.
-            for pseudo in [PseudoElement::Marker, PseudoElement::Before, PseudoElement::After] {
-                for fragment in generated_fragments_for_pseudo(dom_node, pseudo, context) {
-                    if let Some(rect) = fragment
-                        .cumulative_box_area_rect(
-                            BoxAreaType::Border,
-                            context.layout_thread.into(),
-                        )
-                        .map(au_rect_to_accesskit_rect)
-                    {
-                        bounds = Some(match bounds {
-                            Some(existing) => existing.union(rect),
-                            None => rect,
-                        });
-                    }
-                }
-            }
+        let delegates_rendering = matches!(
+            dom_node.rendering_type(),
+            NodeRenderingType::DelegatesRendering
+        );
+        let mut bounds = if delegates_rendering {
+            None
+        } else {
+            process_box_area_request(
+                context.layout_thread,
+                context.stacking_context_tree,
+                *dom_node,
+                BoxAreaType::Border,
+                BoxAreaInclusion::Inlines,
+            )
+            .map(au_rect_to_accesskit_rect)
+        };
+        if delegates_rendering {
+            // The shared query recursively unions direct descendant boxes, but generated
+            // pseudo-element fragments are not DOM children and ordinary element border
+            // boxes do not necessarily contain out-of-flow descendants. Walk the flattened
+            // subtree once and union all rendered descendant geometry explicitly.
+            union_rendered_descendant_bounds_in_subtree(dom_node, context, &mut bounds);
         }
         if let Some(dom_element) = dom_node.as_element() {
             local_damage.insert(
