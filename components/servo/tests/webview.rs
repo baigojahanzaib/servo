@@ -1386,7 +1386,7 @@ fn test_empty_contenteditable_paints_visual_caret() {
         .delegate(delegate.clone())
         .url(
             Url::parse(
-                "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only' style='position:absolute;left:20px;top:20px;width:100px;height:50px;padding:10px;font-size:20px;line-height:30px;caret-color:blue;background:yellow'></div>",
+                "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only' style='position:absolute;left:20px;top:20px;width:100px;height:50px;padding:10px;font-size:20px;line-height:30px;caret-color:blue;background:yellow'></div><div style='margin-top:100px;font-size:20px;line-height:30px'>x<span id='inline-editable' contenteditable='plaintext-only' style='caret-color:blue;outline:none'></span></div>",
             )
             .unwrap(),
         )
@@ -1400,7 +1400,12 @@ fn test_empty_contenteditable_paints_visual_caret() {
             .expect("Should be able to read image");
         image
             .pixels()
-            .filter(|pixel| pixel[2] > 150 && pixel[0] < 100 && pixel[1] < 100)
+            .filter(|pixel| {
+                let red = u16::from(pixel[0]);
+                let green = u16::from(pixel[1]);
+                let blue = u16::from(pixel[2]);
+                blue > 100 && blue > red + 40 && blue > green + 40
+            })
             .count()
     };
 
@@ -1410,15 +1415,19 @@ fn test_empty_contenteditable_paints_visual_caret() {
         webview.clone(),
         "const editable = document.getElementById('editable'); editable.focus(); getSelection().collapse(editable, 0);",
     );
+    let wait_for_blue_caret_pixels = || {
+        let caret_pixels = Cell::new(0);
+        let paint_attempts = Cell::new(0);
+        servo_test.spin(|| {
+            paint_attempts.set(paint_attempts.get() + 1);
+            caret_pixels.set(count_blue_caret_pixels());
+            caret_pixels.get() <= 10 && paint_attempts.get() < 100
+        });
+        caret_pixels.get()
+    };
+
     servo_test.spin(|| !delegate.new_frame_ready.get());
-    let caret_pixels = Cell::new(0);
-    let paint_attempts = Cell::new(0);
-    servo_test.spin(|| {
-        paint_attempts.set(paint_attempts.get() + 1);
-        caret_pixels.set(count_blue_caret_pixels());
-        caret_pixels.get() <= 10 && paint_attempts.get() < 100
-    });
-    let caret_pixels = caret_pixels.get();
+    let caret_pixels = wait_for_blue_caret_pixels();
     assert!(
         caret_pixels > 10,
         "empty contenteditable host should paint a visible caret, got {caret_pixels} blue pixels"
@@ -1436,5 +1445,18 @@ fn test_empty_contenteditable_paints_visual_caret() {
     assert_eq!(
         cleared_caret_pixels, 0,
         "empty contenteditable caret should disappear when the selection leaves"
+    );
+
+    delegate.reset();
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "const inlineEditable = document.getElementById('inline-editable'); inlineEditable.focus(); getSelection().collapse(inlineEditable, 0);",
+    );
+    servo_test.spin(|| !delegate.new_frame_ready.get());
+    let inline_caret_pixels = wait_for_blue_caret_pixels();
+    assert!(
+        inline_caret_pixels > 10,
+        "empty inline contenteditable host should paint a visible caret, got {inline_caret_pixels} blue pixels"
     );
 }
