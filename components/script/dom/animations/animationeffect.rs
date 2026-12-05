@@ -17,7 +17,7 @@ use script_bindings::root::Dom;
 use script_bindings::str::DOMString;
 use style::parser::Parse;
 use style::stylesheets::CssRuleType;
-use style::values::generics::easing::TimingKeyword;
+use style::values::generics::easing::{BeforeFlag, TimingKeyword};
 use style::values::specified::TimingFunction;
 use style_traits::{ParsingMode, ToCss};
 
@@ -95,8 +95,13 @@ impl AnimationEffect {
     pub(crate) fn end_time_ms(&self) -> f64 {
         let timing = self.specified_timing_properties.borrow();
         let iteration_duration = timing.iteration_duration.computed_value();
-        let active_duration = iteration_duration * timing.iteration_count.max(0.0);
-        (*timing.start_delay) + active_duration + (*timing.end_delay)
+        let iteration_count = timing.iteration_count.max(0.0);
+        let active_duration = if iteration_duration == 0.0 || iteration_count == 0.0 {
+            0.0
+        } else {
+            iteration_duration * iteration_count
+        };
+        ((*timing.start_delay) + active_duration + (*timing.end_delay)).max(0.0)
     }
 
     /// The specified timing properties, for sampling: (start_delay, duration per iteration,
@@ -314,6 +319,131 @@ impl AnimationEffectMethods<crate::DomTypeHolder> for AnimationEffect {
             specified_timing_properties.fill_mode
         };
 
+        let iteration_count = specified_timing_properties.iteration_count.max(0.0);
+        let active_duration = if computed_duration == 0.0 || iteration_count == 0.0 {
+            0.0
+        } else {
+            computed_duration * iteration_count
+        };
+        let end_time = ((*specified_timing_properties.start_delay) + active_duration +
+            (*specified_timing_properties.end_delay))
+            .max(0.0);
+
+        let document = self.window.Document();
+        let (local_time, playback_rate) = {
+            let animations = document.animation_manager().script_animations.borrow();
+            animations
+                .iter()
+                .find(|(_animation, registered_effect)| {
+                    std::ptr::eq(&**registered_effect, self)
+                })
+                .map(|(animation, _effect)| {
+                    (animation.current_time_ms(), animation.playback_rate_for_timing())
+                })
+                .unwrap_or((None, 1.0))
+        };
+
+        let mut active_time = None;
+        let mut phase = 0; // 0 idle, 1 before, 2 active, 3 after
+        if let Some(local_time_value) = local_time {
+            let start_delay = *specified_timing_properties.start_delay;
+            let before_active_boundary = start_delay.min(end_time).max(0.0);
+            let active_after_boundary = (start_delay + active_duration).min(end_time).max(0.0);
+            let backwards = playback_rate < 0.0;
+            if local_time_value < before_active_boundary ||
+                (backwards && local_time_value == before_active_boundary)
+            {
+                phase = 1;
+                if matches!(computed_fill_mode, FillMode::Backwards | FillMode::Both) {
+                    active_time = Some((local_time_value - start_delay).max(0.0));
+                }
+            } else if local_time_value > active_after_boundary ||
+                (!backwards && local_time_value == active_after_boundary)
+            {
+                phase = 3;
+                if matches!(computed_fill_mode, FillMode::Forwards | FillMode::Both) {
+                    active_time = Some(
+                        (local_time_value - start_delay)
+                            .min(active_duration)
+                            .max(0.0),
+                    );
+                }
+            } else {
+                phase = 2;
+                active_time = Some(local_time_value - start_delay);
+            }
+        }
+
+        let local_time_value = local_time.and_then(Finite::new);
+        let mut progress_value = None;
+        let mut current_iteration_value = None;
+        if let Some(active_time) = active_time {
+            let iteration_start = *specified_timing_properties.iteration_start;
+            let overall_progress = if computed_duration == 0.0 {
+                if phase == 1 { 0.0 } else { iteration_count }
+            } else {
+                active_time / computed_duration
+            } + iteration_start;
+            let mut simple_iteration_progress = if overall_progress.is_infinite() {
+                iteration_start % 1.0
+            } else {
+                overall_progress % 1.0
+            };
+            if simple_iteration_progress == 0.0 && phase != 1 && phase != 0 &&
+                active_time == active_duration && iteration_count != 0.0
+            {
+                simple_iteration_progress = 1.0;
+            }
+            let current_iteration = if phase == 3 && iteration_count.is_infinite() {
+                f64::INFINITY
+            } else if simple_iteration_progress == 1.0 {
+                overall_progress.floor() - 1.0
+            } else {
+                overall_progress.floor()
+            };
+            current_iteration_value = Some(current_iteration);
+
+            let forwards = match specified_timing_properties.playback_direction {
+                PlaybackDirection::Normal => true,
+                PlaybackDirection::Reverse => false,
+                PlaybackDirection::Alternate |
+                PlaybackDirection::Alternate_reverse => {
+                    if current_iteration.is_infinite() {
+                        true
+                    } else {
+                        let direction_offset = if specified_timing_properties.playback_direction ==
+                            PlaybackDirection::Alternate_reverse
+                        {
+                            1.0
+                        } else {
+                            0.0
+                        };
+                        (current_iteration + direction_offset) % 2.0 == 0.0
+                    }
+                },
+            };
+            let directed_progress = if forwards {
+                simple_iteration_progress
+            } else {
+                1.0 - simple_iteration_progress
+            };
+            let before_flag = if (phase == 1 && forwards) || (phase == 3 && !forwards) {
+                BeforeFlag::Set
+            } else {
+                BeforeFlag::Unset
+            };
+            let duration_seconds = computed_duration / 1000.0;
+            let epsilon = if duration_seconds.is_finite() && duration_seconds > 0.0 {
+                1.0 / (200.0 * duration_seconds)
+            } else {
+                f64::EPSILON
+            };
+            let (_direction, computed_easing) = self.direction_easing_for_sampling();
+            let transformed_progress =
+                computed_easing.calculate_output(directed_progress, before_flag, epsilon);
+            progress_value = Finite::new(transformed_progress);
+        }
+
         ComputedEffectTiming {
             parent: EffectTiming {
                 delay: specified_timing_properties.start_delay,
@@ -328,12 +458,11 @@ impl AnimationEffectMethods<crate::DomTypeHolder> for AnimationEffect {
                 iterationStart: specified_timing_properties.iteration_start,
                 iterations: specified_timing_properties.iteration_count,
             },
-            // FIXME: These are just placeholder values
-            endTime: None,
-            activeDuration: None,
-            localTime: None,
-            progress: None,
-            currentIteration: None,
+            endTime: Some(end_time),
+            activeDuration: Some(active_duration),
+            localTime: Some(local_time_value),
+            progress: Some(progress_value),
+            currentIteration: Some(current_iteration_value),
         }
     }
 

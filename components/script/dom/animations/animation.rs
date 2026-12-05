@@ -130,6 +130,14 @@ impl Animation {
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#current-time>
+    pub(crate) fn current_time_ms(&self) -> Option<f64> {
+        self.compute_current_time()
+    }
+
+    pub(crate) fn playback_rate_for_timing(&self) -> f64 {
+        self.playback_rate.get()
+    }
+
     fn compute_current_time(&self) -> Option<f64> {
         // The current time is calculated from the first matching condition below:
         // 1. If the animation has a hold time, it is the hold time.
