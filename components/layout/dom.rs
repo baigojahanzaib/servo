@@ -119,11 +119,23 @@ impl InnerDOMLayoutData {
         }
     }
 
+    fn with_layout_box<T>(&self, callback: impl FnOnce(&LayoutBox) -> T) -> Option<T> {
+        self.self_box.borrow().as_ref().map(callback)
+    }
+
+    fn pseudo_layout_box_is_display_contents(&self, pseudo_element: PseudoElement) -> bool {
+        self.pseudo_layout_data(pseudo_element)
+            .is_some_and(|pseudo_layout_data| {
+                matches!(
+                    &*pseudo_layout_data.borrow().self_box.borrow(),
+                    Some(LayoutBox::DisplayContents(..))
+                )
+            })
+    }
+
     fn with_layout_box_base<T>(&self, callback: impl FnOnce(&LayoutBoxBase) -> T) -> Option<T> {
-        self.self_box
-            .borrow()
-            .as_ref()
-            .and_then(|data| data.with_base(callback))
+        self.with_layout_box(|layout_box| layout_box.with_base(callback))
+            .flatten()
     }
 
     fn with_layout_box_base_including_pseudos(&self, mut callback: impl FnMut(&LayoutBoxBase)) {
@@ -137,10 +149,27 @@ impl InnerDOMLayoutData {
     }
 }
 
+/// Layout data for a `display: contents` box. Unlike other layout boxes this has no
+/// [`LayoutBoxBase`], because the box delegates rendering to its children.
+#[derive(Clone, Debug, MallocSizeOf)]
+pub(crate) struct DisplayContentsLayoutBox {
+    shared_inline_styles: SharedInlineStyles,
+    generated_content_alternative_text: ArcRefCell<Option<String>>,
+}
+
+impl DisplayContentsLayoutBox {
+    pub(crate) fn new(shared_inline_styles: SharedInlineStyles) -> Self {
+        Self {
+            shared_inline_styles,
+            generated_content_alternative_text: Default::default(),
+        }
+    }
+}
+
 /// A box that is stored in one of the `DOMLayoutData` slots.
 #[derive(Debug, MallocSizeOf)]
-pub(super) enum LayoutBox {
-    DisplayContents(SharedInlineStyles),
+pub(crate) enum LayoutBox {
+    DisplayContents(DisplayContentsLayoutBox),
     BlockLevel(ArcRefCell<BlockLevelBox>),
     InlineLevel(InlineItem),
     FlexLevel(ArcRefCell<FlexLevelBox>),
@@ -195,6 +224,33 @@ impl LayoutBox {
         })
     }
 
+    pub(crate) fn set_generated_content_alternative_text(
+        &self,
+        alternative_text: Option<String>,
+    ) -> bool {
+        if let LayoutBox::DisplayContents(display_contents) = self {
+            *display_contents
+                .generated_content_alternative_text
+                .borrow_mut() = alternative_text;
+            return true;
+        }
+        self.with_base(|base| {
+            base.set_generated_content_alternative_text(alternative_text);
+        })
+        .is_some()
+    }
+
+    pub(crate) fn generated_content_alternative_text(&self) -> Option<String> {
+        if let LayoutBox::DisplayContents(display_contents) = self {
+            return display_contents
+                .generated_content_alternative_text
+                .borrow()
+                .clone();
+        }
+        self.with_base(|base| base.generated_content_alternative_text())
+            .flatten()
+    }
+
     fn repair_style(
         &self,
         context: &SharedStyleContext,
@@ -202,9 +258,15 @@ impl LayoutBox {
         new_style: &ServoArc<ComputedValues>,
     ) {
         match self {
-            LayoutBox::DisplayContents(inline_shared_styles) => {
-                *inline_shared_styles.style.borrow_mut() = new_style.clone();
-                *inline_shared_styles.selected.borrow_mut() = node.selected_style(context);
+            LayoutBox::DisplayContents(display_contents) => {
+                *display_contents
+                    .shared_inline_styles
+                    .style
+                    .borrow_mut() = new_style.clone();
+                *display_contents
+                    .shared_inline_styles
+                    .selected
+                    .borrow_mut() = node.selected_style(context);
             },
             LayoutBox::BlockLevel(block_level_box) => {
                 block_level_box
@@ -258,8 +320,8 @@ impl LayoutBox {
 
     fn downgrade(&self) -> WeakLayoutBox {
         match self {
-            Self::DisplayContents(inline_shared_styles) => {
-                WeakLayoutBox::DisplayContents(inline_shared_styles.clone())
+            Self::DisplayContents(display_contents) => {
+                WeakLayoutBox::DisplayContents(display_contents.clone())
             },
             Self::BlockLevel(block_level_box) => {
                 WeakLayoutBox::BlockLevel(block_level_box.downgrade())
@@ -365,7 +427,7 @@ impl LayoutBox {
 
 #[derive(Clone, Debug, MallocSizeOf)]
 pub(super) enum WeakLayoutBox {
-    DisplayContents(SharedInlineStyles),
+    DisplayContents(DisplayContentsLayoutBox),
     BlockLevel(WeakRefCell<BlockLevelBox>),
     InlineLevel(WeakInlineItem),
     FlexLevel(WeakRefCell<FlexLevelBox>),
@@ -378,8 +440,8 @@ pub(super) enum WeakLayoutBox {
 impl WeakLayoutBox {
     pub(crate) fn upgrade(&self) -> Option<LayoutBox> {
         Some(match self {
-            Self::DisplayContents(inline_shared_styles) => {
-                LayoutBox::DisplayContents(inline_shared_styles.clone())
+            Self::DisplayContents(display_contents) => {
+                LayoutBox::DisplayContents(display_contents.clone())
             },
             Self::BlockLevel(block_level_box) => LayoutBox::BlockLevel(block_level_box.upgrade()?),
             Self::InlineLevel(inline_item) => LayoutBox::InlineLevel(inline_item.upgrade()?),
@@ -622,6 +684,11 @@ pub(crate) trait NodeExt<'dom> {
 
     /// Run `callback` on the fragments without cloning them. Returns `None` if the node has no box.
     fn with_fragments<T>(&self, callback: impl FnOnce(&[Fragment]) -> T) -> Option<T>;
+    /// Run `callback` on the [`LayoutBox`] of this node's box or the box of its pseudo-element.
+    /// Returns `None` if there is no such box.
+    fn with_layout_box<T>(&self, callback: impl FnOnce(&LayoutBox) -> T) -> Option<T>;
+    /// Whether the given pseudo-element has a `display: contents` layout box.
+    fn pseudo_layout_box_is_display_contents(&self, pseudo_element: PseudoElement) -> bool;
     /// Run `callback` on the `LayoutBoxBase` of this node's box or the box of its pseudo-element.
     /// Returns `None` if there is no such box.
     fn with_layout_box_base<T>(&self, callback: impl FnOnce(&LayoutBoxBase) -> T) -> Option<T>;
@@ -846,24 +913,35 @@ impl<'dom> NodeExt<'dom> for ServoLayoutNode<'dom> {
         }
     }
 
-    fn with_layout_box_base<T>(&self, callback: impl FnOnce(&LayoutBoxBase) -> T) -> Option<T> {
+    fn with_layout_box<T>(&self, callback: impl FnOnce(&LayoutBox) -> T) -> Option<T> {
         let pseudo_element_chain = self.pseudo_element_chain();
         let inner_layout_data = self.inner_layout_data()?;
         let Some(primary) = pseudo_element_chain.primary else {
-            return inner_layout_data.with_layout_box_base(callback);
+            return inner_layout_data.with_layout_box(callback);
         };
 
         let primary_data = inner_layout_data.pseudo_layout_data(primary)?;
         drop(inner_layout_data);
         let Some(secondary) = pseudo_element_chain.secondary else {
-            return primary_data.borrow().with_layout_box_base(callback);
+            return primary_data.borrow().with_layout_box(callback);
         };
 
         primary_data
             .borrow()
             .pseudo_layout_data(secondary)?
             .borrow()
-            .with_layout_box_base(callback)
+            .with_layout_box(callback)
+    }
+
+    fn pseudo_layout_box_is_display_contents(&self, pseudo_element: PseudoElement) -> bool {
+        self.inner_layout_data().is_some_and(|layout_data| {
+            layout_data.pseudo_layout_box_is_display_contents(pseudo_element)
+        })
+    }
+
+    fn with_layout_box_base<T>(&self, callback: impl FnOnce(&LayoutBoxBase) -> T) -> Option<T> {
+        self.with_layout_box(|layout_box| layout_box.with_base(callback))
+            .flatten()
     }
 
     fn with_layout_box_base_including_pseudos(&self, callback: impl FnMut(&LayoutBoxBase)) {
