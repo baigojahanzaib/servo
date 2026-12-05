@@ -1756,7 +1756,11 @@ impl LayoutThread {
 
             if !token.should_traverse() {
                 layout_context.style_context.stylist.rule_tree().maybe_gc();
-                return Default::default();
+                return (
+                    ReflowPhasesRun::empty(),
+                    IFrameSizes::default(),
+                    stylist_update.changed_web_fonts,
+                );
             }
 
             dirty_root = driver::traverse_dom(&recalc_style_traversal, token, rayon_pool).as_node();
