@@ -3,8 +3,9 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::{Cell, Ref, RefCell};
+use std::fmt::Write as _;
 
-use cssparser::Parser;
+use cssparser::{CssStringWriter, Parser};
 use dom_struct::dom_struct;
 use fonts::{
     FontContext, FontContextWebFontMethods, FontFaceRuleInfo, FontTemplate, LowercaseFontFamilyName,
@@ -46,6 +47,7 @@ pub struct FontFace {
     reflector: Reflector,
     status: Cell<FontFaceLoadStatus>,
     family_name: DomRefCell<TracedDOMString>,
+    family_name_serialization: DomRefCell<TracedDOMString>,
 
     #[no_trace = "Does not contain managed objects"]
     descriptors: DomRefCell<FontFaceDescriptors>,
@@ -112,6 +114,15 @@ fn parse_font_face_descriptors(
         ),
     };
 
+    let mut quoted_family_name = String::from("\"");
+    write!(
+        CssStringWriter::new(&mut quoted_family_name),
+        "{}",
+        family_name
+    )
+    .expect("writing a font family string to a String cannot fail");
+    quoted_family_name.push('"');
+
     let FontFaceDescriptors {
         ascent_override,
         descent_override,
@@ -131,7 +142,7 @@ fn parse_font_face_descriptors(
         ascent-override: {ascent_override};
         descent-override: {descent_override};
         font-display: {display};
-        font-family: {family_name};
+        font-family: {quoted_family_name};
         font-feature-settings: {feature_settings};
         font-style: {style};
         font-variation-settings: {variation_settings};
@@ -262,6 +273,7 @@ impl FontFace {
                 font_face_set: MutNullableDom::default(),
                 font_status_promise: font_status_promise.to_traced(),
                 family_name: DomRefCell::default(),
+                family_name_serialization: DomRefCell::default(),
                 urls: Default::default(),
                 descriptors: DomRefCell::new(FontFaceDescriptors {
                     ascent_override: DOMString::new(),
@@ -302,6 +314,13 @@ impl FontFace {
 
             font_face_set: MutNullableDom::default(),
             family_name: DomRefCell::new(family_name.traced()),
+            family_name_serialization: DomRefCell::new(TracedDOMString::from(
+                descriptors
+                    .font_family
+                    .as_ref()
+                    .map(ToCss::to_css_string)
+                    .unwrap_or_default(),
+            )),
             urls: DomRefCell::new(urls),
             template: RefCell::default(),
             font_status_promise: font_status_promise.to_traced(),
@@ -335,6 +354,7 @@ impl FontFace {
     /// Constructs a unrooted `FontFace` object for a font that is backed by a `@font-face` rule.
     pub(crate) fn new_inherited_for_web_font(
         family_name: DOMString,
+        family_name_serialization: DOMString,
         descriptors: FontFaceDescriptors,
         src: Option<SourceList>,
         font_status_promise: &RootedPromise,
@@ -346,6 +366,7 @@ impl FontFace {
             descriptors: DomRefCell::new(descriptors),
             font_face_set: MutNullableDom::default(),
             family_name: DomRefCell::new(family_name.traced()),
+            family_name_serialization: DomRefCell::new(family_name_serialization.traced()),
             urls: DomRefCell::new(src),
             template: RefCell::default(),
             font_status_promise: font_status_promise.to_traced(),
@@ -359,11 +380,16 @@ impl FontFace {
         global: &GlobalScope,
         font_face_rule: ServoArc<FontFaceRuleInfo>,
     ) -> Option<DomRoot<Self>> {
-        let Some(family_name) = font_face_rule
+        let Some((family_name, family_name_serialization)) = font_face_rule
             .descriptors
             .font_family
             .as_ref()
-            .map(|name| TracedDOMString::from(name.name.clone()).root())
+            .map(|name| {
+                (
+                    TracedDOMString::from(name.name.clone()).root(),
+                    DOMString::from(name.to_css_string()),
+                )
+            })
         else {
             // Web fonts without a family name are not loaded, and they should not appear in document.fonts either.
             return None;
@@ -380,6 +406,7 @@ impl FontFace {
             cx,
             Box::new(Self::new_inherited_for_web_font(
                 family_name,
+                family_name_serialization,
                 descriptors,
                 font_face_rule.descriptors.src.clone(),
                 &font_status_promise,
@@ -552,14 +579,19 @@ impl FontFace {
 impl FontFaceMethods<crate::DomTypeHolder> for FontFace {
     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-family>
     fn Family(&self) -> DOMString {
-        self.family_name.borrow().clone().root()
+        self.family_name_serialization.borrow().clone().root()
     }
 
     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-family>
     fn SetFamily(&self, family_name: DOMString) -> ErrorResult {
         let descriptors = self.descriptors.borrow();
         let global = self.global();
-        let _ = parse_font_face_descriptors(&global, &family_name, None, &descriptors)?;
+        let parsed_font_face_rule =
+            parse_font_face_descriptors(&global, &family_name, None, &descriptors)?;
+        if let Some(family) = parsed_font_face_rule.descriptors.font_family.as_ref() {
+            *self.family_name_serialization.borrow_mut() =
+                TracedDOMString::from(family.to_css_string());
+        }
         *self.family_name.borrow_mut() = family_name.traced();
         Ok(())
     }
