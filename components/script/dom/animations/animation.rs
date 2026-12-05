@@ -137,8 +137,36 @@ impl Animation {
 
     /// <https://drafts.csswg.org/web-animations-1/#animation-set-the-associated-effect-of-an-animation>
     fn set_the_associated_effect(&self, effect: Option<&AnimationEffect>) {
-        // FIXME: Implement this fully
+        let same_effect = match (self.associated_effect.get().as_deref(), effect) {
+            (Some(old_effect), Some(new_effect)) => std::ptr::eq(old_effect, new_effect),
+            (None, None) => true,
+            _ => false,
+        };
+        if same_effect {
+            return;
+        }
+        if let Some(old_effect) = self.associated_effect.get() {
+            old_effect.unregister_from_animation_manager(self);
+        }
         self.associated_effect.set(effect);
+
+        // A running, paused, or finished animation has a resolved current time and must
+        // continue rendering that time through the replacement effect. Idle animations
+        // only register when they later play or receive an explicit start time.
+        let Some(new_effect) = self.associated_effect.get() else {
+            return;
+        };
+        if self.compute_current_time().is_none() {
+            return;
+        }
+        new_effect.register_with_animation_manager(self);
+        if let Some(hold_time) = self.hold_time.get() {
+            self.set_compiled_paused_progress(hold_time);
+        } else if let (Some(current_time), Some(timeline_time)) =
+            (self.compute_current_time(), self.timeline_current_time_ms())
+        {
+            self.set_compiled_started_at(current_time, timeline_time);
+        }
     }
 
     /// The timeline's current time in milliseconds, or `None` when the timeline is

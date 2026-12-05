@@ -1669,6 +1669,7 @@ pub(crate) fn unregister_script_animation(
     let window = effect.window();
     let document = window.Document();
     let manager = document.animation_manager();
+    manager.remove_script_animation_for_keyframe_replacement(animation.script_animation_id());
     manager
         .script_animations
         .borrow_mut()
