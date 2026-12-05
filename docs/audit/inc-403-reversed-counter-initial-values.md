@@ -1,32 +1,35 @@
-# Increment 403: reversed counter initial values design
+# Increment 403: reversed counter initial values
 
 ## Finding
 
 `reversed(name)` in `counter-reset` may omit its integer. CSS Lists requires the initial value to be
 calculated at layout time from every increment or set applied to that same counter instance in the same
 scope. This is necessarily non-local: a reversed counter on a list container depends on list items that
-occur later in tree order, so the current single forward counter simulation cannot know the initial
-value when it first snapshots the counter.
+occur later in tree order, so a single forward counter simulation cannot know the initial value when it
+first snapshots the counter.
 
-A correct implementation should use a two-pass resolver. The first pass can reuse the existing scoped
-tree simulation while assigning each instantiated counter a stable instance identity and recording the
-ordered increment/set operations applied to that instance. After the pass, resolve each dynamic reversed
-counter's initial value with the CSS Lists algorithm, which accumulates negated increments until a
-counter-set boundary and includes the last non-zero negated increment correction. The second pass then
-replays the same deterministic tree simulation with those initial values substituted, producing the
-snapshots consumed by markers and generated content. Because layout contexts are per-reflow, the extra
-pass remains cached per layout revision rather than becoming persistent mutable state.
+Servo now uses a two-pass resolver. The first pass performs the existing scoped tree simulation while
+assigning each instantiated counter a deterministic instance identity and recording ordered increment
+and set operations for that instance. Dynamic reversed instances are provisionally initialized to zero.
+Because counter operations and scopes do not depend on counter values, that first pass observes the same
+operation sequence as the final layout. Afterward, each dynamic initial value is resolved with the CSS
+Lists negated-increment algorithm, including the last-non-zero-increment correction and counter-set
+boundary. The second pass replays the deterministic tree simulation with those initial values and is
+the snapshot source consumed by markers and generated content. The cache remains scoped to one
+`LayoutContext`/reflow, so no stale persistent state is involved.
 
-HTML depends on this mechanism even if browsers do not yet interoperably support bare CSS
-`counter-reset: reversed(list-item)`: `<ol reversed>` without `start` maps to exactly that form. With
-an explicit `start`, HTML instead supplies an adjusted integer and already works through the explicit
-reversed-counter path.
+This implements the HTML `<ol reversed>` case even though bare CSS `reversed()` interoperability is
+still limited. With an explicit `start`, HTML supplies an adjusted integer and uses the explicit
+reversed-counter path; without `start`, the dynamic algorithm supplies the initial value.
 
-## Remaining questions
+## Validation
 
-- Confirm exact sign handling against browser counterexamples while implementing; the specification's
-  negated-increment algorithm is easy to misread, and simple Chromium probes suggest incomplete support.
-- Counter operations inside pseudo-elements belong to tree-order positions and must be included in the
-  operation log, not only host elements.
-- A counter instantiated as a side effect of `counter()`/`counters()` interacts with the same instance
-  identity model and should be designed together where practical.
+`test_accessibility_reversed_ordered_list_html_values` passes on Linux: a three-item `<ol reversed>`
+exposes markers `3.`, `2.`, and `1.` rather than the former `-1.`, `-2.`, `-3.` sequence.
+
+## Remaining limitations
+
+- Counter instantiation as a side effect of `counter()`/`counters()` is still not modeled in the
+  operation log.
+- `::marker` and nested pseudo-element counter operations are still not simulated.
+- Most non-decimal predefined counter-style systems still need value-dependent implementations.

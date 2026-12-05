@@ -16,6 +16,7 @@ use crate::style_ext::Display;
 pub(crate) struct CounterInstance {
     pub name: String,
     pub value: i32,
+    id: usize,
     reversed: bool,
     origin: (OpaqueNode, PseudoElementChain),
     depth: usize,
@@ -24,6 +25,28 @@ pub(crate) struct CounterInstance {
 #[derive(Default)]
 pub(crate) struct CounterStates {
     snapshots: FxHashMap<(OpaqueNode, PseudoElementChain), Vec<CounterInstance>>,
+}
+
+#[derive(Clone, Copy)]
+enum CounterOperation {
+    Increment(i32),
+    Set(i32),
+}
+
+#[derive(Default)]
+struct CounterResolutionState {
+    next_instance: usize,
+    dynamic_initial_values: FxHashMap<usize, i32>,
+    events: Vec<(usize, CounterOperation)>,
+    dynamic_instances: Vec<usize>,
+}
+
+impl CounterResolutionState {
+    fn claim_instance(&mut self) -> usize {
+        let id = self.next_instance;
+        self.next_instance += 1;
+        id
+    }
 }
 
 pub(crate) fn counter_name(name: &CustomIdent) -> String {
@@ -42,6 +65,7 @@ fn instantiate_counter(
     origin: (OpaqueNode, PseudoElementChain),
     depth: usize,
     previous_sibling: Option<OpaqueNode>,
+    resolution: &mut CounterResolutionState,
 ) {
     if let Some(position) = counters.iter().rposition(|counter| counter.name == name) {
         // Instantiating a counter replaces same-named counters originating on this
@@ -55,9 +79,22 @@ fn instantiate_counter(
             counters.remove(position);
         }
     }
+    let id = resolution.claim_instance();
+    let dynamically_initialized = reversed && value == i32::MIN;
+    let value = if dynamically_initialized {
+        resolution.dynamic_instances.push(id);
+        resolution
+            .dynamic_initial_values
+            .get(&id)
+            .copied()
+            .unwrap_or(0)
+    } else {
+        value
+    };
     counters.push(CounterInstance {
         name,
         value,
+        id,
         reversed,
         origin,
         depth,
@@ -69,14 +106,17 @@ fn counter_or_instantiate<'a>(
     name: &str,
     origin: (OpaqueNode, PseudoElementChain),
     depth: usize,
+    resolution: &mut CounterResolutionState,
 ) -> &'a mut CounterInstance {
     let position = counters
         .iter()
         .rposition(|counter| counter.name == name)
         .unwrap_or_else(|| {
+            let id = resolution.claim_instance();
             counters.push(CounterInstance {
                 name: name.to_owned(),
                 value: 0,
+                id,
                 reversed: false,
                 origin,
                 depth,
@@ -123,6 +163,7 @@ fn apply_counter_properties(
     context: &LayoutContext<'_>,
     depth: usize,
     previous_sibling: Option<OpaqueNode>,
+    resolution: &mut CounterResolutionState,
 ) {
     let style = node.style(&context.style_context);
     let counter_style = style.get_counters();
@@ -132,23 +173,25 @@ fn apply_counter_properties(
         instantiate_counter(
             counters,
             counter_name(&reset.name),
-            // TODO: reversed() without an explicit value requires a layout-time
-            // lookahead calculation. Use zero until that two-pass mechanism exists.
-            if reset.value == i32::MIN {
-                0
-            } else {
-                reset.value
-            },
+            reset.value,
             reset.is_reversed,
             origin,
             depth,
             previous_sibling,
+            resolution,
         );
     }
 
     for increment in counter_style.counter_increment.iter() {
         let name = counter_name(&increment.name);
-        counter_or_instantiate(counters, &name, origin, depth).value += increment.value;
+        let id = {
+            let counter = counter_or_instantiate(counters, &name, origin, depth, resolution);
+            counter.value += increment.value;
+            counter.id
+        };
+        resolution
+            .events
+            .push((id, CounterOperation::Increment(increment.value)));
     }
 
     // CSS Lists gives every list item an implicit increment of the special
@@ -159,12 +202,25 @@ fn apply_counter_properties(
             .iter()
             .all(|increment| !is_list_item_counter(&counter_name(&increment.name)))
     {
-        let counter = counter_or_instantiate(counters, "list-item", origin, depth);
-        counter.value += if counter.reversed { -1 } else { 1 };
+        let (id, increment) = {
+            let counter = counter_or_instantiate(counters, "list-item", origin, depth, resolution);
+            let increment = if counter.reversed { -1 } else { 1 };
+            counter.value += increment;
+            (counter.id, increment)
+        };
+        resolution
+            .events
+            .push((id, CounterOperation::Increment(increment)));
     }
 
     for set in counter_style.counter_set.iter() {
-        counter_or_instantiate(counters, &counter_name(&set.name), origin, depth).value = set.value;
+        let id = {
+            let counter =
+                counter_or_instantiate(counters, &counter_name(&set.name), origin, depth, resolution);
+            counter.value = set.value;
+            counter.id
+        };
+        resolution.events.push((id, CounterOperation::Set(set.value)));
     }
 
 }
@@ -174,6 +230,7 @@ fn simulate_counters_for_node<'dom>(
     context: &LayoutContext<'_>,
     counters: &mut Vec<CounterInstance>,
     states: &mut CounterStates,
+    resolution: &mut CounterResolutionState,
     previous_sibling: Option<OpaqueNode>,
     depth: usize,
 ) {
@@ -202,7 +259,7 @@ fn simulate_counters_for_node<'dom>(
     }
 
     if is_element_with_box {
-        apply_counter_properties(counters, node, context, depth, previous_sibling);
+        apply_counter_properties(counters, node, context, depth, previous_sibling, resolution);
         snapshot_counter_state(node, counters, states);
     }
 
@@ -210,7 +267,7 @@ fn simulate_counters_for_node<'dom>(
         if is_element_with_box {
             if let Some(before) = pseudo_element_generates_box(node, context, PseudoElement::Before)
             {
-                apply_counter_properties(counters, before, context, depth + 1, None);
+                apply_counter_properties(counters, before, context, depth + 1, None, resolution);
                 snapshot_counter_state(before, counters, states);
             }
         }
@@ -221,6 +278,7 @@ fn simulate_counters_for_node<'dom>(
                 context,
                 counters,
                 states,
+                resolution,
                 child_previous_sibling,
                 if child.is_element() { depth + 1 } else { depth },
             );
@@ -236,6 +294,7 @@ fn simulate_counters_for_node<'dom>(
                     context,
                     depth + 1,
                     child_previous_sibling,
+                    resolution,
                 );
                 snapshot_counter_state(after, counters, states);
             }
@@ -259,9 +318,64 @@ fn compute_counter_states(context: &LayoutContext<'_>, node: ServoLayoutNode<'_>
         }
     }
 
-    let mut states = CounterStates::default();
+    let mut first_pass = CounterResolutionState::default();
+    let mut first_states = CounterStates::default();
     let mut counters = Vec::new();
-    simulate_counters_for_node(root, context, &mut counters, &mut states, None, 0);
+    simulate_counters_for_node(
+        root,
+        context,
+        &mut counters,
+        &mut first_states,
+        &mut first_pass,
+        None,
+        0,
+    );
+
+    let mut dynamic_initial_values = FxHashMap::default();
+    for id in first_pass.dynamic_instances.iter().copied() {
+        let mut num = 0;
+        let mut last_nonzero_increment_negated = 0;
+        for (event_id, operation) in first_pass.events.iter().copied() {
+            if event_id != id {
+                continue;
+            }
+            match operation {
+                CounterOperation::Increment(increment) => {
+                    let increment_negated = -increment;
+                    if increment_negated != 0 {
+                        last_nonzero_increment_negated = increment_negated;
+                    }
+                    num += increment_negated;
+                },
+                CounterOperation::Set(value) => {
+                    num += value;
+                    break;
+                },
+            }
+        }
+        num += last_nonzero_increment_negated;
+        dynamic_initial_values.insert(id, num);
+    }
+
+    if dynamic_initial_values.is_empty() {
+        return first_states;
+    }
+
+    let mut states = CounterStates::default();
+    let mut second_pass = CounterResolutionState {
+        dynamic_initial_values,
+        ..Default::default()
+    };
+    let mut counters = Vec::new();
+    simulate_counters_for_node(
+        root,
+        context,
+        &mut counters,
+        &mut states,
+        &mut second_pass,
+        None,
+        0,
+    );
     states
 }
 
