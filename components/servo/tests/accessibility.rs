@@ -6052,6 +6052,37 @@ fn test_accessibility_ordered_list_counter_values() {
 
 
 #[test]
+fn test_accessibility_dynamic_counter_increment_invalidation() {
+    let url = "data:text/html,<!DOCTYPE html><style>body{counter-reset:n}.item{counter-increment:n}.item::before{content:counter(n)}</style><div id='first' class='item'>one</div><div class='item'>two</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let generated_values = |tree: &accesskit_consumer::Tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_all_matching_nodes_in_tree_order(root, |node| {
+            node.value().as_deref().is_some_and(|value| matches!(value, "1" | "2" | "3"))
+        })
+        .into_iter()
+        .filter_map(|node| node.value())
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(generated_values(&tree), vec!["1", "2"]);
+
+    let result = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('first').style.counterIncrement='n 2';document.body.innerHTML;",
+    );
+    assert!(
+        matches!(result, Ok(JSValue::String(ref html)) if html.contains("counter-increment")),
+        "counter-increment mutation should succeed, got {result:?}"
+    );
+    update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_first_matching_node(root, |node| node.value().as_deref() == Some("3")).is_some()
+    });
+    assert_eq!(generated_values(&tree), vec!["2", "3"]);
+}
+
+#[test]
 fn test_accessibility_ordered_list_dynamic_insertion_counters() {
     let url = "data:text/html,<!DOCTYPE html><ol id='list'><li>one</li><li>two</li></ol>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
