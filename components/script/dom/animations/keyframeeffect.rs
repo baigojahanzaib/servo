@@ -56,7 +56,7 @@ use crate::css::css::parser_context_for_document;
 use crate::dom::Document;
 use crate::dom::animationeffect::AnimationEffect;
 use crate::dom::bindings::codegen::Bindings::KeyframeEffectBinding::{
-    BaseComputedKeyframe, KeyframeEffectMethods,
+    BaseComputedKeyframe, CompositeOperation, IterationCompositeOperation, KeyframeEffectMethods,
 };
 use crate::dom::bindings::root::MutNullableDom;
 use crate::dom::element::Element;
@@ -74,6 +74,12 @@ pub(crate) struct KeyframeEffect {
     // https://drafts.csswg.org/web-animations-1/#effect-target-target-pseudo-selector
     // https://drafts.csswg.org/web-animations-1/#keyframe-effect-effect-target.
     target_element: MutNullableDom<Element>,
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-composite>
+    composite: DomRefCell<CompositeOperation>,
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-iterationcomposite>
+    iteration_composite: DomRefCell<IterationCompositeOperation>,
 
     /// <https://drafts.csswg.org/web-animations-1/#keyframe>
     keyframes: DomRefCell<Vec<Keyframe>>,
@@ -94,6 +100,8 @@ impl KeyframeEffect {
         Self {
             animationeffect: AnimationEffect::new_inherited(window),
             target_element: Default::default(),
+            composite: DomRefCell::new(CompositeOperation::Replace),
+            iteration_composite: DomRefCell::new(IterationCompositeOperation::Replace),
             keyframes: Default::default(),
         }
     }
@@ -208,12 +216,11 @@ impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
             .upcast::<AnimationEffect>()
             .update_the_timing_properties(&timing_input)?;
 
-        // TODO: Step 6. If options is a KeyframeEffectOptions object, assign the composite property of effect
-        // to the corresponding value from options.
-        //
-        // When assigning this property, the error-handling defined for the corresponding setter on the
-        //  KeyframeEffect interface is applied. If the setter requires an exception to be thrown for the value
-        //  specified by options, this procedure must throw the same exception and abort all further steps.
+        // Step 6. If options is a KeyframeEffectOptions object, assign the composite property of effect
+        // to the corresponding value from options. Invalid enum values are rejected by WebIDL conversion.
+        if let UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(options) = &options {
+            *effect.composite.borrow_mut() = options.composite;
+        }
 
         // Step 7. Initialize the set of keyframes by performing the procedure defined for setKeyframes()
         // passing keyframes as the input.
@@ -236,6 +243,8 @@ impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
         effect
             .upcast::<AnimationEffect>()
             .copy_timing_properties_from(source.upcast::<AnimationEffect>());
+        *effect.composite.borrow_mut() = *source.composite.borrow();
+        *effect.iteration_composite.borrow_mut() = *source.iteration_composite.borrow();
         *effect.keyframes.borrow_mut() =
             clone_keyframes_for_copy_constructor(&source.keyframes.borrow());
         Ok(effect)
@@ -249,6 +258,32 @@ impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
     /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-target>
     fn SetTarget(&self, target: Option<&Element>) {
         self.target_element.set(target);
+        crate::dom::document::animation_manager::replace_script_animation_keyframes(
+            self.upcast::<AnimationEffect>(),
+        );
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-composite>
+    fn Composite(&self) -> CompositeOperation {
+        *self.composite.borrow()
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-composite>
+    fn SetComposite(&self, composite: CompositeOperation) {
+        *self.composite.borrow_mut() = composite;
+        crate::dom::document::animation_manager::replace_script_animation_keyframes(
+            self.upcast::<AnimationEffect>(),
+        );
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-iterationcomposite>
+    fn IterationComposite(&self) -> IterationCompositeOperation {
+        *self.iteration_composite.borrow()
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-iterationcomposite>
+    fn SetIterationComposite(&self, iteration_composite: IterationCompositeOperation) {
+        *self.iteration_composite.borrow_mut() = iteration_composite;
         crate::dom::document::animation_manager::replace_script_animation_keyframes(
             self.upcast::<AnimationEffect>(),
         );

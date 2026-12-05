@@ -76,7 +76,7 @@ impl AnimationEffect {
             specified_timing_properties: DomRefCell::new(SpecifiedTimingProperties {
                 start_delay: Default::default(),
                 end_delay: Default::default(),
-                fill_mode: FillMode::None,
+                fill_mode: FillMode::Auto,
                 iteration_count: 1.0,
                 iteration_start: Default::default(),
                 iteration_duration: IterationDurationOrAuto::Auto,
@@ -229,7 +229,9 @@ impl AnimationEffect {
                     ParsingMode::DEFAULT,
                     &urlextradata,
                 );
-                TimingFunction::parse(&parser_context, &mut parser).map_err(|_| ())
+                parser
+                    .parse_entirely(|input| TimingFunction::parse(&parser_context, input))
+                    .map_err(|_| ())
             })
             .transpose()
         else {
