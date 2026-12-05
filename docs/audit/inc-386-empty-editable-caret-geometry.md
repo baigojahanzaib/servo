@@ -1,4 +1,4 @@
-# Increment 369 — empty editable caret geometry
+# Increment 386 — empty editable caret geometry
 
 ## Problem
 

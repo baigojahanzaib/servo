@@ -1,4 +1,4 @@
-# Increment 368 — transformed-text selection offsets
+# Increment 385 — transformed-text selection offsets
 
 ## Problem
 
