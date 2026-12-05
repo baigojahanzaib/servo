@@ -4390,7 +4390,27 @@ impl Window {
                     }
                 },
                 Action::SetTextSelection => {
-                    if let Some(ActionData::SetTextSelection(selection)) = action_request.data {
+                    if let Some(endpoints) = action_request.document_text_selection {
+                        if target.is_editing_host() &&
+                            let Some(selection) = target.owner_doc().GetSelection(cx)
+                        {
+                            let anchor_node = unsafe {
+                                from_untrusted_node_address(endpoints.anchor.node.into())
+                            };
+                            let focus_node = unsafe {
+                                from_untrusted_node_address(endpoints.focus.node.into())
+                            };
+                            let anchor = RootedSelectionBoundary::new_with_utf32_offset(
+                                anchor_node,
+                                Utf32CodeUnitsOrNodeOffset(endpoints.anchor.offset.0),
+                            );
+                            let focus = RootedSelectionBoundary::new_with_utf32_offset(
+                                focus_node,
+                                Utf32CodeUnitsOrNodeOffset(endpoints.focus.offset.0),
+                            );
+                            selection.set_anchor_and_focus(cx, &anchor, &focus);
+                        }
+                    } else if let Some(ActionData::SetTextSelection(selection)) = action_request.data {
                         if let Some(input) = target.downcast::<HTMLInputElement>() {
                             input.set_accessibility_text_selection(
                                 selection.anchor.character_index,
