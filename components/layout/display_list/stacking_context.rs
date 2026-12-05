@@ -867,20 +867,16 @@ impl BoxFragment {
         let new_scroll_frame_size = containing_block_info
             .for_non_absolute_descendants
             .scroll_frame_size;
-        let sticky_node_id = if parent_info.perspective_node.is_none() {
-            self.build_sticky_frame_if_necessary(
-                stacking_context_tree,
-                containing_block.scroll_node_id,
-                &containing_block.rect,
-                &new_scroll_frame_size,
-                containing_block.established_scroll_frame,
-            )
-        } else {
-            // Preserve the existing no-sticky behavior inside a 3D rendering context.
-            // The correct interaction between sticky constraints and shared perspective
-            // is not yet established.
-            None
-        };
+        let sticky_parent_spatial_node_id = parent_info
+            .perspective_node
+            .unwrap_or(containing_block.scroll_node_id);
+        let sticky_node_id = self.build_sticky_frame_if_necessary(
+            stacking_context_tree,
+            sticky_parent_spatial_node_id,
+            &containing_block.rect,
+            &new_scroll_frame_size,
+            containing_block.established_scroll_frame,
+        );
         let new_spatial_id = stacking_context_tree.push_reference_frame(
             reference_frame_data.origin.to_webrender(),
             frame_origin_for_query,
