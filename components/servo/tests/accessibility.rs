@@ -2546,6 +2546,34 @@ fn test_accessibility_datalist_combobox() {
         input_node(&tree, "explicit").data().auto_complete(),
         Some(AutoComplete::Both)
     );
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let datalist = find_first_matching_node(root.clone(), |node| {
+        node.data().html_id() == Some("cities")
+    })
+    .expect("hidden datalist should be serialized");
+    assert_eq!(datalist.role(), Role::ListBox);
+    let option = find_first_matching_node(datalist.clone(), |node| {
+        node.data().html_tag() == Some("option")
+    })
+    .expect("hidden option should be serialized");
+    assert_eq!(option.role(), Role::ListBoxOption);
+    assert_eq!(option.data().is_selected(), Some(false));
+    assert_eq!(
+        input_node(&tree, "text").data().controls(),
+        &[datalist.locate().0]
+    );
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.querySelector('#cities option').selected = true;",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let option = find_first_matching_node(root, |node| {
+        node.data().html_tag() == Some("option")
+    })
+    .expect("hidden option should remain serialized");
+    assert_eq!(option.data().is_selected(), Some(true));
 
     let assert_text_state = |tree: &accesskit_consumer::Tree, role, autocomplete| {
         let input = input_node(tree, "text");
