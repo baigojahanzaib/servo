@@ -741,6 +741,106 @@ fn test_accessibility_constant_perspective_transform_scales_affine_bounds() {
 }
 
 #[test]
+fn test_accessibility_parent_perspective_scales_translate_z_child() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div id='host' style='width:100px;height:100px;perspective:3px'>                   <div id='box' style='width:100px;height:50px;transform:translateZ(1px)'></div>                 </div>               </body>";
+    let (servo_test, _delegate, webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let containers = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.role() == Role::GenericContainer
+    });
+    let child = containers.get(1).expect("child container should be exposed");
+
+    assert_rect_eq(
+        child
+            .bounding_box()
+            .expect("parent perspective should scale the translated child"),
+        Rect::new(-25.0, -25.0, 125.0, 50.0),
+    );
+    assert_js_number(
+        evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "document.querySelector('#host > div').getBoundingClientRect().width",
+        ),
+        150.0,
+    );
+}
+
+#[test]
+fn test_accessibility_parent_perspective_uses_host_perspective_origin() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div id='host' style='position:absolute;left:10px;top:20px;width:200px;height:150px;perspective:5px'>                   <div id='box' style='margin-left:20px;margin-top:30px;width:40px;height:20px;transform:translateZ(1px)'></div>                 </div>               </body>";
+    let (servo_test, _delegate, webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let containers = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.role() == Role::GenericContainer
+    });
+    let child = containers.get(1).expect("child container should be exposed");
+
+    assert_rect_eq(
+        child
+            .bounding_box()
+            .expect("parent perspective should scale around the host perspective origin"),
+        Rect::new(10.0, 38.75, 60.0, 63.75),
+    );
+    assert_js_number(
+        evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "document.querySelector('#host > div').getBoundingClientRect().x",
+        ),
+        10.0,
+    );
+}
+
+#[test]
+fn test_accessibility_parent_perspective_keeps_untransformed_child_flat() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div style='width:100px;height:100px;perspective:3px'>                   <div id='box' style='width:100px;height:50px'></div>                 </div>               </body>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let containers = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.role() == Role::GenericContainer
+    });
+    let child = containers.get(1).expect("child container should be exposed");
+
+    assert_eq!(child.direct_transform(), Affine::IDENTITY);
+    assert_rect_eq(
+        child.bounding_box().expect("untransformed child should remain flat"),
+        Rect::new(0.0, 0.0, 100.0, 50.0),
+    );
+}
+
+#[test]
+fn test_accessibility_parent_perspective_does_not_cross_flattening_transform() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div style='width:100px;height:100px;perspective:3px'>                   <div style='width:50px;height:50px;transform:translate(10px,20px)'>                     <div id='box' style='width:20px;height:10px;transform:translateZ(1px)'></div>                   </div>                 </div>               </body>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let containers = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.role() == Role::GenericContainer
+    });
+    let child = containers.get(2).expect("nested child container should be exposed");
+
+    assert_rect_eq(
+        child
+            .bounding_box()
+            .expect("flattening intermediate transform should block parent perspective"),
+        Rect::new(10.0, 20.0, 30.0, 30.0),
+    );
+}
+
+#[test]
+fn test_accessibility_parent_perspective_rotate_x_is_projective() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div style='width:100px;height:100px;perspective:300px'>                   <div id='box' style='width:100px;height:50px;transform:rotateX(60deg)'></div>                 </div>               </body>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let containers = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.role() == Role::GenericContainer
+    });
+    let child = containers.get(1).expect("child container should be exposed");
+
+    assert_eq!(child.direct_transform(), Affine::IDENTITY);
+}
+
+#[test]
 fn test_accessibility_nonaffine_projective_transform_remains_omitted() {
     let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div id='box' style='width:100px;height:50px;                 transform:matrix3d(1,0,0,0.001,0,1,0,0,0,0,1,0,0,0,0,1)'></div>               </body>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
