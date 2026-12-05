@@ -90,6 +90,13 @@ impl AnimationEffect {
         &self.window
     }
 
+    /// Copy the specified timing properties from another effect. Used by the
+    /// `KeyframeEffect` copy constructor.
+    pub(crate) fn copy_timing_properties_from(&self, source: &AnimationEffect) {
+        *self.specified_timing_properties.borrow_mut() =
+            source.specified_timing_properties.borrow().clone();
+    }
+
     /// <https://drafts.csswg.org/web-animations-1/#end-time>
     /// The end time of this effect in milliseconds: start delay + active duration + end delay.
     pub(crate) fn end_time_ms(&self) -> f64 {
