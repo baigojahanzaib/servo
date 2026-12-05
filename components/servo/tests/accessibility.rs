@@ -6657,6 +6657,26 @@ fn test_accessibility_generated_content_nested_counters() {
 }
 
 #[test]
+fn test_accessibility_generated_content_missing_counters_instantiate_zero() {
+    let url = "data:text/html,<!DOCTYPE html><style>div::before{content:'[' counters(missing,'.') ']'}</style><div>real</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let generated = find_first_matching_node(root, |node| node.value().as_deref() == Some("[0]"))
+        .expect("counters() should instantiate a missing zero-valued counter");
+    assert_eq!(generated.value().as_deref(), Some("[0]"));
+}
+
+#[test]
+fn test_accessibility_generated_content_counter_use_scopes_nested_reset() {
+    let url = "data:text/html,<!DOCTYPE html><style>%23a::before{content:counter(x)}%23inner{counter-reset:x 5}%23inner::before{content:counters(x,'.')}</style><div id='a'><div><div id='inner'>real</div></div></div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let generated = find_first_matching_node(root, |node| node.value().as_deref() == Some("0.5"))
+        .expect("counter use instantiation should scope the outer zero-valued counter");
+    assert_eq!(generated.value().as_deref(), Some("0.5"));
+}
+
+#[test]
 fn test_accessibility_generated_content_character_geometry() {
     let url = "data:text/html,<!DOCTYPE html><style>div::before{content:'abc'}</style><div>real</div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
