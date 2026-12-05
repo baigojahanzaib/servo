@@ -199,7 +199,10 @@ impl Animation {
             return AnimationPlayState::Paused;
         }
         if let Some(current_time) = current_time {
-            if self.playback_rate.get() >= 0.0 && current_time >= self.effect_end_time_ms() {
+            let playback_rate = self.playback_rate.get();
+            if (playback_rate >= 0.0 && current_time >= self.effect_end_time_ms()) ||
+                (playback_rate < 0.0 && current_time <= 0.0)
+            {
                 return AnimationPlayState::Finished;
             }
         }
@@ -262,8 +265,24 @@ impl Animation {
         let fractional_iteration_start = iteration_start - iteration_start.floor();
         let active_time_ms = current_time_ms - start_delay_ms;
         let iteration_start_offset_ms = fractional_iteration_start * duration_ms;
-        let started_at_ms = timeline_time_ms -
-            (active_time_ms - iteration_start_offset_ms) / self.playback_rate.get();
+        let playback_rate = self.playback_rate.get();
+        let started_at_ms = if playback_rate < 0.0 && duration_ms > 0.0 {
+            // Negative playback is represented by a forward-time animation
+            // running in the inverse direction. At the end of an iteration that
+            // inverse representation is at progress zero; as script time runs
+            // backwards toward the iteration start, inverse progress advances
+            // toward one. Use the position within the current iteration; exact
+            // multi-iteration end anchoring is a separate follow-up.
+            let mut iteration_time_ms = active_time_ms.rem_euclid(duration_ms);
+            if active_time_ms > 0.0 && iteration_time_ms == 0.0 {
+                iteration_time_ms = duration_ms;
+            }
+            let inverse_elapsed_ms = duration_ms - iteration_time_ms;
+            timeline_time_ms - inverse_elapsed_ms / playback_rate.abs()
+        } else {
+            timeline_time_ms -
+                (active_time_ms - iteration_start_offset_ms) / playback_rate
+        };
         let window = effect.window();
         let document = window.Document();
         document.animation_manager().set_script_animation_started_at(
@@ -277,13 +296,29 @@ impl Animation {
             return;
         };
         let (start_delay_ms, duration_ms, _, _) = effect.timing_for_sampling();
-        let progress = if duration_ms > 0.0 {
+        let mut progress = if duration_ms > 0.0 {
             (effect.iteration_start_for_sampling() +
                 (hold_time_ms - start_delay_ms) / duration_ms)
                 .max(0.0)
         } else {
             0.0
         };
+        if self.playback_rate.get() < 0.0 && duration_ms > 0.0 {
+            // Paused progress is expressed in the compiled inverse-direction
+            // timeline. Within each iteration that inverse position advances in
+            // the opposite direction from script effect progress.
+            let iteration_index = progress.floor();
+            let fractional = progress - iteration_index;
+            progress = if fractional == 0.0 {
+                if progress > 0.0 {
+                    progress - 1.0
+                } else {
+                    1.0
+                }
+            } else {
+                iteration_index + (1.0 - fractional)
+            };
+        }
         let window = effect.window();
         let document = window.Document();
         document
@@ -296,14 +331,22 @@ impl Animation {
     pub(crate) fn play_animation(&self, auto_rewind: bool) {
         let end_time = self.effect_end_time_ms();
         // Step (auto-rewind): if the current time is unresolved or past the end in the
-        // direction of playback, seek back to zero.
+        // direction of playback, seek to the start of that playback direction.
         let current_time = self.compute_current_time();
+        let playback_rate = self.playback_rate.get();
         let needs_rewind = match current_time {
             None => true,
-            Some(time) => auto_rewind && self.playback_rate.get() >= 0.0 && time >= end_time,
+            Some(time) => {
+                auto_rewind && ((playback_rate >= 0.0 && time >= end_time) ||
+                    (playback_rate < 0.0 && time <= 0.0))
+            },
         };
         if needs_rewind {
-            self.hold_time.set(Some(0.0));
+            self.hold_time.set(Some(if playback_rate < 0.0 {
+                end_time
+            } else {
+                0.0
+            }));
         }
         // Resolve the start time from the hold time against the timeline clock.
         // A zero-rate animation has no advancing start-time relationship; keep
@@ -325,6 +368,11 @@ impl Animation {
         // timeline, the effect is sampled, and restyle is scheduled.
         if let Some(effect) = self.associated_effect.get() {
             effect.register_with_animation_manager(&self);
+            if let (Some(current_time), Some(timeline_time)) =
+                (self.compute_current_time(), self.timeline_current_time_ms())
+            {
+                self.set_compiled_started_at(current_time, timeline_time);
+            }
             crate::dom::document::animation_manager::queue_script_ready(&effect, self);
         }
     }
@@ -583,10 +631,11 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
             return;
         }
 
-        // Positive rates are represented in the forward-time compiled animation
-        // by scaling its duration and delay. Preserve the current time first,
-        // then propagate that scaling and re-anchor the compiled animation.
-        if *playback_rate > 0.0 {
+        // Nonzero rates are represented in the forward-time compiled animation
+        // by scaling its duration and delay; negative rates additionally invert
+        // the compiled direction. Preserve the current time first, then
+        // propagate that scaling and re-anchor the compiled animation.
+        if *playback_rate != 0.0 {
             if was_zero_rate_frozen {
                 self.zero_rate_frozen.set(false);
                 if let (Some(current_time), Some(timeline_time)) = (current_time, timeline_time) {
