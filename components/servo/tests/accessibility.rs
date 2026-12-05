@@ -3596,15 +3596,23 @@ fn test_accessibility_contenteditable_line_break_set_text_selection_action() {
             target_node,
             data: Some(ActionData::SetTextSelection(TextSelection { anchor: position, focus: position })),
         });
-        update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
-        assert_eq!(
-            evaluate_javascript(
+        let expected = Ok(JSValue::String(format!("true,{expected},true")));
+        let mut actual = None;
+        // Translating the action into a script selection update requires a layout/script
+        // round trip. Wait for that result rather than assuming the first accessibility
+        // update is already the post-action update.
+        for _ in 0..8 {
+            update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+            actual = Some(evaluate_javascript(
                 &servo_test,
                 webview.clone(),
                 "(()=>{const selection=getSelection(); return [selection.anchorNode===document.getElementById('editable'),selection.anchorOffset,selection.isCollapsed].join(',')})()",
-            ),
-            Ok(JSValue::String(format!("true,{expected},true")))
-        );
+            ));
+            if actual == Some(expected.clone()) {
+                break;
+            }
+        }
+        assert_eq!(actual, Some(expected));
     }
 }
 
