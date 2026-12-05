@@ -1595,8 +1595,7 @@ fn register_script_animation_with_timing_override(
         }
     }
 
-    if parsed_steps.len() < 2 {
-        // Cannot interpolate with fewer than two effective keyframes.
+    if parsed_steps.is_empty() {
         return;
     }
 
