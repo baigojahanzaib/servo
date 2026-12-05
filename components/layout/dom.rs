@@ -487,6 +487,40 @@ impl GenericLayoutDataTrait for DOMLayoutData {
             (range_in_text_run.end + start_in_ifc).to_utf8_code_units_in(AssumeUnder4GB, string);
         Some(string[start.0 as usize..end.0 as usize].to_owned())
     }
+
+    fn map_dom_offset_to_transformed_text_offset(
+        &self,
+        offset: Utf32CodeUnits,
+    ) -> Option<Utf32CodeUnits> {
+        let inner = self.0.borrow();
+        let self_box = inner.self_box.borrow();
+        let Some(LayoutBox::Text(text_run)) = self_box.as_ref() else {
+            return None;
+        };
+        let text_run = text_run.borrow();
+        let run_data = &text_run.run_data;
+        Some(
+            run_data.map_dom_offset_to_transformed_ifc_offset(offset) -
+                run_data.character_range_in_ifc_text.start,
+        )
+    }
+
+    fn map_transformed_text_offset_to_dom_offset(
+        &self,
+        offset: Utf32CodeUnits,
+    ) -> Option<Utf32CodeUnits> {
+        let inner = self.0.borrow();
+        let self_box = inner.self_box.borrow();
+        let Some(LayoutBox::Text(text_run)) = self_box.as_ref() else {
+            return None;
+        };
+        Some(
+            text_run
+                .borrow()
+                .run_data
+                .map_transformed_offset_to_dom_offset(offset),
+        )
+    }
 }
 
 pub struct BoxSlot<'dom> {

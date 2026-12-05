@@ -82,6 +82,17 @@ fn last_text_node_in_subtree(node: LayoutDom<'_, Node>) -> Option<LayoutDom<'_, 
     None
 }
 
+fn transformed_text_selection_offset(
+    node: LayoutDom<'_, Node>,
+    dom_offset: Utf32CodeUnits,
+) -> Utf32CodeUnits {
+    node.layout_data()
+        .and_then(|layout_data| {
+            layout_data.map_dom_offset_to_transformed_text_offset(dom_offset)
+        })
+        .unwrap_or(dom_offset)
+}
+
 fn text_selection_endpoint(
     node: LayoutDom<'_, Node>,
     utf16_offset: u32,
@@ -96,9 +107,10 @@ fn text_selection_endpoint(
         return None;
     }
     let text = node.text_content();
+    let dom_offset = Utf16CodeUnits(utf16_offset).to_utf32_code_units_in(&text);
     Some(AccessibilityDocumentSelectionEndpoint {
         node: node.opaque(),
-        offset: Utf16CodeUnits(utf16_offset).to_utf32_code_units_in(&text),
+        offset: transformed_text_selection_offset(node, dom_offset),
     })
 }
 
@@ -115,9 +127,10 @@ fn text_selection_endpoint_at_text_end(
         return None;
     }
     let text = node.text_content();
+    let dom_offset = Utf32CodeUnits::length_of(AssumeUnder4GB, &text);
     Some(AccessibilityDocumentSelectionEndpoint {
         node: node.opaque(),
-        offset: Utf32CodeUnits::length_of(AssumeUnder4GB, &text),
+        offset: transformed_text_selection_offset(node, dom_offset),
     })
 }
 

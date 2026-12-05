@@ -108,6 +108,20 @@ pub trait GenericLayoutDataTrait: Any + MallocSizeOfTrait + Send + Sync + 'stati
     /// a `TextRun` in the box tree.
     fn rendered_text(&self, range: RangeAny<Utf32CodeUnits>) -> Option<String>;
 
+    /// Map a UTF-32 offset in this text node's untransformed DOM text to the corresponding
+    /// offset in the rendered text after whitespace collapsing and text transforms.
+    fn map_dom_offset_to_transformed_text_offset(
+        &self,
+        offset: Utf32CodeUnits,
+    ) -> Option<Utf32CodeUnits>;
+
+    /// Map a UTF-32 offset in this text node's rendered text back to the corresponding
+    /// offset in its untransformed DOM text.
+    fn map_transformed_text_offset_to_dom_offset(
+        &self,
+        offset: Utf32CodeUnits,
+    ) -> Option<Utf32CodeUnits>;
+
     /// The content-area size of this element's primary box as of the most recent
     /// layout pass, for container size query evaluation. Either axis is `None`
     /// when no box exists yet or the axis is not yet determined. Servo's style
