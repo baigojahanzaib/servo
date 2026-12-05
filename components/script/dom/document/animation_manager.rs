@@ -1255,13 +1255,37 @@ fn root_node_and_mark_as_having_animated(
 static SCRIPT_ANIMATION_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 fn compiled_playback_rate(playback_rate: f64) -> f64 {
-    // Positive rates can be represented exactly by scaling the forward-time
-    // compiled duration. Zero and negative rates need reverse/frozen-time
-    // machinery and currently retain the historical rate-1 rendering behavior.
-    if playback_rate.is_finite() && playback_rate > 0.0 {
-        playback_rate
+    // Nonzero rates can be represented by scaling the forward-time compiled
+    // duration. Negative rates additionally invert the compiled direction.
+    // Zero rates use a separate frozen-state path, so their compiled scaling is
+    // irrelevant.
+    if playback_rate.is_finite() && playback_rate != 0.0 {
+        playback_rate.abs()
     } else {
         1.0
+    }
+}
+
+fn compiled_direction(
+    direction: crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::PlaybackDirection,
+    playback_rate: f64,
+) -> AnimationDirection {
+    use crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::PlaybackDirection;
+    let forward = match direction {
+        PlaybackDirection::Normal => AnimationDirection::Normal,
+        PlaybackDirection::Reverse => AnimationDirection::Reverse,
+        PlaybackDirection::Alternate => AnimationDirection::Alternate,
+        PlaybackDirection::Alternate_reverse => AnimationDirection::AlternateReverse,
+    };
+    if playback_rate >= 0.0 {
+        return forward;
+    }
+    match forward {
+        AnimationDirection::Normal => AnimationDirection::Reverse,
+        AnimationDirection::Reverse => AnimationDirection::Normal,
+        AnimationDirection::Alternate => AnimationDirection::AlternateReverse,
+        AnimationDirection::AlternateReverse => AnimationDirection::Alternate,
+        _ => AnimationDirection::Normal,
     }
 }
 
@@ -1414,12 +1438,7 @@ pub(crate) fn register_script_animation(
         iteration_state,
         iteration_start,
         fill_mode: stylo_fill_mode,
-        direction: match direction {
-            crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::PlaybackDirection::Normal => AnimationDirection::Normal,
-            crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::PlaybackDirection::Reverse => AnimationDirection::Reverse,
-            crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::PlaybackDirection::Alternate => AnimationDirection::Alternate,
-            crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::PlaybackDirection::Alternate_reverse => AnimationDirection::AlternateReverse,
-        },
+        direction: compiled_direction(direction, animation.playback_rate_for_timing()),
         timing_function: easing,
         started_at,
         cancelled: false,
@@ -1488,12 +1507,7 @@ pub(crate) fn update_script_animation_timing(effect: &crate::dom::types::Animati
             AnimationFillMode::Both
         },
     };
-    let direction = match direction {
-        crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::PlaybackDirection::Normal => AnimationDirection::Normal,
-        crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::PlaybackDirection::Reverse => AnimationDirection::Reverse,
-        crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::PlaybackDirection::Alternate => AnimationDirection::Alternate,
-        crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::PlaybackDirection::Alternate_reverse => AnimationDirection::AlternateReverse,
-    };
+    let direction = compiled_direction(direction, playback_rate);
     manager.update_script_animation_timing(
         script_animation_id,
         (duration_ms / 1000.0 / compiled_playback_rate(playback_rate)).max(0.0001),
