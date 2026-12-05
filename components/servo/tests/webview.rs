@@ -679,6 +679,51 @@ fn test_viewport_meta_tag_initial_scale() {
 }
 
 #[test]
+fn test_transformed_sticky_hit_testing_after_scroll() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(
+            Url::parse(
+                "data:text/html,<!DOCTYPE html> \
+                <body style='margin:0'> \
+                  <div style='height:50px'></div> \
+                  <main id='main' style='width:100px;height:100px;overflow:scroll'> \
+                    <article style='position:sticky;top:0;width:80px;height:20px; \
+                      transform:translate(10px,-15px);' \
+                      onclick='window.clicks=(window.clicks||0)+1'></article> \
+                    <div style='height:1000px'></div> \
+                  </main> \
+                </body>",
+            )
+            .unwrap(),
+        )
+        .build();
+
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "main.scrollTo(0, 100);");
+    wait_for_webview_scene_to_be_up_to_date(&servo_test, &webview);
+
+    // The stuck article starts at the scrollport top (viewport y=50), but its
+    // own transform moves it fifteen pixels upward. The scroller clips the
+    // portion above y=50, so clicking that geometrically covered region must
+    // not hit the article.
+    click_at_point(&webview, Point2D::new(20., 40.), MouseButton::Primary);
+    assert_eq!(
+        Ok(JSValue::Number(0.0)),
+        evaluate_javascript(&servo_test, webview.clone(), "window.clicks || 0")
+    );
+
+    // The five-pixel-high remainder inside the scrollport is visible and hit-testable.
+    click_at_point(&webview, Point2D::new(20., 52.), MouseButton::Primary);
+    assert_eq!(
+        Ok(JSValue::Number(1.0)),
+        evaluate_javascript(&servo_test, webview.clone(), "window.clicks || 0")
+    );
+}
+
+#[test]
 fn test_show_and_hide_ime() {
     let servo_test = ServoTest::new();
 
