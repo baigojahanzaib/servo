@@ -204,6 +204,59 @@ fn lookup_counter_style_rule(
     None
 }
 
+#[derive(Clone)]
+struct CustomCounterRepresentation {
+    magnitude: String,
+    negative_prefix: String,
+    negative_suffix: String,
+    prefix: Option<String>,
+    suffix: Option<String>,
+    pad: Option<(i32, String)>,
+}
+
+impl CustomCounterRepresentation {
+    fn counter_text(&self) -> String {
+        format!(
+            "{}{}{}",
+            self.negative_prefix, self.magnitude, self.negative_suffix
+        )
+    }
+
+    fn marker_text(&self, default_suffix: &str) -> String {
+        let mut magnitude = self.magnitude.clone();
+        if let Some((minimum_length, pad_symbol)) = &self.pad {
+            let length = magnitude.chars().count() +
+                self.negative_prefix.chars().count() +
+                self.negative_suffix.chars().count();
+            let missing = (*minimum_length as usize).saturating_sub(length);
+            if missing > 0 {
+                magnitude.insert_str(0, &pad_symbol.repeat(missing));
+            }
+        }
+        format!(
+            "{}{}{}{}{}",
+            self.prefix.as_deref().unwrap_or_default(),
+            self.negative_prefix,
+            magnitude,
+            self.negative_suffix,
+            self.suffix.as_deref().unwrap_or(default_suffix),
+        )
+    }
+}
+
+fn counter_style_descriptors(rule: &CounterStyleRule) -> (Option<String>, Option<String>, Option<(i32, String)>) {
+    let descriptors = rule.descriptors();
+    (
+        descriptors.prefix.as_ref().map(|symbol| symbol_to_string(symbol).to_string()),
+        descriptors.suffix.as_ref().map(|symbol| symbol_to_string(symbol).to_string()),
+        descriptors.pad.as_ref().and_then(|pad| {
+            pad.0.resolve().map(|length| {
+                (length.max(0), symbol_to_string(&pad.1).to_string())
+            })
+        }),
+    )
+}
+
 fn counter_value_in_ranges(
     value: i32,
     ranges: &style::counter_style::CounterRanges,
@@ -224,14 +277,21 @@ fn counter_value_in_ranges(
     })
 }
 
-fn generate_fallback_counter_representation(
+fn fallback_counter_representation(
     context: &LayoutContext,
     rule: &CounterStyleRule,
     value: i32,
     depth: usize,
-) -> String {
+) -> CustomCounterRepresentation {
     if depth >= 16 {
-        return value.to_string();
+        return CustomCounterRepresentation {
+            magnitude: value.to_string(),
+            negative_prefix: String::new(),
+            negative_suffix: String::new(),
+            prefix: None,
+            suffix: None,
+            pad: None,
+        };
     }
     let fallback = rule
         .descriptors()
@@ -239,28 +299,44 @@ fn generate_fallback_counter_representation(
         .as_ref()
         .map(|fallback| fallback.0.clone());
     let Some(name) = fallback else {
-        return value.to_string();
+        return CustomCounterRepresentation {
+            magnitude: value.to_string(),
+            negative_prefix: String::new(),
+            negative_suffix: String::new(),
+            prefix: None,
+            suffix: None,
+            pad: None,
+        };
     };
-    generate_named_counter_representation(context, &name.0, value, depth + 1)
+    generate_named_counter_representation_parts(context, &name.0, value, depth + 1)
 }
 
-fn generate_custom_counter_representation(
+fn generate_custom_counter_representation_parts(
     context: &LayoutContext,
     rule: &CounterStyleRule,
     value: i32,
     depth: usize,
-) -> String {
+) -> CustomCounterRepresentation {
     if depth >= 16 {
-        return value.to_string();
+        return CustomCounterRepresentation {
+            magnitude: value.to_string(),
+            negative_prefix: String::new(),
+            negative_suffix: String::new(),
+            prefix: None,
+            suffix: None,
+            pad: None,
+        };
     }
     let descriptors = rule.descriptors();
     if let Some(ranges) = descriptors.range.as_ref() &&
         !counter_value_in_ranges(value, ranges)
     {
-        return generate_fallback_counter_representation(context, rule, value, depth);
+        return fallback_counter_representation(context, rule, value, depth);
     }
 
-    let representation = match rule.resolved_system() {
+    let mut negative_prefix = String::new();
+    let mut negative_suffix = String::new();
+    let magnitude = match rule.resolved_system() {
         System::Cyclic => descriptors
             .symbols
             .as_ref()
@@ -268,20 +344,20 @@ fn generate_custom_counter_representation(
         System::Numeric => descriptors.symbols.as_ref().and_then(|symbols| {
             let symbols = symbols.0.as_ref();
             (symbols.len() >= 2).then(|| {
-                let representation = numeric_symbols_magnitude((value as i64).abs(), symbols);
-                if value >= 0 {
-                    representation
-                } else if let Some(negative) = descriptors.negative.as_ref() {
-                    let prefix = symbol_to_string(&negative.0);
-                    let suffix = negative
-                        .1
-                        .as_ref()
-                        .map(symbol_to_string)
-                        .unwrap_or_default();
-                    format!("{prefix}{representation}{suffix}")
-                } else {
-                    format!("-{representation}")
+                if value < 0 {
+                    if let Some(negative) = descriptors.negative.as_ref() {
+                        negative_prefix = symbol_to_string(&negative.0).to_string();
+                        negative_suffix = negative
+                            .1
+                            .as_ref()
+                            .map(symbol_to_string)
+                            .unwrap_or_default()
+                            .to_string();
+                    } else {
+                        negative_prefix = "-".into();
+                    }
                 }
+                numeric_symbols_magnitude((value as i64).abs(), symbols)
             })
         }),
         System::Alphabetic => descriptors.symbols.as_ref().and_then(|symbols| {
@@ -314,21 +390,49 @@ fn generate_custom_counter_representation(
         System::Extends(_) => None,
     };
 
-    representation.unwrap_or_else(|| {
-        generate_fallback_counter_representation(context, rule, value, depth)
-    })
+    let Some(magnitude) = magnitude else {
+        return fallback_counter_representation(context, rule, value, depth);
+    };
+    let (prefix, suffix, pad) = counter_style_descriptors(rule);
+    CustomCounterRepresentation {
+        magnitude,
+        negative_prefix,
+        negative_suffix,
+        prefix,
+        suffix,
+        pad,
+    }
 }
 
-fn generate_named_counter_representation(
+fn generate_custom_counter_representation(
+    context: &LayoutContext,
+    rule: &CounterStyleRule,
+    value: i32,
+    depth: usize,
+) -> String {
+    generate_custom_counter_representation_parts(context, rule, value, depth).counter_text()
+}
+
+fn generate_named_counter_representation_parts(
     context: &LayoutContext,
     name: &style::Atom,
     value: i32,
     depth: usize,
-) -> String {
+) -> CustomCounterRepresentation {
     if let Some(rule) = lookup_counter_style_rule(context, name) {
-        return generate_custom_counter_representation(context, &rule, value, depth);
+        return generate_custom_counter_representation_parts(context, &rule, value, depth);
     }
-    generate_predefined_counter_representation(&CounterStyle::Name(style::values::CustomIdent(name.clone())), value)
+    CustomCounterRepresentation {
+        magnitude: generate_predefined_counter_representation(
+            &CounterStyle::Name(style::values::CustomIdent(name.clone())),
+            value,
+        ),
+        negative_prefix: String::new(),
+        negative_suffix: String::new(),
+        prefix: None,
+        suffix: None,
+        pad: None,
+    }
 }
 
 fn generate_inline_symbols_representation(
@@ -538,6 +642,14 @@ pub(crate) fn marker_string(
         },
         CounterStyle::Symbols { .. } => " ",
     };
+    if let CounterStyle::Name(name) = &list_style_type.0 &&
+        let Some(rule) = lookup_counter_style_rule(context, &name.0)
+    {
+        return Some(
+            generate_custom_counter_representation_parts(context, &rule, counter_value, 0)
+                .marker_text(suffix),
+        );
+    }
     Some(format!(
         "{}{}",
         generate_counter_representation(context, &list_style_type.0, counter_value),
