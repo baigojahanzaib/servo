@@ -694,6 +694,66 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
         Ok(())
     }
 
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-commitstyles>
+    fn CommitStyles(&self) {
+        let Some(runtime) = js::rust::Runtime::get() else {
+            return;
+        };
+        #[allow(unsafe_code)]
+        let mut cx = unsafe { JSContext::from_ptr(runtime) };
+        let cx = &mut cx;
+        use crate::dom::bindings::codegen::Bindings::CSSStyleDeclarationBinding::CSSStyleDeclarationMethods;
+        use crate::dom::bindings::codegen::Bindings::HTMLElementBinding::HTMLElementMethods;
+        use crate::dom::bindings::codegen::Bindings::SVGElementBinding::SVGElementMethods;
+        use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
+        use style_traits::{CssWriter, ToCss};
+
+        let Some(effect) = self.associated_effect.get() else {
+            return;
+        };
+        let Some(keyframe_effect) = effect.downcast::<crate::dom::types::KeyframeEffect>() else {
+            return;
+        };
+        let Some(target) = keyframe_effect.target_element() else {
+            return;
+        };
+        let inline_style = if let Some(html_element) = target.downcast::<crate::dom::types::HTMLElement>() {
+            html_element.Style(cx)
+        } else if let Some(svg_element) = target.downcast::<crate::dom::types::SVGElement>() {
+            svg_element.Style(cx)
+        } else {
+            return;
+        };
+
+        let window = effect.window();
+        let computed_style = window.GetComputedStyle(cx, &target, None);
+        let keyframes = keyframe_effect.keyframes_for_sampling();
+        let mut property_names = Vec::new();
+        for keyframe in keyframes.iter() {
+            for declaration in keyframe.declarations.iter() {
+                let mut property_name = String::new();
+                let mut writer = CssWriter::new(&mut property_name);
+                if declaration.property_id.to_css(&mut writer).is_err() ||
+                    property_names.iter().any(|seen| seen == &property_name)
+                {
+                    continue;
+                }
+                property_names.push(property_name.clone());
+                let value = computed_style
+                    .GetPropertyValue(cx.no_gc(), property_name.clone().into());
+                if value.str().is_empty() {
+                    continue;
+                }
+                let _ = inline_style.SetProperty(
+                    cx,
+                    property_name.into(),
+                    value,
+                    DOMString::new(),
+                );
+            }
+        }
+    }
+
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-persist>
     fn Persist(&self) {
         // Servo does not automatically replace script animations, so marking
