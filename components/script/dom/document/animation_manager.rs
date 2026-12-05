@@ -38,7 +38,7 @@ use style::properties::longhands::animation_fill_mode::computed_value::single_va
 use style::properties::{LonghandId, OwnedPropertyDeclarationId};
 use style::selector_parser::PseudoElement;
 use style::shared_lock::Locked;
-use style::values::computed::{CSSPixelLength, TimingFunction};
+use style::values::computed::{AnimationComposition, CSSPixelLength, TimingFunction};
 use stylo_atoms::Atom;
 use timers::TimerId;
 use webrender_api::units::LayoutTransform;
@@ -1307,6 +1307,29 @@ fn compiled_playback_rate(playback_rate: f64) -> f64 {
     }
 }
 
+fn compiled_composition(
+    composite: crate::dom::bindings::codegen::Bindings::KeyframeEffectBinding::CompositeOperation,
+) -> AnimationComposition {
+    use crate::dom::bindings::codegen::Bindings::KeyframeEffectBinding::CompositeOperation;
+    match composite {
+        CompositeOperation::Replace => AnimationComposition::Replace,
+        CompositeOperation::Add => AnimationComposition::Add,
+        CompositeOperation::Accumulate => AnimationComposition::Accumulate,
+    }
+}
+
+fn compiled_keyframe_composition(
+    composite: script_bindings::codegen::GenericBindings::KeyframeEffectBinding::CompositeOperationOrAuto,
+) -> Option<AnimationComposition> {
+    use script_bindings::codegen::GenericBindings::KeyframeEffectBinding::CompositeOperationOrAuto;
+    match composite {
+        CompositeOperationOrAuto::Replace => Some(AnimationComposition::Replace),
+        CompositeOperationOrAuto::Add => Some(AnimationComposition::Add),
+        CompositeOperationOrAuto::Accumulate => Some(AnimationComposition::Accumulate),
+        CompositeOperationOrAuto::Auto => None,
+    }
+}
+
 fn compiled_direction(
     direction: crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::PlaybackDirection,
     playback_rate: f64,
@@ -1374,7 +1397,12 @@ fn register_script_animation_with_timing_override(
     };
 
     let shared_lock = document.style_shared_author_lock();
-    let mut parsed_steps: Vec<(Option<f64>, servo_arc::Arc<Locked<style::properties::PropertyDeclarationBlock>>, Option<TimingFunction>)> = Vec::new();
+    let mut parsed_steps: Vec<(
+        Option<f64>,
+        servo_arc::Arc<Locked<style::properties::PropertyDeclarationBlock>>,
+        Option<TimingFunction>,
+        Option<AnimationComposition>,
+    )> = Vec::new();
     {
         let keyframes = keyframe_effect.keyframes_for_sampling();
         let computed_offsets =
@@ -1392,7 +1420,12 @@ fn register_script_animation_with_timing_override(
                     merged.push(decl.clone(), importance);
                 }
             }
-            parsed_steps.push((*computed_offset, servo_arc::Arc::new(shared_lock.wrap(merged)), None));
+            parsed_steps.push((
+                *computed_offset,
+                servo_arc::Arc::new(shared_lock.wrap(merged)),
+                None,
+                compiled_keyframe_composition(keyframe.composite),
+            ));
         }
     }
 
@@ -1401,9 +1434,11 @@ fn register_script_animation_with_timing_override(
         return;
     }
 
-    let steps: Vec<(f64, _, _)> = parsed_steps
+    let steps: Vec<(f64, _, _, _)> = parsed_steps
         .into_iter()
-        .map(|(offset, block, timing)| (offset.unwrap_or(0.0), block, timing))
+        .map(|(offset, block, timing, composition)| {
+            (offset.unwrap_or(0.0), block, timing, composition)
+        })
         .collect();
 
     // Map the effect timing onto the stylo animation timing model.
@@ -1446,6 +1481,7 @@ fn register_script_animation_with_timing_override(
     let mut input = ScriptAnimationInput {
         id,
         steps,
+        composition: compiled_composition(keyframe_effect.composite_for_sampling()),
         duration: duration_seconds,
         delay: delay_seconds,
         iteration_state,

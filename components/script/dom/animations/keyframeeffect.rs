@@ -96,6 +96,10 @@ impl KeyframeEffect {
         self.keyframes.borrow()
     }
 
+    pub(crate) fn composite_for_sampling(&self) -> CompositeOperation {
+        *self.composite.borrow()
+    }
+
     pub(crate) fn new_inherited(window: &Window) -> Self {
         Self {
             animationeffect: AnimationEffect::new_inherited(window),
