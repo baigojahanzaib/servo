@@ -28,6 +28,7 @@ use style::Zero;
 use style::counter_style::CounterStyle;
 use style::computed_values::overflow_x::T as ComputedOverflow;
 use style::dom::{NodeInfo, OpaqueNode};
+use style::selector_parser::PseudoElement;
 use style::values::computed::{BaselineShift, Image, TextDecorationLine};
 use style::values::generics::font::LineHeight;
 
@@ -44,7 +45,8 @@ use super::accessibility_tree::{AccessibilityTree, AccessibilityUpdate, TreeChan
 use crate::ArcRefCell;
 use crate::accessibility::AccessibilityContext;
 use crate::cell::WeakRefCell;
-use crate::fragment_tree::FragmentFlags;
+use crate::dom::NodeExt;
+use crate::fragment_tree::{Fragment, FragmentFlags};
 use crate::style_ext::ComputedValuesExt;
 use crate::query::{BoxAreaInclusion, process_box_area_request, process_text_character_geometry_request};
 
@@ -399,6 +401,71 @@ fn native_table_cell_indexes(dom_element: &ServoLayoutElement<'_>) -> Option<(us
 
 pub(super) type RadioGroupKey = (Option<String>, Option<OpaqueNode>, OpaqueNode);
 
+struct GeneratedTextContent {
+    text: String,
+    bounds: Option<accesskit::Rect>,
+}
+
+fn text_for_generated_text_fragment(
+    text_fragment: &crate::fragment_tree::TextFragment,
+) -> Option<String> {
+    let range_in_text_run = text_fragment.run_data.map_dom_range_to_transformed_range(
+        RangeAny::new(
+            Some(text_fragment.character_range_in_dom_node.start),
+            Some(text_fragment.character_range_in_dom_node.end),
+        ),
+    );
+    let start_in_ifc = text_fragment.run_data.character_range_in_ifc_text.start;
+    let string = text_fragment.run_data.text_content.get()?;
+    let start =
+        (range_in_text_run.start + start_in_ifc).to_utf8_code_units_in(AssumeUnder4GB, string);
+    let end =
+        (range_in_text_run.end + start_in_ifc).to_utf8_code_units_in(AssumeUnder4GB, string);
+    Some(string[start.0 as usize..end.0 as usize].to_owned())
+}
+
+fn collect_generated_fragment_text(fragment: &Fragment, text: &mut String) {
+    if let Fragment::Text(text_fragment) = fragment &&
+        let Some(fragment_text) = text_for_generated_text_fragment(text_fragment)
+    {
+        text.push_str(&fragment_text);
+    }
+    if let Some(children) = fragment.children() {
+        for child in children.iter() {
+            collect_generated_fragment_text(child, text);
+        }
+    }
+}
+
+fn generated_content_for_pseudo(
+    dom_node: &ServoLayoutNode<'_>,
+    pseudo: PseudoElement,
+    context: &AccessibilityContext,
+) -> Option<GeneratedTextContent> {
+    let fragments = dom_node.fragments_for_pseudo(Some(pseudo));
+    if fragments.is_empty() {
+        return None;
+    }
+
+    let mut text = String::new();
+    for fragment in &fragments {
+        collect_generated_fragment_text(fragment, &mut text);
+    }
+    if text.is_empty() {
+        return None;
+    }
+
+    let bounds = fragments
+        .iter()
+        .filter_map(|fragment| {
+            fragment.cumulative_box_area_rect(BoxAreaType::Border, context.layout_thread.into())
+        })
+        .reduce(|unioned_rect, rect| unioned_rect.union(&rect))
+        .map(au_rect_to_accesskit_rect);
+    Some(GeneratedTextContent { text, bounds })
+}
+
+
 pub(super) struct AccessibilityNode {
     /// The unique ID for the node. This is used both as a key in [`AccessibilityTree`]'s cache of
     /// nodes, and as an identifier in [`accesskit`] datastructures: [`accesskit::Node`]s,
@@ -427,6 +494,10 @@ pub(super) struct AccessibilityNode {
     contenteditable_selection: Option<AccessibilityDocumentSelection>,
     /// Synthetic empty editable text run used when a contenteditable host has no DOM children.
     empty_editable_text_run: Option<NodeId>,
+    /// Virtual text node for CSS `::before` generated content, if any.
+    generated_before_text_run: Option<NodeId>,
+    /// Virtual text node for CSS `::after` generated content, if any.
+    generated_after_text_run: Option<NodeId>,
     /// The DOM id of this element, used to resolve accessibility relationships.
     dom_id: Option<String>,
     /// Unresolved DOM-id relationship targets declared by this element.
@@ -474,6 +545,8 @@ impl AccessibilityNode {
             text_control_selection: None,
             contenteditable_selection: None,
             empty_editable_text_run: None,
+            generated_before_text_run: None,
+            generated_after_text_run: None,
             dom_id: None,
             aria_controls_ids: Vec::new(),
             aria_details_id: None,
@@ -521,7 +594,7 @@ impl AccessibilityNode {
 
         if let Some(dom_node) = dom_node {
             local_damage.insert(self.update_properties_and_children_from_dom_node(
-                &ref_self, &dom_node, damage, tree, update,
+                &ref_self, &dom_node, damage, tree, update, context,
             ));
             local_damage
                 .insert(self.update_node_from_layout(&dom_node, damage, hidden, context, update));
@@ -609,6 +682,7 @@ impl AccessibilityNode {
         dom_damage: AccessibilityDamage,
         tree: &mut AccessibilityTree,
         update: &mut AccessibilityUpdate<'update>,
+        context: &AccessibilityContext,
     ) -> LocalAccessibilityDamage {
         let mut local_damage = LocalAccessibilityDamage::empty();
 
@@ -633,7 +707,7 @@ impl AccessibilityNode {
             // If this node has damage from layout, this ensures that all of its children have
             // their corresponding DOM nodes in `update`.
             local_damage
-                .insert(self.update_children_from_dom_node(ref_self, dom_node, tree, update));
+                .insert(self.update_children_from_dom_node(ref_self, dom_node, context, tree, update));
         }
 
         local_damage
@@ -645,6 +719,7 @@ impl AccessibilityNode {
         &mut self,
         ref_self: &ArcRefCell<AccessibilityNode>,
         dom_node: &ServoLayoutNode<'update>,
+        context: &AccessibilityContext,
         tree: &mut AccessibilityTree,
         update: &mut AccessibilityUpdate<'update>,
     ) -> LocalAccessibilityDamage {
@@ -707,73 +782,218 @@ impl AccessibilityNode {
             return structural_damage;
         }
 
-        let mut remaining_dom_children = dom_children.into_iter().peekable();
-        let mut old_child_ids = self.child_ids().iter().peekable();
-
-        // Iterate over existing children and DOM children while they match. No action is necessary
-        // for these nodes.
-        let mut unchanged_count = 0usize;
-        while let Some(&old_id) = old_child_ids.peek() &&
-            let Some(dom_child) = remaining_dom_children.peek()
-        {
-            if tree.existing_id_for_opaque(dom_child.opaque()) == Some(*old_id) {
-                update.insert_dom_node(*old_id, *dom_child);
-                unchanged_count += 1;
-                old_child_ids.next();
-                remaining_dom_children.next();
-            } else {
-                break;
-            }
+        enum ChildSource {
+            Dom,
+            Generated,
         }
 
-        // If we iterated over all the DOM children without finding any changes, we're done.
-        if old_child_ids.peek().is_none() && remaining_dom_children.peek().is_none() {
+        struct DesiredChild {
+            id: NodeId,
+            node: ArcRefCell<AccessibilityNode>,
+            source: ChildSource,
+        }
+
+        let generated_before = generated_content_for_pseudo(dom_node, PseudoElement::Before, context);
+        let generated_after = generated_content_for_pseudo(dom_node, PseudoElement::After, context);
+
+        // Preserve the established prefix-preserving reconciliation for the overwhelmingly
+        // common case with no generated-content children. The generalized path below is only
+        // needed while a `::before` or `::after` virtual node participates in the child list.
+        if generated_before.is_none() &&
+            generated_after.is_none() &&
+            self.generated_before_text_run.is_none() &&
+            self.generated_after_text_run.is_none()
+        {
+            let mut remaining_dom_children = dom_children.into_iter().peekable();
+            let mut old_child_ids = self.child_ids().iter().peekable();
+
+            // Iterate over existing children and DOM children while they match. No action is necessary
+            // for these nodes.
+            let mut unchanged_count = 0usize;
+            while let Some(&old_id) = old_child_ids.peek() &&
+                let Some(dom_child) = remaining_dom_children.peek()
+            {
+                if tree.existing_id_for_opaque(dom_child.opaque()) == Some(*old_id) {
+                    update.insert_dom_node(*old_id, *dom_child);
+                    unchanged_count += 1;
+                    old_child_ids.next();
+                    remaining_dom_children.next();
+                } else {
+                    break;
+                }
+            }
+
+            // If we iterated over all the DOM children without finding any changes, we're done.
+            if old_child_ids.peek().is_none() && remaining_dom_children.peek().is_none() {
+                return structural_damage;
+            }
+
+            // Remove all child nodes after the first `unchanged_count`.
+            self.child_nodes.truncate(unchanged_count);
+            let mut new_child_ids = Vec::from(self.child_ids());
+            for removed_child_id in new_child_ids.split_off(unchanged_count) {
+                update.set_tree_state_change(removed_child_id, TreeChange::Removed);
+            }
+
+            // Then, (re-)add all the remaining DOM children. Note that this means that some children
+            // may end up being "Moved" even though they haven't changed parents, and may even be in the
+            // same position as previously.
+            let weak_self = ref_self.downgrade();
+            for dom_child in remaining_dom_children {
+                let (child_id, child_ref) = tree.get_or_create_node(&dom_child, update);
+                update.insert_dom_node(child_id, dom_child);
+
+                // Update self.child_nodes in place.
+                self.child_nodes.push(child_ref.clone());
+                new_child_ids.push(child_id);
+
+                let mut child = child_ref.borrow_mut();
+                child.parent_node = Some(weak_self.clone());
+
+                if update.is_new(&child_id) {
+                    self.dirty_state |= DirtyState::DescendantHasDamage;
+                } else {
+                    update.set_tree_state_change(child_id, TreeChange::PendingMove);
+                }
+
+                self.dirty_state
+                    .propagate_descendant_has_damage(child.dirty_state);
+            }
+
+            // We can't update the AccessKit node's `children` in place, so we build up the full list
+            // and then set it here.
+            self.accesskit_node.set_children(new_child_ids);
+            self.dirty_state |= DirtyState::Updated;
+
+            structural_damage.insert(LocalAccessibilityDamage::SubtreeChanged);
             return structural_damage;
         }
 
-        // Remove all child nodes after the first `unchanged_count`.
-        self.child_nodes.truncate(unchanged_count);
-        let mut new_child_ids = Vec::from(self.child_ids());
-        for removed_child_id in new_child_ids.split_off(unchanged_count) {
-            update.set_tree_state_change(removed_child_id, TreeChange::Removed);
+        let weak_self = ref_self.downgrade();
+        let mut desired_children = Vec::new();
+
+        if let Some(content) = generated_before.as_ref() {
+            let (id, node) = self.generated_child_node(PseudoElement::Before, tree, update);
+            Self::update_generated_text_node(&node, content, weak_self.clone());
+            desired_children.push(DesiredChild {
+                id,
+                node,
+                source: ChildSource::Generated,
+            });
+        } else {
+            self.generated_before_text_run = None;
         }
 
-        // Then, (re-)add all the remaining DOM children. Note that this means that some children
-        // may end up being "Moved" even though they haven't changed parents, and may even be in the
-        // same position as previously.
-        let weak_self = ref_self.downgrade();
-        for dom_child in remaining_dom_children {
+        for dom_child in dom_children {
             let (child_id, child_ref) = tree.get_or_create_node(&dom_child, update);
             // TODO(#47162): Since we need to update bounds for all nodes, we need to ensure every
             // AccessibilityNode has a corresponding DOM node available to be retrieved from the
             // AccessibilityUpdate. Once we no longer update bounds on all nodes, we won't need to
             // add all nodes like this.
             update.insert_dom_node(child_id, dom_child);
+            desired_children.push(DesiredChild {
+                id: child_id,
+                node: child_ref,
+                source: ChildSource::Dom,
+            });
+        }
 
-            // Update self.child_nodes in place.
-            self.child_nodes.push(child_ref.clone());
-            new_child_ids.push(child_id);
+        if let Some(content) = generated_after.as_ref() {
+            let (id, node) = self.generated_child_node(PseudoElement::After, tree, update);
+            Self::update_generated_text_node(&node, content, weak_self.clone());
+            desired_children.push(DesiredChild {
+                id,
+                node,
+                source: ChildSource::Generated,
+            });
+        } else {
+            self.generated_after_text_run = None;
+        }
 
-            let mut child = child_ref.borrow_mut();
-            child.parent_node = Some(weak_self.clone());
+        let desired_child_ids: Vec<_> = desired_children.iter().map(|child| child.id).collect();
+        let old_child_ids: Vec<_> = Vec::from(self.child_ids());
+        if desired_child_ids == old_child_ids {
+            for child in &desired_children {
+                child.node.borrow_mut().parent_node = Some(weak_self.clone());
+                self.dirty_state
+                    .propagate_descendant_has_damage(child.node.borrow().dirty_state);
+            }
+            return structural_damage;
+        }
 
-            if update.is_new(&child_id) {
+        // Match the prior rebuilding behavior: any child that survives a structural rebuild is
+        // treated as moved within the same update. This is noisier than strictly necessary, but
+        // keeps move handling consistent with AccessKit's remove-then-add representation.
+        for old_child_id in &old_child_ids {
+            update.set_tree_state_change(*old_child_id, TreeChange::Removed);
+        }
+
+        self.child_nodes.clear();
+        for child in desired_children {
+            child.node.borrow_mut().parent_node = Some(weak_self.clone());
+            self.child_nodes.push(child.node.clone());
+
+            if update.is_new(&child.id) {
                 self.dirty_state |= DirtyState::DescendantHasDamage;
             } else {
-                update.set_tree_state_change(child_id, TreeChange::PendingMove);
+                update.set_tree_state_change(child.id, TreeChange::PendingMove);
             }
 
             self.dirty_state
-                .propagate_descendant_has_damage(child.dirty_state);
+                .propagate_descendant_has_damage(child.node.borrow().dirty_state);
+
+            if matches!(child.source, ChildSource::Generated) {
+                self.dirty_state |= DirtyState::DescendantHasDamage;
+            }
         }
 
-        // We can't update the AccessKit node's `children` in place, so we build up the full list
-        // and then set it here.
-        self.accesskit_node.set_children(new_child_ids);
+        self.accesskit_node.set_children(desired_child_ids);
         self.dirty_state |= DirtyState::Updated;
-
         structural_damage.insert(LocalAccessibilityDamage::SubtreeChanged);
         structural_damage
+    }
+
+    fn generated_child_node(
+        &mut self,
+        pseudo: PseudoElement,
+        tree: &mut AccessibilityTree,
+        update: &mut AccessibilityUpdate,
+    ) -> (NodeId, ArcRefCell<AccessibilityNode>) {
+        let slot = match pseudo {
+            PseudoElement::Before => &mut self.generated_before_text_run,
+            PseudoElement::After => &mut self.generated_after_text_run,
+            _ => unreachable!("Only before and after generated content are exposed"),
+        };
+        if let Some(id) = *slot &&
+            let Some(node) = self
+                .child_nodes
+                .iter()
+                .find(|child| child.borrow().id() == id)
+                .cloned()
+        {
+            return (id, node);
+        }
+
+        let (id, node) = tree.create_virtual_node(update);
+        *slot = Some(id);
+        (id, node)
+    }
+
+    fn update_generated_text_node(
+        node: &ArcRefCell<AccessibilityNode>,
+        content: &GeneratedTextContent,
+        parent: WeakRefCell<AccessibilityNode>,
+    ) {
+        let mut node = node.borrow_mut();
+        node.parent_node = Some(parent);
+        node.set_role(Role::Label);
+        node.set_value(&content.text);
+        node.set_text_segmentation_for_text(&content.text);
+        node.clear_hidden();
+        match content.bounds {
+            Some(bounds) => node.set_bounds(bounds),
+            None => node.clear_bounds(),
+        }
     }
 
     /// Update this node's properties from its corresponding DOM node.
