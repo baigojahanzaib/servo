@@ -167,11 +167,33 @@ pub fn spawn_multiprocess(
     setup_common(&mut child_process, token);
 
     #[allow(clippy::zombie_processes)]
-    let child = child_process
+    let mut child = child_process
         .spawn()
         .expect("Failed to start unsandboxed child process!");
 
-    let (_receiver, sender) = server.accept().expect("Server failed to accept.");
+    // Bounded accept: a child that dies before connecting (e.g. crashing
+    // during startup) would otherwise block the constellation in accept()
+    // forever — a full browser stall. The helper thread is leaked only in
+    // the pathological never-connects case.
+    let (result_tx, result_rx) = crossbeam_channel::bounded(1);
+    std::thread::spawn(move || {
+        let accept_result = server.accept();
+        let _ = result_tx.send(accept_result);
+    });
+    let accept_result = match result_rx.recv_timeout(std::time::Duration::from_secs(10)) {
+        Ok(result) => result,
+        Err(_) => {
+            log::error!("Content process failed to connect within 10s — killing and failing spawn");
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "content process connect timeout",
+            )
+            .into());
+        },
+    };
+    let (_receiver, sender) = accept_result.expect("Server failed to accept.");
     sender.send(content)?;
 
     Ok(crate::process_manager::Process::Unsandboxed(child))
