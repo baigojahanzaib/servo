@@ -21,7 +21,7 @@ interface Animation : EventTarget {
   readonly attribute Promise<Animation>       finished;
              attribute EventHandler             onfinish;
              attribute EventHandler             oncancel;
-  //          attribute EventHandler             onremove;
+             attribute EventHandler             onremove;
   undefined cancel();
   undefined finish();
   undefined play();

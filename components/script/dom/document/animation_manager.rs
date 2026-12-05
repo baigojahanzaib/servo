@@ -179,6 +179,47 @@ impl AnimationManager {
         found
     }
 
+    /// Mutate either the pending input or the compiled stylo entry for a
+    /// script animation. Lifecycle changes can race compilation: very short
+    /// animations can reach their finished wall-clock state before the first
+    /// restyle has compiled their input.
+    pub(crate) fn mutate_script_animation_lifecycle(
+        &self,
+        script_animation_id: u64,
+        mutate_input: impl Fn(&mut ScriptAnimationInput),
+        mutate_entry: impl Fn(&mut Animation),
+    ) -> bool {
+        if script_animation_id == 0 {
+            return false;
+        }
+        let name = format!("__script_animation_{}", script_animation_id);
+        let mut sets = self.sets.sets.write();
+        let mut found = false;
+        for (key, set) in sets.iter_mut() {
+            let mut mutated_in_set = false;
+            for input in set.script_inputs.iter_mut() {
+                if input.id == script_animation_id {
+                    mutate_input(input);
+                    set.dirty = true;
+                    found = true;
+                    mutated_in_set = true;
+                }
+            }
+            for entry in set.animations.iter_mut() {
+                if AsRef::<str>::as_ref(&entry.name) == name.as_str() {
+                    mutate_entry(entry);
+                    set.dirty = true;
+                    found = true;
+                    mutated_in_set = true;
+                }
+            }
+            if mutated_in_set {
+                self.dirty_script_animation_node(key);
+            }
+        }
+        found
+    }
+
     fn script_effect_replacement_signature(
         effect: &crate::dom::types::AnimationEffect,
     ) -> Option<(OpaqueNode, Vec<PropertyId>)> {
@@ -231,7 +272,7 @@ impl AnimationManager {
     /// covered by higher-composite-order replaceable animations. Matching is
     /// deliberately conservative: only exact property ids on the same target
     /// count as coverage, so shorthand/longhand overlap never causes removal.
-    fn remove_replaced_script_animations(&self) {
+    fn remove_replaced_script_animations(&self, cx: &mut js::context::JSContext) {
         let mut removed_animations = Vec::new();
         {
             let animations = self.script_animations.borrow();
@@ -266,9 +307,15 @@ impl AnimationManager {
 
         for animation in removed_animations {
             animation.mark_replaced_removed();
-            self.mutate_script_stylo_entry(animation.script_animation_id(), |entry| {
-                entry.state = AnimationState::Canceled;
-            });
+            self.mutate_script_animation_lifecycle(
+                animation.script_animation_id(),
+                |input| input.replaced_removed = true,
+                |entry| entry.replaced_removed = true,
+            );
+            use crate::dom::bindings::inheritance::Castable;
+            animation
+                .upcast::<crate::dom::eventtarget::EventTarget>()
+                .fire_event(cx, stylo_atoms::atom!("remove"));
         }
     }
 
@@ -1380,7 +1427,7 @@ impl AnimationManager {
                 .upcast::<crate::dom::eventtarget::EventTarget>()
                 .fire_event(cx, stylo_atoms::atom!("finish"));
         }
-        self.remove_replaced_script_animations();
+        self.remove_replaced_script_animations(cx);
 
         let script_cancels = std::mem::take(&mut *self.pending_script_cancels.safe_borrow_mut(cx.no_gc()));
         for (animation, effect) in script_cancels {
@@ -1759,6 +1806,7 @@ fn register_script_animation_with_timing_override(
         timing_function: easing,
         started_at,
         cancelled: false,
+        replaced_removed: false,
         paused_progress: None,
     };
     if let Some((started_at, paused_progress, preserved_iteration_state)) = timing_override {

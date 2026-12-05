@@ -809,10 +809,16 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
     fn Persist(&self) {
         let was_removed = self.replace_state.get() == AnimationReplaceState::Removed;
         self.replace_state.set(AnimationReplaceState::Persisted);
-        if was_removed && self.compute_play_state() == AnimationPlayState::Finished {
-            self.mutate_stylo_entry(|entry| {
-                entry.state = style::animation::AnimationState::Finished;
-            });
+        if was_removed {
+            if let Some(effect) = self.associated_effect.get() {
+                let window = effect.window();
+                let document = window.Document();
+                document.animation_manager().mutate_script_animation_lifecycle(
+                    self.script_animation_id.get(),
+                    |input| input.replaced_removed = false,
+                    |entry| entry.replaced_removed = false,
+                );
+            }
         }
     }
 
@@ -877,5 +883,6 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-oncancel>
     event_handler!(cancel, GetOncancel, SetOncancel);
+    event_handler!(remove, GetOnremove, SetOnremove);
 
 }
