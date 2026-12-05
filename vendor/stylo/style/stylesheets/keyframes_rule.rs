@@ -331,6 +331,9 @@ pub struct KeyframesStep {
     ///
     /// This is used to know when to override the keyframe animation style.
     pub declared_composition: bool,
+    /// A composition override supplied directly by the Web Animations API,
+    /// where keyframe composite operations are not CSS declarations.
+    pub composition_override: Option<SpecifiedComposition>,
 }
 
 impl KeyframesStep {
@@ -365,6 +368,7 @@ impl KeyframesStep {
             value,
             declared_timing_function,
             declared_composition,
+            composition_override: None,
         }
     }
 
@@ -421,6 +425,9 @@ impl KeyframesStep {
         &self,
         guard: &SharedRwLockReadGuard,
     ) -> Option<SpecifiedComposition> {
+        if let Some(composition) = self.composition_override {
+            return Some(composition);
+        }
         if !self.declared_composition {
             return None;
         }

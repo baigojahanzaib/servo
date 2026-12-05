@@ -1245,7 +1245,11 @@ pub struct ScriptAnimationInput {
         f64,
         Arc<Locked<PropertyDeclarationBlock>>,
         Option<TimingFunction>,
+        Option<AnimationComposition>,
     )>,
+
+    /// The default composite operation for steps without their own override.
+    pub composition: AnimationComposition,
 
     /// Iteration duration in seconds.
     pub duration: f64,
@@ -1458,7 +1462,7 @@ impl ElementAnimationSet {
             let mut number_of_animating_properties = 0;
             let guard = &context.guards.author;
             let mut steps = Vec::with_capacity(input.steps.len());
-            for (offset, block, timing_function) in input.steps.iter() {
+            for (offset, block, timing_function, composition) in input.steps.iter() {
                 {
                     let block = block.read_with(guard);
                     for declaration in block.normal_declaration_iter() {
@@ -1482,6 +1486,7 @@ impl ElementAnimationSet {
                     },
                     declared_timing_function: timing_function.is_some(),
                     declared_composition: false,
+                    composition_override: *composition,
                 });
             }
 
@@ -1503,7 +1508,7 @@ impl ElementAnimationSet {
                     context,
                     new_style,
                     input.timing_function.clone(),
-                    AnimationComposition::Replace,
+                    input.composition,
                     resolver,
                     animating_properties,
                     number_of_animating_properties,
