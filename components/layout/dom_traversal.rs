@@ -434,7 +434,12 @@ pub(crate) fn generate_pseudo_element_content(
                             )
                             .unwrap_or(0);
                             Some(PseudoElementContentItem::Text(
-                                generate_counter_representation(context, style, value),
+                                generate_counter_representation(
+                                    context,
+                                    style,
+                                    value,
+                                    pseudo_element_info.style.writing_mode.is_bidi_ltr(),
+                                ),
                             ))
                         },
                         ContentItem::Counters(name, separator, style) => {
@@ -445,7 +450,12 @@ pub(crate) fn generate_pseudo_element_content(
                             );
                             let text = values
                                 .into_iter()
-                                .map(|value| generate_counter_representation(context, style, value))
+                                .map(|value| generate_counter_representation(
+                                    context,
+                                    style,
+                                    value,
+                                    pseudo_element_info.style.writing_mode.is_bidi_ltr(),
+                                ))
                                 .collect::<Vec<_>>()
                                 .join(separator);
                             Some(PseudoElementContentItem::Text(text))
