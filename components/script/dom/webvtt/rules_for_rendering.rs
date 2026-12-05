@@ -11,6 +11,7 @@ use script_bindings::str::DOMString;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 use crate::dom::bindings::codegen::Bindings::TextTrackBinding::{TextTrackMethods, TextTrackMode};
 use crate::dom::bindings::codegen::Bindings::VTTCueBinding::VTTCueMethods;
+use crate::dom::element::Element;
 use crate::dom::html::htmlmediaelement::HTMLMediaElement;
 use crate::dom::html::htmlvideoelement::HTMLVideoElement;
 use crate::dom::node::Node;
@@ -153,11 +154,10 @@ impl RulesForUpdatingTheTextTrackRendering {
                         .position(|track| std::ptr::eq(&**track, &*cue_track))
                 })
                 .map(|track_index| -(track_index as f64 + 1.0));
-            if let Some(style) = cue
-                .downcast::<VTTCue>()
-                .and_then(|vtt_cue| {
-                    vtt_cue.horizontal_percentage_positioning_style(automatic_line)
-                })
+            let vtt_cue = cue.downcast::<VTTCue>().expect("Can only have WebVTT cues");
+            let horizontal_snap_line = vtt_cue.horizontal_snap_line(automatic_line);
+            if let Some(style) =
+                vtt_cue.horizontal_percentage_positioning_style(automatic_line, 0.0)
             {
                 boxes.set_string_attribute(cx, &local_name!("style"), style.into());
             }
@@ -173,8 +173,127 @@ impl RulesForUpdatingTheTextTrackRendering {
                 .AppendChild(cx, background_box.upcast());
             // Step 14.2.2. Let cue’s text track cue display state have the CSS boxes in boxes.
             cue.set_display_state(Some(boxes.upcast()));
+            // Output consists only of earlier cue boxes. Measure those before
+            // appending this box so the overlap loop cannot treat the box as
+            // overlapping itself.
+            let output_rects: Vec<CueRect> = if horizontal_snap_line.is_some() {
+                cue_container
+                    .children()
+                    .filter_map(|child| cue_rect(cx, &child))
+                    .collect()
+            } else {
+                Vec::new()
+            };
             // Step 14.2.3. Add the CSS boxes in boxes to output.
             let _ = cue_container.AppendChild(cx, boxes.upcast());
+            if let Some(line) = horizontal_snap_line {
+                avoid_horizontal_snap_overlap(
+                    cx,
+                    cue_container,
+                    &boxes,
+                    vtt_cue,
+                    automatic_line,
+                    line,
+                    output_rects,
+                );
+            }
         }
     }
+}
+
+const TITLE_AREA_EPSILON: f64 = 0.5;
+
+#[derive(Clone, Copy)]
+struct CueRect {
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+}
+
+impl CueRect {
+    fn overlaps(self, other: Self) -> bool {
+        // Layout queries retain fractional AppUnits while CSS line-height
+        // resolution and fragment construction round independently. Treat
+        // subpixel intersections as touching rather than overlapping;
+        // otherwise ordinary one-line cues can consume a second line step
+        // solely because of rounding noise.
+        let horizontal_overlap = self.right.min(other.right) - self.left.max(other.left);
+        let vertical_overlap = self.bottom.min(other.bottom) - self.top.max(other.top);
+        horizontal_overlap > TITLE_AREA_EPSILON && vertical_overlap > TITLE_AREA_EPSILON
+    }
+}
+
+fn cue_rect(cx: &mut JSContext, node: &Node) -> Option<CueRect> {
+    let rect = node.border_box(cx)?;
+    let left = rect.origin.x.to_f64_px();
+    let top = rect.origin.y.to_f64_px();
+    Some(CueRect {
+        left,
+        top,
+        right: left + rect.size.width.to_f64_px(),
+        bottom: top + rect.size.height.to_f64_px(),
+    })
+}
+
+/// Apply the horizontal snap-to-lines overlap-avoidance loop using the layouted
+/// cue boxes. The movement quantum is the same `lh` unit used for the initial
+/// snap-to-lines position; repeating layout queries lets that quantum follow
+/// the cue's actual font metrics instead of assuming a fixed pixel height.
+fn avoid_horizontal_snap_overlap(
+    cx: &mut JSContext,
+    cue_container: &Node,
+    boxes: &Element,
+    cue: &VTTCue,
+    automatic_line: Option<f64>,
+    line: f64,
+    output_rects: Vec<CueRect>,
+) {
+    let box_node = boxes.upcast::<Node>();
+    let Some(container) = cue_rect(cx, cue_container) else {
+        return;
+    };
+
+    // Negative lines are anchored from the bottom and first move upward;
+    // nonnegative lines are anchored from the top and first move downward.
+    let mut direction = if line < 0.0 { -1.0 } else { 1.0 };
+    let mut adjustment_lines = 0.0;
+    let mut switched = false;
+    for _ in 0..64 {
+        let Some(current) = cue_rect(cx, box_node) else {
+            return;
+        };
+        let within_title_area = current.left >= container.left - TITLE_AREA_EPSILON
+            && current.right <= container.right + TITLE_AREA_EPSILON
+            && current.top >= container.top - TITLE_AREA_EPSILON
+            && current.bottom <= container.bottom + TITLE_AREA_EPSILON;
+        let overlaps_output = output_rects.iter().any(|output| current.overlaps(*output));
+        if within_title_area && !overlaps_output {
+            return;
+        }
+
+        let cannot_move_further = if direction < 0.0 {
+            current.top <= container.top + TITLE_AREA_EPSILON
+        } else {
+            current.bottom >= container.bottom - TITLE_AREA_EPSILON
+        };
+        if cannot_move_further {
+            if switched {
+                box_node.remove_self(cx);
+                return;
+            }
+            direction = -direction;
+            adjustment_lines = 0.0;
+            switched = true;
+        } else {
+            adjustment_lines += direction;
+        }
+
+        if let Some(style) =
+            cue.horizontal_percentage_positioning_style(automatic_line, adjustment_lines)
+        {
+            boxes.set_string_attribute(cx, &local_name!("style"), style.into());
+        }
+    }
+    box_node.remove_self(cx);
 }
