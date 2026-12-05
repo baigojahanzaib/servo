@@ -6024,7 +6024,7 @@ fn test_accessibility_list_marker_dynamic_style() {
         "document.getElementById('item').style.listStyleType='decimal';",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
-    assert_eq!(marker_value(&tree).as_deref(), Some("0. "));
+    assert_eq!(marker_value(&tree).as_deref(), Some("1. "));
     let _ = evaluate_javascript(
         &servo_test,
         webview.clone(),
@@ -6034,6 +6034,86 @@ fn test_accessibility_list_marker_dynamic_style() {
     assert_eq!(marker_value(&tree), None);
 }
 
+
+
+#[test]
+fn test_accessibility_ordered_list_counter_values() {
+    let url = "data:text/html,<!DOCTYPE html><ol><li>one</li><li>two<ol><li>nested one</li><li>nested two</li></ol></li><li>three</li></ol>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.role() == Role::ListMarker
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["1. ", "2. ", "1. ", "2. ", "3. "]);
+}
+
+#[test]
+fn test_accessibility_generated_content_counter_values() {
+    let url = "data:text/html,<!DOCTYPE html><style>div{counter-increment:n 2}div::before{content:counter(n)}</style><div>one</div><div>two</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| value == "2" || value == "4")
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["2", "4"]);
+}
+
+
+#[test]
+fn test_accessibility_generated_content_pseudo_counter_increment() {
+    let url = "data:text/html,<!DOCTYPE html><style>ol{counter-reset:item}li::before{counter-increment:item;content:counter(item) '|'}</style><ol><li>one</li><li>two</li></ol>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| value.ends_with('|'))
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["1|", "2|"]);
+}
+
+#[test]
+fn test_accessibility_generated_content_counter_set_and_reset() {
+    let url = "data:text/html,<!DOCTYPE html><style>main{counter-reset:n}div{counter-increment:n 2}%23target{counter-set:n 10}div::before{content:counter(n)}</style><main><div>one</div><div id='target'>two</div><div>three</div></main>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| {
+            value == "2" || value == "10" || value == "12"
+        })
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["2", "10", "12"]);
+}
+
+#[test]
+fn test_accessibility_generated_content_nested_counters() {
+    let url = "data:text/html,<!DOCTYPE html><style>ol{counter-reset:item}li{counter-increment:item}li::before{content:counters(item,'.') ' '}</style><ol><li>one<ol><li>nested</li></ol></li><li>two</li></ol>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| value.ends_with(' '))
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .filter(|value| !value.ends_with(". "))
+    .collect::<Vec<_>>();
+    assert!(
+        values.iter().any(|value| value == "1 ") &&
+            values.iter().any(|value| value == "1.1 ") &&
+            values.iter().any(|value| value == "2 "),
+        "nested counters should expose outer and inner values, got {values:?}"
+    );
+}
 
 #[test]
 fn test_accessibility_generated_content_character_geometry() {

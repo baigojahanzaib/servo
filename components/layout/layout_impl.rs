@@ -1725,6 +1725,7 @@ impl LayoutThread {
             parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
             device_size: reflow_request.viewport_details.device_size.cast_unit(),
             saw_size_container: std::sync::atomic::AtomicBool::new(false),
+            counter_states: Mutex::default(),
         };
 
         let restyle = reflow_request

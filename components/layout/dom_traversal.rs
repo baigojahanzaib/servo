@@ -408,11 +408,29 @@ pub(crate) fn generate_pseudo_element_content(
                             };
                             maybe_quote.map(PseudoElementContentItem::Text)
                         },
-                        ContentItem::Counter(_, style) | ContentItem::Counters(_, _, style) => {
-                            // TODO: Add support for counters, this assumes a value of 0.
+                        ContentItem::Counter(name, style) => {
+                            let value = crate::counters::counter_value_for_node(
+                                context,
+                                pseudo_element_info.node,
+                                &crate::counters::counter_name(name),
+                            )
+                            .unwrap_or(0);
                             Some(PseudoElementContentItem::Text(
-                                generate_counter_representation(style).to_string(),
+                                generate_counter_representation(style, value),
                             ))
+                        },
+                        ContentItem::Counters(name, separator, style) => {
+                            let values = crate::counters::nested_counter_values_for_node(
+                                context,
+                                pseudo_element_info.node,
+                                &crate::counters::counter_name(name),
+                            );
+                            let text = values
+                                .into_iter()
+                                .map(|value| generate_counter_representation(style, value))
+                                .collect::<Vec<_>>()
+                                .join(separator);
+                            Some(PseudoElementContentItem::Text(text))
                         },
                         ContentItem::NoOpenQuote | ContentItem::NoCloseQuote => None,
                     }

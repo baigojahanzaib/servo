@@ -32,6 +32,8 @@ use uuid::Uuid;
 use webrender_api::ImageKey;
 use webrender_api::units::{DeviceIntSize, DeviceSize};
 
+use crate::counters::CounterStates;
+
 pub(crate) type CachedImageOrError = Result<CachedImage, ResolveImageError>;
 
 pub(crate) struct LayoutContext<'a> {
@@ -69,6 +71,9 @@ pub(crate) struct LayoutContext<'a> {
     /// size-containment `container-type`, allowing `handle_reflow` to skip the
     /// full-DOM `collect_container_sizes` walk on documents with no size containers.
     pub saw_size_container: AtomicBool,
+
+    /// Lazily-computed document-order CSS counter snapshots for this layout pass.
+    pub counter_states: Mutex<Option<CounterStates>>,
 }
 
 impl LayoutContext<'_> {
