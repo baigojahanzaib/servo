@@ -1135,16 +1135,27 @@ impl Animation {
             let progress_between_keyframes = (total_progress
                 - direction_aware_prev_keyframe_start_percentage)
                 / percentage_between_keyframes;
+            // Iteration composition applies to the values at the keyframe interval
+            // endpoints before interpolating between them. Besides being what the
+            // Web Animations model specifies, this is observable for values with
+            // discrete or otherwise non-associative animation behavior: whether
+            // accumulation is possible depends on each endpoint's original type.
             let animation = PropertyAnimation {
-                from: previous_keyframe.value.clone(),
-                to: next_keyframe.value.clone(),
+                from: self.apply_iteration_composition(
+                    property_index,
+                    previous_keyframe.value.clone(),
+                    completed_iterations,
+                ),
+                to: self.apply_iteration_composition(
+                    property_index,
+                    next_keyframe.value.clone(),
+                    completed_iterations,
+                ),
                 timing_function: previous_keyframe.timing_function.clone(),
                 duration: duration_between_keyframes,
             };
 
             let value = animation.calculate_value(progress_between_keyframes);
-            let value =
-                self.apply_iteration_composition(property_index, value, completed_iterations);
             map.insert(value.id().to_owned(), value);
         }
     }
