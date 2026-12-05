@@ -3394,6 +3394,152 @@ fn test_accessibility_dynamic_contenteditable_text_roles() {
 }
 
 #[test]
+fn test_accessibility_empty_contenteditable_caret() {
+    let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'></div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "const editable = document.getElementById('editable'); editable.focus(); getSelection().collapse(editable, 0);",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let editable = find_first_matching_node(root.clone(), |node| {
+        node.data().is_content_editable() == Some(true)
+    })
+    .expect("Empty contenteditable host should be exposed");
+    let empty_text_run = find_first_matching_node(root, |node| {
+        node.role() == Role::TextRun && node.value().as_deref() == Some("")
+    })
+    .expect("Empty contenteditable host should expose an empty editable text run");
+    let selection = editable
+        .data()
+        .text_selection()
+        .expect("Empty contenteditable caret should be exposed");
+    assert_eq!(selection.anchor.node, empty_text_run.locate().0);
+    assert_eq!(selection.focus.node, empty_text_run.locate().0);
+    assert_eq!(selection.anchor.character_index, 0);
+    assert_eq!(selection.focus.character_index, 0);
+}
+
+#[test]
+fn test_accessibility_empty_contenteditable_set_text_selection_action() {
+    let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'></div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('editable').focus();",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+
+    let (target_node, target_tree, empty_text_run_node) = {
+        let root = assert_tree_structure_and_get_root_web_area(&tree);
+        let editable = find_first_matching_node(root.clone(), |node| {
+            node.data().is_content_editable() == Some(true)
+        })
+        .expect("Empty contenteditable host should be exposed");
+        let empty_text_run = find_first_matching_node(root, |node| {
+            node.role() == Role::TextRun && node.value().as_deref() == Some("")
+        })
+        .expect("Empty contenteditable host should expose an empty editable text run");
+        let (target_node, target_tree) = editable.locate();
+        (target_node, target_tree, empty_text_run.locate().0)
+    };
+
+    let position = TextPosition {
+        node: empty_text_run_node,
+        character_index: 0,
+    };
+    servo_test.servo.forward_accessibility_action(ActionRequest {
+        action: Action::SetTextSelection,
+        target_tree,
+        target_node,
+        data: Some(ActionData::SetTextSelection(TextSelection {
+            anchor: position,
+            focus: position,
+        })),
+    });
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+
+    assert_eq!(
+        evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "const selection = getSelection(); [selection.anchorNode === document.getElementById('editable'), selection.anchorOffset, selection.isCollapsed].join(',')",
+        ),
+        Ok(JSValue::String("true,0,true".to_owned()))
+    );
+}
+
+#[test]
+fn test_accessibility_empty_contenteditable_text_run_lifecycle() {
+    let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'></div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+
+    {
+        let root = assert_tree_structure_and_get_root_web_area(&tree);
+        assert!(
+            find_first_matching_node(root, |node| {
+                node.role() == Role::TextRun && node.value().as_deref() == Some("")
+            })
+            .is_some(),
+            "Initially empty contenteditable host should expose an empty text run"
+        );
+    }
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('editable').textContent = 'x';",
+    );
+    update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
+        find_first_matching_node(tree.state().root(), |node| {
+            node.role() == Role::TextRun && node.value().as_deref() == Some("x")
+        })
+        .is_some()
+    });
+    {
+        let root = assert_tree_structure_and_get_root_web_area(&tree);
+        assert!(
+            find_first_matching_node(root.clone(), |node| {
+                node.role() == Role::TextRun && node.value().as_deref() == Some("x")
+            })
+            .is_some(),
+            "Inserted editable text should replace the synthetic empty text run"
+        );
+        assert!(
+            find_first_matching_node(root, |node| {
+                node.role() == Role::TextRun && node.value().as_deref() == Some("")
+            })
+            .is_none(),
+            "Synthetic empty text run should be removed once real content exists"
+        );
+    }
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('editable').textContent = '';",
+    );
+    update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
+        find_first_matching_node(tree.state().root(), |node| {
+            node.role() == Role::TextRun && node.value().as_deref() == Some("")
+        })
+        .is_some()
+    });
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    assert!(
+        find_first_matching_node(root, |node| {
+            node.role() == Role::TextRun && node.value().as_deref() == Some("")
+        })
+        .is_some(),
+        "Deleting all editable content should recreate the synthetic empty text run"
+    );
+}
+
+#[test]
 fn test_accessibility_contenteditable_value_action() {
     let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'>initial</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);

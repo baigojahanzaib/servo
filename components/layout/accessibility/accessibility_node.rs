@@ -312,6 +312,8 @@ pub(super) struct AccessibilityNode {
     /// The document selection in this contenteditable editing host, if any. This is resolved
     /// against this node's text-run descendants after they have been updated.
     contenteditable_selection: Option<AccessibilityDocumentSelection>,
+    /// Synthetic empty editable text run used when a contenteditable host has no DOM children.
+    empty_editable_text_run: Option<NodeId>,
     /// The DOM id of this element, used to resolve accessibility relationships.
     dom_id: Option<String>,
     /// Unresolved DOM-id relationship targets declared by this element.
@@ -358,6 +360,7 @@ impl AccessibilityNode {
             scroll_range: None,
             text_control_selection: None,
             contenteditable_selection: None,
+            empty_editable_text_run: None,
             dom_id: None,
             aria_controls_ids: Vec::new(),
             aria_details_id: None,
@@ -537,9 +540,59 @@ impl AccessibilityNode {
         // Text controls and selects are exceptions: AccessKit text positions and
         // selections require editable text runs, while combobox values currently
         // come from the select's shadow text.
-        let mut remaining_dom_children = accessibility_flat_tree_children(dom_node)
-            .into_iter()
-            .peekable();
+        let dom_children = accessibility_flat_tree_children(dom_node);
+        let is_empty_editing_host = dom_node
+            .as_element()
+            .and_then(|element| contenteditable_state(&element)) ==
+            Some(true) &&
+            dom_children.is_empty();
+        let mut structural_damage = LocalAccessibilityDamage::empty();
+
+        if !is_empty_editing_host && let Some(synthetic_id) = self.empty_editable_text_run.take() {
+            if let Some(position) = self
+                .child_nodes
+                .iter()
+                .position(|child| child.borrow().id() == synthetic_id)
+            {
+                self.child_nodes.remove(position);
+            }
+            let mut child_ids = Vec::from(self.child_ids());
+            if let Some(position) = child_ids.iter().position(|id| *id == synthetic_id) {
+                child_ids.remove(position);
+            }
+            self.accesskit_node.set_children(child_ids);
+            update.set_tree_state_change(synthetic_id, TreeChange::Removed);
+            self.dirty_state |= DirtyState::Updated;
+            structural_damage.insert(LocalAccessibilityDamage::SubtreeChanged);
+        }
+
+        if is_empty_editing_host {
+            if self.empty_editable_text_run.is_some() {
+                return structural_damage;
+            }
+
+            for removed_child_id in Vec::from(self.child_ids()) {
+                update.set_tree_state_change(removed_child_id, TreeChange::Removed);
+            }
+            self.child_nodes.clear();
+
+            let (synthetic_id, synthetic_ref) = tree.create_virtual_node(update);
+            {
+                let mut synthetic = synthetic_ref.borrow_mut();
+                synthetic.set_role(Role::TextRun);
+                synthetic.set_value("");
+                synthetic.set_text_segmentation_for_text("");
+                synthetic.parent_node = Some(ref_self.downgrade());
+            }
+            self.child_nodes.push(synthetic_ref);
+            self.empty_editable_text_run = Some(synthetic_id);
+            self.accesskit_node.set_children(vec![synthetic_id]);
+            self.dirty_state |= DirtyState::Updated | DirtyState::DescendantHasDamage;
+            structural_damage.insert(LocalAccessibilityDamage::SubtreeChanged);
+            return structural_damage;
+        }
+
+        let mut remaining_dom_children = dom_children.into_iter().peekable();
         let mut old_child_ids = self.child_ids().iter().peekable();
 
         // Iterate over existing children and DOM children while they match. No action is necessary
@@ -560,7 +613,7 @@ impl AccessibilityNode {
 
         // If we iterated over all the DOM children without finding any changes, we're done.
         if old_child_ids.peek().is_none() && remaining_dom_children.peek().is_none() {
-            return LocalAccessibilityDamage::empty();
+            return structural_damage;
         }
 
         // Remove all child nodes after the first `unchanged_count`.
@@ -604,7 +657,8 @@ impl AccessibilityNode {
         self.accesskit_node.set_children(new_child_ids);
         self.dirty_state |= DirtyState::Updated;
 
-        LocalAccessibilityDamage::SubtreeChanged
+        structural_damage.insert(LocalAccessibilityDamage::SubtreeChanged);
+        structural_damage
     }
 
     /// Update this node's properties from its corresponding DOM node.
@@ -2464,6 +2518,15 @@ impl AccessibilityNode {
         &self,
         endpoint: AccessibilityDocumentSelectionEndpoint,
     ) -> Option<TextPosition> {
+        if self.opaque_node == Some(endpoint.node) &&
+            endpoint.offset == Utf32CodeUnits(0) &&
+            let Some(node) = self.empty_editable_text_run
+        {
+            return Some(TextPosition {
+                node,
+                character_index: 0,
+            });
+        }
         let (node, text) = self.text_run_for_opaque(endpoint.node)?;
         let character_index = utf32_offset_to_grapheme_index(&text, endpoint.offset);
         Some(TextPosition {
