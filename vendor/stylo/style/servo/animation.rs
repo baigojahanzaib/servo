@@ -88,6 +88,39 @@ impl PropertyAnimation {
     }
 }
 
+/// Returns the direction in which the given iteration of an animation progresses.
+pub fn direction_for_iteration(
+    direction: AnimationDirection,
+    iteration_state: &KeyframesIterationState,
+) -> AnimationDirection {
+    let base_direction = match direction {
+        AnimationDirection::Normal | AnimationDirection::Alternate => AnimationDirection::Normal,
+        AnimationDirection::Reverse | AnimationDirection::AlternateReverse => {
+            AnimationDirection::Reverse
+        },
+        _ => AnimationDirection::Normal,
+    };
+    let current_iteration = match iteration_state {
+        KeyframesIterationState::Finite(current, _) |
+        KeyframesIterationState::Infinite(current) => *current,
+    };
+    let odd_iteration = (current_iteration.floor() as i64) % 2 != 0;
+    if odd_iteration &&
+        matches!(
+            direction,
+            AnimationDirection::Alternate | AnimationDirection::AlternateReverse
+        )
+    {
+        match base_direction {
+            AnimationDirection::Normal => AnimationDirection::Reverse,
+            AnimationDirection::Reverse => AnimationDirection::Normal,
+            _ => base_direction,
+        }
+    } else {
+        base_direction
+    }
+}
+
 /// This structure represents the state of an animation.
 #[derive(Clone, Debug, MallocSizeOf, PartialEq)]
 pub enum AnimationState {
@@ -1567,15 +1600,8 @@ impl ElementAnimationSet {
                     number_of_animating_properties,
                 );
 
-            let initial_direction = match input.direction {
-                AnimationDirection::Normal | AnimationDirection::Alternate => {
-                    AnimationDirection::Normal
-                },
-                AnimationDirection::Reverse | AnimationDirection::AlternateReverse => {
-                    AnimationDirection::Reverse
-                },
-                _ => AnimationDirection::Normal,
-            };
+            let initial_direction =
+                direction_for_iteration(input.direction, &input.iteration_state);
 
             let now = context.current_time_for_animations;
             let starting_progress = (now - input.started_at) / input.duration.max(f64::EPSILON);

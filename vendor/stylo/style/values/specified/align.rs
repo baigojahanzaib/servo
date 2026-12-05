@@ -67,6 +67,10 @@ bitflags! {
         const SPACE_EVENLY = 16;
         /// `anchor-center`
         const ANCHOR_CENTER = 17;
+        /// 'flow-start'
+        const FLOW_START = 18;
+        /// 'flow-end'
+        const FLOW_END = 19;
 
         // Additional flags stored in the upper bits:
         /// 'legacy' (mutually exclusive w. SAFE & UNSAFE)
@@ -80,7 +84,6 @@ bitflags! {
         const FLAG_BITS = 0b11100000;
     }
 }
-
 impl AlignFlags {
     /// Returns the enumeration value stored in the lower 5 bits.
     #[inline]
@@ -131,6 +134,8 @@ impl ToCss for AlignFlags {
             AlignFlags::END => "end",
             AlignFlags::FLEX_START => "flex-start",
             AlignFlags::FLEX_END => "flex-end",
+            AlignFlags::FLOW_START => "flow-start",
+            AlignFlags::FLOW_END => "flow-end",
             AlignFlags::CENTER => "center",
             AlignFlags::LEFT => "left",
             AlignFlags::RIGHT => "right",
@@ -145,6 +150,30 @@ impl ToCss for AlignFlags {
             AlignFlags::ANCHOR_CENTER => "anchor-center",
             _ => unreachable!(),
         })
+    }
+}
+
+
+impl AlignFlags {
+    /// Serialize using the canonical computed `flow-*` aliases for `flex-*`.
+    pub(crate) fn to_computed_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+    where
+        W: Write,
+    {
+        if self.value() == AlignFlags::FLEX_START || self.value() == AlignFlags::FLEX_END {
+            let flags = self.flags();
+            match flags {
+                AlignFlags::SAFE => dest.write_str("safe ")?,
+                AlignFlags::UNSAFE => dest.write_str("unsafe ")?,
+                _ => {},
+            }
+            return dest.write_str(if self.value() == AlignFlags::FLEX_START {
+                "flow-start"
+            } else {
+                "flow-end"
+            });
+        }
+        self.to_css(dest)
     }
 }
 
@@ -171,7 +200,6 @@ pub enum AxisDirection {
     MallocSizeOf,
     PartialEq,
     Serialize,
-    ToComputedValue,
     ToCss,
     ToResolvedValue,
     ToShmem,
@@ -262,6 +290,8 @@ impl ContentDistribution {
             "end" => AlignFlags::END,
             "flex-start" => AlignFlags::FLEX_START,
             "flex-end" => AlignFlags::FLEX_END,
+            "flow-start" => AlignFlags::FLOW_START,
+            "flow-end" => AlignFlags::FLOW_END,
             "center" => AlignFlags::CENTER,
             "left" if axis == AxisDirection::Inline => AlignFlags::LEFT,
             "right" if axis == AxisDirection::Inline => AlignFlags::RIGHT,
@@ -279,7 +309,7 @@ impl SpecifiedValueInfo for ContentDistribution {
         list_baseline_keywords(f); // block-axis only
         list_content_distribution_keywords(f);
         list_overflow_position_keywords(f);
-        f(&["start", "end", "flex-start", "flex-end", "center"]);
+        f(&["start", "end", "flex-start", "flex-end", "flow-start", "flow-end", "center"]);
         f(&["left", "right"]); // inline-axis only
     }
 }

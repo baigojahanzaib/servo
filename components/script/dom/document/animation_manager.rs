@@ -29,7 +29,7 @@ use servo_base::id::PipelineId;
 use servo_constellation_traits::ScriptToConstellationMessage;
 use style::animation::{
     Animation, AnimationSetKey, AnimationState, DocumentAnimationSet, ElementAnimationSet,
-    KeyframesIterationState, ScriptAnimationInput, Transition,
+    KeyframesIterationState, ScriptAnimationInput, Transition, direction_for_iteration,
 };
 use style::dom::OpaqueNode;
 use style::properties::animated_properties::AnimationValue;
@@ -291,6 +291,7 @@ impl AnimationManager {
         &self,
         script_animation_id: u64,
         started_at: f64,
+        normalized_seek: Option<(f64, f64)>,
     ) -> bool {
         if script_animation_id == 0 {
             return false;
@@ -298,24 +299,54 @@ impl AnimationManager {
         let name = format!("__script_animation_{}", script_animation_id);
         let mut sets = self.sets.sets.write();
         let mut found = false;
-        for set in sets.values_mut() {
+        for (key, set) in sets.iter_mut() {
+            let mut mutated_in_set = false;
             for input in set.script_inputs.iter_mut() {
                 if input.id == script_animation_id {
-                    input.started_at = started_at;
+                    if let Some((timeline_time, total_progress)) = normalized_seek {
+                        let (iteration_state, local_progress) =
+                            Self::split_total_paused_progress(
+                            &input.iteration_state,
+                            total_progress,
+                        );
+                        input.iteration_state = iteration_state;
+                        input.started_at = timeline_time - local_progress * input.duration;
+                    } else {
+                        input.started_at = started_at;
+                    }
                     input.paused_progress = None;
                     set.dirty = true;
                     found = true;
+                    mutated_in_set = true;
                 }
             }
             for entry in set.animations.iter_mut() {
                 if AsRef::<str>::as_ref(&entry.name) == name.as_str() {
-                    entry.started_at = started_at;
+                    if let Some((timeline_time, total_progress)) = normalized_seek {
+                        let (iteration_state, local_progress) =
+                            Self::split_total_paused_progress(
+                            &entry.iteration_state,
+                            total_progress,
+                        );
+                        entry.iteration_state = iteration_state;
+                        entry.started_at = timeline_time - local_progress * entry.duration;
+                        entry.current_direction = direction_for_iteration(
+                            entry.direction,
+                            &entry.iteration_state,
+                        );
+                    } else {
+                        entry.started_at = started_at;
+                    }
                     if matches!(entry.state, AnimationState::Paused(_)) {
                         entry.state = AnimationState::Running;
                     }
                     set.dirty = true;
                     found = true;
+                    mutated_in_set = true;
                 }
+            }
+            if mutated_in_set {
+                self.dirty_script_animation_node(key);
             }
         }
         found
