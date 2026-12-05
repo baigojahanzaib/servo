@@ -620,7 +620,65 @@ impl LineItemLayout<'_, '_> {
                 .scale_by(number_of_justification_opportunities as f32);
         }
 
-        // TODO(upstream-merge): restore fleet text-overflow glyph truncation for ShapedTextSlice.
+        // If the inline formatting context root establishes a scroll container (or clips)
+        // with `text-overflow: ellipsis` at the inline end edge, truncate the glyphs of
+        // this run so that they fit within the line box width, appending an ellipsis
+        // shaped in the font of this run. This is a simplified implementation: it only
+        // handles horizontal writing modes, truncating whole glyphs in storage order,
+        // and does not truncate atomic inline-level content.
+        let original_shaped_text_slice = text_item.shaped_text_slice.clone();
+        let mut render_slices = vec![original_shaped_text_slice.clone()];
+        let mut character_range_in_dom_node = text_item.character_range_in_dom_node.clone();
+        let mut truncated_retained_characters = None;
+        let containing_block_style = self.containing_block().style;
+        if containing_block_style.writing_mode.is_horizontal() {
+            let text_overflow = &containing_block_style.get_text().text_overflow;
+            let overflow_is_clipped = matches!(
+                containing_block_style.get_box().overflow_x,
+                ComputedOverflow::Hidden |
+                    ComputedOverflow::Scroll |
+                    ComputedOverflow::Auto |
+                    ComputedOverflow::Clip
+            );
+            let line_box_inline_size = self.containing_block().inline_size();
+            // The inline start of this run in the coordinates of the line. Inside nested
+            // inline boxes `inline_advance` is relative to the box, so the accumulated
+            // parent offsets must be added to get the position in the line.
+            let inline_start = self.current_state.inline_advance +
+                self.current_state.parent_offset.inline;
+            let ellipsis_active = matches!(text_overflow.second, TextOverflowSide::Ellipsis) ||
+                self.layout.clamp_force_ellipsis_on_current_line;
+            if overflow_is_clipped &&
+                ellipsis_active &&
+                inline_start + inline_advance > line_box_inline_size
+            {
+                if inline_start >= line_box_inline_size {
+                    // This run starts beyond the end edge of the container, where an
+                    // ellipsis was already rendered by a previous run. It is entirely
+                    // clipped away, so it should not produce any glyphs of its own.
+                    render_slices.clear();
+                    character_range_in_dom_node.end = character_range_in_dom_node.start;
+                    // Deliberately keep `inline_advance` unchanged: `text-overflow`
+                    // affects only rendering, never layout. The scrollable overflow
+                    // of the container is computed from the line advance, and per
+                    // spec it must reflect the full untruncated content.
+                } else if let Some(original_slice) = original_shaped_text_slice.as_ref() &&
+                    let Some((truncated_slices, _truncated_advance, retained_characters)) =
+                        self.truncate_glyphs_for_text_overflow(
+                            &text_item.info.font_info.font,
+                            std::slice::from_ref(original_slice),
+                            line_box_inline_size - inline_start,
+                        )
+                {
+                    render_slices = truncated_slices.into_iter().map(Some).collect();
+                    // As above: keep the original `inline_advance` so the scrollable
+                    // overflow area matches the untruncated content, per spec.
+                    character_range_in_dom_node.end =
+                        character_range_in_dom_node.start + retained_characters;
+                    truncated_retained_characters = Some(retained_characters);
+                }
+            }
+        }
 
         // The block start of the TextRun is often zero (meaning it has the same font metrics as the
         // inline box's strut), but for children of the inline formatting context root or for
@@ -653,21 +711,41 @@ impl LineItemLayout<'_, '_> {
         );
 
         self.current_state.inline_advance += inline_advance;
-        self.current_state
-            .fragments_and_logical_rect
-            .push(FragmentAndLogicalRect::new(
-                Fragment::Text(Arc::new(TextFragment {
-                    base: BaseFragment::new(text_item.base_fragment_info, PhysicalSize::zero()),
-                    run_data: text_item.text_fragment_run_data,
-                    font,
-                    font_key,
-                    shaped_text_slice: text_item.shaped_text_slice,
-                    justification_adjustment: self.justification_adjustment,
-                    character_range_in_dom_node: text_item.character_range_in_dom_node,
-                    is_empty_for_text_cursor: text_item.is_empty_for_text_cursor,
-                })),
-                content_rect,
-            ));
+        let mut fragment_inline_offset = Au::zero();
+        let ellipsis_character_position = character_range_in_dom_node.end;
+        let render_slice_count = render_slices.len();
+        for (index, shaped_text_slice) in render_slices.into_iter().enumerate() {
+            let mut fragment_rect = content_rect;
+            fragment_rect.start_corner.inline += fragment_inline_offset;
+            if render_slice_count > 1 {
+                if let Some(slice) = shaped_text_slice.as_ref() {
+                    fragment_rect.size.inline = slice.total_advance();
+                    fragment_inline_offset += slice.total_advance();
+                }
+            }
+            let first_slice_has_original_text = index == 0 &&
+                truncated_retained_characters != Some(Utf32CodeUnits(0));
+            let character_range = if first_slice_has_original_text {
+                character_range_in_dom_node.clone()
+            } else {
+                ellipsis_character_position..ellipsis_character_position
+            };
+            self.current_state
+                .fragments_and_logical_rect
+                .push(FragmentAndLogicalRect::new(
+                    Fragment::Text(Arc::new(TextFragment {
+                        base: BaseFragment::new(text_item.base_fragment_info, PhysicalSize::zero()),
+                        run_data: text_item.text_fragment_run_data.clone(),
+                        font: font.clone(),
+                        font_key,
+                        shaped_text_slice,
+                        justification_adjustment: self.justification_adjustment,
+                        character_range_in_dom_node: character_range,
+                        is_empty_for_text_cursor: text_item.is_empty_for_text_cursor,
+                    })),
+                    fragment_rect,
+                ));
+        }
     }
 
     fn layout_atomic(&mut self, atomic: AtomicLineItem) {
