@@ -275,10 +275,19 @@ impl Painter {
         // surfman surfaces (the same mechanism WebGL uses). When the embedder uses a
         // custom rendering context without surfman details, fall back to rendering
         // inline on this thread.
+        // DIAGNOSTIC: FEATHER_NO_PAINTTHREAD forces inline rendering on the
+        // main thread — zero cross-thread GL surface sharing. Heap-corruption
+        // A/B lever: the async-composite lever only serializes the wait, the
+        // paint thread still renders; this removes the thread entirely.
+        let paint_thread_disabled = std::env::var("FEATHER_NO_PAINTTHREAD").is_ok();
+        if paint_thread_disabled {
+            eprintln!("[bisect] paint thread disabled — inline rendering");
+        }
         let paint_thread_startup = match (
             rendering_context.connection(),
             rendering_context.adapter(),
         ) {
+            _ if paint_thread_disabled => None,
             (Some(connection), Some(adapter)) => {
                 let inputs = ExternalImageHandlerInputs {
                     id_manager: paint.webrender_external_image_id_manager(),
