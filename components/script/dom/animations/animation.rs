@@ -227,9 +227,13 @@ impl Animation {
         // active interval, while Web Animations currentTime includes the
         // before phase. Account for positive start delay before converting the
         // seek back to a timeline time.
-        let (start_delay_ms, _, _, _) = effect.timing_for_sampling();
+        let (start_delay_ms, duration_ms, _, _) = effect.timing_for_sampling();
+        let iteration_start = effect.iteration_start_for_sampling();
+        let fractional_iteration_start = iteration_start - iteration_start.floor();
         let active_time_ms = current_time_ms - start_delay_ms;
-        let started_at_ms = timeline_time_ms - active_time_ms / self.playback_rate.get();
+        let iteration_start_offset_ms = fractional_iteration_start * duration_ms;
+        let started_at_ms = timeline_time_ms -
+            (active_time_ms - iteration_start_offset_ms) / self.playback_rate.get();
         let window = effect.window();
         let document = window.Document();
         document.animation_manager().set_script_animation_started_at(
@@ -244,7 +248,9 @@ impl Animation {
         };
         let (start_delay_ms, duration_ms, _, _) = effect.timing_for_sampling();
         let progress = if duration_ms > 0.0 {
-            ((hold_time_ms - start_delay_ms) / duration_ms).max(0.0)
+            (effect.iteration_start_for_sampling() +
+                (hold_time_ms - start_delay_ms) / duration_ms)
+                .max(0.0)
         } else {
             0.0
         };

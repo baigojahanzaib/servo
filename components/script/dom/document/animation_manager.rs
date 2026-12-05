@@ -241,6 +241,7 @@ impl AnimationManager {
         duration_seconds: f64,
         delay_seconds: f64,
         iteration_count: f64,
+        iteration_start: f64,
         fill_mode: AnimationFillMode,
         direction: AnimationDirection,
         timing_function: TimingFunction,
@@ -254,14 +255,28 @@ impl AnimationManager {
         for set in sets.values_mut() {
             for input in set.script_inputs.iter_mut() {
                 if input.id == script_animation_id {
-                    input.started_at += delay_seconds - input.delay;
+                    let iteration_delta = iteration_start - input.iteration_start;
+                    let integer_delta = iteration_delta.floor();
+                    let fractional_delta = iteration_delta - integer_delta;
+                    input.started_at += delay_seconds - input.delay -
+                        fractional_delta * duration_seconds;
                     input.duration = duration_seconds;
                     input.delay = delay_seconds;
-                    input.iteration_state = if iteration_count.is_infinite() {
-                        KeyframesIterationState::Infinite(0.0)
-                    } else {
-                        KeyframesIterationState::Finite(0.0, iteration_count.max(0.0))
+                    let current_iteration = match input.iteration_state {
+                        KeyframesIterationState::Finite(current, _) |
+                        KeyframesIterationState::Infinite(current) => current,
                     };
+                    input.iteration_state = if iteration_count.is_infinite() {
+                        KeyframesIterationState::Infinite(
+                            current_iteration + integer_delta,
+                        )
+                    } else {
+                        KeyframesIterationState::Finite(
+                            current_iteration + integer_delta,
+                            iteration_start + iteration_count.max(0.0),
+                        )
+                    };
+                    input.iteration_start = iteration_start;
                     input.fill_mode = fill_mode;
                     input.direction = direction;
                     input.timing_function = timing_function.clone();
@@ -271,7 +286,11 @@ impl AnimationManager {
             }
             for entry in set.animations.iter_mut() {
                 if AsRef::<str>::as_ref(&entry.name) == name.as_str() {
-                    entry.started_at += delay_seconds - entry.delay;
+                    let iteration_delta = iteration_start - entry.iteration_start;
+                    let integer_delta = iteration_delta.floor();
+                    let fractional_delta = iteration_delta - integer_delta;
+                    entry.started_at += delay_seconds - entry.delay -
+                        fractional_delta * duration_seconds;
                     entry.duration = duration_seconds;
                     entry.delay = delay_seconds;
                     let current_iteration = match entry.iteration_state {
@@ -279,13 +298,16 @@ impl AnimationManager {
                         KeyframesIterationState::Infinite(current) => current,
                     };
                     entry.iteration_state = if iteration_count.is_infinite() {
-                        KeyframesIterationState::Infinite(current_iteration)
+                        KeyframesIterationState::Infinite(
+                            current_iteration + integer_delta,
+                        )
                     } else {
                         KeyframesIterationState::Finite(
-                            current_iteration,
-                            iteration_count.max(0.0),
+                            current_iteration + integer_delta,
+                            iteration_start + iteration_count.max(0.0),
                         )
                     };
+                    entry.iteration_start = iteration_start;
                     entry.fill_mode = fill_mode;
                     entry.direction = direction;
                     entry.current_direction = match direction {
@@ -1323,12 +1345,17 @@ pub(crate) fn register_script_animation(
 
     // Map the effect timing onto the stylo animation timing model.
     let (start_delay_ms, duration_ms, iteration_count, fill_mode) = effect.timing_for_sampling();
+    let iteration_start = effect.iteration_start_for_sampling();
     let (direction, easing) = effect.direction_easing_for_sampling();
     let duration_seconds = (duration_ms / 1000.0).max(0.0001);
+    let initial_iteration = iteration_start.floor();
     let iteration_state = if iteration_count.is_infinite() {
-        KeyframesIterationState::Infinite(0.0)
+        KeyframesIterationState::Infinite(initial_iteration)
     } else {
-        KeyframesIterationState::Finite(0.0, iteration_count.max(0.0))
+        KeyframesIterationState::Finite(
+            initial_iteration,
+            iteration_start + iteration_count.max(0.0),
+        )
     };
     let stylo_fill_mode = match fill_mode {
         crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::FillMode::None |
@@ -1348,13 +1375,16 @@ pub(crate) fn register_script_animation(
 
     let id = SCRIPT_ANIMATION_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     animation.set_script_animation_id(id);
-    let started_at = document.current_animation_timeline_value() + start_delay_ms / 1000.0;
+    let fractional_iteration_start = iteration_start - iteration_start.floor();
+    let started_at = document.current_animation_timeline_value() + start_delay_ms / 1000.0 -
+        fractional_iteration_start * duration_seconds;
     let input = ScriptAnimationInput {
         id,
         steps,
         duration: duration_seconds,
         delay: start_delay_ms / 1000.0,
         iteration_state,
+        iteration_start,
         fill_mode: stylo_fill_mode,
         direction: match direction {
             crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::PlaybackDirection::Normal => AnimationDirection::Normal,
@@ -1439,6 +1469,7 @@ pub(crate) fn update_script_animation_timing(effect: &crate::dom::types::Animati
         (duration_ms / 1000.0).max(0.0001),
         start_delay_ms / 1000.0,
         iteration_count,
+        effect.iteration_start_for_sampling(),
         fill_mode,
         direction,
         easing,

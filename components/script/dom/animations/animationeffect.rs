@@ -111,6 +111,11 @@ impl AnimationEffect {
         )
     }
 
+    /// The specified iteration start, in iterations.
+    pub(crate) fn iteration_start_for_sampling(&self) -> f64 {
+        *self.specified_timing_properties.borrow().iteration_start
+    }
+
     /// Direction and easing for sampling — the easing is converted to its computed
     /// form here, which is context-free for timing functions.
     pub(crate) fn direction_easing_for_sampling(
