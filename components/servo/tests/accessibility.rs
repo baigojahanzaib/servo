@@ -3849,6 +3849,49 @@ fn test_accessibility_contenteditable_embedded_object_set_text_selection_action(
 }
 
 #[test]
+fn test_accessibility_contenteditable_block_replaced_object_is_text_unit() {
+    let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'>one<canvas id='object' width='20' height='10' style='display:block'></canvas>two</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('editable').focus();",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let object = find_first_matching_node(root, |node| {
+        node.role() == Role::Canvas &&
+            node.data().is_embedded_object_text_unit() == Some(true)
+    })
+    .expect("Block-level canvas should still be exposed as an embedded object text unit");
+    assert_eq!(object.data().character_lengths(), &[3]);
+}
+
+#[test]
+fn test_accessibility_contenteditable_form_control_is_platform_leaf_text_unit() {
+    let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'>a<button id='object'>label</button>b</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('editable').focus();",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let object = find_first_matching_node(root.clone(), |node| {
+        node.role() == Role::Button &&
+            node.data().is_embedded_object_text_unit() == Some(true)
+    })
+    .expect("Editable button should be exposed as an embedded object text unit");
+    assert_eq!(object.data().character_lengths(), &[3]);
+    let editable = find_first_matching_node(root, |node| {
+        node.data().is_content_editable() == Some(true)
+    })
+    .expect("Contenteditable host should be exposed");
+    assert_eq!(editable.document_range().text(), "a\u{fffc}b");
+}
+
+#[test]
 fn test_accessibility_contenteditable_collapsed_whitespace_caret() {
     let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'>one  two</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);

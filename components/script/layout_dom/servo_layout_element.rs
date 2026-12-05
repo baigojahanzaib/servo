@@ -59,7 +59,7 @@ fn is_editable_embedded_object(node: LayoutDom<'_, Node>) -> bool {
     node.is_editable_or_editing_host() &&
         node
             .as_element()
-            .is_some_and(|element| element.is_atomic_replaced_editing_element_for_layout())
+            .is_some_and(|element| element.is_replaced_text_emission_element_for_layout())
 }
 
 fn first_text_node_in_subtree(node: LayoutDom<'_, Node>) -> Option<LayoutDom<'_, Node>> {
@@ -512,11 +512,14 @@ impl<'dom> ServoLayoutElement<'dom> {
         self.element.get_shadow_root_for_layout().map(Into::into)
     }
 
-    /// Whether this element is one atomic replaced object for contentediting purposes.
+    /// Whether this element is emitted as one object replacement character in
+    /// accessibility text.
     ///
-    /// This mirrors script's editing-deletion classification, with `<img>` included because
-    /// the editing algorithms handle images atomically alongside that classification.
-    pub fn is_atomic_replaced_editing_element_for_layout(&self) -> bool {
+    /// This mirrors WebKit's `isRendererReplacedElement` accessibility-text
+    /// classification rather than CSS inline formatting. Blockified, floating,
+    /// and out-of-flow replaced elements still occupy one logical text position,
+    /// while the object remains a platform leaf in the accessibility tree.
+    pub fn is_replaced_text_emission_element_for_layout(&self) -> bool {
         let local_name = self.element.local_name();
         if matches!(
             local_name,
@@ -526,8 +529,22 @@ impl<'dom> ServoLayoutElement<'dom> {
                 &local_name!("canvas") |
                 &local_name!("meter") |
                 &local_name!("progress") |
-                &local_name!("video")
+                &local_name!("video") |
+                &local_name!("button") |
+                &local_name!("fieldset") |
+                &local_name!("input") |
+                &local_name!("legend") |
+                &local_name!("output") |
+                &local_name!("select") |
+                &local_name!("textarea")
         ) {
+            return true;
+        }
+        if self
+            .element
+            .get_attr_val_for_layout(&ns!(), &local_name!("role"))
+            .is_some_and(|role| role.eq_ignore_ascii_case("img"))
+        {
             return true;
         }
         if local_name == &local_name!("audio") {

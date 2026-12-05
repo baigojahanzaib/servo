@@ -740,7 +740,7 @@ impl AccessibilityNode {
                 local_damage.insert(self.set_text_segmentation_for_text("\n"));
             }
             let embedded_object_text_unit = dom_node.is_editable_or_editing_host() &&
-                dom_element.is_atomic_replaced_editing_element_for_layout();
+                dom_element.is_replaced_text_emission_element_for_layout();
             local_damage.insert(
                 self.update_embedded_object_text_unit(embedded_object_text_unit),
             );

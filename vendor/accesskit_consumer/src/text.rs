@@ -977,7 +977,26 @@ impl WeakRange {
     }
 }
 
+fn is_inside_embedded_object_text_unit(root_id: FullNodeId, node: &NodeRef) -> bool {
+    let mut ancestor = node.parent();
+    while let Some(current) = ancestor {
+        if current.id() == root_id {
+            return false;
+        }
+        if current.data().is_embedded_object_text_unit() == Some(true) {
+            return true;
+        }
+        ancestor = current.parent();
+    }
+    false
+}
+
 fn text_node_filter(root_id: FullNodeId, node: &NodeRef) -> FilterResult {
+    // The object itself contributes U+FFFC, while descendant text must not be
+    // counted again. Those descendants remain ordinary accessibility children.
+    if is_inside_embedded_object_text_unit(root_id, node) {
+        return FilterResult::ExcludeSubtree;
+    }
     if node.id() == root_id || is_text_run_like(node) {
         FilterResult::Include
     } else {
