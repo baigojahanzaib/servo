@@ -312,11 +312,20 @@ impl Animation {
             timeline_time_ms -
                 (active_time_ms - iteration_start_offset_ms) / playback_rate
         };
+        let normalized_seek = if playback_rate > 0.0 && duration_ms > 0.0 {
+            Some((
+                timeline_time_ms / 1000.0,
+                iteration_start + active_time_ms / duration_ms,
+            ))
+        } else {
+            None
+        };
         let window = effect.window();
         let document = window.Document();
         document.animation_manager().set_script_animation_started_at(
             self.script_animation_id.get(),
             started_at_ms / 1000.0,
+            normalized_seek,
         );
     }
 

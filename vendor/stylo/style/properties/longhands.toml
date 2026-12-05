@@ -136,7 +136,7 @@ affects = "paint"
 
 [align-content]
 type = "ContentDistribution"
-initial = "specified::ContentDistribution::normal()"
+initial = "computed::ContentDistribution::normal()"
 struct = "position"
 parse_method = "parse_block"
 spec = "https://drafts.csswg.org/css-align/#propdef-align-content"
@@ -1202,7 +1202,7 @@ affects = "layout"
 
 [justify-content]
 type = "ContentDistribution"
-initial = "specified::ContentDistribution::normal()"
+initial = "computed::ContentDistribution::normal()"
 struct = "position"
 parse_method = "parse_inline"
 spec = "https://drafts.csswg.org/css-align/#propdef-justify-content"

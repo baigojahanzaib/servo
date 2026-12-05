@@ -7,10 +7,98 @@
 //! https://drafts.csswg.org/css-align/
 
 use crate::derives::*;
+use crate::typed_om::ToTyped;
 use crate::values::computed::{Context, ToComputedValue};
+use crate::values::resolved::{Context as ResolvedContext, ToResolvedValue};
 use crate::values::specified;
+use std::fmt::{self, Write};
+use style_traits::{CssWriter, ToCss};
 
-pub use super::specified::{ContentDistribution, ItemPlacement, SelfAlignment};
+pub use super::specified::{ItemPlacement, SelfAlignment};
+
+/// The computed value shared by the `align-content` and `justify-content`
+/// properties. This is representationally identical to the specified value,
+/// but uses the canonical `flow-start`/`flow-end` computed serialization for
+/// the legacy `flex-start`/`flex-end` aliases.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Deserialize,
+    Eq,
+    MallocSizeOf,
+    PartialEq,
+    Serialize,
+    ToShmem,
+)]
+#[repr(transparent)]
+pub struct ContentDistribution(specified::ContentDistribution);
+
+impl ContentDistribution {
+    /// The initial value `normal`.
+    #[inline]
+    pub fn normal() -> Self {
+        Self(specified::ContentDistribution::normal())
+    }
+
+    /// The primary alignment flags.
+    #[inline]
+    pub fn primary(self) -> specified::align::AlignFlags {
+        self.0.primary()
+    }
+
+    /// Whether this value is a baseline position.
+    #[inline]
+    pub fn is_baseline_position(&self) -> bool {
+        self.0.is_baseline_position()
+    }
+}
+
+impl ToCss for ContentDistribution {
+    fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+    where
+        W: Write,
+    {
+        self.primary().to_computed_css(dest)
+    }
+}
+
+impl ToComputedValue for specified::ContentDistribution {
+    type ComputedValue = ContentDistribution;
+
+    #[inline]
+    fn to_computed_value(&self, _context: &Context) -> ContentDistribution {
+        use crate::values::specified::align::AlignFlags;
+        let primary = self.primary();
+        let value = match primary.value() {
+            AlignFlags::FLOW_START => primary.with_value(AlignFlags::FLEX_START),
+            AlignFlags::FLOW_END => primary.with_value(AlignFlags::FLEX_END),
+            _ => primary,
+        };
+        ContentDistribution(specified::ContentDistribution::new(value))
+    }
+
+    #[inline]
+    fn from_computed_value(computed: &ContentDistribution) -> Self {
+        computed.0
+    }
+}
+
+impl ToResolvedValue for ContentDistribution {
+    type ResolvedValue = Self;
+
+    #[inline]
+    fn to_resolved_value(self, _context: &ResolvedContext) -> Self {
+        self
+    }
+
+    #[inline]
+    fn from_resolved_value(resolved: Self) -> Self {
+        resolved
+    }
+}
+
+impl ToTyped for ContentDistribution {}
 
 /// The computed value for the `justify-items` property.
 ///
