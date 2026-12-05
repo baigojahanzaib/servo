@@ -458,30 +458,6 @@ fn generated_quote_pseudo_element<'dom>(
 }
 
 
-pub(crate) fn element_generates_quote_content(
-    context: &LayoutContext<'_>,
-    node: ServoLayoutNode<'_>,
-) -> bool {
-    [PseudoElement::Before, PseudoElement::After]
-        .into_iter()
-        .filter_map(|pseudo| generated_quote_pseudo_element(node, context, pseudo))
-        .any(|pseudo_node| {
-            let style = pseudo_node.style(&context.style_context);
-            let Content::Items(items) = &style.get_counters().content else {
-                return false;
-            };
-            items.items.iter().take(items.alt_start).any(|item| {
-                matches!(
-                    item,
-                    ContentItem::OpenQuote |
-                        ContentItem::CloseQuote |
-                        ContentItem::NoOpenQuote |
-                        ContentItem::NoCloseQuote
-                )
-            })
-        })
-}
-
 fn process_quote_content(
     node: ServoLayoutNode<'_>,
     context: &LayoutContext<'_>,
