@@ -6052,6 +6052,66 @@ fn test_accessibility_ordered_list_counter_values() {
 
 
 #[test]
+fn test_accessibility_ordered_list_dynamic_insertion_counters() {
+    let url = "data:text/html,<!DOCTYPE html><ol id='list'><li>one</li><li>two</li></ol>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let marker_values = |tree: &accesskit_consumer::Tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_all_matching_nodes_in_tree_order(root, |node| node.role() == Role::ListMarker)
+            .into_iter()
+            .filter_map(|node| node.value())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(marker_values(&tree), vec!["1. ", "2. "]);
+
+    let result = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "const item=document.createElement('li');item.textContent='zero';const list=document.getElementById('list');list.insertBefore(item,list.firstChild);list.innerHTML;",
+    );
+    assert!(
+        matches!(result, Ok(JSValue::String(ref html)) if html.contains("zero")),
+        "list item insertion should succeed, got {result:?}"
+    );
+    update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_first_matching_node(root, |node| node.value().as_deref() == Some("3. ")).is_some()
+    });
+    assert_eq!(marker_values(&tree), vec!["1. ", "2. ", "3. "]);
+}
+
+#[test]
+fn test_accessibility_dynamic_generated_counter_invalidation() {
+    let url = "data:text/html,<!DOCTYPE html><style>body{counter-reset:n}.item::before{counter-increment:n;content:counter(n)}</style><div id='target' class='item'>one</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let generated_values = |tree: &accesskit_consumer::Tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_all_matching_nodes_in_tree_order(root, |node| {
+            node.value().as_deref().is_some_and(|value| matches!(value, "1" | "2"))
+        })
+        .into_iter()
+        .filter_map(|node| node.value())
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(generated_values(&tree), vec!["1"]);
+
+    let result = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "const item=document.createElement('div');item.className='item';item.textContent='zero';document.body.insertBefore(item,document.getElementById('target'));document.body.innerHTML;",
+    );
+    assert!(
+        matches!(result, Ok(JSValue::String(ref html)) if html.contains("zero")),
+        "counter-incrementing element insertion should succeed, got {result:?}"
+    );
+    update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_first_matching_node(root, |node| node.value().as_deref() == Some("2")).is_some()
+    });
+    assert_eq!(generated_values(&tree), vec!["1", "2"]);
+}
+
+#[test]
 fn test_accessibility_ordered_list_html_start_and_item_value() {
     let url = "data:text/html,<!DOCTYPE html><ol start='5'><li>five</li><li value='9'>nine</li><li>ten</li></ol>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
