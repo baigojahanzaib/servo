@@ -5932,3 +5932,18 @@ fn test_accessibility_generated_content_dynamic() {
         "removed generated content should leave the tree, got {values:?}"
     );
 }
+
+#[test]
+fn test_accessibility_generated_content_multi_item_and_transform() {
+    let url = "data:text/html,<!DOCTYPE html><style>div::before{content:'a' '2' 'b';text-transform:uppercase}</style><div>real</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| node.value().is_some())
+        .into_iter()
+        .filter_map(|node| node.value())
+        .collect();
+    assert!(
+        values.iter().any(|value| value == "A2B"),
+        "multi-item text and text-transform in generated content should match rendering, got {values:?}"
+    );
+}
