@@ -448,7 +448,35 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-starttime>
     fn SetStartTime(&self, start_time: Option<Finite<f64>>) {
-        self.start_time.set(start_time.map(|t| *t));
+        let timeline_time = self.timeline_current_time_ms();
+        match start_time {
+            Some(time) => {
+                self.start_time.set(Some(*time));
+                self.hold_time.set(None);
+                self.finished.set(false);
+                self.pending.set(false);
+                if let Some(effect) = self.associated_effect.get() {
+                    effect.register_with_animation_manager(&self);
+                }
+                if let (Some(current_time), Some(timeline_time)) =
+                    (self.compute_current_time(), timeline_time)
+                {
+                    self.set_compiled_started_at(current_time, timeline_time);
+                }
+            },
+            None => {
+                let current_time = self.compute_current_time();
+                self.start_time.set(None);
+                self.pending.set(false);
+                if let Some(current_time) = current_time {
+                    self.hold_time.set(Some(current_time));
+                    self.set_compiled_paused_progress(current_time);
+                }
+                if let Some(effect) = self.associated_effect.get() {
+                    effect.update_animation_manager_registration(&self);
+                }
+            },
+        }
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-currenttime>
