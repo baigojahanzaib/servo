@@ -409,7 +409,7 @@ struct GeneratedTextContent {
     text: String,
     bounds: Option<accesskit::Rect>,
     character_geometry: Option<crate::query::TextCharacterGeometry>,
-    is_image_alternative: bool,
+    is_image: bool,
 }
 
 fn text_for_generated_text_fragment(
@@ -443,51 +443,59 @@ fn collect_generated_fragment_text(fragment: &Fragment, text: &mut String) {
     }
 }
 
-struct GeneratedContentAlternativeText {
-    text: String,
+struct GeneratedContentStyle {
+    alternative_text: Option<String>,
     contains_image: bool,
+    contains_textual_content: bool,
 }
 
-fn generated_content_alternative_text_from_style(
-    style: &ComputedValues,
-) -> Option<GeneratedContentAlternativeText> {
+fn generated_content_style_from_style(style: &ComputedValues) -> Option<GeneratedContentStyle> {
     let Content::Items(items) = &style.get_counters().content else {
         return None;
     };
-    if items.alt_start == items.items.len() {
-        return None;
-    }
-    let contains_image = items.items[..items.alt_start]
+    let visual_items = &items.items[..items.alt_start];
+    let contains_image = visual_items
         .iter()
         .any(|item| matches!(item, ContentItem::Image(_)));
-    let text = items.items[items.alt_start..]
-        .iter()
-        .filter_map(|item| match item {
-            ContentItem::String(string) => Some(string.as_ref() as &str),
-            _ => None,
-        })
-        .collect();
-    Some(GeneratedContentAlternativeText {
-        text,
+    let contains_textual_content = visual_items.iter().any(|item| {
+        match item {
+            ContentItem::String(string) => !string.trim().is_empty(),
+            ContentItem::Counter(..) |
+            ContentItem::Counters(..) |
+            ContentItem::OpenQuote |
+            ContentItem::CloseQuote => true,
+            ContentItem::NoOpenQuote | ContentItem::NoCloseQuote | ContentItem::Image(_) => false,
+        }
+    });
+    let alternative_text = (items.alt_start < items.items.len()).then(|| {
+        items.items[items.alt_start..]
+            .iter()
+            .filter_map(|item| match item {
+                ContentItem::String(string) => Some(string.as_ref() as &str),
+                _ => None,
+            })
+            .collect()
+    });
+    Some(GeneratedContentStyle {
+        alternative_text,
         contains_image,
+        contains_textual_content,
     })
 }
 
-fn generated_content_alternative_text(
-    fragment: &Fragment,
-) -> Option<GeneratedContentAlternativeText> {
+fn generated_content_style(fragment: &Fragment) -> Option<GeneratedContentStyle> {
     match fragment {
         Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => {
-            generated_content_alternative_text_from_style(&box_fragment.style())
+            generated_content_style_from_style(&box_fragment.style())
         },
         Fragment::Positioning(positioning_fragment) => {
-            generated_content_alternative_text_from_style(&positioning_fragment.style.borrow())
+            generated_content_style_from_style(&positioning_fragment.style.borrow())
         },
         Fragment::Text(text_fragment) => {
-            generated_content_alternative_text_from_style(&text_fragment.style())
+            generated_content_style_from_style(&text_fragment.style())
         },
         Fragment::Image(image_fragment) => {
-            generated_content_alternative_text_from_style(&image_fragment.style.borrow())
+            generated_content_style_from_style(&image_fragment.style.borrow())
         },
         Fragment::LayoutRoot(_) |
         Fragment::AbsoluteOrFixedPositionedPlaceholder(_) |
@@ -509,20 +517,21 @@ fn generated_content_for_pseudo(
     for fragment in &fragments {
         collect_generated_fragment_text(fragment, &mut rendered_text);
     }
-    let alternative_text = fragments
-        .iter()
-        .find_map(generated_content_alternative_text);
-    if alternative_text.as_ref().is_some_and(|text| text.text.is_empty()) {
+    let generated_style = fragments.iter().find_map(generated_content_style);
+    let alternative_text = generated_style
+        .as_ref()
+        .and_then(|style| style.alternative_text.as_ref());
+    if alternative_text.is_some_and(|text| text.is_empty()) {
         return None;
     }
     let uses_alternative_text = alternative_text.is_some();
-    let is_image_alternative = alternative_text
-        .as_ref()
-        .is_some_and(|text| text.contains_image);
+    let is_image = generated_style.as_ref().is_some_and(|style| {
+        style.contains_image && (uses_alternative_text || !style.contains_textual_content)
+    });
     let text = alternative_text
-        .map(|alternative| alternative.text)
+        .cloned()
         .unwrap_or(rendered_text);
-    if text.is_empty() {
+    if text.is_empty() && !is_image {
         return None;
     }
 
@@ -533,7 +542,7 @@ fn generated_content_for_pseudo(
         })
         .reduce(|unioned_rect, rect| unioned_rect.union(&rect))
         .map(au_rect_to_accesskit_rect);
-    let character_geometry = if uses_alternative_text {
+    let character_geometry = if uses_alternative_text || is_image {
         None
     } else {
         dom_node.with_pseudo(pseudo).and_then(|pseudo_node| {
@@ -548,7 +557,7 @@ fn generated_content_for_pseudo(
         text,
         bounds,
         character_geometry,
-        is_image_alternative,
+        is_image,
     })
 }
 
@@ -1104,7 +1113,7 @@ impl AccessibilityNode {
     }
 
     fn generated_text_role(content: &GeneratedTextContent, default_role: Role) -> Role {
-        if content.is_image_alternative {
+        if content.is_image {
             Role::Image
         } else {
             default_role
@@ -1122,7 +1131,11 @@ impl AccessibilityNode {
         node.parent_node = Some(parent);
         node.set_role(role);
         if role == Role::Image {
-            node.set_label(&content.text);
+            if content.text.is_empty() {
+                node.clear_label();
+            } else {
+                node.set_label(&content.text);
+            }
             node.clear_value();
         } else {
             node.clear_label();

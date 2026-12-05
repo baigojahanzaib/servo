@@ -6151,3 +6151,20 @@ fn test_accessibility_generated_content_dynamic_alt_text() {
         "dynamic generated-content alt text should update, got {values:?}"
     );
 }
+
+
+#[test]
+fn test_accessibility_generated_image_without_alt_text() {
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let url = format!(
+        "data:text/html,<!DOCTYPE html><style>div::before{{content:url('data:image/png;base64,{png}')}}</style><div>real</div>"
+    );
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(&url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let image = find_first_matching_node(root, |node| node.role() == Role::Image);
+    assert!(
+        image.is_some(),
+        "image-only generated content should expose an image object even without alt text"
+    );
+    assert_eq!(image.expect("image should exist").label(), None);
+}
