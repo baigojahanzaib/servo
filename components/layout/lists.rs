@@ -764,6 +764,88 @@ fn predefined_alphabetic_symbols(name: &style::Atom) -> Option<&'static [&'stati
     }
 }
 
+
+fn additive_str_counter_representation(
+    mut value: i32,
+    symbols: &[(i32, &str)],
+    max_value: i32,
+) -> String {
+    if value <= 0 || value > max_value {
+        return value.to_string();
+    }
+    let mut representation = String::new();
+    for &(weight, symbol) in symbols {
+        while value >= weight {
+            representation.push_str(symbol);
+            value -= weight;
+        }
+    }
+    representation
+}
+
+const ARMENIAN_ADDITIVE_SYMBOLS: &[(i32, &str)] = &[
+    (9000, "\u{554}"), (8000, "\u{553}"), (7000, "\u{552}"), (6000, "\u{551}"),
+    (5000, "\u{550}"), (4000, "\u{54F}"), (3000, "\u{54E}"), (2000, "\u{54D}"),
+    (1000, "\u{54C}"), (900, "\u{54B}"), (800, "\u{54A}"), (700, "\u{549}"),
+    (600, "\u{548}"), (500, "\u{547}"), (400, "\u{546}"), (300, "\u{545}"),
+    (200, "\u{544}"), (100, "\u{543}"), (90, "\u{542}"), (80, "\u{541}"),
+    (70, "\u{540}"), (60, "\u{53F}"), (50, "\u{53E}"), (40, "\u{53D}"),
+    (30, "\u{53C}"), (20, "\u{53B}"), (10, "\u{53A}"), (9, "\u{539}"),
+    (8, "\u{538}"), (7, "\u{537}"), (6, "\u{536}"), (5, "\u{535}"),
+    (4, "\u{534}"), (3, "\u{533}"), (2, "\u{532}"), (1, "\u{531}"),
+];
+
+const LOWER_ARMENIAN_ADDITIVE_SYMBOLS: &[(i32, &str)] = &[
+    (9000, "\u{584}"), (8000, "\u{583}"), (7000, "\u{582}"), (6000, "\u{581}"),
+    (5000, "\u{580}"), (4000, "\u{57F}"), (3000, "\u{57E}"), (2000, "\u{57D}"),
+    (1000, "\u{57C}"), (900, "\u{57B}"), (800, "\u{57A}"), (700, "\u{579}"),
+    (600, "\u{578}"), (500, "\u{577}"), (400, "\u{576}"), (300, "\u{575}"),
+    (200, "\u{574}"), (100, "\u{573}"), (90, "\u{572}"), (80, "\u{571}"),
+    (70, "\u{570}"), (60, "\u{56F}"), (50, "\u{56E}"), (40, "\u{56D}"),
+    (30, "\u{56C}"), (20, "\u{56B}"), (10, "\u{56A}"), (9, "\u{569}"),
+    (8, "\u{568}"), (7, "\u{567}"), (6, "\u{566}"), (5, "\u{565}"),
+    (4, "\u{564}"), (3, "\u{563}"), (2, "\u{562}"), (1, "\u{561}"),
+];
+
+const GEORGIAN_ADDITIVE_SYMBOLS: &[(i32, &str)] = &[
+    (10000, "\u{10F5}"), (9000, "\u{10F0}"), (8000, "\u{10EF}"), (7000, "\u{10F4}"),
+    (6000, "\u{10EE}"), (5000, "\u{10ED}"), (4000, "\u{10EC}"), (3000, "\u{10EB}"),
+    (2000, "\u{10EA}"), (1000, "\u{10E9}"), (900, "\u{10E8}"), (800, "\u{10E7}"),
+    (700, "\u{10E6}"), (600, "\u{10E5}"), (500, "\u{10E4}"), (400, "\u{10F3}"),
+    (300, "\u{10E2}"), (200, "\u{10E1}"), (100, "\u{10E0}"), (90, "\u{10DF}"),
+    (80, "\u{10DE}"), (70, "\u{10DD}"), (60, "\u{10F2}"), (50, "\u{10DC}"),
+    (40, "\u{10DB}"), (30, "\u{10DA}"), (20, "\u{10D9}"), (10, "\u{10D8}"),
+    (9, "\u{10D7}"), (8, "\u{10F1}"), (7, "\u{10D6}"), (6, "\u{10D5}"),
+    (5, "\u{10D4}"), (4, "\u{10D3}"), (3, "\u{10D2}"), (2, "\u{10D1}"),
+    (1, "\u{10D0}"),
+];
+
+const HEBREW_ADDITIVE_SYMBOLS: &[(i32, &str)] = &[
+    (10000, "\u{5D9}\u{5F3}"), (9000, "\u{5D8}\u{5F3}"), (8000, "\u{5D7}\u{5F3}"),
+    (7000, "\u{5D6}\u{5F3}"), (6000, "\u{5D5}\u{5F3}"), (5000, "\u{5D4}\u{5F3}"),
+    (4000, "\u{5D3}\u{5F3}"), (3000, "\u{5D2}\u{5F3}"), (2000, "\u{5D1}\u{5F3}"),
+    (1000, "\u{5D0}\u{5F3}"), (400, "\u{5EA}"), (300, "\u{5E9}"),
+    (200, "\u{5E8}"), (100, "\u{5E7}"), (90, "\u{5E6}"), (80, "\u{5E4}"),
+    (70, "\u{5E2}"), (60, "\u{5E1}"), (50, "\u{5E0}"), (40, "\u{5DE}"),
+    (30, "\u{5DC}"), (20, "\u{5DB}"), (19, "\u{5D9}\u{5D8}"),
+    (18, "\u{5D9}\u{5D7}"), (17, "\u{5D9}\u{5D6}"), (16, "\u{5D8}\u{5D6}"),
+    (15, "\u{5D8}\u{5D5}"), (10, "\u{5D9}"), (9, "\u{5D8}"), (8, "\u{5D7}"),
+    (7, "\u{5D6}"), (6, "\u{5D5}"), (5, "\u{5D4}"), (4, "\u{5D3}"),
+    (3, "\u{5D2}"), (2, "\u{5D1}"), (1, "\u{5D0}"),
+];
+
+fn predefined_additive_counter_style(
+    name: &style::Atom,
+) -> Option<(&'static [(i32, &'static str)], i32)> {
+    match *name {
+        atom!("armenian") | atom!("upper-armenian") => Some((ARMENIAN_ADDITIVE_SYMBOLS, 9999)),
+        atom!("lower-armenian") => Some((LOWER_ARMENIAN_ADDITIVE_SYMBOLS, 9999)),
+        atom!("georgian") => Some((GEORGIAN_ADDITIVE_SYMBOLS, 19999)),
+        atom!("hebrew") => Some((HEBREW_ADDITIVE_SYMBOLS, 10999)),
+        _ => None,
+    }
+}
+
 fn cjk_decimal_counter_fallback(value: i32) -> String {
     if value < 0 {
         value.to_string()
@@ -826,6 +908,9 @@ fn generate_predefined_counter_representation(
                 return representation;
             }
             return value.to_string();
+        }
+        if let Some((symbols, max_value)) = predefined_additive_counter_style(&name.0) {
+            return additive_str_counter_representation(value, symbols, max_value);
         }
         if let Some(symbols) = predefined_alphabetic_symbols(&name.0) {
             return alphabetic_str_counter_representation(value, symbols);
