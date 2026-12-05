@@ -689,6 +689,53 @@ impl<'dom> ServoLayoutElement<'dom> {
         select_value_for_layout(self.element)
     }
 
+    /// The id of this input's datalist suggestions source when HTML-AAM scopes
+    /// the control to combobox semantics: text-family input types only, with
+    /// unknown types falling back to the text state.
+    pub fn accessibility_datalist_combobox_target(&self) -> Option<String> {
+        if self.element.local_name() != &local_name!("input") {
+            return None;
+        }
+        let input_type = self
+            .element
+            .get_attr_val_for_layout(&ns!(), &local_name!("type"))
+            .unwrap_or("text")
+            .to_ascii_lowercase();
+        let scoped_type = matches!(
+            input_type.as_str(),
+            "text" | "search" | "tel" | "url" | "email"
+        ) || !matches!(
+            input_type.as_str(),
+            "hidden"
+                | "password"
+                | "date"
+                | "month"
+                | "week"
+                | "time"
+                | "datetime-local"
+                | "number"
+                | "range"
+                | "color"
+                | "checkbox"
+                | "radio"
+                | "file"
+                | "submit"
+                | "image"
+                | "reset"
+                | "button"
+        );
+        if !scoped_type {
+            return None;
+        }
+        let list = self
+            .element
+            .get_attr_val_for_layout(&ns!(), &local_name!("list"))
+            .filter(|list| !list.is_empty())?;
+        let root = document_root_for_layout(self.element.upcast::<Node>());
+        let target = find_layout_element_by_id(root, list)?;
+        (target.local_name() == &local_name!("datalist")).then(|| list.to_owned())
+    }
+
     /// The grouping key for a native radio button: non-empty name, form-owner identity,
     /// and tree-root identity. Radio buttons with a missing or empty name are singletons.
     pub fn accessibility_radio_group_key(

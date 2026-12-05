@@ -2511,6 +2511,71 @@ fn test_accessibility_aria_autocomplete() {
 }
 
 #[test]
+fn test_accessibility_datalist_combobox() {
+    let url = "data:text/html,<!DOCTYPE html><datalist id='cities'><option value='Paris'></option></datalist><div id='notdatalist'></div><input id='text' type='text' list='cities'><input id='search' type='search' list='cities'><input id='tel' type='tel' list='cities'><input id='url' type='url' list='cities'><input id='email' type='email' list='cities'><input id='bogus' type='bogus' list='cities'><input id='number' type='number' list='cities'><input id='missing' type='text' list='missing'><input id='nondata' type='text' list='notdatalist'><input id='plain' type='text'><input id='explicit' type='text' list='cities' aria-autocomplete='both'>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    fn input_node<'tree>(
+        tree: &'tree accesskit_consumer::Tree,
+        id: &str,
+    ) -> accesskit_consumer::NodeRef<'tree> {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_first_matching_node(root, |node| node.data().html_id() == Some(id))
+            .unwrap_or_else(move || panic!("input {id} should be exposed"))
+    }
+    for id in ["text", "search", "tel", "url", "email", "bogus"] {
+        let input = input_node(&tree, id);
+        assert_eq!(input.role(), Role::ComboBox, "{id}");
+        assert_eq!(
+            input.data().auto_complete(),
+            Some(AutoComplete::List),
+            "{id}"
+        );
+        assert_eq!(input.data().has_popup(), Some(HasPopup::Listbox), "{id}");
+    }
+    for (id, role) in [
+        ("number", Role::SpinButton),
+        ("missing", Role::TextInput),
+        ("nondata", Role::TextInput),
+        ("plain", Role::TextInput),
+    ] {
+        let input = input_node(&tree, id);
+        assert_eq!(input.role(), role, "{id}");
+        assert_eq!(input.data().auto_complete(), None, "{id}");
+    }
+    assert_eq!(
+        input_node(&tree, "explicit").data().auto_complete(),
+        Some(AutoComplete::Both)
+    );
+
+    let assert_text_state = |tree: &accesskit_consumer::Tree, role, autocomplete| {
+        let input = input_node(tree, "text");
+        assert_eq!(input.role(), role);
+        assert_eq!(input.data().auto_complete(), autocomplete);
+    };
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('text').removeAttribute('list');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_text_state(&tree, Role::TextInput, None);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('text').setAttribute('list','cities'); document.getElementById('text').setAttribute('type','number');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_text_state(&tree, Role::SpinButton, None);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('text').setAttribute('type','bogus');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_text_state(&tree, Role::ComboBox, Some(AutoComplete::List));
+}
+
+#[test]
 fn test_accessibility_aria_multiselectable() {
     let url = "data:text/html,<!DOCTYPE html><div id='list' role='listbox' aria-multiselectable='true'><div role='option'>One</div></div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
