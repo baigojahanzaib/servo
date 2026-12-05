@@ -14,7 +14,7 @@ use icu_segmenter::{GraphemeClusterSegmenter, WordSegmenter};
 use layout_api::{
     ARIA_ROLE_TO_ACCESSKIT_ROLE, AccessibilityDamage, AccessibilityDocumentSelection,
     AccessibilityDocumentSelectionEndpoint, BoxAreaType, Layout, LayoutElement, LayoutNode,
-    LayoutNodeType, SUPPORTED_ARIA_ROLES,
+    LayoutNodeType, NodeRenderingType, SUPPORTED_ARIA_ROLES,
 };
 use log::trace;
 use num_traits::ToPrimitive;
@@ -3042,7 +3042,7 @@ impl AccessibilityNode {
         // "Coordinates" section of
         // <https://docs.rs/accesskit/latest/accesskit/struct.Node.html>).
         // TODO(#47166): This doesn't take any CSS transforms into account.
-        let bounds = process_box_area_request(
+        let mut bounds = process_box_area_request(
             context.layout_thread,
             context.stacking_context_tree,
             *dom_node,
@@ -3050,19 +3050,36 @@ impl AccessibilityNode {
             BoxAreaInclusion::Inlines,
         )
         .map(au_rect_to_accesskit_rect);
+        if matches!(dom_node.rendering_type(), NodeRenderingType::DelegatesRendering) {
+            // Generated pseudo-element fragments are not DOM children, so the recursive
+            // display-contents box-area query cannot include them. Union their rendered
+            // geometry explicitly; generated content participates in the accessibility
+            // subtree even though the principal display-contents box generates none.
+            for pseudo in [PseudoElement::Marker, PseudoElement::Before, PseudoElement::After] {
+                for fragment in generated_fragments_for_pseudo(dom_node, pseudo, context) {
+                    if let Some(rect) = fragment
+                        .cumulative_box_area_rect(
+                            BoxAreaType::Border,
+                            context.layout_thread.into(),
+                        )
+                        .map(au_rect_to_accesskit_rect)
+                    {
+                        bounds = Some(match bounds {
+                            Some(existing) => existing.union(rect),
+                            None => rect,
+                        });
+                    }
+                }
+            }
+        }
         if let Some(dom_element) = dom_node.as_element() {
             local_damage.insert(
                 self.update_embedded_object_character_geometry(&dom_element, bounds),
             );
         }
 
-        // For now only nodes with a box of their own get bounds; anything else, including
-        // `display: none` content, gets its bounds cleared. That leaves two kinds of nodes
-        // without geometry which assistive technology would like to have some:
-        //
-        // TODO(#47163): A `display: contents` element generates no box either. Other
-        // engines (Blink, WebKit, Gecko) compute its bounds as the union of the bounding boxes of
-        // its rendered descendants.
+        // Nodes without rendered geometry, including `display: none` content, get their
+        // bounds cleared. `display: contents` geometry is the descendant union computed above.
         match bounds {
             Some(bounds) => self.set_bounds(bounds),
             None => self.clear_bounds(),
