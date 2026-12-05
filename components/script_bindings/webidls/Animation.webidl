@@ -27,7 +27,7 @@ interface Animation : EventTarget {
   undefined play();
   undefined pause();
   undefined updatePlaybackRate(double playbackRate);
-  // undefined reverse();
+  [Throws] undefined reverse();
   undefined persist();
   // [CEReactions]
   // undefined commitStyles();

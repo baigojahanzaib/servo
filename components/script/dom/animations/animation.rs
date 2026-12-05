@@ -665,6 +665,32 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
         self.replace_state.get()
     }
 
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-reverse>
+    fn Reverse(&self) -> script_bindings::error::Fallible<()> {
+        // Servo's document timeline is normally active, but retain the spec's
+        // inactive-timeline guard for detached/inactive timelines.
+        if self.timeline_current_time_ms().is_none() {
+            return Err(script_bindings::error::Error::InvalidState(None));
+        }
+
+        let reversed_rate = -self.playback_rate.get();
+        // Reversing into backwards playback needs a finite effect end when the
+        // animation is unresolved or already at/before zero; otherwise there is
+        // no finite time from which backwards playback can start.
+        if reversed_rate < 0.0 && self.effect_end_time_ms().is_infinite() {
+            let current_time = self.compute_current_time();
+            if current_time.is_none() || current_time.is_some_and(|time| time <= 0.0) {
+                return Err(script_bindings::error::Error::InvalidState(None));
+            }
+        }
+
+        if let Some(reversed_rate) = Finite::new(reversed_rate) {
+            self.SetPlaybackRate(reversed_rate);
+            self.play_animation(true);
+        }
+        Ok(())
+    }
+
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-persist>
     fn Persist(&self) {
         // Servo does not automatically replace script animations, so marking
