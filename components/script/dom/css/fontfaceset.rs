@@ -44,7 +44,7 @@ use crate::dom::event::Event;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::fontface::FontFace;
 use crate::dom::globalscope::GlobalScope;
-use crate::dom::promise::{Promise, RootedPromise, TracedPromise};
+use crate::dom::promise::{wait_for_all_promise, Promise, RootedPromise, TracedPromise};
 use crate::dom::promisenativehandler::Callback;
 use crate::dom::types::PromiseNativeHandler;
 use crate::dom::window::Window;
@@ -432,14 +432,19 @@ impl FontFaceSet {
     fn query_fonts(&self, target_family: &FamilyName, sample_text: &str) -> Vec<DomRoot<FontFace>> {
         let mut matching_fonts = Vec::default();
         for font in self.set_entries.borrow().iter() {
-            let font_face_rule = font.css_font_face_rule();
-            let Some(font_face_rule) = font_face_rule.as_ref() else {
-                // FIXME: Don't ignore font faces that are not css-connected here.
-                continue;
+            let connected_font_face_rule = font.css_font_face_rule();
+            let parsed_font_face_rule;
+            let descriptors = if let Some(font_face_rule) = connected_font_face_rule.as_ref() {
+                &font_face_rule.descriptors
+            } else {
+                let Ok(rule) = font.font_face_rule(&self.global()) else {
+                    continue;
+                };
+                parsed_font_face_rule = rule;
+                &parsed_font_face_rule.descriptors
             };
 
-            if font_face_rule
-                .descriptors
+            if descriptors
                 .font_family
                 .as_ref()
                 .is_none_or(|family| family != target_family)
@@ -447,8 +452,7 @@ impl FontFaceSet {
                 continue;
             }
 
-            if font_face_rule
-                .descriptors
+            if descriptors
                 .unicode_range
                 .as_ref()
                 .is_some_and(|ranges| !any_character_in_any_unicode_range(sample_text, ranges))
@@ -658,6 +662,17 @@ impl FontFaceSetMethods<crate::DomTypeHolder> for FontFaceSet {
             }
         }
 
+        #[derive(MallocSizeOf, JSTraceable)]
+        #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+        struct LoadPromiseRejectionHandler {
+            load_promise: TracedPromise,
+        }
+        impl Callback for LoadPromiseRejectionHandler {
+            fn callback(&self, cx: &mut CurrentRealm, reason: Handle<Value>) {
+                self.load_promise.reject_native(cx, &reason);
+            }
+        }
+
         // Step 4. Queue a task to run the following steps synchronously:
         let trusted_this = Trusted::new(self);
         let trusted_load_promise = TrustedPromise::from(&load_promise);
@@ -681,29 +696,33 @@ impl FontFaceSetMethods<crate::DomTypeHolder> for FontFaceSet {
 
                 // Step 4.1. For all of the font faces in the font face list, call their load()
                 // method.
+                let load_promises: Vec<RootedPromise> = font_face_objects
+                    .iter()
+                    .map(|font_face| font_face.Load(cx))
+                    .collect();
+
                 // Step 4.2. Resolve promise with the result of waiting for all of the
                 // [[FontStatusPromise]]s of each font face in the font face list, in order.
-                //
-                // TODO: These steps are not implemented. Instead we wait until all fonts
-                // are loaded by resolving the returned promise when
-                // `document.fonts.ready` is resolved. The return list of fonts will not
-                // be correct, but any code that waits on the promise will have
-                // conservatively consistent behavior. This is important for preventing
-                // intermittent results in WPT tests.
                 let global = this.global();
                 let handler = PromiseNativeHandler::new(
                     cx,
                     &global,
                     Some(Box::new(LoadPromiseFulfillmentHandler {
-                        font_face_objects: font_face_objects.into_iter().map(|font_face| font_face.as_traced()).collect(),
+                        font_face_objects: font_face_objects
+                            .into_iter()
+                            .map(|font_face| font_face.as_traced())
+                            .collect(),
                         load_promise: load_promise.to_traced(),
                     })),
-                    None,
+                    Some(Box::new(LoadPromiseRejectionHandler {
+                        load_promise: load_promise.to_traced(),
+                    })),
                 );
 
-                let ready_promise = this.Ready(cx);
                 let mut realm = enter_auto_realm(cx, &*global);
-                ready_promise.append_native_handler(&mut realm.current_realm(), &handler);
+                let wait_promise =
+                    wait_for_all_promise(&mut realm.current_realm(), &global, load_promises);
+                wait_promise.append_native_handler(&mut realm.current_realm(), &handler);
             }));
 
         // Step 2. Return promise. Complete the rest of these steps asynchronously.
