@@ -41,8 +41,10 @@ use style::values::computed::{
 };
 use style::values::generics::NonNegative;
 use style::values::generics::color::ColorOrAuto;
+use style::values::generics::font::LineHeight;
 use style::values::generics::rect::Rect as StyleRect;
-use style::values::specified::text::TextDecorationLine;
+use style::values::specified::TextAlignLast;
+use style::values::specified::text::{TextAlignKeyword, TextDecorationLine};
 use style_traits::{CSSPixel as StyloCSSPixel, DevicePixel as StyloDevicePixel};
 use webrender_api::units::{
     DeviceIntSize, DevicePixel, LayoutPixel, LayoutPoint, LayoutRect, LayoutSideOffsets, LayoutSize,
@@ -1737,6 +1739,38 @@ impl Fragment {
         );
     }
 
+    fn push_caret_display_item(
+        builder: &mut DisplayListBuilder<'_>,
+        state: &TraversalState,
+        insertion_point_rect: LayoutRect,
+        parent_style: &ComputedValues,
+    ) {
+        let caret_color = match parent_style.get_caret_color().0 {
+            ColorOrAuto::Color(ref caret_color) => parent_style.resolve_color(caret_color),
+            ColorOrAuto::Auto => *parent_style.get_color(),
+        };
+        let insertion_point_common =
+            builder.common_properties(state, insertion_point_rect, parent_style);
+        let caret_color = rgba(caret_color);
+        let property_binding = if prefs::get().editing_caret_blink_time().is_some() {
+            // It's okay to always use the same property binding key for this pipeline, as
+            // there is currently only a single thing that animates in this way (the caret).
+            // This code should be updated if we ever add more paint-side animations.
+            let pipeline_id: PipelineId = builder.paint_info.pipeline_id.into();
+            let property_binding_key = PropertyBindingKey::new(pipeline_id.into());
+            builder.paint_info.caret_property_binding = Some((property_binding_key, caret_color));
+            PropertyBinding::Binding(property_binding_key, caret_color)
+        } else {
+            PropertyBinding::Value(caret_color)
+        };
+
+        builder.wr().push_rect_with_animation(
+            &insertion_point_common,
+            insertion_point_rect,
+            property_binding,
+        );
+    }
+
     // TODO: This caret/text selection implementation currently does not account for vertical text
     // and RTL text properly.
     fn build_display_list_for_text_selection(
@@ -1863,31 +1897,7 @@ impl Fragment {
         )
         .to_webrender();
 
-        let caret_color = match parent_style.get_caret_color().0 {
-            ColorOrAuto::Color(ref caret_color) => parent_style.resolve_color(caret_color),
-            ColorOrAuto::Auto => *parent_style.get_color(),
-        };
-        let insertion_point_common =
-            builder.common_properties(state, insertion_point_rect, &parent_style);
-
-        let caret_color = rgba(caret_color);
-        let property_binding = if prefs::get().editing_caret_blink_time().is_some() {
-            // It's okay to always use the same property binding key for this pipeline, as
-            // there is currently only a single thing that animates in this way (the caret).
-            // This code should be updated if we ever add more paint-side animations.
-            let pipeline_id: PipelineId = builder.paint_info.pipeline_id.into();
-            let property_binding_key = PropertyBindingKey::new(pipeline_id.into());
-            builder.paint_info.caret_property_binding = Some((property_binding_key, caret_color));
-            PropertyBinding::Binding(property_binding_key, caret_color)
-        } else {
-            PropertyBinding::Value(caret_color)
-        };
-
-        builder.wr().push_rect_with_animation(
-            &insertion_point_common,
-            insertion_point_rect,
-            property_binding,
-        );
+        Self::push_caret_display_item(builder, state, insertion_point_rect, &parent_style);
     }
 }
 
@@ -2016,6 +2026,131 @@ impl<'a> BuilderForBoxFragment<'a> {
         maybe_clip
     }
 
+    fn build_empty_editable_caret(
+        &mut self,
+        builder: &mut DisplayListBuilder,
+        state: &TraversalState,
+    ) {
+        let Some(caret_state) = self.fragment.empty_editable_caret_state() else {
+            return;
+        };
+        if !caret_state.load(Ordering::Relaxed) || !builder.frame_focused {
+            return;
+        }
+
+        let style = self.fragment.style();
+        let font = style.get_font();
+        let mut line_height: Au = match font.line_height {
+            LineHeight::Normal => font.font_size.computed_size().into(),
+            LineHeight::Number(number) => (font.font_size.computed_size() * number.0).into(),
+            LineHeight::Length(length) => length.0.into(),
+        };
+        if line_height <= Au::zero() {
+            line_height = font.font_size.computed_size().into();
+        }
+        let line_height = line_height.to_f32_px();
+
+        let content_rect = *self.content_rect();
+        let min_x = content_rect.min.x;
+        let max_x = content_rect.max.x;
+        let min_y = content_rect.min.y;
+        let max_y = content_rect.max.y;
+
+        let mut text_align_keyword = style.get_text_align();
+        text_align_keyword = match style.get_text_align_last() {
+            TextAlignLast::Auto if text_align_keyword == &TextAlignKeyword::Justify => {
+                &TextAlignKeyword::Start
+            },
+            TextAlignLast::Auto => text_align_keyword,
+            TextAlignLast::Start => &TextAlignKeyword::Start,
+            TextAlignLast::End => &TextAlignKeyword::End,
+            TextAlignLast::Left => &TextAlignKeyword::Left,
+            TextAlignLast::Right => &TextAlignKeyword::Right,
+            TextAlignLast::Center => &TextAlignKeyword::Center,
+            TextAlignLast::Justify => &TextAlignKeyword::Justify,
+        };
+        enum EmptyLineAlign {
+            Start,
+            Center,
+            End,
+        }
+        let align = match text_align_keyword {
+            TextAlignKeyword::Start | TextAlignKeyword::Justify => EmptyLineAlign::Start,
+            TextAlignKeyword::Center | TextAlignKeyword::MozCenter => EmptyLineAlign::Center,
+            TextAlignKeyword::End => EmptyLineAlign::End,
+            TextAlignKeyword::Left | TextAlignKeyword::MozLeft => {
+                if style.writing_mode.line_left_is_inline_start() {
+                    EmptyLineAlign::Start
+                } else {
+                    EmptyLineAlign::End
+                }
+            },
+            TextAlignKeyword::Right | TextAlignKeyword::MozRight => {
+                if style.writing_mode.line_left_is_inline_start() {
+                    EmptyLineAlign::End
+                } else {
+                    EmptyLineAlign::Start
+                }
+            },
+        };
+
+        let inline_size = if style.writing_mode.is_vertical() {
+            Au::from_f32_px(content_rect.height())
+        } else {
+            Au::from_f32_px(content_rect.width())
+        };
+        let text_indent = style
+            .get_inherited_text()
+            .text_indent
+            .length
+            .to_used_value(inline_size);
+        let inline_offset = match align {
+            EmptyLineAlign::Start => text_indent,
+            EmptyLineAlign::End => inline_size.max(text_indent),
+            EmptyLineAlign::Center => (inline_size + text_indent)
+                .scale_by(0.5)
+                .max(text_indent),
+        }
+        .to_f32_px();
+
+        let insertion_point_rect = if style.writing_mode.is_vertical() {
+            let y = if style.writing_mode.is_inline_tb() {
+                min_y + inline_offset
+            } else {
+                max_y - inline_offset
+            };
+            let (x, width) = if style.writing_mode.is_vertical_lr() {
+                (min_x, line_height)
+            } else {
+                (max_x - line_height, line_height)
+            };
+            Box2D::new(
+                Point2D::new(x, y - INSERTION_POINT_LOGICAL_WIDTH.to_f32_px()),
+                Point2D::new(x + width, y),
+            )
+        } else {
+            let x = if style.writing_mode.is_bidi_ltr() {
+                min_x + inline_offset
+            } else {
+                max_x - inline_offset
+            };
+            Box2D::new(
+                Point2D::new(x, min_y),
+                Point2D::new(
+                    x + INSERTION_POINT_LOGICAL_WIDTH.to_f32_px(),
+                    min_y + line_height,
+                ),
+            )
+        };
+
+        Fragment::push_caret_display_item(
+            builder,
+            state,
+            insertion_point_rect,
+            &style,
+        );
+    }
+
     fn build(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
         if self
             .fragment
@@ -2032,6 +2167,7 @@ impl<'a> BuilderForBoxFragment<'a> {
         if !self.fragment.is_table_grid_with_collapsed_borders() {
             self.build_border(builder, state);
         }
+        self.build_empty_editable_caret(builder, state);
 
         let overflow = self
             .fragment

@@ -1248,6 +1248,13 @@ impl MallocSizeOf for servo_arc::Arc<ComputedValues> {
     }
 }
 
+
+impl MallocSizeOf for servo_arc::Arc<std::sync::atomic::AtomicBool> {
+    fn size_of(&self, ops: &mut MallocSizeOfOps) -> usize {
+        self.conditional_size_of(ops)
+    }
+}
+
 impl MallocSizeOf for http::HeaderMap {
     fn size_of(&self, ops: &mut MallocSizeOfOps) -> usize {
         // The headermap in http is more complicated than a simple hashmap

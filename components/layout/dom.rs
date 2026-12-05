@@ -468,6 +468,18 @@ impl GenericLayoutDataTrait for DOMLayoutData {
             .unwrap_or(false)
     }
 
+
+    fn set_empty_editable_caret(&self, paints_caret: bool) -> bool {
+        let inner = self.0.borrow();
+        let inner_box = inner.self_box.borrow();
+        let Some(inner_box) = &*inner_box else {
+            return false;
+        };
+        inner_box
+            .with_base(|base| base.set_empty_editable_caret(paints_caret))
+            .unwrap_or(false)
+    }
+
     fn rendered_text(&self, range: RangeAny<Utf32CodeUnits>) -> Option<String> {
         let inner = self.0.borrow();
         let self_box = inner.self_box.borrow();

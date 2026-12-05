@@ -195,6 +195,13 @@ impl From<ServoLayoutNode<'_>> for BaseFragmentInfo {
             flags.insert(FragmentFlags::IS_ROOT_ELEMENT);
         }
 
+        if node.is_editing_host() && node.children_count() == 0 {
+            flags.insert(FragmentFlags::IS_EMPTY_EDITING_HOST);
+            if node.empty_editing_host_paints_caret() {
+                flags.insert(FragmentFlags::EMPTY_EDITING_HOST_INITIALLY_PAINTS_CARET);
+            }
+        }
+
         if let Some(element) = node.as_html_element() {
             if element.is_body_element_of_html_element_root() {
                 flags.insert(FragmentFlags::IS_BODY_ELEMENT_OF_HTML_ELEMENT_ROOT);
@@ -309,6 +316,12 @@ bitflags! {
         const IS_FIELDSET = 1 << 16;
         /// Whether or not the node that created this Fragment is a `<legend>` element.
         const IS_LEGEND = 1 << 17;
+        /// Whether or not the node that created this fragment is an editing host with no
+        /// children. Such hosts need element-level caret state because they have no text run.
+        const IS_EMPTY_EDITING_HOST = 1 << 18;
+        /// Whether a childless editing host already has caret paint state when its box is
+        /// first constructed. Subsequent changes are delivered through the shared atomic state.
+        const EMPTY_EDITING_HOST_INITIALLY_PAINTS_CARET = 1 << 19;
     }
 }
 

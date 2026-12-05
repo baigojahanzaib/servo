@@ -1373,3 +1373,68 @@ fn test_favicon_fallback_to_favicon_ico() {
 
     let _ = server.close();
 }
+
+#[test]
+fn test_empty_contenteditable_paints_visual_caret() {
+    let servo_test = ServoTest::new_with_builder(|builder| {
+        let mut preferences = Preferences::default();
+        preferences.editing_caret_blink_time = 0;
+        builder.preferences(preferences)
+    });
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(
+            Url::parse(
+                "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only' style='position:absolute;left:20px;top:20px;width:100px;height:50px;padding:10px;font-size:20px;line-height:30px;caret-color:blue;background:yellow'></div>",
+            )
+            .unwrap(),
+        )
+        .build();
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+
+    let count_blue_caret_pixels = || {
+        let image = webview
+            .rendering_context()
+            .read_to_image(DeviceIntRect::from_size(DeviceIntSize::new(500, 500)))
+            .expect("Should be able to read image");
+        image
+            .pixels()
+            .filter(|pixel| pixel[2] > 150 && pixel[0] < 100 && pixel[1] < 100)
+            .count()
+    };
+
+    delegate.reset();
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "const editable = document.getElementById('editable'); editable.focus(); getSelection().collapse(editable, 0);",
+    );
+    servo_test.spin(|| !delegate.new_frame_ready.get());
+    let caret_pixels = Cell::new(0);
+    let paint_attempts = Cell::new(0);
+    servo_test.spin(|| {
+        paint_attempts.set(paint_attempts.get() + 1);
+        caret_pixels.set(count_blue_caret_pixels());
+        caret_pixels.get() <= 10 && paint_attempts.get() < 100
+    });
+    let caret_pixels = caret_pixels.get();
+    assert!(
+        caret_pixels > 10,
+        "empty contenteditable host should paint a visible caret, got {caret_pixels} blue pixels"
+    );
+
+    delegate.reset();
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "getSelection().removeAllRanges();",
+    );
+    servo_test.spin(|| !delegate.new_frame_ready.get());
+    wait_for_webview_scene_to_be_up_to_date(&servo_test, &webview);
+    let cleared_caret_pixels = count_blue_caret_pixels();
+    assert_eq!(
+        cleared_caret_pixels, 0,
+        "empty contenteditable caret should disappear when the selection leaves"
+    );
+}

@@ -3,10 +3,10 @@
 ## Problem
 
 A childless contenteditable host can contain a collapsed DOM caret at `(host, 0)`, but it has no
-DOM text node. Servo's visual caret painter is text-fragment based: caret state lives in
-`SharedTextRunData`, empty caret placeholders are attached to existing text runs, and display-list
-painting starts from a `TextFragment`. Consequently the accessibility caret geometry added for
-empty editing hosts does not imply that a visual caret is painted.
+DOM text node. Servo's visual caret painter was text-fragment based: caret state lived in
+`SharedTextRunData`, empty caret placeholders were attached to existing text runs, and display-list
+painting started from a `TextFragment`. Consequently the accessibility caret geometry added for
+empty editing hosts did not imply that a visual caret was painted.
 
 ## Native behavior boundary
 
@@ -16,22 +16,34 @@ A headless Chromium CDP check verified the required web-visible behavior: focusi
 receives the caret. Therefore Servo cannot fix this by mutating a placeholder line break into the
 document.
 
-## Architectural constraint
+## Implemented mechanism
 
-The correct mechanism needs element/box-level caret state for a host with no text run. It must
-also update when the selection or focus changes. Normal visual caret updates intentionally avoid
-layout by writing atomics through existing layout data, so storing a one-time boolean during box
-construction is insufficient unless entering or leaving the empty-host caret state dirties the
-host.
+Childless editing hosts now receive element/box-level caret state instead of a DOM-visible or
+text-run-only placeholder:
 
-A robust design is to reference shared caret state from the host's box fragment and update that
-state from `VisibleSelectionFlagUpdate`, then paint the caret during box-fragment display-list
-construction using content-box geometry, writing mode, line height, alignment, and `caret-color`.
-The paint geometry should share or mirror the empty-host accessibility geometry logic rather than
-creating a DOM-visible placeholder.
+* box construction recognizes childless editing hosts and initializes shared caret paint state
+  from the current document selection;
+* `VisibleSelectionFlagUpdate` updates that state without requiring layout, matching ordinary text
+  caret updates;
+* the shared state is propagated through box fragments, including positioned/layout-root fragment
+  wrappers; and
+* box-fragment display-list construction paints the caret using content-box geometry, line height,
+  text alignment, text indent, writing mode, focus state, caret blinking, and `caret-color`.
 
-## Verdict
+The implementation does not mutate the DOM and does not insert `<br>` into the web-visible document.
 
-This is implementable, but it is not a small reverse translation or test-harness bug. It requires
-a new script-to-layout caret-state path because the current path is fundamentally text-run based.
-Do not implement it by inserting `<br>` into the web-visible DOM.
+## Validation
+
+Linux compile validation passes with `cargo check -p servo --no-default-features --features
+harfrust`. The `test_empty_contenteditable_paints_visual_caret` webview pixel test verifies that a
+blue caret is painted in an absolutely positioned childless host after focus and selection collapse,
+and that it disappears after the selection is removed. The test uses a painted host background to
+ensure that caret paint order is visible above the host background.
+
+## Remaining limitation
+
+Caret height for `line-height: normal` currently uses the computed font size rather than the first
+font's line-gap metric because box-fragment display-list construction does not have access to font
+metrics. Explicit numeric and length line heights are honored. Empty inline-level editing hosts use
+the same box-fragment mechanism when inline layout creates a fragment for them, but they do not yet
+have dedicated pixel coverage.
