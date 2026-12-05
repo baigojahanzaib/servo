@@ -494,6 +494,8 @@ pub(super) struct AccessibilityNode {
     contenteditable_selection: Option<AccessibilityDocumentSelection>,
     /// Synthetic empty editable text run used when a contenteditable host has no DOM children.
     empty_editable_text_run: Option<NodeId>,
+    /// Virtual text node for the CSS `::marker` pseudo-element, if any.
+    generated_marker_text_run: Option<NodeId>,
     /// Virtual text node for CSS `::before` generated content, if any.
     generated_before_text_run: Option<NodeId>,
     /// Virtual text node for CSS `::after` generated content, if any.
@@ -545,6 +547,7 @@ impl AccessibilityNode {
             text_control_selection: None,
             contenteditable_selection: None,
             empty_editable_text_run: None,
+            generated_marker_text_run: None,
             generated_before_text_run: None,
             generated_after_text_run: None,
             dom_id: None,
@@ -793,14 +796,17 @@ impl AccessibilityNode {
             source: ChildSource,
         }
 
+        let generated_marker = generated_content_for_pseudo(dom_node, PseudoElement::Marker, context);
         let generated_before = generated_content_for_pseudo(dom_node, PseudoElement::Before, context);
         let generated_after = generated_content_for_pseudo(dom_node, PseudoElement::After, context);
 
         // Preserve the established prefix-preserving reconciliation for the overwhelmingly
         // common case with no generated-content children. The generalized path below is only
         // needed while a `::before` or `::after` virtual node participates in the child list.
-        if generated_before.is_none() &&
+        if generated_marker.is_none() &&
+            generated_before.is_none() &&
             generated_after.is_none() &&
+            self.generated_marker_text_run.is_none() &&
             self.generated_before_text_run.is_none() &&
             self.generated_after_text_run.is_none()
         {
@@ -872,9 +878,21 @@ impl AccessibilityNode {
         let weak_self = ref_self.downgrade();
         let mut desired_children = Vec::new();
 
+        if let Some(content) = generated_marker.as_ref() {
+            let (id, node) = self.generated_child_node(PseudoElement::Marker, tree, update);
+            Self::update_generated_text_node(&node, content, weak_self.clone(), Role::ListMarker);
+            desired_children.push(DesiredChild {
+                id,
+                node,
+                source: ChildSource::Generated,
+            });
+        } else {
+            self.generated_marker_text_run = None;
+        }
+
         if let Some(content) = generated_before.as_ref() {
             let (id, node) = self.generated_child_node(PseudoElement::Before, tree, update);
-            Self::update_generated_text_node(&node, content, weak_self.clone());
+            Self::update_generated_text_node(&node, content, weak_self.clone(), Role::Label);
             desired_children.push(DesiredChild {
                 id,
                 node,
@@ -900,7 +918,7 @@ impl AccessibilityNode {
 
         if let Some(content) = generated_after.as_ref() {
             let (id, node) = self.generated_child_node(PseudoElement::After, tree, update);
-            Self::update_generated_text_node(&node, content, weak_self.clone());
+            Self::update_generated_text_node(&node, content, weak_self.clone(), Role::Label);
             desired_children.push(DesiredChild {
                 id,
                 node,
@@ -960,9 +978,10 @@ impl AccessibilityNode {
         update: &mut AccessibilityUpdate,
     ) -> (NodeId, ArcRefCell<AccessibilityNode>) {
         let slot = match pseudo {
+            PseudoElement::Marker => &mut self.generated_marker_text_run,
             PseudoElement::Before => &mut self.generated_before_text_run,
             PseudoElement::After => &mut self.generated_after_text_run,
-            _ => unreachable!("Only before and after generated content are exposed"),
+            _ => unreachable!("Only marker, before, and after generated content are exposed"),
         };
         if let Some(id) = *slot &&
             let Some(node) = self
@@ -983,10 +1002,11 @@ impl AccessibilityNode {
         node: &ArcRefCell<AccessibilityNode>,
         content: &GeneratedTextContent,
         parent: WeakRefCell<AccessibilityNode>,
+        role: Role,
     ) {
         let mut node = node.borrow_mut();
         node.parent_node = Some(parent);
-        node.set_role(Role::Label);
+        node.set_role(role);
         node.set_value(&content.text);
         node.set_text_segmentation_for_text(&content.text);
         node.clear_hidden();

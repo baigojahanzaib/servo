@@ -5947,3 +5947,23 @@ fn test_accessibility_generated_content_multi_item_and_transform() {
         "multi-item text and text-transform in generated content should match rendering, got {values:?}"
     );
 }
+
+#[test]
+fn test_accessibility_list_marker_text() {
+    let url = "data:text/html,<!DOCTYPE html><ul><li>real</li></ul>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let marker = find_first_matching_node(root, |node| node.role() == Role::ListMarker)
+        .expect("List marker should be exposed");
+    assert_eq!(marker.value().as_deref(), Some("• "));
+}
+
+#[test]
+fn test_accessibility_inside_list_marker_text() {
+    let url = "data:text/html,<!DOCTYPE html><ul><li style='list-style-position:inside'>real</li></ul>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let marker = find_first_matching_node(root, |node| node.role() == Role::ListMarker)
+        .expect("Inside list marker should be exposed");
+    assert_eq!(marker.value().as_deref(), Some("• "));
+}
