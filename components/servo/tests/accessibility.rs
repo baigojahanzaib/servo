@@ -6065,6 +6065,21 @@ fn test_accessibility_ordered_list_html_start_and_item_value() {
     assert_eq!(values, vec!["5. ", "9. ", "10. "]);
 }
 
+
+#[test]
+fn test_accessibility_reversed_ordered_list_html_values() {
+    let url = "data:text/html,<!DOCTYPE html><ol reversed><li>three</li><li>two</li><li>one</li></ol>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.role() == Role::ListMarker
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["3. ", "2. ", "1. "]);
+}
+
 #[test]
 fn test_accessibility_generated_content_counter_values() {
     let url = "data:text/html,<!DOCTYPE html><style>div{counter-increment:n 2}div::before{content:counter(n)}</style><div>one</div><div>two</div>";
