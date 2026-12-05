@@ -13,7 +13,7 @@ interface KeyframeEffect : AnimationEffect {
 //   attribute CSSOMString?       pseudoElement;
 //   attribute CompositeOperation composite;
    [Throws] sequence<object> getKeyframes();
-   undefined        setKeyframes(object? keyframes);
+   [Throws] undefined        setKeyframes(object? keyframes);
 };
 
 // https://drafts.csswg.org/web-animations-1/#dictdef-keyframeeffectoptions

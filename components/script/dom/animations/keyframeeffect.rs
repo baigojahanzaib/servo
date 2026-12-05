@@ -41,7 +41,7 @@ use script_bindings::num::Finite;
 use script_bindings::reflector::reflect_dom_object_with_proto;
 use script_bindings::root::DomRoot;
 use script_bindings::str::DOMString;
-use style::parser::ParserContext;
+use style::parser::{Parse, ParserContext};
 use style::properties::generated::PropertyDeclaration;
 use style::properties::{
     Importance, LonghandId, NonCustomPropertyId, PropertyDeclarationBlock, PropertyId,
@@ -298,7 +298,11 @@ impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
                 if property_value_pair.property_id.to_css(&mut writer).is_err() {
                     continue;
                 }
-                let property_name = animation_property_name_to_idl_attribute_name(&property_name);
+                let property_name = if property_name.starts_with("--") {
+                    property_name
+                } else {
+                    animation_property_name_to_idl_attribute_name(&property_name)
+                };
 
                 // Step 3.3.2 Let IDL value be the result of serializing the property value of declaration
                 // by passing declaration to the algorithm to serialize a CSS value [CSSOM].
@@ -353,19 +357,41 @@ impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-setkeyframes>
-    fn SetKeyframes(&self, cx: &mut JSContext, keyframes: *mut JSObject) {
+    fn SetKeyframes(&self, cx: &mut JSContext, keyframes: *mut JSObject) -> Fallible<()> {
         // > This effect’s set of keyframes is replaced with the result of performing the procedure to
         // > process a keyframes argument. If that procedure throws an exception, this effect’s
         // > keyframes are not modified.
         let document = self.upcast::<AnimationEffect>().window().Document();
-        let Ok(keyframes) = process_a_keyframes_argument(cx, &document, keyframes) else {
-            return;
-        };
+        let keyframes = process_a_keyframes_argument(cx, &document, keyframes)?;
         *self.keyframes.safe_borrow_mut(cx.no_gc()) = keyframes;
         crate::dom::document::animation_manager::replace_script_animation_keyframes(
             self.upcast::<AnimationEffect>(),
         );
+        Ok(())
     }
+}
+
+fn validate_keyframe_offsets(keyframes: &[Keyframe]) -> Fallible<()> {
+    let mut previous_offset: Option<f64> = None;
+    for keyframe in keyframes {
+        let Some(offset) = keyframe.offset.map(|offset| *offset) else {
+            continue;
+        };
+        if !(0.0..=1.0).contains(&offset) {
+            return Err(Error::Type(
+                c"Keyframe offsets must be numbers between 0 and 1".to_owned(),
+            ));
+        }
+        if let Some(previous_offset) = previous_offset
+            && previous_offset > offset
+        {
+            return Err(Error::Type(
+                c"Keyframe offsets must be loosely sorted".to_owned(),
+            ));
+        }
+        previous_offset = Some(offset);
+    }
+    Ok(())
 }
 
 /// <https://drafts.csswg.org/web-animations-1/#process-a-keyframes-argument>
@@ -409,7 +435,7 @@ fn process_a_keyframes_argument(
 
         Ok(ControlFlow::Continue(()))
     });
-    match result {
+    let keyframes = match result {
         Ok(()) => Ok(keyframes),
         Err(ForOfIterationFailure::ValueIsNotIterable) => {
             // Step 5, Otherwise: the object is not iterable, so it is a
@@ -420,7 +446,9 @@ fn process_a_keyframes_argument(
         },
         Err(ForOfIterationFailure::JSFailed) => Err(Error::JSFailed),
         Err(ForOfIterationFailure::Other(error)) => Err(error),
-    }
+    }?;
+    validate_keyframe_offsets(&keyframes)?;
+    Ok(keyframes)
 }
 
 /// <https://drafts.csswg.org/web-animations-1/#keyframe>
@@ -490,11 +518,32 @@ pub(crate) struct KeyframePropertyDeclaration {
     pub(crate) block: PropertyDeclarationBlock,
 }
 
+/// A keyframe produced while expanding a property-indexed keyframe object.
+/// Unlike the stored representation, this keeps the computed offset used for
+/// sorting and merging before explicit offsets are assigned positionally.
+struct PropertyIndexedKeyframe {
+    computed_offset: f64,
+    offset: Option<f64>,
+    declarations: Vec<(PropertyId, String)>,
+}
+
+/// Compute offsets for a property-specific keyframe sequence whose offsets are
+/// initially all null.
+fn evenly_distributed_offsets(count: usize) -> Vec<f64> {
+    match count {
+        0 => Vec::new(),
+        1 => vec![1.0],
+        count => (0..count)
+            .map(|index| index as f64 / (count - 1) as f64)
+            .collect(),
+    }
+}
+
 /// Process a property-indexed keyframe object (the non-iterable object form of the
 /// keyframes argument, e.g. `{opacity: [0, 1], transform: ["none", "none"]}`) with the
 /// allow lists flag set: each animatable property value may be a single value or a
 /// sequence whose items distribute over the produced keyframes.
-/// <https://drafts.csswg.org/web-animations-1/#process-a-keyframe-like-object>
+/// <https://drafts.csswg.org/web-animations-1/#process-a-keyframes-argument>
 #[expect(unsafe_code)]
 fn process_property_indexed_keyframes(
     cx: &mut JSContext,
@@ -518,9 +567,13 @@ fn process_property_indexed_keyframes(
         return Err(Error::JSFailed);
     }
 
-    // Collect per-property value sequences, plus the shared offset/easing members.
-    let mut property_values: Vec<(NonCustomPropertyId, Vec<String>)> = Vec::new();
+    // Collect the base members and the animatable property value sequences. Property
+    // names are sorted by Unicode codepoint before expansion, as required by the
+    // property-indexed keyframes algorithm.
+    let mut property_values: Vec<(String, PropertyId, Vec<String>)> = Vec::new();
     let mut frame_offsets: Vec<Option<f64>> = Vec::new();
+    let mut easing_values: Vec<String> = Vec::new();
+    let mut composite_values: Vec<String> = Vec::new();
     for id in ids.iter() {
         rooted!(&in(cx) let id = *id);
         if !id.is_string() {
@@ -528,7 +581,7 @@ fn process_property_indexed_keyframes(
         }
         rooted!(&in(cx) let mut key_value = UndefinedValue());
         if !JS_IdToValue(cx, id.handle().get(), key_value.handle_mut()) {
-            continue;
+            return Err(Error::JSFailed);
         }
         rooted!(&in(cx) let js_string = key_value.to_string());
         let Some(js_string) = NonNull::new(js_string.get()) else {
@@ -545,69 +598,165 @@ fn process_property_indexed_keyframes(
                 property_value.handle_mut().into_handle_mut(),
             )
         } {
-            continue;
+            return Err(Error::JSFailed);
         }
 
-        if property_name == "offset" {
-            frame_offsets = scalar_or_sequence_f64(cx, property_value.handle());
-            continue;
+        match property_name.as_str() {
+            "offset" => {
+                frame_offsets = scalar_or_sequence_f64(cx, property_value.handle());
+            },
+            "easing" => {
+                easing_values = scalar_or_sequence_strings(cx, property_value.handle())?;
+            },
+            "composite" => {
+                composite_values = scalar_or_sequence_strings(cx, property_value.handle())?;
+            },
+            _ => {
+                let Some(property_id) = lookup_keyframe_property(&property_name) else {
+                    continue;
+                };
+                let values = scalar_or_sequence_strings(cx, property_value.handle())?;
+                if !values.is_empty() {
+                    property_values.push((property_name, property_id, values));
+                }
+            },
         }
-        if property_name == "easing" || property_name == "composite" {
-            // v1: these are accepted but only in their scalar form, which the
-            // per-frame processing already handles via the default values.
-            continue;
-        }
+    }
+    property_values.sort_by(|(first, _, _), (second, _, _)| first.cmp(second));
 
-        let Some(property_id) = lookup_css_property_by_idl_attribute_name(&property_name) else {
+    // Validate every supplied easing, including easings that would be unused after
+    // truncation. This must happen even when there are no animation properties.
+    let mut canonical_easings = Vec::with_capacity(easing_values.len());
+    for easing in &easing_values {
+        let Some(canonical_easing) = canonicalize_easing(easing, &parser_context) else {
+            return Err(Error::Type(
+                c"\"easing\" is not a valid timing function".to_owned(),
+            ));
+        };
+        canonical_easings.push(canonical_easing);
+    }
+
+    let mut parsed_composites = Vec::with_capacity(composite_values.len());
+    for composite in &composite_values {
+        let Some(composite) = parse_composite_operation(composite) else {
+            return Err(Error::Type(
+                c"\"composite\" is not a valid composite operation".to_owned(),
+            ));
+        };
+        parsed_composites.push(composite);
+    }
+
+    // Expand each property independently. In particular, sequences with different
+    // lengths produce different per-property keyframe positions before merging.
+    let mut expanded_keyframes = Vec::new();
+    for (_, property_id, values) in &property_values {
+        let offsets = evenly_distributed_offsets(values.len());
+        for (value, computed_offset) in values.iter().zip(offsets) {
+            expanded_keyframes.push(PropertyIndexedKeyframe {
+                computed_offset,
+                offset: None,
+                declarations: vec![(property_id.clone(), value.clone())],
+            });
+        }
+    }
+
+    // Sort by computed offset and merge adjacent keyframes with equal computed
+    // offsets. The sort is stable, so declarations keep their sorted-property order.
+    expanded_keyframes.sort_by(|first, second| {
+        first
+            .computed_offset
+            .partial_cmp(&second.computed_offset)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut merged_keyframes: Vec<PropertyIndexedKeyframe> = Vec::new();
+    for keyframe in expanded_keyframes {
+        if let Some(last) = merged_keyframes.last_mut()
+            && last.computed_offset == keyframe.computed_offset
+        {
+            last.declarations.extend(keyframe.declarations);
+            continue;
+        }
+        merged_keyframes.push(keyframe);
+    }
+
+    // Explicit offsets are positional: a scalar is a sequence of length one, and
+    // excess array entries are ignored.
+    for (keyframe, offset) in merged_keyframes.iter_mut().zip(frame_offsets.iter()) {
+        keyframe.offset = *offset;
+    }
+
+    // Validate the explicit keyframe offsets before parsing any property values.
+    let mut previous_offset: Option<f64> = None;
+    for keyframe in &merged_keyframes {
+        let Some(offset) = keyframe.offset else {
             continue;
         };
-        let values = scalar_or_sequence_strings(cx, property_value.handle())?;
-        if !values.is_empty() {
-            property_values.push((property_id, values));
+        if !offset.is_finite() || !(0.0..=1.0).contains(&offset) {
+            return Err(Error::Type(
+                c"Keyframe offsets must be finite numbers between 0 and 1".to_owned(),
+            ));
         }
+        if let Some(previous_offset) = previous_offset
+            && previous_offset > offset
+        {
+            return Err(Error::Type(
+                c"Keyframe offsets must be loosely sorted".to_owned(),
+            ));
+        }
+        previous_offset = Some(offset);
     }
 
-    if property_values.is_empty() {
-        return Ok(Vec::new());
+    let mut easings = canonical_easings;
+    if easings.is_empty() {
+        easings.push("linear".to_owned());
     }
 
-    // The number of frames is the longest value sequence; single values apply
-    // to every frame. Sequences of mismatched (non-one) length are a spec
-    // violation, but we clamp rather than throw for robustness with
-    // real-world content.
-    let frame_count = property_values
-        .iter()
-        .map(|(_, values)| values.len())
-        .max()
-        .unwrap_or(0);
-    if frame_count == 0 {
-        return Ok(Vec::new());
-    }
-
-    let mut keyframes = Vec::with_capacity(frame_count);
-    for frame_index in 0..frame_count {
+    let mut keyframes = Vec::with_capacity(merged_keyframes.len());
+    for (index, keyframe) in merged_keyframes.into_iter().enumerate() {
         let mut declarations = Vec::new();
-        for (property_id, values) in property_values.iter() {
-            let index = if values.len() == 1 {
-                0
-            } else {
-                frame_index.min(values.len() - 1)
-            };
+        for (property_id, value) in keyframe.declarations {
             if let Some(declaration) =
-                parse_single_property_declaration(*property_id, &values[index], &mut parser_context)
+                parse_single_property_declaration(&property_id, &value, &mut parser_context)
             {
                 declarations.push(declaration);
             }
         }
-        let offset = frame_offsets.get(frame_index).copied().flatten();
         keyframes.push(Keyframe {
-            offset: offset.and_then(Finite::new),
-            easing_function: "linear".into(),
-            composite: CompositeOperationOrAuto::Auto,
+            offset: keyframe.offset.and_then(Finite::new),
+            easing_function: easings[index % easings.len()].clone().into(),
+            composite: if parsed_composites.is_empty() {
+                CompositeOperationOrAuto::Auto
+            } else {
+                parsed_composites[index % parsed_composites.len()]
+            },
             declarations,
         });
     }
     Ok(keyframes)
+}
+
+fn parse_composite_operation(composite: &str) -> Option<CompositeOperationOrAuto> {
+    match composite {
+        "replace" => Some(CompositeOperationOrAuto::Replace),
+        "add" => Some(CompositeOperationOrAuto::Add),
+        "accumulate" => Some(CompositeOperationOrAuto::Accumulate),
+        "auto" => Some(CompositeOperationOrAuto::Auto),
+        _ => None,
+    }
+}
+
+fn canonicalize_easing(easing: &str, parser_context: &ParserContext) -> Option<String> {
+    use style::values::specified::TimingFunction;
+
+    let mut parser = Parser::new(easing);
+    let timing_function = parser
+        .parse_entirely(|input| TimingFunction::parse(parser_context, input))
+        .ok()?;
+    let mut serialized = String::new();
+    timing_function
+        .to_css(&mut CssWriter::new(&mut serialized))
+        .ok()?;
+    Some(serialized)
 }
 
 /// Convert a JS value that is either a scalar or an array of scalars into
@@ -768,6 +917,15 @@ fn process_a_keyframe_like_object(
     keyframe_output.declarations =
         get_property_declarations(cx, object.handle(), &mut parser_context)?;
 
+    let Some(canonical_easing) =
+        canonicalize_easing(&keyframe_output.easing_function.str(), &parser_context)
+    else {
+        return Err(Error::Type(
+            c"\"easing\" is not a valid timing function".to_owned(),
+        ));
+    };
+    keyframe_output.easing_function = canonical_easing.into();
+
     // Step 7. Return keyframe output.
     Ok(keyframe_output)
 }
@@ -805,7 +963,7 @@ fn get_property_declarations(
         };
         let property_name = unsafe { jsstr_to_string(cx, js_string) };
 
-        let Some(property_id) = lookup_css_property_by_idl_attribute_name(&property_name) else {
+        let Some(property_id) = lookup_keyframe_property(&property_name) else {
             continue;
         };
         debug_assert!(property_id.is_animatable());
@@ -855,7 +1013,7 @@ fn get_property_declarations(
         // Parse the property value as a value for the given animatable CSS property.
         // The specification continues to treat the value as a plain string, but there's not much point.
         let Some(declaration) =
-            parse_single_property_declaration(property_id, &property_value.str(), parser_context)
+            parse_single_property_declaration(&property_id, &property_value.str(), parser_context)
         else {
             continue;
         };
@@ -870,7 +1028,7 @@ fn get_property_declarations(
 
 /// Parses `input` as a value for `property`, returning `None` on failure.
 fn parse_single_property_declaration(
-    property: NonCustomPropertyId,
+    property: &PropertyId,
     input: &str,
     parser_context: &mut ParserContext<'_>,
 ) -> Option<KeyframePropertyDeclaration> {
@@ -882,7 +1040,7 @@ fn parse_single_property_declaration(
         .parse_entirely(|parser| {
             PropertyDeclaration::parse_into(
                 &mut declaration,
-                PropertyId::NonCustom(property),
+                property.clone(),
                 parser_context,
                 parser,
             )
@@ -893,14 +1051,22 @@ fn parse_single_property_declaration(
     block.extend(declaration.drain(), Importance::Normal);
 
     Some(KeyframePropertyDeclaration {
-        property_id: PropertyId::NonCustom(property),
+        property_id: property.clone(),
         block,
     })
 }
 
+/// Look up an animatable CSS property or custom property by the IDL attribute
+/// name used in keyframe objects.
+fn lookup_keyframe_property(attribute_name: &str) -> Option<PropertyId> {
+    if let Ok(custom_property_name) = style::custom_properties::parse_name(attribute_name) {
+        return Some(PropertyId::Custom(custom_property_name.into()));
+    }
+    lookup_css_property_by_idl_attribute_name(attribute_name).map(PropertyId::NonCustom)
+}
+
 /// This is the inverse of <https://drafts.csswg.org/web-animations-1/#animation-property-name-to-idl-attribute-name>.
 fn lookup_css_property_by_idl_attribute_name(attribute_name: &str) -> Option<NonCustomPropertyId> {
-    // TODO: Step 1. If property follows the <custom-property-name> production, return property.
 
     // Step 2. If property refers to the CSS float property, return the string "cssFloat".
     if attribute_name == "cssFloat" {
