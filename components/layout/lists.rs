@@ -834,6 +834,52 @@ const HEBREW_ADDITIVE_SYMBOLS: &[(i32, &str)] = &[
     (3, "\u{5D2}"), (2, "\u{5D1}"), (1, "\u{5D0}"),
 ];
 
+
+fn ethiopic_numeric_counter_representation(value: i32) -> String {
+    const UNITS: [&str; 10] = [
+        "", "\u{1369}", "\u{136A}", "\u{136B}", "\u{136C}",
+        "\u{136D}", "\u{136E}", "\u{136F}", "\u{1370}", "\u{1371}",
+    ];
+    const TENS: [&str; 10] = [
+        "", "\u{1372}", "\u{1373}", "\u{1374}", "\u{1375}",
+        "\u{1376}", "\u{1377}", "\u{1378}", "\u{1379}", "\u{137A}",
+    ];
+    if value <= 0 {
+        return value.to_string();
+    }
+    if value == 1 {
+        return "\u{1369}".to_string();
+    }
+
+    let mut remainder = value;
+    let mut groups = Vec::new();
+    while remainder > 0 {
+        groups.push(remainder % 100);
+        remainder /= 100;
+    }
+    let most_significant_index = groups.len() - 1;
+    let mut representations = vec![String::new(); groups.len()];
+    for (index, &group) in groups.iter().enumerate() {
+        let remove_digits = group == 0 ||
+            (index == most_significant_index && group == 1) ||
+            (index % 2 == 1 && group == 1);
+        if !remove_digits {
+            let units = (group % 10) as usize;
+            let tens = (group / 10) as usize;
+            representations[index].push_str(TENS[tens]);
+            representations[index].push_str(UNITS[units]);
+        }
+        if index % 2 == 1 {
+            if group != 0 {
+                representations[index].push('\u{137B}');
+            }
+        } else if index != 0 {
+            representations[index].push('\u{137C}');
+        }
+    }
+    representations.iter().rev().map(String::as_str).collect()
+}
+
 fn predefined_additive_counter_style(
     name: &style::Atom,
 ) -> Option<(&'static [(i32, &'static str)], i32)> {
@@ -908,6 +954,9 @@ fn generate_predefined_counter_representation(
                 return representation;
             }
             return value.to_string();
+        }
+        if name.0 == atom!("ethiopic-numeric") {
+            return ethiopic_numeric_counter_representation(value);
         }
         if let Some((symbols, max_value)) = predefined_additive_counter_style(&name.0) {
             return additive_str_counter_representation(value, symbols, max_value);
