@@ -72,6 +72,11 @@ impl<'dom> ServoLayoutNode<'dom> {
         unsafe { LayoutDom::from_trusted_node_address(*address) }.into()
     }
 
+    /// Return the trusted address for this node.
+    pub fn trusted_node_address(&self) -> TrustedNodeAddress {
+        self.node.unsafe_get().to_trusted_node_address()
+    }
+
     /// Get the first child of this node.
     ///
     /// # Safety

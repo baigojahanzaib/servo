@@ -101,6 +101,7 @@ use crate::query::{
     process_resolved_font_style_query, process_resolved_style_request,
     process_scroll_container_query,
 };
+use crate::quotes::subtree_generates_quote_content;
 use crate::selection::PositionInInlineFormattingContext;
 use crate::traversal::{RecalcStyle, compute_damage_and_rebuild_box_tree};
 use crate::{BoxTree, FragmentTree};
@@ -1662,6 +1663,13 @@ impl LayoutThread {
         image_resolver: &Arc<ImageResolver>,
         mut accessibility_damage: Option<&mut AccessibilityDamageMap<'dom>>,
     ) -> (ReflowPhasesRun, IFrameSizes, WebFontSetDifference) {
+        let structural_damage_pending = reflow_request.restyle.as_ref().is_some_and(|restyle| {
+            restyle.pending_restyles.iter().any(|(_, pending_restyle)| {
+                LayoutDamage::from(pending_restyle.damage).intersects(
+                    LayoutDamage::BoxDamage | LayoutDamage::DescendantHasBoxDamage,
+                )
+            })
+        });
         let mut snapshot_map = SnapshotMap::new();
         let _snapshot_setter = match reflow_request.restyle.as_mut() {
             Some(restyle) => SnapshotSetter::new(restyle, &mut snapshot_map),
@@ -1750,6 +1758,21 @@ impl LayoutThread {
             quote_states: Mutex::default(),
         };
 
+        // Generated quote depth is document-order state, so structural damage can invalidate
+        // quote text in later siblings that remain otherwise clean. When structural damage is
+        // pending in a document that uses generated quotes, start damage propagation at the root
+        // with full box damage so reused per-DOM boxes cannot preserve stale quote text.
+        let invalidates_generated_quotes = structural_damage_pending &&
+            subtree_generates_quote_content(&layout_context, root_element.as_node());
+        if invalidates_generated_quotes {
+            if let Some(mut data) = dangerous_root_element.mutate_data() {
+                data.hint.insert(RestyleHint::restyle_subtree());
+            }
+            if let Some(restyle) = reflow_request.restyle.as_mut() {
+                restyle.dirty_root = Some(root_element.as_node().trusted_node_address());
+            }
+        }
+
         let restyle = reflow_request
             .restyle
             .as_ref()
@@ -1800,10 +1823,11 @@ impl LayoutThread {
         } else {
             LayoutDamage::empty()
         };
-        if counter_styles_may_have_changed {
-            // Counter-style changes do not necessarily change any element's computed style, but
-            // generated-content and marker text is baked into boxes. Force box damage so cached
-            // pseudo-element boxes cannot be reused during box-tree reconstruction.
+        if counter_styles_may_have_changed || invalidates_generated_quotes {
+            // Counter-style changes do not necessarily change any element's computed style, and
+            // generated quote depth can depend on structurally dirty earlier siblings. In both
+            // cases text is baked into boxes, so force box damage to prevent reuse of stale
+            // generated-content boxes during box-tree reconstruction.
             damage_from_environment.insert(LayoutDamage::BoxDamage);
         }
 

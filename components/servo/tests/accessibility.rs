@@ -6499,6 +6499,39 @@ fn test_accessibility_unclosed_generated_quote_depth_across_siblings() {
 }
 
 #[test]
+fn test_accessibility_dynamic_generated_quote_depth_invalidation() {
+    let url = "data:text/html,<!DOCTYPE html><meta charset='utf-8'><style>body{quotes:'\\AB' '\\BB' '\\2039' '\\203A'}.opener::before,q::before{content:open-quote}q::after{content:close-quote}</style><div id='target'><q>inner</q></div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let generated_values = |tree: &accesskit_consumer::Tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_all_matching_nodes_in_tree_order(root, |node| {
+            node.value().as_deref().is_some_and(|value| {
+                matches!(value, "«" | "»" | "‹" | "›")
+            })
+        })
+        .into_iter()
+        .filter_map(|node| node.value())
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(generated_values(&tree), vec!["«", "»"]);
+
+    let result = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "const opener=document.createElement('div');opener.className='opener';opener.textContent='x';document.body.insertBefore(opener,document.getElementById('target'));document.body.innerHTML;",
+    );
+    assert!(
+        matches!(result, Ok(JSValue::String(ref html)) if html.contains("class=\"opener\"")),
+        "quote-opening element insertion should succeed, got {result:?}"
+    );
+    update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_first_matching_node(root, |node| node.value().as_deref() == Some("‹")).is_some()
+    });
+    assert_eq!(generated_values(&tree), vec!["«", "‹", "›"]);
+}
+
+#[test]
 fn test_accessibility_generated_content_counter_values() {
     let url = "data:text/html,<!DOCTYPE html><style>div{counter-increment:n 2}div::before{content:counter(n)}</style><div>one</div><div>two</div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
