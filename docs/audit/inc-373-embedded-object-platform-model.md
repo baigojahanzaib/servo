@@ -13,3 +13,12 @@ The fork currently exposes U+FFFC uniformly at the AccessKit consumer layer. Tha
 ## Source evidence
 
 Inspect upstream Chromium `ui/accessibility/ax_node_position.cc` and `ax_position.h`: `AXEmbeddedObjectBehavior`, `IsEmbeddedObjectInParent`, `IsEmptyObject`, and atomic-text-field handling. This note is architectural evidence only; no implementation changed in this increment.
+
+## Superseded by inc-374
+
+Later WebKit evidence reversed the provisional caution above. The shipped fork design is in
+`inc-374-replaced-object-platform-leaves.md`: WebKit emits U+FFFC for rendered replaced
+content regardless of inline/block layout, and AccessKit's position model requires one
+logical object character to round-trip editable caret endpoints. Form controls are safe to
+include only because the consumer now treats the object as a platform leaf and excludes
+its descendants from the parent's text sequence.
