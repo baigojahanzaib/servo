@@ -63,4 +63,5 @@ predefined! {
     "trad-chinese-formal",
     "cjk-ideographic",
     "ethiopic-numeric",
+    "nko-ordinal",
 }
