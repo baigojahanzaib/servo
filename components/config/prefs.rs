@@ -60,6 +60,10 @@ pub fn set(preferences: Preferences) {
         preferences.layout_css_appearance_enabled
     );
     stylo_static_prefs::set_pref!(
+        "layout.css.anchor-positioning.enabled",
+        preferences.layout_css_anchor_positioning_enabled
+    );
+    stylo_static_prefs::set_pref!(
         "layout.css.backdrop-filter.enabled",
         preferences.layout_css_backdrop_filter_enabled
     );
@@ -116,7 +120,15 @@ pub fn set(preferences: Preferences) {
         preferences.layout_css_webkit_text_fill_color_enabled
     );
     stylo_static_prefs::set_pref!(
+        "layout.css.text-combine-upright.enabled",
+        preferences.layout_css_writing_mode_enabled
+    );
+    stylo_static_prefs::set_pref!(
         "layout.css.writing-mode.enabled",
+        preferences.layout_css_writing_mode_enabled
+    );
+    stylo_static_prefs::set_pref!(
+        "layout.css.writing-mode.sideways.enabled",
         preferences.layout_css_writing_mode_enabled
     );
     stylo_static_prefs::set_pref!(
@@ -276,6 +288,8 @@ pub struct Preferences {
     pub dom_sharedworker_enabled: bool,
     pub dom_servo_helpers_enabled: bool,
     pub dom_servoparser_async_html_tokenizer_enabled: bool,
+    // feature: Web Speech API | #38270 | Web/API/Web_Speech_API
+    pub dom_speech_synthesis_enabled: bool,
     pub dom_testbinding_enabled: bool,
     pub dom_testbinding_prefcontrolled_enabled: bool,
     pub dom_testbinding_prefcontrolled2_enabled: bool,
@@ -331,6 +345,8 @@ pub struct Preferences {
     /// latest completed frame instead of blocking until a new frame finishes
     /// rendering. Intended for embedders that drive Servo on their UI thread.
     pub gfx_async_paint_composite: bool,
+    /// The name of the embedder product.
+    pub embedder_name: String,
     /// True to compile all WebRender shaders when Servo initializes. This is mostly
     /// useful when modifying the shaders, to ensure they all compile after each change is
     /// made.
@@ -391,6 +407,8 @@ pub struct Preferences {
     /// Use WebRender dynamic properties for narrow transform-only animations.
     pub layout_compositor_transform_animations_enabled: bool,
     pub layout_css_appearance_enabled: bool,
+    // feature: CSS Anchor Positioning | #50272 | Web/CSS/Guides/Anchor_positioning
+    pub layout_css_anchor_positioning_enabled: bool,
     /// Enable support for `aspect-ratio` on non-replaced boxes.
     pub layout_css_aspect_ratio_enabled: bool,
     pub layout_css_backdrop_filter_enabled: bool,
@@ -457,6 +475,10 @@ pub struct Preferences {
     pub network_http_cache_disabled: bool,
     /// The path to a disk cache file. Empty string disables the disk cache.
     pub network_http_disk_cache: String,
+    /// Whether or not the HTTP cache is enabled.
+    pub network_http_cache_enabled: bool,
+    /// Whether or not the HTTP disk cache is enabled.
+    pub network_http_disk_cache_enabled: bool,
     /// Maximum size of the disk cache file in bytes.
     pub network_http_disk_cache_size: u64,
     /// A url for a http proxy. We treat an empty string as no proxy.
@@ -585,6 +607,7 @@ impl Preferences {
             dom_sharedworker_enabled: true,
             dom_servo_helpers_enabled: false,
             dom_servoparser_async_html_tokenizer_enabled: false,
+            dom_speech_synthesis_enabled: false,
             dom_testbinding_enabled: false,
             dom_testbinding_prefcontrolled2_enabled: false,
             dom_testbinding_prefcontrolled_enabled: false,
@@ -684,6 +707,7 @@ impl Preferences {
             layout_animations_test_enabled: false,
             layout_compositor_transform_animations_enabled: false,
             layout_css_appearance_enabled: false,
+            layout_css_anchor_positioning_enabled: false,
             layout_css_aspect_ratio_enabled: false,
             layout_css_backdrop_filter_enabled: false,
             layout_css_columns_enabled: false,
@@ -721,7 +745,9 @@ impl Preferences {
             network_enforce_tls_onion: false,
             network_http_cache_disabled: false,
             network_http_disk_cache: String::new(),
-            network_http_disk_cache_size: 1024 * 1024 * 100, // Roughtly 100MB
+            network_http_cache_enabled: true,
+            network_http_disk_cache_enabled: false,
+            network_http_disk_cache_size: 1024 * 1024 * 100, // Roughly 100MB
             network_http_proxy_uri: String::new(),
             network_https_proxy_uri: String::new(),
             network_http_no_proxy: String::new(),
@@ -747,6 +773,7 @@ impl Preferences {
             user_agent: String::new(),
             viewport_meta_enabled: false,
             expose_servointernals_globally: false,
+            embedder_name: String::new(),
         }
     }
 
@@ -777,6 +804,8 @@ impl Default for Preferences {
         if let Ok(no_proxy) = std::env::var("no_proxy").or_else(|_| std::env::var("NO_PROXY")) {
             preferences.network_http_no_proxy = no_proxy
         }
+
+        preferences.embedder_name = "unknown-servo-embedder".into();
 
         preferences
     }

@@ -12,8 +12,7 @@ use embedder_traits::{
 };
 use js::context::{JSContext, NoGC};
 use keyboard_types::{
-    CompositionEvent, CompositionState, Key, KeyState, KeyboardEvent as KeyboardTypesEvent,
-    Modifiers, NamedKey, ShortcutMatcher,
+    Key, KeyState, KeyboardEvent as KeyboardTypesEvent, Modifiers, NamedKey, ShortcutMatcher,
 };
 use layout_api::{QueryMsg, SegmentGranularity};
 use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
@@ -518,19 +517,13 @@ impl Document {
         // This function does not do any checks for whether or not we are actually inside an
         // editing host, since those checks are performed by exec_command_for_command_id either way.
         let (command, argument) = match editing_action {
-            // Suppress intermediate composition updates until commit (`handle_ime_commit` / `EndComposition`).
+            // TODO: composition should be supported once editing hosts have selection support
             EditingAction::MoveCursor(..) |
             EditingAction::StartComposition |
-            EditingAction::InsertCompositionText(_) => return false,
-            EditingAction::EndComposition(text) => {
-                if text.is_empty() {
-                    return false;
-                }
-                (
-                    DOMString::from_static("inserttext"),
-                    DOMString::from(text.as_str()),
-                )
-            },
+            EditingAction::EndComposition |
+            EditingAction::SetCompositionCursor(..) |
+            EditingAction::DeleteSurroundingBefore(..) |
+            EditingAction::DeleteSurroundingAfter(..) => return false,
             EditingAction::SelectAll | EditingAction::Clipboard(_) => {
                 unreachable!("Should have been handled before this point.")
             },
@@ -567,7 +560,7 @@ impl Document {
             // > with value equal to the text the user provided. If the user inserts multiple
             // > characters at once or in quick succession, this specification does not define
             // > whether it is treated as one insertion or several consecutive insertions.
-            EditingAction::InsertText(text) => (
+            EditingAction::InsertText(text) | EditingAction::InsertCompositionText(text) => (
                 DOMString::from_static("inserttext"),
                 DOMString::from(text.as_str()),
             ),
@@ -787,6 +780,15 @@ impl EditingContext {
             EditingContext::Document(document) => document
                 .selection()
                 .is_some_and(|selection| selection.RangeCount() > 0),
+        }
+    }
+
+    pub(crate) fn has_active_composition(&self) -> bool {
+        match self {
+            EditingContext::TextControl(element) => {
+                element.text_control_element().has_active_composition()
+            },
+            EditingContext::Document(..) => false,
         }
     }
 
@@ -1170,12 +1172,4 @@ pub(crate) fn editing_action_from_keyboard_event(
             _ => None,
         })
         .flatten()
-}
-
-pub(crate) fn editing_action_from_composition_event(event: &CompositionEvent) -> EditingAction {
-    match event.state {
-        CompositionState::Start => EditingAction::StartComposition,
-        CompositionState::Update => EditingAction::InsertCompositionText(event.data.to_string()),
-        CompositionState::End => EditingAction::EndComposition(event.data.to_string()),
-    }
 }

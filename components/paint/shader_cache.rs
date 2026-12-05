@@ -149,9 +149,9 @@ impl ProgramCacheObserver for DiskProgramCache {
 /// config directory is available (the cache silently disables rather than
 /// ever affecting rendering correctness).
 pub(crate) fn load_or_create(vendor: &str, renderer: &str, version: &str) -> Option<Rc<ProgramCache>> {
-    let config_dir = servo_config::opts::get().config_dir.clone();
+    let config_dir = servo_config::opts::get().cache_directory.clone();
     if debug_enabled() {
-        eprintln!("[shader-cache] load_or_create config_dir={config_dir:?}");
+        eprintln!("[shader-cache] load_or_create cache_directory={config_dir:?}");
     }
     let config_dir = config_dir?;
     // Driver fingerprint: any driver upgrade or GPU change transparently

@@ -430,7 +430,7 @@ impl FetchResponseListener for ClassicContext {
 
         let fetch_options = self.fetch_options.clone();
 
-        if pref!(dom_script_asynch) && global.unminified_js_dir().is_none() {
+        if pref!(dom_script_asynch) && !global.unminify_javascript() {
             let options = fill_compile_options(
                 cx,
                 final_url.as_str(),
@@ -450,7 +450,7 @@ impl FetchResponseListener for ClassicContext {
             let kind = self.kind;
 
             let persistent_disk_cache_active = !pref!(network_http_disk_cache).is_empty() &&
-                !servo_config::opts::get().temporary_storage;
+                !servo_config::opts::get().storage_directory.is_none();
 
             let bytecode_cache_eligible = pref!(dom_script_bytecode_cache_enabled) &&
                 persistent_disk_cache_active &&
@@ -775,7 +775,7 @@ impl HTMLScriptElement {
             return;
         }
         // Step 5a. Let source text be el’s script text value.
-        let text: Cow<'_, str> = Cow::Owned(String::from(self.script_text.borrow().str()));
+        let text: Cow<'_, str> = Cow::Owned(String::from(self.script_text.borrow().clone()));
         // Step 6. If el has no src attribute, and source text is the empty string, then return.
         if text.is_empty() && !element.has_attribute(&local_name!("src")) {
             return;

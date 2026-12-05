@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 use app_units::Au;
 use atomic_refcell::AtomicRef;
 use euclid::{Point2D, Rect, Size2D};
-use fonts::{FontMetrics, ShapedTextSlice};
+use fonts::{FontRef, ShapedTextSlice};
 use layout_api::BoxAreaType;
 use malloc_size_of_derive::MallocSizeOf;
 use servo_arc::Arc as ServoArc;
@@ -125,11 +125,10 @@ pub(crate) struct TextFragment {
     pub base: BaseFragment,
     #[conditional_malloc_size_of]
     pub run_data: Arc<SharedTextRunData>,
-    #[conditional_malloc_size_of]
-    pub font_metrics: Arc<FontMetrics>,
+    pub font: FontRef,
     pub font_key: FontInstanceKey,
     #[conditional_malloc_size_of]
-    pub glyphs: Vec<Arc<ShapedTextSlice>>,
+    pub shaped_text_slice: Option<Arc<ShapedTextSlice>>,
     /// Extra space to add for each justification opportunity.
     pub justification_adjustment: Au,
     /// The range of characters this [`TextFragment`] represents within the text of its
@@ -491,10 +490,9 @@ impl TextFragment {
         tree.add_item(format!(
             "Text {:?} num_glyphs={}",
             self.base,
-            self.glyphs
-                .iter()
-                .map(|shaped_text_slice| shaped_text_slice.glyph_count())
-                .sum::<usize>(),
+            self.shaped_text_slice
+                .as_ref()
+                .map_or(0, |shaped_text_slice| shaped_text_slice.glyph_count())
         ));
     }
 
@@ -571,8 +569,8 @@ impl TextFragment {
 
         let mut current_character = self.character_range_in_dom_node.start;
         let mut current_offset = Au::zero();
-        for glyph_store in &self.glyphs {
-            for glyph in glyph_store.glyphs() {
+        if let Some(shaped_text_slice) = &self.shaped_text_slice {
+            for glyph in shaped_text_slice.glyphs() {
                 let mut advance = glyph.advance();
                 if glyph.char_is_word_separator() {
                     advance += self.justification_adjustment;
@@ -590,13 +588,10 @@ impl TextFragment {
 
     fn scrollable_overflow_for_parent(&self) -> PhysicalRect<Au> {
         let rect = self.base.rect();
-        let mut hanging_advance = Au::zero();
-        for slice in self.glyphs.iter().rev() {
-            hanging_advance += slice.hangable_advance();
-            if slice.has_non_hangable_non_removable_content() {
-                break;
-            }
-        }
+        let hanging_advance = self
+            .shaped_text_slice
+            .as_ref()
+            .map_or_else(Au::zero, |slice| slice.hangable_advance());
 
         let writing_mode = self.writing_mode();
         let size = LogicalVec2::from_physical_size(&rect.size, writing_mode);
@@ -607,15 +602,15 @@ impl TextFragment {
                 block: size.block,
             },
         }
-        .as_physical(writing_mode, size)
+        .to_physical(writing_mode, size)
         .translate(rect.origin.to_vector())
     }
 
     fn writing_mode(&self) -> WritingMode {
         let mut writing_mode = self.style().writing_mode;
         let is_rtl = self
-            .glyphs
-            .first()
+            .shaped_text_slice
+            .as_ref()
             .is_some_and(|shaped_text| shaped_text.is_rtl());
 
         // If the directionality of the run is different from the parent writing mode then,
@@ -728,40 +723,24 @@ impl<'a> From<&'a LayoutThread> for CumulativeContentRectCalculation<'a> {
 
 /// A temporary data structure to contain fragments that are meant to be
 /// children of another fragment.
-#[derive(Clone, MallocSizeOf)]
-pub(crate) enum FragmentChildren {
-    Logical(Vec<FragmentAndLogicalRect>),
-}
-
-impl Default for FragmentChildren {
-    fn default() -> Self {
-        Self::Logical(Default::default())
-    }
-}
+#[derive(Clone, MallocSizeOf, Default)]
+pub(crate) struct FragmentChildren(pub(crate) Vec<FragmentAndLogicalRect>);
 
 impl FragmentChildren {
     pub(crate) fn fragments(&self) -> impl Iterator<Item = &Fragment> {
-        match self {
-            FragmentChildren::Logical(fragment_and_logical_rects) => fragment_and_logical_rects
-                .iter()
-                .map(|fragment_and_logical_rect| &fragment_and_logical_rect.fragment),
-        }
+        self.0.iter().map(|fragment_and_logical_rect| &fragment_and_logical_rect.fragment)
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        match self {
-            FragmentChildren::Logical(fragment_and_logical_rects) => {
-                fragment_and_logical_rects.is_empty()
-            },
-        }
+        self.0.is_empty()
     }
 
     pub(crate) fn len(&self) -> usize {
-        match self {
-            FragmentChildren::Logical(fragment_and_logical_rects) => {
-                fragment_and_logical_rects.len()
-            },
-        }
+        self.0.len()
+    }
+
+    pub(crate) fn append(&mut self, mut other: Self) {
+        self.0.append(&mut other.0);
     }
 
     pub(crate) fn into_physical_fragments(
@@ -769,26 +748,16 @@ impl FragmentChildren {
         writing_mode: WritingMode,
         container_size: LogicalVec2<Au>,
     ) -> Vec<Fragment> {
-        match self {
-            FragmentChildren::Logical(fragment_and_logical_rects) => fragment_and_logical_rects
-                .into_iter()
-                .map(|fragment_and_logical_rect| {
-                    fragment_and_logical_rect.fragment.set_rect(
-                        fragment_and_logical_rect
-                            .logical_rect
-                            .as_physical(writing_mode, container_size),
-                    );
-                    fragment_and_logical_rect.fragment
-                })
-                .collect(),
-        }
-    }
-
-    pub(crate) fn append(&mut self, mut other: Self) {
-        match (self, &mut other) {
-            (Self::Logical(fragments), Self::Logical(other_fragments)) => {
-                fragments.append(other_fragments)
-            },
-        }
+        self.0
+            .into_iter()
+            .map(|fragment_and_logical_rect| {
+                fragment_and_logical_rect.fragment.set_rect(
+                    fragment_and_logical_rect
+                        .logical_rect
+                        .to_physical(writing_mode, container_size),
+                );
+                fragment_and_logical_rect.fragment
+            })
+            .collect()
     }
 }

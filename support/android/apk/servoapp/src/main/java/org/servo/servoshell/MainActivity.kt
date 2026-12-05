@@ -59,12 +59,7 @@ import org.servo.servoview.LoadingState
 import org.servo.servoview.Servo
 import org.servo.servoview.ServoNavigator
 
-class MainActivity : ComponentActivity(), Servo.Client {
-    private val urlTextFieldState = TextFieldState()
-    private var currentUrl: String? = null
-    private var currentTitle: String? = null
-    private var alertMessage by mutableStateOf<String?>(null)
-
+class MainActivity : ComponentActivity() {
     private class Settings(preferences: SharedPreferences) {
         var experimental = preferences.getBoolean("experimental", false)
     }
@@ -72,6 +67,7 @@ class MainActivity : ComponentActivity(), Servo.Client {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        val urlTextFieldState = TextFieldState()
         val sharedPreferences = PreferenceManager.getDefaultSharedPreferences(applicationContext)
         val settings = Settings(sharedPreferences)
         val navigator = ServoNavigator()
@@ -230,6 +226,9 @@ class MainActivity : ComponentActivity(), Servo.Client {
                     }
                 },
             ) { innerPadding ->
+                var title by remember { mutableStateOf<String?>(null) }
+                var url by remember { mutableStateOf<String?>(null) }
+                var alertMessage by remember { mutableStateOf<String?>(null) }
                 Servo(
                     experimentalModeEnabled = experimentalModeEnabled,
                     args = intent.getStringExtra("servoargs"),
@@ -237,26 +236,29 @@ class MainActivity : ComponentActivity(), Servo.Client {
                         if (Intent.ACTION_VIEW == intent.action) intent.data.toString() else null,
                     logStr = intent.getStringExtra("servolog"),
                     onLoadingStateChange = { loadingState = it },
-                    client = this,
+                    onTitleChange = { title = it },
+                    onUrlChange = {
+                        urlTextFieldState.edit { replace(0, length, it) }
+                        url = it
+                    },
+                    onAlert = { alertMessage = it },
                     navigator = navigator,
                     modifier = Modifier.padding(innerPadding).focusRequester(servoFocusRequester),
                 )
                 val historyManager = remember { HistoryManager(this) }
                 if (loadingState == LoadingState.Finished) {
-                    currentUrl?.let { currentUrl ->
-                        historyManager.addEntry(currentUrl, currentTitle)
-                    }
+                    url?.let { url -> historyManager.addEntry(url, title) }
                 }
                 LaunchedEffect(servoFocusRequester) { servoFocusRequester.requestFocus() }
-                alertMessage?.let { alertMessage ->
+                alertMessage?.let {
                     AlertDialog(
-                        onDismissRequest = { this.alertMessage = null },
+                        onDismissRequest = { alertMessage = null },
                         confirmButton = {
-                            TextButton(onClick = { this.alertMessage = null }) {
+                            TextButton(onClick = { alertMessage = null }) {
                                 Text(stringResource(android.R.string.ok))
                             }
                         },
-                        text = { Text(alertMessage) },
+                        text = { Text(it) },
                     )
                 }
             }
@@ -295,19 +297,6 @@ class MainActivity : ComponentActivity(), Servo.Client {
         historyActivityResultLauncher: ActivityResultLauncher<Intent>,
     ) {
         historyActivityResultLauncher.launch(Intent(this, HistoryActivity::class.java))
-    }
-
-    override fun onAlert(message: String) {
-        alertMessage = message
-    }
-
-    override fun onTitleChanged(title: String) {
-        currentTitle = title
-    }
-
-    override fun onUrlChanged(url: String) {
-        urlTextFieldState.edit { replace(0, length, url) }
-        currentUrl = url
     }
 }
 

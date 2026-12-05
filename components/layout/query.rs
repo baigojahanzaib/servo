@@ -136,25 +136,24 @@ fn character_geometry_for_text_fragment(fragment: &TextFragment) -> Option<TextC
     let mut positions = Vec::with_capacity(character_count);
     let mut widths = Vec::with_capacity(character_count);
     let mut current_advance = Au::zero();
-    for glyph_store in &fragment.glyphs {
-        if glyph_store.is_rtl() {
+    let shaped_text_slice = fragment.shaped_text_slice.as_ref()?;
+    if shaped_text_slice.is_rtl() {
+        return None;
+    }
+    for glyph in shaped_text_slice.glyphs() {
+        if usize::from(glyph.character_count()) != 1 {
+            // Ligatures and complex shaping do not have an unambiguous
+            // per-character advance. Omit optional geometry rather than
+            // serializing misleading positions.
             return None;
         }
-        for glyph in glyph_store.glyphs() {
-            if usize::from(glyph.character_count()) != 1 {
-                // Ligatures and complex shaping do not have an unambiguous
-                // per-character advance. Omit optional geometry rather than
-                // serializing misleading positions.
-                return None;
-            }
-            positions.push(current_advance.to_f32_px());
-            let mut advance = glyph.advance();
-            if glyph.char_is_word_separator() {
-                advance += fragment.justification_adjustment;
-            }
-            widths.push(advance.to_f32_px());
-            current_advance += advance;
+        positions.push(current_advance.to_f32_px());
+        let mut advance = glyph.advance();
+        if glyph.char_is_word_separator() {
+            advance += fragment.justification_adjustment;
         }
+        widths.push(advance.to_f32_px());
+        current_advance += advance;
     }
     if positions.len() != character_count {
         return None;
@@ -535,7 +534,7 @@ pub(crate) fn process_box_area_request(
         };
 
         transform_au_rectangle(rect_union, transform)
-    })?
+    })
 }
 
 pub(crate) fn process_box_areas_request(
@@ -544,9 +543,9 @@ pub(crate) fn process_box_areas_request(
     node: ServoLayoutNode<'_>,
     area: BoxAreaType,
 ) -> CSSPixelRectVec {
-    let fragments = node.fragments_for_pseudo(None);
-    let transform =
-        root_transform_for_fragments(&stacking_context_tree.paint_info.scroll_tree, &fragments);
+    node.with_fragments(|fragments| {
+        let transform =
+            root_transform_for_fragments(&stacking_context_tree.paint_info.scroll_tree, fragments);
 
     let fragment_count = fragments.len();
     let fragment_kinds: Vec<String> = fragments
@@ -589,16 +588,19 @@ pub(crate) fn process_box_areas_request(
         );
     }
 
-    rects
-        .filter_map(move |rect| transform_au_rectangle(rect, transform))
-        .collect()
+        rects
+            .filter_map(move |rect| transform_au_rectangle(rect, transform))
+            .collect()
+    })
 }
 
 pub fn process_client_rect_request(node: ServoLayoutNode<'_>) -> Rect<i32, CSSPixel> {
-    node.fragments_for_pseudo(None)
-        .first()
-        .map(Fragment::client_rect)
-        .unwrap_or_default()
+    node.with_fragments(|fragments| {
+        fragments
+            .first()
+            .map(Fragment::client_rect)
+            .unwrap_or_default()
+    })
 }
 
 /// Process a query for the current CSS zoom of an element.
@@ -631,11 +633,12 @@ pub fn process_node_scroll_area_request(
     };
 
     let rect = match requested_node {
-        Some(node) => node
-            .fragments_for_pseudo(None)
-            .first()
-            .map(|fragment| fragment.scrolling_area(layout_thread))
-            .unwrap_or_default(),
+        Some(node) => node.with_fragments(|fragments| {
+            fragments
+                .first()
+                .map(|fragment| fragment.scrolling_area(layout_thread))
+                .unwrap_or_default()
+        }),
         None => tree
             .scrollable_overflow()
             .union(&tree.initial_containing_block),
@@ -1042,7 +1045,7 @@ fn offset_parent_fragments(node: ServoLayoutNode<'_>) -> Option<OffsetParentFrag
     //  * The element is the root element.
     //  * The element is the HTML body element.
     //  * The element’s computed value of the position property is fixed.
-    let fragment = node.fragments_for_pseudo(None).first().cloned()?;
+    let fragment = node.with_fragments(|fragments| fragments.first().cloned())?;
     let flags = fragment.base()?.flags;
     if flags.intersects(
         FragmentFlags::IS_ROOT_ELEMENT | FragmentFlags::IS_BODY_ELEMENT_OF_HTML_ELEMENT_ROOT,
@@ -1067,13 +1070,12 @@ fn offset_parent_fragments(node: ServoLayoutNode<'_>) -> Option<OffsetParentFrag
     while let Some(parent_node) = maybe_parent_node {
         maybe_parent_node = unsafe { parent_node.dangerous_dom_parent() };
 
-        if let Some(parent_fragment) = parent_node.fragments_for_pseudo(None).first() {
-            let Some(parent_fragment) = parent_fragment.retrieve_box_fragment() else {
-                continue;
-            };
+        if let Some(offset_parent_fragments) = parent_node.with_fragments(|fragments| {
+            let parent_fragment = fragments.first()?;
+            let parent_fragment = parent_fragment.retrieve_box_fragment()?;
 
-            let grandparent_fragment =
-                maybe_parent_node.and_then(|node| node.fragments_for_pseudo(None).first().cloned());
+            let grandparent_fragment = maybe_parent_node
+                .and_then(|node| node.with_fragments(|fragments| fragments.first().cloned()));
 
             if parent_fragment.style().get_box().position != Position::Static {
                 return Some(OffsetParentFragments {
@@ -1092,6 +1094,10 @@ fn offset_parent_fragments(node: ServoLayoutNode<'_>) -> Option<OffsetParentFrag
                     grandparent: grandparent_fragment,
                 });
             }
+
+            None
+        }) {
+            return Some(offset_parent_fragments);
         }
     }
 
@@ -1120,7 +1126,7 @@ pub fn process_offset_parent_query(
     // [1]: https://github.com/w3c/csswg-drafts/issues/4541
     // > 1. If the element is the HTML body element or does not have any associated CSS
     //      layout box return zero and terminate this algorithm.
-    let fragment = node.fragments_for_pseudo(None).first().cloned()?;
+    let fragment = node.with_fragments(|fragments| fragments.first().cloned())?;
     let mut border_box =
         fragment.cumulative_box_area_rect(BoxAreaType::Border, layout_thread.into())?;
     let cumulative_sticky_offsets = fragment.spatial_tree_node().map(|node_id| {
@@ -1994,14 +2000,15 @@ pub(crate) fn transform_f32_rectangle(
 }
 
 pub(crate) fn process_effective_overflow_query(node: ServoLayoutNode<'_>) -> Option<AxesOverflow> {
-    let fragments = node.fragments_for_pseudo(None);
-    let box_fragment = fragments.first()?.retrieve_box_fragment()?;
+    node.with_fragments(|fragments| {
+        let box_fragment = fragments.first()?.retrieve_box_fragment()?;
 
-    Some(
-        box_fragment
-            .style()
-            .effective_overflow(box_fragment.base.flags),
-    )
+        Some(
+            box_fragment
+                .style()
+                .effective_overflow(box_fragment.base.flags),
+        )
+    })
 }
 
 impl BoxFragment {
