@@ -33,6 +33,7 @@ use style::values::generics::font::LineHeight;
 
 use style::values::computed::font::SingleFontFamily;
 use style::values::generics::box_::BaselineShiftKeyword;
+use style::values::specified::TextAlignLast;
 use style::values::specified::text::{TextAlignKeyword, TextDecorationStyle};
 use style_traits::{CSSPixel, ToCss};
 use stylo_atoms::atom;
@@ -103,8 +104,69 @@ fn empty_editable_insertion_bounds(
     let max_y = content_rect.max_y().to_f64_px();
     let line_height = line_height.to_f64_px();
 
+    let mut text_align_keyword = style.get_text_align();
+    text_align_keyword = match style.get_text_align_last() {
+        TextAlignLast::Auto if text_align_keyword == &TextAlignKeyword::Justify => {
+            &TextAlignKeyword::Start
+        },
+        TextAlignLast::Auto => text_align_keyword,
+        TextAlignLast::Start => &TextAlignKeyword::Start,
+        TextAlignLast::End => &TextAlignKeyword::End,
+        TextAlignLast::Left => &TextAlignKeyword::Left,
+        TextAlignLast::Right => &TextAlignKeyword::Right,
+        TextAlignLast::Center => &TextAlignKeyword::Center,
+        TextAlignLast::Justify => &TextAlignKeyword::Justify,
+    };
+    enum EmptyLineAlign {
+        Start,
+        Center,
+        End,
+    }
+    let align = match text_align_keyword {
+        TextAlignKeyword::Start | TextAlignKeyword::Justify => EmptyLineAlign::Start,
+        TextAlignKeyword::Center | TextAlignKeyword::MozCenter => EmptyLineAlign::Center,
+        TextAlignKeyword::End => EmptyLineAlign::End,
+        TextAlignKeyword::Left | TextAlignKeyword::MozLeft => {
+            if style.writing_mode.line_left_is_inline_start() {
+                EmptyLineAlign::Start
+            } else {
+                EmptyLineAlign::End
+            }
+        },
+        TextAlignKeyword::Right | TextAlignKeyword::MozRight => {
+            if style.writing_mode.line_left_is_inline_start() {
+                EmptyLineAlign::End
+            } else {
+                EmptyLineAlign::Start
+            }
+        },
+    };
+
+    let inline_size = if style.writing_mode.is_vertical() {
+        content_rect.size.height
+    } else {
+        content_rect.size.width
+    };
+    let text_indent = style
+        .get_inherited_text()
+        .text_indent
+        .length
+        .to_used_value(inline_size);
+    let inline_offset = match align {
+        EmptyLineAlign::Start => text_indent,
+        EmptyLineAlign::End => inline_size.max(text_indent),
+        EmptyLineAlign::Center => (inline_size + text_indent)
+            .scale_by(0.5)
+            .max(text_indent),
+    }
+    .to_f64_px();
+
     if style.writing_mode.is_vertical() {
-        let y = if style.writing_mode.is_inline_tb() { min_y } else { max_y };
+        let y = if style.writing_mode.is_inline_tb() {
+            min_y + inline_offset
+        } else {
+            max_y - inline_offset
+        };
         let (x0, x1) = if style.writing_mode.is_vertical_lr() {
             (min_x, min_x + line_height)
         } else {
@@ -112,7 +174,11 @@ fn empty_editable_insertion_bounds(
         };
         Some(accesskit::Rect::new(x0, y, x1, y))
     } else {
-        let x = if style.writing_mode.is_bidi_ltr() { min_x } else { max_x };
+        let x = if style.writing_mode.is_bidi_ltr() {
+            min_x + inline_offset
+        } else {
+            max_x - inline_offset
+        };
         Some(accesskit::Rect::new(x, min_y, x, min_y + line_height))
     }
 }
