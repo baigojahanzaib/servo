@@ -54,6 +54,11 @@ pub(crate) struct Animation {
     /// <https://drafts.csswg.org/web-animations-1/#playback-rate>
     playback_rate: Cell<f64>,
 
+    /// Whether a zero playback rate is currently freezing a running animation.
+    /// The frozen time is stored in `hold_time`, but this state is running rather
+    /// than paused, so it must be distinguished from an explicit pause.
+    zero_rate_frozen: Cell<bool>,
+
     /// Whether a play or pause task is pending resolution at the next animation tick.
     pending: Cell<bool>,
 
@@ -86,6 +91,7 @@ impl Animation {
             start_time: Cell::new(None),
             hold_time: Cell::new(None),
             playback_rate: Cell::new(1.0),
+            zero_rate_frozen: Cell::new(false),
             pending: Cell::new(false),
             finished: Cell::new(false),
             script_animation_id: Cell::new(0),
@@ -174,7 +180,7 @@ impl Animation {
         if self.finished.get() {
             return AnimationPlayState::Finished;
         }
-        if self.hold_time.get().is_some() && !self.pending.get() {
+        if self.hold_time.get().is_some() && !self.pending.get() && !self.zero_rate_frozen.get() {
             return AnimationPlayState::Paused;
         }
         if let Some(current_time) = current_time {
@@ -199,6 +205,7 @@ impl Animation {
             self.hold_time.set(Some(0.0));
         }
         self.start_time.set(None);
+        self.zero_rate_frozen.set(false);
         self.finished.set(true);
         self.pending.set(false);
     }
@@ -284,9 +291,14 @@ impl Animation {
             self.hold_time.set(Some(0.0));
         }
         // Resolve the start time from the hold time against the timeline clock.
-        if let (Some(hold_time), Some(timeline_time)) =
+        // A zero-rate animation has no advancing start-time relationship; keep
+        // it frozen but running until a nonzero rate is assigned.
+        if self.playback_rate.get() == 0.0 {
+            self.zero_rate_frozen.set(self.hold_time.get().is_some());
+        } else if let (Some(hold_time), Some(timeline_time)) =
             (self.hold_time.get(), self.timeline_current_time_ms())
         {
+            self.zero_rate_frozen.set(false);
             self.start_time
                 .set(Some(timeline_time - hold_time / self.playback_rate.get()));
             self.hold_time.set(None);
@@ -307,6 +319,7 @@ impl Animation {
         if self.hold_time.get().is_none() {
             self.hold_time.set(self.compute_current_time());
         }
+        self.zero_rate_frozen.set(false);
         self.start_time.set(None);
         self.pending.set(false);
         // Freeze the compiled stylo entry at its current progress. This must
@@ -327,6 +340,7 @@ impl Animation {
         let was_active = self.start_time.get().is_some() || self.hold_time.get().is_some();
         self.start_time.set(None);
         self.hold_time.set(None);
+        self.zero_rate_frozen.set(false);
         self.finished.set(false);
         self.pending.set(false);
         self.mutate_stylo_entry(|entry| {
@@ -368,6 +382,7 @@ impl Animation {
             0.0
         }));
         self.start_time.set(None);
+        self.zero_rate_frozen.set(false);
         self.finished.set(true);
         self.pending.set(false);
         if let Some(effect) = self.associated_effect.get() {
@@ -527,13 +542,35 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
     fn SetPlaybackRate(&self, playback_rate: Finite<f64>) {
         let current_time = self.compute_current_time();
         let timeline_time = self.timeline_current_time_ms();
+        let was_zero_rate_frozen = self.zero_rate_frozen.get();
         self.playback_rate.set(*playback_rate);
+
+        if *playback_rate == 0.0 {
+            // A zero-rate animation freezes in place but is not paused. Store the
+            // frozen local time in the hold-time slot, distinguish it with
+            // `zero_rate_frozen`, and mirror that static progress into stylo.
+            if self.hold_time.get().is_none() {
+                if let Some(current_time) = current_time {
+                    self.hold_time.set(Some(current_time));
+                    self.zero_rate_frozen.set(true);
+                    self.set_compiled_paused_progress(current_time);
+                }
+            }
+            return;
+        }
 
         // Positive rates are represented in the forward-time compiled animation
         // by scaling its duration and delay. Preserve the current time first,
         // then propagate that scaling and re-anchor the compiled animation.
         if *playback_rate > 0.0 {
-            if self.hold_time.get().is_none() {
+            if was_zero_rate_frozen {
+                self.zero_rate_frozen.set(false);
+                if let (Some(current_time), Some(timeline_time)) = (current_time, timeline_time) {
+                    self.start_time
+                        .set(Some(timeline_time - current_time / *playback_rate));
+                    self.hold_time.set(None);
+                }
+            } else if self.hold_time.get().is_none() {
                 if let (Some(current_time), Some(timeline_time)) = (current_time, timeline_time) {
                     self.start_time
                         .set(Some(timeline_time - current_time / *playback_rate));
