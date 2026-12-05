@@ -460,6 +460,7 @@ fn generated_content_style_from_style(style: &ComputedValues) -> Option<Generate
     let contains_textual_content = visual_items.iter().any(|item| {
         match item {
             ContentItem::String(string) => !string.trim().is_empty(),
+            ContentItem::Attr(_) |
             ContentItem::Counter(..) |
             ContentItem::Counters(..) |
             ContentItem::OpenQuote |

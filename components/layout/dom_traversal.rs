@@ -16,6 +16,7 @@ use style::properties::ComputedValues;
 use style::selector_parser::PseudoElement;
 use style::values::generics::counters::{Content, ContentItem};
 use style::values::specified::Quotes;
+use web_atoms::ns;
 
 use crate::context::LayoutContext;
 use crate::dom::{BoxSlot, LayoutBox, NodeExt};
@@ -362,6 +363,23 @@ pub(crate) fn generate_pseudo_element_content(
                     match item {
                         ContentItem::String(s) => {
                             Some(PseudoElementContentItem::Text(s.to_string()))
+                        },
+                        ContentItem::Attr(name) => {
+                            pseudo_element_info
+                                .node
+                                .set_uses_content_attribute_with_attr(true);
+                            pseudo_element_info
+                                .node
+                                .as_element()
+                                .and_then(|element| {
+                                    element
+                                        .attribute_as_str(
+                                            &ns!(),
+                                            &web_atoms::LocalName::from(name.0.as_ref() as &str),
+                                        )
+                                        .map(str::to_owned)
+                                })
+                                .map(PseudoElementContentItem::Text)
                         },
                         ContentItem::Image(image) => {
                             ReplacedContents::from_image(pseudo_element_info.node, context, image)

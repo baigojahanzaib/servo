@@ -182,6 +182,10 @@ impl Parse for Content {
                     // the alt marker, but it's likely non-trivial to support and other
                     // browsers don't support it either, so restricting it for now.
                     let result = match_ignore_ascii_case! { &name,
+                        "attr" => input.parse_nested_block(|input| {
+                            let name = CustomIdent::parse(input, &[])?;
+                            Ok(generics::ContentItem::Attr(name))
+                        }),
                         "counter" if alt_start.is_none() => input.parse_nested_block(|input| {
                             let name = CustomIdent::parse(input, &[])?;
                             let style = Content::parse_counter_style(context, input);
