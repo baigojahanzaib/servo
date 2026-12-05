@@ -1785,7 +1785,7 @@ impl Handler {
         let cmd = WebDriverScriptCommand::GetComputedLabel(element.to_string(), sender);
         self.browsing_context_script_command(cmd, VerifyBrowsingContextIsOpen::No)?;
         Ok(WebDriverResponse::Generic(ValueResponse(
-            serde_json::to_value(wait_for_ipc_response_flatten(receiver)?)?,
+            serde_json::to_value(wait_for_ipc_response_flatten(receiver, self.ipc_response_timeout()?)?)?,
         )))
     }
 
