@@ -110,6 +110,13 @@ impl RenderImport {
     /// outcome is logged: on first-light runs these lines ARE the
     /// verdicts the sequencing documents ask for.
     pub fn new(app_gl_context: Box<dyn PlayerGLContext>) -> Option<RenderImport> {
+        // DIAGNOSTIC/FIX (heap-corruption dig banked294): serialize the native
+        // probe process-wide. Concurrent players probe D3D11/EGL driver machinery
+        // simultaneously from GStreamerPlayer::new — outside the setup() mutex —
+        // the prime remaining race surface. If this collapses the death rate,
+        // the probe is the corruption vector and this serialization is the fix.
+        static PROBE_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _probe_guard = PROBE_MUTEX.lock().unwrap();
         // Platform plugin probe — if the decoder side can't produce
         // native-memory frames there is nothing to import.
         #[cfg(target_os = "windows")]

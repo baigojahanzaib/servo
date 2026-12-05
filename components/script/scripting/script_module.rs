@@ -139,7 +139,7 @@ use crate::scripting::module_loading::{
 use crate::runtime::script_runtime::servo_js_build_id;
 use crate::scripting::bytecode_cache::{
     MIN_CODE_CACHE_BYTES, build_code_cache_validator, decode_stencil_with_fc,
-    response_has_no_store, should_cache_script, spawn_background_stencil_encode,
+    response_has_no_store, should_cache_script, spawn_background_stencil_encode, sync_stencil_encode,
 };
 use crate::scripting::script_execution::{ScriptOptions, fill_compile_options};
 use crate::tasks::task::NonSendTaskBox;
@@ -419,18 +419,37 @@ impl ModuleTree {
                             if let Some(validator) = validator {
                                 let sender = global.resource_threads().clone();
                                 let store_url = url.clone();
-                                spawn_background_stencil_encode(
-                                    *stencil,
-                                    url.as_str().to_owned(),
-                                    move |xdr_bytes| {
-                                        let _ = sender.send(CoreResourceMsg::StoreCachedMetadata {
-                                            url: store_url,
-                                            validator,
-                                            build_id: servo_js_build_id().to_vec(),
-                                            data: xdr_bytes,
-                                        });
-                                    },
-                                );
+                                // DIAGNOSTIC lever: FEATHER_SYNC_ENCODE encodes inline on
+                                // this thread instead of a concurrent background thread,
+                                // eliminating the encode/instantiate race (inc-304 A/B).
+                                if std::env::var("FEATHER_SYNC_ENCODE").is_ok() {
+                                    eprintln!("[bisect] sync-encode engaged");
+                                    sync_stencil_encode(
+                                        *stencil,
+                                        url.as_str().to_owned(),
+                                        move |xdr_bytes| {
+                                            let _ = sender.send(CoreResourceMsg::StoreCachedMetadata {
+                                                url: store_url,
+                                                validator,
+                                                build_id: servo_js_build_id().to_vec(),
+                                                data: xdr_bytes,
+                                            });
+                                        },
+                                    );
+                                } else {
+                                    spawn_background_stencil_encode(
+                                        *stencil,
+                                        url.as_str().to_owned(),
+                                        move |xdr_bytes| {
+                                            let _ = sender.send(CoreResourceMsg::StoreCachedMetadata {
+                                                url: store_url,
+                                                validator,
+                                                build_id: servo_js_build_id().to_vec(),
+                                                data: xdr_bytes,
+                                            });
+                                        },
+                                    );
+                                }
                             }
                         }
                         compiled_stencil = Some(stencil);

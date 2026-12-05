@@ -430,6 +430,36 @@ where
         });
 }
 
+/// DIAGNOSTIC: synchronous variant of spawn_background_stencil_encode — encodes on the
+/// CALLING thread before returning, eliminating the encode/instantiate concurrency race
+/// while keeping the entire compile+cache machinery active (FEATHER_SYNC_ENCODE A/B).
+#[expect(unsafe_code)]
+pub(crate) fn sync_stencil_encode<E>(raw_stencil: *mut RawStencil, url_for_log: String, on_encoded: E)
+where
+    E: FnOnce(Vec<u8>) + Send + 'static,
+{
+    if raw_stencil.is_null() || !unsafe { IsStencilCacheable(raw_stencil) } {
+        return;
+    }
+    unsafe { StencilAddRef(raw_stencil) };
+    let handle = SendableStencil(raw_stencil);
+    let t0 = Instant::now();
+    let fc = FrontendContext::new(None);
+    fc.set_stack_quota(STACK_SIZE);
+    if let Some(bytes) = encode_stencil_with_fc(&fc, handle.0) {
+        if *BYTECODE_PROF {
+            eprintln!(
+                "[bytecode-cache] ENCODE-SYNC url={} xdr_bytes={} elapsed_ms={:.2}",
+                url_for_log,
+                bytes.len(),
+                t0.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        on_encoded(bytes);
+    }
+    drop(handle);
+}
+
 /// Compile a classic script to a `JS::Stencil` off-thread, optionally encoding the
 /// resulting stencil to XDR in the background for the disk bytecode cache.
 #[expect(unsafe_code)]
@@ -482,7 +512,16 @@ where
 
             if ok {
                 if let Some(on_encoded) = on_encoded {
-                    spawn_background_stencil_encode(*stencil, url_for_log, on_encoded);
+                    // DIAGNOSTIC lever: FEATHER_SYNC_ENCODE encodes synchronously on the
+                    // compile worker before the stencil reaches the main thread,
+                    // eliminating the encode/instantiate concurrency race while keeping
+                    // the entire compile+cache machinery active (Gemini inc-304 A/B).
+                    if std::env::var("FEATHER_SYNC_ENCODE").is_ok() {
+                        eprintln!("[bisect] sync-encode engaged");
+                        sync_stencil_encode(*stencil, url_for_log, on_encoded);
+                    } else {
+                        spawn_background_stencil_encode(*stencil, url_for_log, on_encoded);
+                    }
                 }
             }
 
@@ -594,7 +633,12 @@ where
 
             if ok {
                 if let Some(on_encoded) = on_fallback_encoded {
-                    spawn_background_stencil_encode(*stencil, url_for_log, on_encoded);
+                    if std::env::var("FEATHER_SYNC_ENCODE").is_ok() {
+                        eprintln!("[bisect] sync-encode engaged");
+                        sync_stencil_encode(*stencil, url_for_log, on_encoded);
+                    } else {
+                        spawn_background_stencil_encode(*stencil, url_for_log, on_encoded);
+                    }
                 }
             }
 

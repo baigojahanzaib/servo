@@ -190,7 +190,14 @@ impl AudioOutputPipeline {
             gstreamer::Element::link_many([&appsrc_elem, &convert, &resample, &sink])
         };
         linked.ok()?;
-        let state_result = pipeline.set_state(gstreamer::State::Playing);
+        // DIAGNOSTIC (heap-corruption dig): FEATHER_MEDIA_NULLPIPE caps the pipeline
+        // at Null — construction completes but no preroll/streaming ever starts.
+        let state_result = if std::env::var("FEATHER_MEDIA_NULLPIPE").is_ok() {
+            eprintln!("[media-bisect] nullpipe lever engaged");
+            pipeline.set_state(gstreamer::State::Null)
+        } else {
+            pipeline.set_state(gstreamer::State::Playing)
+        };
         if state_result.is_err() {
             return None;
         }
@@ -783,8 +790,8 @@ struct PlayerInner {
     seekable: bool,
     #[ignore_malloc_size_of = "External Type"]
     play_state: gstreamer_play::PlayState,
-    paused: Cell<bool>,
-    can_resume: Cell<bool>,
+    paused: AtomicBool,
+    can_resume: AtomicBool,
     playback_rate: Cell<f64>,
     muted: Cell<bool>,
     volume: Cell<f64>,
@@ -939,10 +946,16 @@ impl PlayerInner {
         // Always forward to the pipeline: after natural end-of-stream the
         // pipeline stops consuming even though this object's paused flag was
         // never set, so the early-return here used to make replay impossible.
-        self.paused.set(false);
-        self.can_resume.set(false);
+        self.paused.store(false, Ordering::Relaxed);
+        self.can_resume.store(false, Ordering::Relaxed);
         self.media_clock.lock().unwrap().set_playing(true);
-        self.player.play();
+        // DIAGNOSTIC (heap-corruption dig): nullpipe lever v2 — caps playback at the
+        // gst-play level: pipeline constructs fully but never starts streaming.
+        if std::env::var("FEATHER_MEDIA_NULLPIPE").is_ok() {
+            eprintln!("[media-bisect] nullpipe v2 engaged — playback never starts");
+        } else {
+            self.player.play();
+        }
         Ok(())
     }
 
@@ -959,8 +972,8 @@ impl PlayerInner {
             .send_event(gstreamer::event::FlushStart::new());
         self.player.stop();
         self.media_clock.lock().unwrap().set_playing(false);
-        self.paused.set(true);
-        self.can_resume.set(false);
+        self.paused.store(true, Ordering::Relaxed);
+        self.can_resume.store(false, Ordering::Relaxed);
         self.last_metadata = None;
         self.source = None;
         // Teardown nudges for the navigate-away retention class (sec1zt86):
@@ -978,23 +991,23 @@ impl PlayerInner {
     }
 
     pub fn pause(&mut self) -> Result<(), PlayerError> {
-        if self.paused.get() {
+        if self.paused.load(Ordering::Relaxed) {
             return Ok(());
         }
 
-        self.paused.set(true);
-        self.can_resume.set(true);
+        self.paused.store(true, Ordering::Relaxed);
+        self.can_resume.store(true, Ordering::Relaxed);
         self.media_clock.lock().unwrap().set_playing(false);
         self.player.pause();
         Ok(())
     }
 
     pub fn paused(&self) -> bool {
-        self.paused.get()
+        self.paused.load(Ordering::Relaxed)
     }
 
     pub fn can_resume(&self) -> bool {
-        self.can_resume.get()
+        self.can_resume.load(Ordering::Relaxed)
     }
 
     pub fn end_of_stream(&mut self) -> Result<(), PlayerError> {
@@ -1219,7 +1232,7 @@ impl PlayerInner {
                 // matters, and its worker performs the reset+cycle.
                 let source = source.clone();
                 let pipeline = self.player.pipeline();
-                let restore = if self.paused.get() {
+                let restore = if self.paused.load(Ordering::Relaxed) {
                     gstreamer::State::Paused
                 } else {
                     gstreamer::State::Playing
@@ -1689,6 +1702,19 @@ impl GStreamerPlayer {
         if self.inner.borrow().is_some() {
             return Ok(());
         }
+        // DIAGNOSTIC (heap-corruption dig inc-301): serialize all pipeline
+        // construction process-wide. Two pipelines building concurrently on
+        // different threads is the prime construction-race suspect; if deaths
+        // vanish with serialization, the race is confirmed at construction.
+        static CONSTRUCTION_MUTEX: Mutex<()> = Mutex::new(());
+        let _construction_guard = CONSTRUCTION_MUTEX.lock().unwrap();
+        eprintln!("[construct-ser] setup entered serially");
+        // DIAGNOSTIC v4: FEATHER_MEDIA_NOPLAYBIN — players register but setup bails
+        // before ANY gst object construction. Final construction-vs-catalyst bisect.
+        if std::env::var("FEATHER_MEDIA_NOPLAYBIN").is_ok() {
+            eprintln!("[media-bisect] noplaybin v4 engaged — no gst objects at all");
+            return Ok(());
+        }
 
         // Check that we actually have and can load the elements that we need to
         // make this work.
@@ -2086,7 +2112,13 @@ impl GStreamerPlayer {
                 "servomse://".to_value()
             },
         };
-        player.set_property("uri", &uri);
+        // DIAGNOSTIC v3 (heap-corruption dig): FEATHER_MEDIA_NOSTREAM skips the uri
+        // entirely — full construction, zero preroll/streaming/decodebin activity.
+        if std::env::var("FEATHER_MEDIA_NOSTREAM").is_ok() {
+            eprintln!("[media-bisect] nostream v3 engaged — uri never set");
+        } else {
+            player.set_property("uri", &uri);
+        }
 
         // No video_renderers no video
         if self.video_renderer.is_none() {
@@ -2101,8 +2133,8 @@ impl GStreamerPlayer {
             input_size: 0,
             seekable: true,
             play_state: gstreamer_play::PlayState::Stopped,
-            paused: Cell::new(DEFAULT_PAUSED),
-            can_resume: Cell::new(DEFAULT_CAN_RESUME),
+            paused: AtomicBool::new(DEFAULT_PAUSED),
+            can_resume: AtomicBool::new(DEFAULT_CAN_RESUME),
             playback_rate: Cell::new(DEFAULT_PLAYBACK_RATE),
             muted: Cell::new(DEFAULT_MUTED),
             volume: Cell::new(DEFAULT_VOLUME),
@@ -2159,7 +2191,7 @@ impl GStreamerPlayer {
                             eprintln!(
                                 "[player] watchdog probe: pipeline state={:?} paused={}",
                                 state,
-                                inner.paused.get()
+                                inner.paused.load(Ordering::Relaxed)
                             );
                             last_state = state;
                         }
@@ -2174,7 +2206,7 @@ impl GStreamerPlayer {
                         // The genuine wedge persists indefinitely, so require
                         // three consecutive offending probes (~3 s) — the real
                         // fix is delayed by seconds, the false positive dies.
-                        if state == gstreamer::State::Paused && !inner.paused.get() {
+                        if state == gstreamer::State::Paused && !inner.paused.load(Ordering::Relaxed) {
                             paused_while_playing_ticks += 1;
                         } else {
                             paused_while_playing_ticks = 0;
@@ -2212,7 +2244,7 @@ impl GStreamerPlayer {
                     // State writes skipped under contention converge on the
                     // next emission; a wedged browser does not recover at all.
                     if let Some(inner) = inner_clone.try_lock().ok() {
-                        inner.paused.set(true);
+                        inner.paused.store(true, Ordering::Relaxed);
                     }
                 }
                 let _ = notify!(observer, PlayerEvent::EndOfStream);
@@ -2488,7 +2520,7 @@ offset + elapsed
                 if let Some(inner) = weak_inner_pos.upgrade() &&
                     let Ok(inner) = inner.try_lock() &&
                     inner.stream_type == StreamType::Seekable &&
-                    !inner.paused.get() &&
+                    !inner.paused.load(Ordering::Relaxed) &&
                     inner.seek_lock.is_none()
                 {
                     if inner.player.pipeline().current_state() == gstreamer::State::Paused {
@@ -3235,7 +3267,7 @@ offset + elapsed
             // the wedge is content-dependent (e.g. files with an audio track
             // configure more elements and lose the race). Only apply the
             // default when playback was not already requested.
-            if inner.paused.get() {
+            if inner.paused.load(Ordering::Relaxed) {
                 inner.player.pause();
             }
 
