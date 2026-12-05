@@ -550,6 +550,14 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
         }
     }
 
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-updateplaybackrate>
+    fn UpdatePlaybackRate(&self, playback_rate: Finite<f64>) {
+        // This implementation already preserves the current time when changing
+        // positive rates, so the explicit synchronized-rate entry point uses
+        // the same propagation path.
+        self.SetPlaybackRate(playback_rate);
+    }
+
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-playstate>
     fn PlayState(&self) -> AnimationPlayState {
         self.compute_play_state()
