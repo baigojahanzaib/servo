@@ -11,7 +11,8 @@ interface KeyframeEffect : AnimationEffect {
   [Throws] constructor(KeyframeEffect source);
              attribute Element?           target;
 //   attribute CSSOMString?       pseudoElement;
-//   attribute CompositeOperation composite;
+             attribute CompositeOperation composite;
+             attribute IterationCompositeOperation iterationComposite;
    [Throws] sequence<object> getKeyframes();
    [Throws] undefined        setKeyframes(object? keyframes);
 };
@@ -25,6 +26,7 @@ dictionary KeyframeEffectOptions : EffectTiming {
 // https://drafts.csswg.org/web-animations-1/#the-compositeoperation-enumeration
 enum CompositeOperation { "replace", "add", "accumulate" };
 enum CompositeOperationOrAuto { "replace", "add", "accumulate", "auto" };
+enum IterationCompositeOperation { "replace", "accumulate" };
 
 // Necessary for https://drafts.csswg.org/web-animations-1/#process-a-keyframe-like-object
 dictionary BasePropertyIndexedKeyframe {
