@@ -525,7 +525,29 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-playbackrate>
     fn SetPlaybackRate(&self, playback_rate: Finite<f64>) {
+        let current_time = self.compute_current_time();
+        let timeline_time = self.timeline_current_time_ms();
         self.playback_rate.set(*playback_rate);
+
+        // Positive rates are represented in the forward-time compiled animation
+        // by scaling its duration and delay. Preserve the current time first,
+        // then propagate that scaling and re-anchor the compiled animation.
+        if *playback_rate > 0.0 {
+            if self.hold_time.get().is_none() {
+                if let (Some(current_time), Some(timeline_time)) = (current_time, timeline_time) {
+                    self.start_time
+                        .set(Some(timeline_time - current_time / *playback_rate));
+                }
+            }
+            if let Some(effect) = self.associated_effect.get() {
+                crate::dom::document::animation_manager::update_script_animation_timing(&effect);
+            }
+            if self.hold_time.get().is_none() {
+                if let (Some(current_time), Some(timeline_time)) = (current_time, timeline_time) {
+                    self.set_compiled_started_at(current_time, timeline_time);
+                }
+            }
+        }
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-playstate>
