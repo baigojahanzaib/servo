@@ -446,6 +446,10 @@ struct MseDrainState {
     /// the seek becomes presentable, so it — not the speculative seek call —
     /// anchors the media clock.
     forward_anchor_pending: AtomicBool,
+    /// Source element of the independent output-device audio pipeline. Forward
+    /// seeks flush through it so PCM already accepted by that side pipeline is
+    /// discarded instead of playing as bounded seek residue.
+    audio_output_appsrc: Mutex<Option<gstreamer_app::AppSrc>>,
     started_at: Mutex<Option<std::time::Instant>>,
     video_dropped: AtomicU64,
     audio_dropped: AtomicU64,
@@ -473,6 +477,7 @@ impl MseDrainState {
             frontier_bits: AtomicU64::new(0.0f64.to_bits()),
             forward_discard_until_bits: AtomicU64::new(0.0f64.to_bits()),
             forward_anchor_pending: AtomicBool::new(false),
+            audio_output_appsrc: Mutex::new(None),
             started_at: Mutex::new(None),
             video_dropped: AtomicU64::new(0),
             audio_dropped: AtomicU64::new(0),
@@ -525,7 +530,22 @@ impl MseDrainState {
             self.forward_discard_until_bits
                 .store(target.to_bits(), Ordering::SeqCst);
             self.forward_anchor_pending.store(true, Ordering::SeqCst);
+            self.flush_audio_output_for_seek();
         }
+    }
+
+    fn register_audio_output_appsrc(&self, appsrc: gstreamer_app::AppSrc) {
+        *self.audio_output_appsrc.lock().unwrap() = Some(appsrc);
+    }
+
+    fn flush_audio_output_for_seek(&self) {
+        let appsrc = self.audio_output_appsrc.lock().unwrap().clone();
+        let Some(appsrc) = appsrc else {
+            return;
+        };
+        let start = appsrc.send_event(gstreamer::event::FlushStart::new());
+        let stop = appsrc.send_event(gstreamer::event::FlushStop::new(true));
+        eprintln!("[mse] audio output seek flush start={} stop={}", start, stop);
     }
 
     fn clear_forward_discard_until(&self) {
@@ -2010,6 +2030,9 @@ impl GStreamerPlayer {
                                 let mut output = audio_output.lock().unwrap();
                                 if output.as_ref().is_none_or(|o| o.caps.as_ref() != caps || o.broken) {
                                     *output = AudioOutputPipeline::create(caps, Some(audio_clock.clone()));
+                                    if let Some(ref output) = *output {
+                                        audio_drain.register_audio_output_appsrc(output.appsrc.clone());
+                                    }
                                 }
                                 if let Some(ref mut output) = *output &&
                                     let Some(buffer) = sample.buffer()
