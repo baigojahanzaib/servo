@@ -304,6 +304,9 @@ impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
             return;
         };
         *self.keyframes.safe_borrow_mut(cx.no_gc()) = keyframes;
+        crate::dom::document::animation_manager::replace_script_animation_keyframes(
+            self.upcast::<AnimationEffect>(),
+        );
     }
 }
 
