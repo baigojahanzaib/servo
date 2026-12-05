@@ -831,6 +831,105 @@ fn test_perspective_translate_z_zero_sticky_transform_applies_after_sticking() {
     assert_perspective_sticky_geometry("translateZ(0px)", 50.0);
 }
 
+fn assert_perspective_sticky_boundary_geometry(scroll_top: f64, expected_offset: f64) {
+    let url = format!(
+        "data:text/html,<!DOCTYPE html> \
+        <body style='margin:0'> \
+          <main id='scroller' style='width:100px;height:200px;overflow:hidden'> \
+            <div style='height:900px;width:100%25'> \
+              <div style='height:100px'></div> \
+              <div style='height:300px;width:100%25;perspective:300px'> \
+                <div style='height:100px'></div> \
+                <article id='sticky' style='top:50px;position:sticky;height:100px;width:100%25'></article> \
+              </div> \
+            </div> \
+          </main> \
+        </body>"
+    );
+
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(Url::parse(&url).unwrap())
+        .build();
+
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        format!("document.getElementById('scroller').scrollTo(0, {scroll_top});"),
+    );
+    assert_js_number(
+        evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "document.getElementById('sticky').getBoundingClientRect().y - \
+             document.getElementById('scroller').getBoundingClientRect().y",
+        ),
+        expected_offset,
+    );
+}
+
+#[test]
+fn test_perspective_sticky_remains_stuck_before_containing_block_end() {
+    assert_perspective_sticky_boundary_geometry(300.0, 0.0);
+}
+
+#[test]
+fn test_perspective_sticky_begins_receding_at_containing_block_end() {
+    assert_perspective_sticky_boundary_geometry(350.0, -50.0);
+}
+
+#[test]
+fn test_perspective_sticky_continues_receding_with_containing_block_end() {
+    assert_perspective_sticky_boundary_geometry(400.0, -100.0);
+}
+
+#[test]
+fn test_perspective_sticky_compensation_remains_inside_transformed_container() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(
+            Url::parse(
+                "data:text/html,<!DOCTYPE html> \
+                <body style='margin:0'> \
+                  <main id='scroller' style='width:100px;height:200px;overflow:hidden'> \
+                    <div style='height:900px;width:100%25'> \
+                      <div style='height:100px'></div> \
+                      <div style='height:500px;width:100%25;perspective:300px'> \
+                        <div style='height:300px;width:100%25;transform:translateY(100px)'> \
+                          <div style='height:100px'></div> \
+                          <article id='sticky' style='top:50px;position:sticky;height:100px;width:100%25'></article> \
+                        </div> \
+                      </div> \
+                    </div> \
+                  </main> \
+                </body>",
+            )
+            .unwrap(),
+        )
+        .build();
+
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('scroller').scrollTo(0, 200);",
+    );
+    assert_js_number(
+        evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "document.getElementById('sticky').getBoundingClientRect().y - \
+             document.getElementById('scroller').getBoundingClientRect().y",
+        ),
+        150.0,
+    );
+}
+
 #[test]
 fn test_perspective_transformed_sticky_hit_testing_after_scroll() {
     let servo_test = ServoTest::new();
