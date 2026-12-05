@@ -6329,6 +6329,38 @@ fn test_accessibility_ethiopic_numeric_counter_style() {
     assert_eq!(values, vec!["፩", "፻", "፻፲፩", "፲፻", "፸፰፻፩፼፺፪"]);
 }
 
+
+#[test]
+fn test_accessibility_cjk_limited_counter_styles() {
+    let url = "data:text/html,<!DOCTYPE html><style>.a{counter-reset:n 1111}.a::before{content:counter(n,japanese-informal)}.b{counter-reset:n 1111}.b::before{content:counter(n,japanese-formal)}.c{counter-reset:n 1111}.c::before{content:counter(n,korean-hangul-formal)}.d{counter-reset:n -1111}.d::before{content:counter(n,korean-hanja-informal)}.e{counter-reset:n 10}.e::before{content:counter(n,korean-hanja-formal)}.f{counter-reset:n 10000}.f::before{content:counter(n,japanese-informal)}.g{counter-reset:n 0}.g::before{content:counter(n,japanese-formal)}</style><div class='a'>ra</div><div class='b'>rb</div><div class='c'>rc</div><div class='d'>rd</div><div class='e'>re</div><div class='f'>rf</div><div class='g'>rg</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| {
+            matches!(
+                value,
+                "千百十一" | "壱阡壱百壱拾壱" | "일천일백일십일" |
+                    "마이너스 千百十一" | "壹拾" | "一〇〇〇〇" | "零"
+            )
+        })
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(
+        values,
+        vec![
+            "千百十一",
+            "壱阡壱百壱拾壱",
+            "일천일백일십일",
+            "마이너스 千百十一",
+            "壹拾",
+            "一〇〇〇〇",
+            "零",
+        ]
+    );
+}
+
 #[test]
 fn test_accessibility_generated_content_counter_values() {
     let url = "data:text/html,<!DOCTYPE html><style>div{counter-increment:n 2}div::before{content:counter(n)}</style><div>one</div><div>two</div>";

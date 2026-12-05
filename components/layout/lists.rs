@@ -835,6 +835,107 @@ const HEBREW_ADDITIVE_SYMBOLS: &[(i32, &str)] = &[
 ];
 
 
+
+struct CjkLimitedCounterStyle {
+    digits: [&'static str; 10],
+    ten: &'static str,
+    hundred: &'static str,
+    thousand: &'static str,
+    negative: &'static str,
+    omit_leading_one: bool,
+}
+
+fn cjk_limited_counter_representation(value: i32, style: &CjkLimitedCounterStyle) -> String {
+    let value64 = value as i64;
+    if !(-9999..=9999).contains(&value64) {
+        return cjk_decimal_counter_fallback(value);
+    }
+    if value == 0 {
+        return style.digits[0].to_string();
+    }
+
+    let magnitude = value64.abs();
+    let mut representation = String::new();
+    for (place, marker) in [
+        (1000, style.thousand),
+        (100, style.hundred),
+        (10, style.ten),
+    ] {
+        let digit = (magnitude / place) % 10;
+        if digit != 0 {
+            if digit != 1 || !style.omit_leading_one {
+                representation.push_str(style.digits[digit as usize]);
+            }
+            representation.push_str(marker);
+        }
+    }
+    let ones = magnitude % 10;
+    if ones != 0 {
+        representation.push_str(style.digits[ones as usize]);
+    }
+    if value < 0 {
+        format!("{}{}", style.negative, representation)
+    } else {
+        representation
+    }
+}
+
+const JAPANESE_INFORMAL_COUNTER_STYLE: CjkLimitedCounterStyle = CjkLimitedCounterStyle {
+    digits: ["〇", "一", "二", "三", "四", "五", "六", "七", "八", "九"],
+    ten: "十",
+    hundred: "百",
+    thousand: "千",
+    negative: "マイナス",
+    omit_leading_one: true,
+};
+
+const JAPANESE_FORMAL_COUNTER_STYLE: CjkLimitedCounterStyle = CjkLimitedCounterStyle {
+    digits: ["零", "壱", "弐", "参", "四", "伍", "六", "七", "八", "九"],
+    ten: "拾",
+    hundred: "百",
+    thousand: "阡",
+    negative: "マイナス",
+    omit_leading_one: false,
+};
+
+const KOREAN_HANGUL_COUNTER_STYLE: CjkLimitedCounterStyle = CjkLimitedCounterStyle {
+    digits: ["영", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"],
+    ten: "십",
+    hundred: "백",
+    thousand: "천",
+    negative: "마이너스 ",
+    omit_leading_one: false,
+};
+
+const KOREAN_HANJA_INFORMAL_COUNTER_STYLE: CjkLimitedCounterStyle = CjkLimitedCounterStyle {
+    digits: ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"],
+    ten: "十",
+    hundred: "百",
+    thousand: "千",
+    negative: "마이너스 ",
+    omit_leading_one: true,
+};
+
+const KOREAN_HANJA_FORMAL_COUNTER_STYLE: CjkLimitedCounterStyle = CjkLimitedCounterStyle {
+    digits: ["零", "壹", "貳", "參", "四", "五", "六", "七", "八", "九"],
+    ten: "拾",
+    hundred: "百",
+    thousand: "仟",
+    negative: "마이너스 ",
+    omit_leading_one: false,
+};
+
+fn predefined_cjk_limited_counter_style(name: &style::Atom) -> Option<&'static CjkLimitedCounterStyle> {
+    match *name {
+        atom!("japanese-informal") => Some(&JAPANESE_INFORMAL_COUNTER_STYLE),
+        atom!("japanese-formal") => Some(&JAPANESE_FORMAL_COUNTER_STYLE),
+        atom!("korean-hangul-formal") => Some(&KOREAN_HANGUL_COUNTER_STYLE),
+        atom!("korean-hanja-informal") => Some(&KOREAN_HANJA_INFORMAL_COUNTER_STYLE),
+        atom!("korean-hanja-formal") => Some(&KOREAN_HANJA_FORMAL_COUNTER_STYLE),
+        _ => None,
+    }
+}
+
 fn ethiopic_numeric_counter_representation(value: i32) -> String {
     const UNITS: [&str; 10] = [
         "", "\u{1369}", "\u{136A}", "\u{136B}", "\u{136C}",
@@ -954,6 +1055,9 @@ fn generate_predefined_counter_representation(
                 return representation;
             }
             return value.to_string();
+        }
+        if let Some(style) = predefined_cjk_limited_counter_style(&name.0) {
+            return cjk_limited_counter_representation(value, style);
         }
         if name.0 == atom!("ethiopic-numeric") {
             return ethiopic_numeric_counter_representation(value);
