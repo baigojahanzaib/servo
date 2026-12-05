@@ -50,6 +50,12 @@ pub(crate) fn make_marker<'dom>(
         Content::Normal => marker_image().or_else(|| {
             Some(vec![PseudoElementContentItem::Text(marker_string(
                 &list_style.list_style_type,
+                crate::counters::counter_value_for_node(
+                    context,
+                    info.node,
+                    "list-item",
+                )
+                .unwrap_or(0),
             )?)])
         })?,
     };
@@ -64,10 +70,100 @@ fn symbol_to_string(symbol: &Symbol) -> &str {
     }
 }
 
+
+fn alphabetic_representation(mut value: i32, uppercase: bool) -> Option<String> {
+    if value <= 0 {
+        return None;
+    }
+    let mut digits = Vec::new();
+    while value > 0 {
+        value -= 1;
+        digits.push((value % 26) as u8);
+        value /= 26;
+    }
+    let base = if uppercase { b'A' } else { b'a' };
+    Some(
+        digits
+            .iter()
+            .rev()
+            .map(|digit| (base + digit) as char)
+            .collect(),
+    )
+}
+
+fn roman_representation(mut value: i32, uppercase: bool) -> Option<String> {
+    if !(1..=3999).contains(&value) {
+        return None;
+    }
+    const NUMERALS: &[(i32, &str)] = &[
+        (1000, "m"),
+        (900, "cm"),
+        (500, "d"),
+        (400, "cd"),
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    ];
+    let mut result = String::new();
+    for (threshold, numeral) in NUMERALS {
+        while value >= *threshold {
+            result.push_str(numeral);
+            value -= threshold;
+        }
+    }
+    if uppercase {
+        result.make_ascii_uppercase();
+    }
+    Some(result)
+}
+
 /// <https://drafts.csswg.org/css-counter-styles-3/#generate-a-counter>
-pub(crate) fn generate_counter_representation(counter_style: &CounterStyle) -> &str {
-    // TODO: Most counter styles produce different results depending on the counter value.
-    // Since we don't support counter properties yet, assume a value of 0 for now.
+pub(crate) fn generate_counter_representation(
+    counter_style: &CounterStyle,
+    value: i32,
+) -> String {
+    if let CounterStyle::Name(name) = counter_style {
+        if name.0 == atom!("decimal") {
+            return value.to_string();
+        }
+        if name.0 == atom!("decimal-leading-zero") {
+            let sign = if value < 0 { "-" } else { "" };
+            let digits = (value as i64).abs().to_string();
+            return format!("{sign}{}{}", "0".repeat(2usize.saturating_sub(digits.len())), digits);
+        }
+        if name.0 == atom!("lower-alpha") || name.0 == atom!("lower-latin") {
+            if let Some(representation) = alphabetic_representation(value, false) {
+                return representation;
+            }
+            return value.to_string();
+        }
+        if name.0 == atom!("upper-alpha") || name.0 == atom!("upper-latin") {
+            if let Some(representation) = alphabetic_representation(value, true) {
+                return representation;
+            }
+            return value.to_string();
+        }
+        if name.0 == atom!("lower-roman") {
+            if let Some(representation) = roman_representation(value, false) {
+                return representation;
+            }
+            return value.to_string();
+        }
+        if name.0 == atom!("upper-roman") {
+            if let Some(representation) = roman_representation(value, true) {
+                return representation;
+            }
+            return value.to_string();
+        }
+    }
+    // TODO: Most predefined counter styles still need value-dependent algorithms.
+    // Until then they retain their historical zero-value representation.
     match counter_style {
         CounterStyle::None | CounterStyle::String(_) => unreachable!("Invalid counter style"),
         CounterStyle::Name(name) => match name.0 {
@@ -126,10 +222,11 @@ pub(crate) fn generate_counter_representation(counter_style: &CounterStyle) -> &
             SymbolsType::Alphabetic | SymbolsType::Symbolic | SymbolsType::Fixed => "0",
         },
     }
+    .to_string()
 }
 
 /// <https://drafts.csswg.org/css-lists/#marker-string>
-pub(crate) fn marker_string(list_style_type: &ListStyleType) -> Option<String> {
+pub(crate) fn marker_string(list_style_type: &ListStyleType, counter_value: i32) -> Option<String> {
     let suffix = match &list_style_type.0 {
         CounterStyle::None => return None,
         CounterStyle::String(string) => return Some(string.to_string()),
@@ -163,7 +260,7 @@ pub(crate) fn marker_string(list_style_type: &ListStyleType) -> Option<String> {
     };
     Some(format!(
         "{}{}",
-        generate_counter_representation(&list_style_type.0),
+        generate_counter_representation(&list_style_type.0, counter_value),
         suffix
     ))
 }

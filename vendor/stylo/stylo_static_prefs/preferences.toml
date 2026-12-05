@@ -19,7 +19,7 @@
 "layout.css.container-queries.enabled" = false
 "layout.css.content.alt-text.enabled" = true
 "layout.css.corner-shape.enabled" = false
-"layout.css.counters.enabled" = false
+"layout.css.counters.enabled" = true
 "layout.css.cross-fade.enabled" = false
 "layout.css.custom-media.enabled" = false
 "layout.css.display-animations.enabled" = false
