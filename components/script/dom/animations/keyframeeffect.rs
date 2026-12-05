@@ -437,7 +437,7 @@ fn process_a_keyframes_argument(
 
         Ok(ControlFlow::Continue(()))
     });
-    let keyframes = match result {
+    let mut keyframes = match result {
         Ok(()) => Ok(keyframes),
         Err(ForOfIterationFailure::ValueIsNotIterable) => {
             // Step 5, Otherwise: the object is not iterable, so it is a
@@ -450,6 +450,27 @@ fn process_a_keyframes_argument(
         Err(ForOfIterationFailure::Other(error)) => Err(error),
     }?;
     validate_keyframe_offsets(&keyframes)?;
+
+    // Easing parse errors are deliberately validated only after the complete
+    // keyframes argument has been iterated and all animation properties read.
+    // This ordering is observable through getters and custom iterators.
+    let urlextradata = document.url().into_url().into();
+    let parser_context = parser_context_for_document(
+        document,
+        CssRuleType::Style,
+        ParsingMode::DEFAULT,
+        &urlextradata,
+    );
+    for keyframe in &mut keyframes {
+        let Some(canonical_easing) =
+            canonicalize_easing(&keyframe.easing_function.str(), &parser_context)
+        else {
+            return Err(Error::Type(
+                c"\"easing\" is not a valid timing function".to_owned(),
+            ));
+        };
+        keyframe.easing_function = canonical_easing.into();
+    }
     Ok(keyframes)
 }
 
@@ -1052,16 +1073,8 @@ fn process_a_keyframe_like_object(
     keyframe_output.declarations =
         get_property_declarations(cx, object.handle(), &mut parser_context)?;
 
-    let Some(canonical_easing) =
-        canonicalize_easing(&keyframe_output.easing_function.str(), &parser_context)
-    else {
-        return Err(Error::Type(
-            c"\"easing\" is not a valid timing function".to_owned(),
-        ));
-    };
-    keyframe_output.easing_function = canonical_easing.into();
-
-    // Step 7. Return keyframe output.
+    // Step 7. Return keyframe output. Easing validation is deferred until the
+    // complete keyframes argument has been processed.
     Ok(keyframe_output)
 }
 
