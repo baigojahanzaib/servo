@@ -134,6 +134,115 @@ fn single_aria_idref(value: Option<&str>) -> Option<String> {
         .then(|| value.to_owned())
 }
 
+fn collect_table_rows<'dom>(
+    node: ServoLayoutNode<'dom>,
+    rows: &mut Vec<ServoLayoutNode<'dom>>,
+) {
+    for child in node.dom_children() {
+        if child
+            .as_html_element()
+            .is_some_and(|element| element.local_name() == &local_name!("tr"))
+        {
+            rows.push(child);
+        } else {
+            collect_table_rows(child, rows);
+        }
+    }
+}
+
+/// Infer simple native table cell indexes in tree order. Tables using spans are
+/// intentionally skipped rather than exposing incorrect grid coordinates; full
+/// table-grid span placement is a separate increment.
+#[expect(unsafe_code)]
+fn native_table_cell_indexes(dom_element: &ServoLayoutElement<'_>) -> Option<(usize, usize)> {
+    if !matches!(
+        dom_element.local_name(),
+        &local_name!("td") | &local_name!("th")
+    ) {
+        return None;
+    }
+
+    let cell_node = dom_element.as_node();
+    let cell_opaque = cell_node.opaque();
+    let mut row_node = None;
+    let mut ancestor = unsafe { cell_node.dangerous_flat_tree_parent() };
+    while let Some(node) = ancestor {
+        if node
+            .as_html_element()
+            .is_some_and(|element| element.local_name() == &local_name!("tr"))
+        {
+            row_node = Some(node);
+            break;
+        }
+        ancestor = unsafe { node.dangerous_flat_tree_parent() };
+    }
+    let row_node = row_node?;
+
+    let mut table_node = None;
+    let mut ancestor = unsafe { row_node.dangerous_flat_tree_parent() };
+    while let Some(node) = ancestor {
+        if node
+            .as_html_element()
+            .is_some_and(|element| element.local_name() == &local_name!("table"))
+        {
+            table_node = Some(node);
+            break;
+        }
+        ancestor = unsafe { node.dangerous_flat_tree_parent() };
+    }
+    let table_node = table_node?;
+
+    let mut rows = Vec::new();
+    collect_table_rows(table_node, &mut rows);
+    for row in &rows {
+        for child in row.dom_children() {
+            let Some(element) = child.as_html_element() else {
+                continue;
+            };
+            if !matches!(
+                element.local_name(),
+                &local_name!("td") | &local_name!("th")
+            ) {
+                continue;
+            }
+            let has_span = [&local_name!("rowspan"), &local_name!("colspan")]
+                .into_iter()
+                .any(|name| {
+                    element
+                        .attribute_as_str(&ns!(), name)
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                        .is_some_and(|value| value > 1)
+                });
+            if has_span {
+                return None;
+            }
+        }
+    }
+
+    let row_index = rows
+        .iter()
+        .position(|row| row.opaque() == row_node.opaque())?;
+    let mut column_index = None;
+    let mut current_column = 0;
+    for child in row_node.dom_children() {
+        let Some(element) = child.as_html_element() else {
+            continue;
+        };
+        if !matches!(
+            element.local_name(),
+            &local_name!("td") | &local_name!("th")
+        ) {
+            continue;
+        }
+        if child.opaque() == cell_opaque {
+            column_index = Some(current_column);
+            break;
+        }
+        current_column += 1;
+    }
+    Some((row_index, column_index?))
+}
+
 pub(super) type RadioGroupKey = (Option<String>, Option<OpaqueNode>, OpaqueNode);
 
 pub(super) struct AccessibilityNode {
@@ -1368,15 +1477,20 @@ impl AccessibilityNode {
             .then(|| positive_integer(name))
             .flatten()
         };
+        let native_table_cell_indexes = native_table_cell_indexes(dom_element);
         let mut local_damage = LocalAccessibilityDamage::empty();
         local_damage.insert(self.set_or_clear_usize_property(
-            positive_integer(&local_name!("aria-rowindex")).map(|value| value - 1),
+            positive_integer(&local_name!("aria-rowindex"))
+                .map(|value| value - 1)
+                .or_else(|| native_table_cell_indexes.map(|(row_index, _)| row_index)),
             self.accesskit_node.row_index(),
             accesskit::Node::set_row_index,
             accesskit::Node::clear_row_index,
         ));
         local_damage.insert(self.set_or_clear_usize_property(
-            positive_integer(&local_name!("aria-colindex")).map(|value| value - 1),
+            positive_integer(&local_name!("aria-colindex"))
+                .map(|value| value - 1)
+                .or_else(|| native_table_cell_indexes.map(|(_, column_index)| column_index)),
             self.accesskit_node.column_index(),
             accesskit::Node::set_column_index,
             accesskit::Node::clear_column_index,
