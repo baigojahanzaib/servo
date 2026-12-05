@@ -79,6 +79,14 @@ pub(crate) struct Animation {
     #[ignore_malloc_size_of = "one small promise, bounded by animation lifetime"]
     #[cfg_attr(crown, crown::unrooted_must_root_lint::allow_unrooted_interior)]
     finished_promise: DomRefCell<Option<crate::dom::promise::RootedPromise>>,
+
+    /// The `ready` promise. As with `finished`, it is created eagerly because
+    /// the codegen getter cannot create JS objects lazily. v1 deviation: the
+    /// same promise is retained across subsequent play/pause transitions.
+    #[no_trace]
+    #[ignore_malloc_size_of = "one small promise, bounded by animation lifetime"]
+    #[cfg_attr(crown, crown::unrooted_must_root_lint::allow_unrooted_interior)]
+    ready_promise: DomRefCell<Option<crate::dom::promise::RootedPromise>>,
 }
 
 impl Animation {
@@ -96,6 +104,7 @@ impl Animation {
             finished: Cell::new(false),
             script_animation_id: Cell::new(0),
             finished_promise: Default::default(),
+            ready_promise: Default::default(),
         }
     }
 
@@ -106,6 +115,8 @@ impl Animation {
     ) -> DomRoot<Self> {
         let animation = reflect_dom_object_with_proto(cx, Box::new(Self::new_inherited()), global, proto);
         *animation.finished_promise.borrow_mut() =
+            Some(crate::dom::promise::Promise::new(cx, global));
+        *animation.ready_promise.borrow_mut() =
             Some(crate::dom::promise::Promise::new(cx, global));
         animation
     }
@@ -310,6 +321,7 @@ impl Animation {
         // timeline, the effect is sampled, and restyle is scheduled.
         if let Some(effect) = self.associated_effect.get() {
             effect.register_with_animation_manager(&self);
+            crate::dom::document::animation_manager::queue_script_ready(&effect, self);
         }
     }
 
@@ -330,6 +342,7 @@ impl Animation {
         }
         if let Some(effect) = self.associated_effect.get() {
             effect.update_animation_manager_registration(&self);
+            crate::dom::document::animation_manager::queue_script_ready(&effect, self);
         }
     }
 
@@ -360,6 +373,13 @@ impl Animation {
     /// Resolve the finished promise with this animation, if one was created.
     pub(crate) fn resolve_finished_promise(&self, cx: &mut js::context::JSContext) {
         if let Some(promise) = self.finished_promise.borrow().as_ref() {
+            promise.resolve_native(cx, self);
+        }
+    }
+
+    /// Resolve the ready promise with this animation, if one was created.
+    pub(crate) fn resolve_ready_promise(&self, cx: &mut js::context::JSContext) {
+        if let Some(promise) = self.ready_promise.borrow().as_ref() {
             promise.resolve_native(cx, self);
         }
     }
@@ -607,6 +627,15 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
             .borrow()
             .as_ref()
             .expect("finished promise is created at construction")
+            .clone()
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-ready>
+    fn Ready(&self) -> crate::dom::promise::RootedPromise {
+        self.ready_promise
+            .borrow()
+            .as_ref()
+            .expect("ready promise is created at construction")
             .clone()
     }
 

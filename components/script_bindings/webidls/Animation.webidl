@@ -17,7 +17,7 @@ interface Animation : EventTarget {
   readonly attribute AnimationPlayState       playState;
   // readonly attribute AnimationReplaceState    replaceState;
   readonly attribute boolean                  pending;
-  // readonly attribute Promise<Animation>       ready;
+  readonly attribute Promise<Animation>       ready;
   readonly attribute Promise<Animation>       finished;
              attribute EventHandler             onfinish;
              attribute EventHandler             oncancel;
