@@ -612,6 +612,9 @@ pub struct Animation {
     /// correctly as isolated animated values.
     pub uses_non_replace_composition: bool,
 
+    /// Whether each completed iteration's end value accumulates into later iterations.
+    pub accumulate_iterations: bool,
+
     /// Whether or not this animation is new and or has already been tracked
     /// by the script thread.
     pub is_new: bool,
@@ -892,6 +895,43 @@ impl Animation {
         }
     }
 
+    fn completed_iterations(&self) -> u64 {
+        let current = match self.iteration_state {
+            KeyframesIterationState::Finite(current, _) |
+            KeyframesIterationState::Infinite(current) => current,
+        };
+        (current - self.iteration_start.floor()).max(0.0) as u64
+    }
+
+    fn apply_iteration_composition(
+        &self,
+        property_index: usize,
+        value: AnimationValue,
+        completed_iterations: u64,
+    ) -> AnimationValue {
+        if !self.accumulate_iterations || completed_iterations == 0 {
+            return value;
+        }
+        let end_keyframe = match self.current_direction {
+            AnimationDirection::Normal => self.computed_steps.last(),
+            AnimationDirection::Reverse => self.computed_steps.first(),
+            _ => None,
+        };
+        let Some(end_keyframe) = end_keyframe else {
+            return value;
+        };
+        let Some(AnimationValueOrReference::AnimationValue(end_value)) =
+            end_keyframe.values.get(property_index)
+        else {
+            return value;
+        };
+        end_value
+            .animate(&value, Procedure::Accumulate {
+                count: completed_iterations,
+            })
+            .unwrap_or(value)
+    }
+
     /// Fill in an `AnimationValueMap` with values calculated from this animation at
     /// the given time value.
     fn get_property_declaration_at_time(&self, now: f64, map: &mut AnimationValueMap) {
@@ -909,6 +949,7 @@ impl Animation {
             AnimationState::Paused(progress) => progress,
             AnimationState::Canceled => return,
         };
+        let completed_iterations = self.completed_iterations();
 
         if progress < 0.
             && self.fill_mode != AnimationFillMode::Backwards
@@ -926,11 +967,16 @@ impl Animation {
         // If we only need to take into account one keyframe, then exit early
         // in order to avoid doing more work.
         let mut add_declarations_to_map = |keyframe: &ComputedKeyframe| {
-            for value_or_reference in keyframe.values.iter() {
+            for (property_index, value_or_reference) in keyframe.values.iter().enumerate() {
                 let AnimationValueOrReference::AnimationValue(value) = value_or_reference else {
                     unreachable!("First or last keyframes define all properties");
                 };
-                map.insert(value.id().to_owned(), value.clone());
+                let value = self.apply_iteration_composition(
+                    property_index,
+                    value.clone(),
+                    completed_iterations,
+                );
+                map.insert(value.id().to_owned(), value);
             }
         };
 
@@ -1036,10 +1082,12 @@ impl Animation {
                 Direction::Forward.relative_to_animation_direction(reversed),
             ) else {
                 // This property has finished animating, just use the previous data
-                map.insert(
-                    previous_keyframe.value.id().to_owned(),
+                let value = self.apply_iteration_composition(
+                    property_index,
                     previous_keyframe.value.clone(),
+                    completed_iterations,
                 );
+                map.insert(value.id().to_owned(), value);
                 continue;
             };
 
@@ -1062,6 +1110,8 @@ impl Animation {
             };
 
             let value = animation.calculate_value(progress_between_keyframes);
+            let value =
+                self.apply_iteration_composition(property_index, value, completed_iterations);
             map.insert(value.id().to_owned(), value);
         }
     }
@@ -1250,6 +1300,9 @@ pub struct ScriptAnimationInput {
 
     /// The default composite operation for steps without their own override.
     pub composition: AnimationComposition,
+
+    /// Whether each completed iteration's end value accumulates into later iterations.
+    pub accumulate_iterations: bool,
 
     /// Iteration duration in seconds.
     pub duration: f64,
@@ -1543,6 +1596,7 @@ impl ElementAnimationSet {
                 current_direction: initial_direction,
                 number_of_animating_properties,
                 uses_non_replace_composition,
+                accumulate_iterations: input.accumulate_iterations,
                 is_new: true,
                 is_script: true,
             };
@@ -2186,6 +2240,7 @@ pub fn maybe_start_animations<E>(
             current_direction: initial_direction,
             number_of_animating_properties,
             uses_non_replace_composition,
+            accumulate_iterations: false,
             is_new: true,
             is_script: false,
         };

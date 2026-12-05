@@ -171,6 +171,44 @@ impl AnimationManager {
         found
     }
 
+    /// Split total script progress into the iteration-local representation used by
+    /// stylo. Integer non-final boundaries represent the start of the next iteration;
+    /// the finite active-interval end represents the end of the final iteration.
+    fn split_total_paused_progress(
+        iteration_state: &KeyframesIterationState,
+        progress: f64,
+    ) -> (KeyframesIterationState, f64) {
+        let progress = progress.max(0.0);
+        let end = match iteration_state {
+            KeyframesIterationState::Finite(_, end) => Some(*end),
+            KeyframesIterationState::Infinite(_) => None,
+        };
+        let capped_progress = end.map_or(progress, |end| progress.min(end));
+        let mut iteration = capped_progress.floor();
+        let mut local_progress = capped_progress - iteration;
+        if let Some(end) = end {
+            if capped_progress >= end {
+                if end <= 0.0 {
+                    iteration = 0.0;
+                    local_progress = 0.0;
+                } else if end.fract() == 0.0 {
+                    iteration = end - 1.0;
+                    local_progress = 1.0;
+                } else {
+                    iteration = end.floor();
+                    local_progress = end - iteration;
+                }
+            }
+        }
+        let iteration_state = match iteration_state {
+            KeyframesIterationState::Finite(_, end) => {
+                KeyframesIterationState::Finite(iteration, *end)
+            },
+            KeyframesIterationState::Infinite(_) => KeyframesIterationState::Infinite(iteration),
+        };
+        (iteration_state, local_progress)
+    }
+
     /// Set paused progress on either a pending script animation input or its
     /// already-compiled stylo entry, whichever currently exists.
     pub(crate) fn set_script_animation_paused_progress(
@@ -184,23 +222,50 @@ impl AnimationManager {
         let name = format!("__script_animation_{}", script_animation_id);
         let mut sets = self.sets.sets.write();
         let mut found = false;
-        for set in sets.values_mut() {
+        for (key, set) in sets.iter_mut() {
+            let mut mutated_in_set = false;
             for input in set.script_inputs.iter_mut() {
                 if input.id == script_animation_id {
-                    input.paused_progress = Some(progress);
+                    let (iteration_state, local_progress) =
+                        Self::split_total_paused_progress(&input.iteration_state, progress);
+                    input.iteration_state = iteration_state;
+                    input.paused_progress = Some(local_progress);
                     set.dirty = true;
                     found = true;
+                    mutated_in_set = true;
                 }
             }
             for entry in set.animations.iter_mut() {
                 if AsRef::<str>::as_ref(&entry.name) == name.as_str() {
-                    entry.state = style::animation::AnimationState::Paused(progress);
+                    let (iteration_state, local_progress) =
+                        Self::split_total_paused_progress(&entry.iteration_state, progress);
+                    entry.iteration_state = iteration_state;
+                    entry.state = style::animation::AnimationState::Paused(local_progress);
                     set.dirty = true;
                     found = true;
+                    mutated_in_set = true;
                 }
+            }
+            if mutated_in_set {
+                self.dirty_script_animation_node(key);
             }
         }
         found
+    }
+
+    /// Dirty the node for a script animation mutation synchronously. Paused
+    /// animations do not arm the regular animation ticker, but computed style
+    /// must still observe a seek before the next frame.
+    #[expect(unsafe_code)]
+    fn dirty_script_animation_node(&self, key: &AnimationSetKey) {
+        let rooted_nodes = self.rooted_animation_nodes.borrow();
+        let Some(node) = rooted_nodes.get(&NoTrace(key.node)) else {
+            return;
+        };
+        // SAFETY: this only propagates dirty flags through the DOM and does not
+        // allocate or otherwise trigger garbage collection while the token is live.
+        let no_gc = unsafe { NoGC::new() };
+        node.dirty(&no_gc, NodeDamage::Style);
     }
 
     /// Set the timeline start time on either a pending script animation input
@@ -340,7 +405,7 @@ impl AnimationManager {
     fn remove_script_animation_for_keyframe_replacement(
         &self,
         script_animation_id: u64,
-    ) -> Option<(f64, Option<f64>)> {
+    ) -> Option<(f64, Option<f64>, KeyframesIterationState)> {
         if script_animation_id == 0 {
             return None;
         }
@@ -354,7 +419,11 @@ impl AnimationManager {
                 .position(|input| input.id == script_animation_id)
             {
                 let input = set.script_inputs.remove(index);
-                preserved.get_or_insert((input.started_at, input.paused_progress));
+                preserved.get_or_insert((
+                    input.started_at,
+                    input.paused_progress,
+                    input.iteration_state.clone(),
+                ));
                 set.dirty = true;
             }
             if let Some(index) = set
@@ -367,7 +436,11 @@ impl AnimationManager {
                     AnimationState::Paused(progress) => Some(progress),
                     _ => None,
                 };
-                preserved.get_or_insert((entry.started_at, paused_progress));
+                preserved.get_or_insert((
+                    entry.started_at,
+                    paused_progress,
+                    entry.iteration_state.clone(),
+                ));
                 set.dirty = true;
             }
         }
@@ -1369,7 +1442,7 @@ pub(crate) fn register_script_animation(
 fn register_script_animation_with_timing_override(
     effect: &crate::dom::types::AnimationEffect,
     animation: &crate::dom::types::Animation,
-    timing_override: Option<(f64, Option<f64>)>,
+    timing_override: Option<(f64, Option<f64>, KeyframesIterationState)>,
 ) {
     use crate::dom::bindings::inheritance::Castable;
 
@@ -1482,6 +1555,7 @@ fn register_script_animation_with_timing_override(
         id,
         steps,
         composition: compiled_composition(keyframe_effect.composite_for_sampling()),
+        accumulate_iterations: keyframe_effect.accumulates_iterations_for_sampling(),
         duration: duration_seconds,
         delay: delay_seconds,
         iteration_state,
@@ -1493,9 +1567,10 @@ fn register_script_animation_with_timing_override(
         cancelled: false,
         paused_progress: None,
     };
-    if let Some((started_at, paused_progress)) = timing_override {
+    if let Some((started_at, paused_progress, preserved_iteration_state)) = timing_override {
         input.started_at = started_at;
         input.paused_progress = paused_progress;
+        input.iteration_state = preserved_iteration_state;
     }
 
     // Insert into the shared animation set for the target node, dirty the node

@@ -100,6 +100,13 @@ impl KeyframeEffect {
         *self.composite.borrow()
     }
 
+    pub(crate) fn accumulates_iterations_for_sampling(&self) -> bool {
+        matches!(
+            *self.iteration_composite.borrow(),
+            IterationCompositeOperation::Accumulate
+        )
+    }
+
     pub(crate) fn new_inherited(window: &Window) -> Self {
         Self {
             animationeffect: AnimationEffect::new_inherited(window),
@@ -224,6 +231,7 @@ impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
         // to the corresponding value from options. Invalid enum values are rejected by WebIDL conversion.
         if let UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(options) = &options {
             *effect.composite.borrow_mut() = options.composite;
+            *effect.iteration_composite.borrow_mut() = options.iterationComposite;
         }
 
         // Step 7. Initialize the set of keyframes by performing the procedure defined for setKeyframes()

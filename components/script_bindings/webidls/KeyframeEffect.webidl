@@ -20,6 +20,7 @@ interface KeyframeEffect : AnimationEffect {
 // https://drafts.csswg.org/web-animations-1/#dictdef-keyframeeffectoptions
 dictionary KeyframeEffectOptions : EffectTiming {
     CompositeOperation composite = "replace";
+    IterationCompositeOperation iterationComposite = "replace";
     CSSOMString?       pseudoElement = null;
 };
 
