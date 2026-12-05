@@ -1747,6 +1747,7 @@ impl LayoutThread {
             device_size: reflow_request.viewport_details.device_size.cast_unit(),
             saw_size_container: std::sync::atomic::AtomicBool::new(false),
             counter_states: Mutex::default(),
+            quote_states: Mutex::default(),
         };
 
         let restyle = reflow_request

@@ -33,6 +33,7 @@ use webrender_api::ImageKey;
 use webrender_api::units::{DeviceIntSize, DeviceSize};
 
 use crate::counters::CounterStates;
+use crate::quotes::QuoteStates;
 
 pub(crate) type CachedImageOrError = Result<CachedImage, ResolveImageError>;
 
@@ -74,6 +75,9 @@ pub(crate) struct LayoutContext<'a> {
 
     /// Lazily-computed document-order CSS counter snapshots for this layout pass.
     pub counter_states: Mutex<Option<CounterStates>>,
+
+    /// Lazily-computed document-order generated-content quote depth snapshots.
+    pub quote_states: Mutex<Option<QuoteStates>>,
 }
 
 impl LayoutContext<'_> {
