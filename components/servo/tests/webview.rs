@@ -773,6 +773,64 @@ fn test_sticky_compensation_precedes_transformed_container_offset() {
     assert_sticky_transform_geometry("", "translateY(100px)", 200.0, 150.0);
 }
 
+fn assert_perspective_sticky_geometry(sticky_transform: &str, expected_offset: f64) {
+    let url = format!(
+        "data:text/html,<!DOCTYPE html> \
+        <body style='margin:0'> \
+          <main id='scroller' style='width:100px;height:200px;overflow:hidden'> \
+            <div style='height:500px;width:100%25'> \
+              <div style='height:100px'></div> \
+              <div style='height:300px;width:100%25;perspective:300px'> \
+                <div style='height:100px'></div> \
+                <article id='sticky' style='top:50px;position:sticky;height:100px;width:100%25;transform:{sticky_transform}'></article> \
+              </div> \
+            </div> \
+          </main> \
+        </body>"
+    );
+
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(Url::parse(&url).unwrap())
+        .build();
+
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('scroller').scrollTo(0, 200);",
+    );
+    assert_js_number(
+        evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "document.getElementById('sticky').getBoundingClientRect().y - \
+             document.getElementById('scroller').getBoundingClientRect().y",
+        ),
+        expected_offset,
+    );
+}
+
+#[test]
+fn test_perspective_rotate_x_sticky_transform_applies_after_sticking() {
+    assert_perspective_sticky_geometry("rotateX(60deg)", 71.84669494628906);
+}
+
+#[test]
+fn test_perspective_function_sticky_transform_applies_after_sticking() {
+    assert_perspective_sticky_geometry(
+        "perspective(3px) translateZ(1px)",
+        24.874374389648438,
+    );
+}
+
+#[test]
+fn test_perspective_translate_z_zero_sticky_transform_applies_after_sticking() {
+    assert_perspective_sticky_geometry("translateZ(0px)", 50.0);
+}
+
 #[test]
 fn test_transformed_sticky_hit_testing_after_scroll() {
     let servo_test = ServoTest::new();
