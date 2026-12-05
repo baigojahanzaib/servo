@@ -261,6 +261,18 @@ impl Animation {
         self.script_animation_id.get()
     }
 
+    pub(crate) fn play_state_for_replacement(&self) -> AnimationPlayState {
+        self.compute_play_state()
+    }
+
+    pub(crate) fn replace_state_for_replacement(&self) -> AnimationReplaceState {
+        self.replace_state.get()
+    }
+
+    pub(crate) fn mark_replaced_removed(&self) {
+        self.replace_state.set(AnimationReplaceState::Removed);
+    }
+
     pub(crate) fn set_script_animation_id(&self, id: u64) {
         self.script_animation_id.set(id);
     }
@@ -795,9 +807,19 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-persist>
     fn Persist(&self) {
-        // Servo does not automatically replace script animations, so marking
-        // the state is currently the entire observable behavior of persist().
+        let was_removed = self.replace_state.get() == AnimationReplaceState::Removed;
         self.replace_state.set(AnimationReplaceState::Persisted);
+        if was_removed {
+            if let Some(effect) = self.associated_effect.get() {
+                let window = effect.window();
+                let document = window.Document();
+                document.animation_manager().mutate_script_animation_lifecycle(
+                    self.script_animation_id.get(),
+                    |input| input.replaced_removed = false,
+                    |entry| entry.replaced_removed = false,
+                );
+            }
+        }
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-updateplaybackrate>
@@ -861,5 +883,6 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-oncancel>
     event_handler!(cancel, GetOncancel, SetOncancel);
+    event_handler!(remove, GetOnremove, SetOnremove);
 
 }

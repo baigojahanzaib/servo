@@ -673,6 +673,11 @@ pub struct Animation {
     /// cancelled by style changes (their lifecycle is owned by the script
     /// `Animation` object).
     pub is_script: bool,
+
+    /// Whether this replaceable script animation has been automatically
+    /// removed from the effect stack. Unlike cancellation, removal is
+    /// reversible through `Animation.persist()` and does not emit cancel events.
+    pub replaced_removed: bool,
 }
 
 impl Animation {
@@ -1015,7 +1020,7 @@ impl Animation {
     /// Fill in an `AnimationValueMap` with values calculated from this animation at
     /// the given time value.
     fn get_property_declaration_at_time(&self, now: f64, map: &mut AnimationValueMap) {
-        if self.computed_steps.is_empty() {
+        if self.replaced_removed || self.computed_steps.is_empty() {
             // Nothing to do.
             return;
         }
@@ -1451,6 +1456,9 @@ pub struct ScriptAnimationInput {
     /// Whether the script side has cancelled this animation before compilation.
     pub cancelled: bool,
 
+    /// Whether this replaceable animation was automatically removed before compilation.
+    pub replaced_removed: bool,
+
     /// Total animation progress at which the script side paused this animation
     /// before compilation, if it is paused.
     pub paused_progress: Option<f64>,
@@ -1561,7 +1569,9 @@ impl ElementAnimationSet {
     pub fn has_active_animation(&self) -> bool {
         self.animations
             .iter()
-            .any(|animation| animation.state != AnimationState::Canceled)
+            .any(|animation| {
+                animation.state != AnimationState::Canceled && !animation.replaced_removed
+            })
     }
 
     /// Return the only currently ticking animation when the set is exactly
@@ -1743,6 +1753,7 @@ impl ElementAnimationSet {
                 accumulate_iterations: input.accumulate_iterations,
                 is_new: true,
                 is_script: true,
+                replaced_removed: input.replaced_removed,
             };
             if input.paused_progress.is_none() {
                 animation.iterate_by(starting_progress.max(0.));
@@ -2388,6 +2399,7 @@ pub fn maybe_start_animations<E>(
             accumulate_iterations: false,
             is_new: true,
             is_script: false,
+            replaced_removed: false,
         };
 
         // If we started with a negative delay, make sure we iterate the animation if
