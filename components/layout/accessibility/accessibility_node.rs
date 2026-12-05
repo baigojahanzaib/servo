@@ -270,17 +270,25 @@ fn affine_for_fast_layout_transform(transform: FastLayoutTransform) -> Option<Af
             offset.x as f64,
             offset.y as f64,
         ))),
-        FastLayoutTransform::Transform {
-            transform, is_2d, ..
-        } if is_2d => Some(Affine::new([
-            transform.m11 as f64,
-            transform.m12 as f64,
-            transform.m21 as f64,
-            transform.m22 as f64,
-            transform.m41 as f64,
-            transform.m42 as f64,
-        ])),
-        FastLayoutTransform::Transform { .. } => None,
+        FastLayoutTransform::Transform { transform, .. } => {
+            // Accessibility transforms apply to content in the element-local z=0 plane.
+            // Even when a CSS transform is three-dimensional, its projection of that
+            // plane is exactly affine if the homogeneous w coordinate does not depend
+            // on x or y. Purely z-dependent perspective terms only scale w uniformly,
+            // so divide the affine coefficients by that constant denominator.
+            if transform.m14 != 0.0 || transform.m24 != 0.0 || transform.m44 <= 0.0 {
+                return None;
+            }
+            let w = transform.m44 as f64;
+            Some(Affine::new([
+                transform.m11 as f64 / w,
+                transform.m12 as f64 / w,
+                transform.m21 as f64 / w,
+                transform.m22 as f64 / w,
+                transform.m41 as f64 / w,
+                transform.m42 as f64 / w,
+            ]))
+        },
     }
 }
 
