@@ -684,6 +684,12 @@ impl AccessibilityNode {
         local_damage.insert(self.update_contenteditable_from_dom_node(dom_node));
 
         if let Some(dom_element) = dom_node.as_element() {
+            if dom_element.local_name() == &local_name!("br") &&
+                dom_node.is_editable_or_editing_host()
+            {
+                local_damage.insert(self.set_value("\n"));
+                local_damage.insert(self.set_text_segmentation_for_text("\n"));
+            }
             local_damage.insert(self.update_relationship_sources_from_dom_element(&dom_element));
             local_damage.insert(self.update_accessibility_name_from_dom_element(&dom_element));
             local_damage.insert(self.update_aria_hidden_from_dom_element(&dom_element));
@@ -3511,6 +3517,9 @@ fn role_from_dom_node(dom_node: &ServoLayoutNode<'_>) -> Role {
             }
             if contenteditable_state(&dom_element) == Some(true) {
                 return Role::MultilineTextInput;
+            }
+            if local_name == local_name!("br") && dom_node.is_editable_or_editing_host() {
+                return Role::TextRun;
             }
             *HTML_ELEMENT_ROLE_MAPPINGS
                 .get(&local_name)

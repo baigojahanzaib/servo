@@ -70,6 +70,7 @@ use profile_traits::mem::ProfilerChan as MemProfilerChan;
 use profile_traits::time::ProfilerChan as TimeProfilerChan;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use script_bindings::cell::{DomRefCell, Ref};
+use script_bindings::codegen::GenericBindings::NodeBinding::NodeMethods;
 use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethods;
 use script_bindings::dom::UnrootedDom;
 use script_bindings::domstring::TracedDOMString;
@@ -201,7 +202,7 @@ use crate::dom::storage::Storage;
 #[cfg(feature = "bluetooth")]
 use crate::dom::testrunner::TestRunner;
 use crate::dom::trustedtypes::trustedtypepolicyfactory::TrustedTypePolicyFactory;
-use crate::dom::types::{FontFace, ImageBitmap, SVGSVGElement, UIEvent};
+use crate::dom::types::{FontFace, HTMLBRElement, ImageBitmap, SVGSVGElement, UIEvent};
 use crate::dom::visualviewport::{VisualViewport, VisualViewportChanges};
 #[cfg(feature = "webgpu")]
 use crate::dom::webgpu::identityhub::IdentityHub;
@@ -4400,13 +4401,27 @@ impl Window {
                             let focus_node = unsafe {
                                 from_untrusted_node_address(endpoints.focus.node.into())
                             };
-                            let anchor = RootedSelectionBoundary::new_with_utf32_offset(
+                            let boundary_for_endpoint = |node: DomRoot<Node>, offset: u32| {
+                                if node.is::<HTMLBRElement>() &&
+                                    let Some(parent) = node.GetParentNode()
+                                {
+                                    return RootedSelectionBoundary::new_with_utf16_offset(
+                                        parent,
+                                        node.index() + offset.min(1),
+                                    );
+                                }
+                                RootedSelectionBoundary::new_with_utf32_offset(
+                                    node,
+                                    Utf32CodeUnitsOrNodeOffset(offset),
+                                )
+                            };
+                            let anchor = boundary_for_endpoint(
                                 anchor_node,
-                                Utf32CodeUnitsOrNodeOffset(endpoints.anchor.offset.0),
+                                endpoints.anchor.offset.0,
                             );
-                            let focus = RootedSelectionBoundary::new_with_utf32_offset(
+                            let focus = boundary_for_endpoint(
                                 focus_node,
-                                Utf32CodeUnitsOrNodeOffset(endpoints.focus.offset.0),
+                                endpoints.focus.offset.0,
                             );
                             selection.set_anchor_and_focus(cx, &anchor, &focus);
                         }
