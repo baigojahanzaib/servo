@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use app_units::Au;
 use servo_base::id::ScrollTreeNodeId;
+use style::properties::longhands::content_visibility::computed_value::T as ContentVisibility;
 use style::values::computed::TextDecorationLine;
 
 use crate::display_list::{
@@ -62,6 +63,9 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
         state: &TraversalState,
         box_fragment: &BoxFragmentWithStyle<'_>,
     ) -> bool {
+        if state.content_visibility_hidden {
+            return true;
+        }
         if self.handler.should_skip_box(state, box_fragment) {
             return true;
         }
@@ -96,6 +100,9 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
     ) {
         let old_outlines_length = self.outlines.len();
         let state = state.push_stacking_context(stacking_context);
+        if state.content_visibility_hidden {
+            return;
+        }
         let stacking_context_state = self.handler.visit_stacking_context(stacking_context);
 
         // > Step 1: If root is an element, paint a stacking context given root’s principal
@@ -117,6 +124,13 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
         let root_fragment = root_fragment
             .as_ref()
             .map(|root_fragment| root_fragment.with_style());
+        let descendant_state = if root_fragment.as_ref().is_some_and(|root_fragment| {
+            *root_fragment.style().get_box().get_content_visibility() == ContentVisibility::Hidden
+        }) {
+            state.with_hidden_contents()
+        } else {
+            state.clone()
+        };
         let skip_root_subtree = root_fragment
             .as_ref()
             .is_some_and(|root_fragment| self.handler.should_skip_box(&state, root_fragment));
@@ -133,7 +147,7 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
         let mut children = stacking_context.children.iter().peekable();
         while children.peek().is_some_and(|child| child.z_index < 0) {
             self.traverse_stacking_context(
-                &state,
+                &descendant_state,
                 children.next().expect("Should have a value due to peek."),
             );
         }
@@ -154,7 +168,7 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
         // > tree order, and paint a stacking context given each descendant and canvas.
         for child in children {
             assert!(child.z_index >= 0);
-            self.traverse_stacking_context(&state, child);
+            self.traverse_stacking_context(&descendant_state, child);
         }
 
         // > Step 11: If the UA uses out-of-band outlines, draw all of root’s outlines
@@ -481,7 +495,9 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                 false, /* at_stacking_context_root */
             ),
             Fragment::Text(text_fragment) => {
-                self.handler.visit_text(state, line_box_rect, text_fragment);
+                if !state.content_visibility_hidden {
+                    self.handler.visit_text(state, line_box_rect, text_fragment);
+                }
             },
             Fragment::AbsoluteOrFixedPositionedPlaceholder(..) | Fragment::Float(..) => {},
             Fragment::Positioning(..) => {
@@ -564,13 +580,17 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                     );
                 },
                 Fragment::Image(image_fragment) => {
-                    let containing_block =
-                        PhysicalRect::new(state.origin, box_fragment.content_rect().size);
-                    self.handler
-                        .visit_image(state, containing_block, image_fragment);
+                    if !state.content_visibility_hidden {
+                        let containing_block =
+                            PhysicalRect::new(state.origin, box_fragment.content_rect().size);
+                        self.handler
+                            .visit_image(state, containing_block, image_fragment);
+                    }
                 },
                 Fragment::IFrame(iframe_fragment) => {
-                    self.handler.visit_iframe(state, iframe_fragment);
+                    if !state.content_visibility_hidden {
+                        self.handler.visit_iframe(state, iframe_fragment);
+                    }
                 },
                 Fragment::Box(box_fragment) => {
                     self.traverse_stacking_container(
@@ -585,6 +605,9 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
     }
 
     fn handle_box(&mut self, state: &TraversalState, fragment: &BoxFragmentWithStyle<'_>) {
+        if state.content_visibility_hidden {
+            return;
+        }
         if fragment.has_outline() {
             self.outlines
                 .push((state.clone(), fragment.box_fragment.clone()));
@@ -661,6 +684,9 @@ pub(crate) struct TraversalState {
     /// Note that this does not include the box currently being visited, see
     /// [`Self::container_timing_roots_including`].
     pub container_timing_roots: ContainerTimingRoots,
+    /// Whether an already-entered ancestor has `content-visibility: hidden`.
+    /// The hidden element itself is still painted; this suppresses its contents.
+    pub content_visibility_hidden: bool,
 }
 
 impl Default for TraversalState {
@@ -673,6 +699,7 @@ impl Default for TraversalState {
             accumulated_opacity: 1.0,
             containing_element_tag: Default::default(),
             container_timing_roots: Default::default(),
+            content_visibility_hidden: false,
         }
     }
 }
@@ -738,6 +765,8 @@ impl TraversalState {
             } else {
                 self.containing_element_tag
             },
+            content_visibility_hidden: self.content_visibility_hidden ||
+                *style.get_box().get_content_visibility() == ContentVisibility::Hidden,
         }
     }
 
@@ -748,6 +777,12 @@ impl TraversalState {
         box_fragment: &BoxFragment,
     ) -> ContainerTimingRoots {
         ContainerTimingRootChain::for_contents_of(&self.container_timing_roots, &box_fragment.base)
+    }
+
+    pub(crate) fn with_hidden_contents(&self) -> Self {
+        let mut state = self.clone();
+        state.content_visibility_hidden = true;
+        state
     }
 
     pub(crate) fn without_text_decorations(&self) -> Self {
@@ -771,6 +806,7 @@ impl TraversalState {
                 positioning_fragment.style.borrow().slow_clone_opacity(),
             containing_element_tag: self.containing_element_tag,
             container_timing_roots: self.container_timing_roots.clone(),
+            content_visibility_hidden: self.content_visibility_hidden,
         }
     }
 
@@ -786,6 +822,7 @@ impl TraversalState {
                     .map_or(1.0, |fragment| fragment.style().slow_clone_opacity()),
             containing_element_tag: self.containing_element_tag,
             container_timing_roots: stacking_context.container_timing_roots.clone(),
+            content_visibility_hidden: self.content_visibility_hidden,
         }
     }
 }

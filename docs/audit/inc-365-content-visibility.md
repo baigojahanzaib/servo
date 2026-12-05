@@ -2,7 +2,10 @@
 
 ## Status
 
-Defect confirmed on Linux. No production fix is included in this audit.
+Partially fixed on Linux. The longhand is now enabled for Servo and
+`content-visibility: hidden` suppresses painting of descendants while still
+painting the element's own box. Layout/size containment and skipped-state
+optimization remain incomplete.
 
 ## Finding
 
@@ -35,3 +38,35 @@ the adjustment entry points are Gecko-gated and Servo has no skipped-state
 tracking. Treating `auto` content as visible is the benign failure direction,
 but `hidden` must still suppress rendering; that distinction makes this a
 correctness defect rather than only a performance gap.
+
+## Post-fix validation
+
+Simple paint fixture with a red control and a blue child inside the hidden
+container:
+
+```text
+red=9958 blue=0
+```
+
+Own-box regression fixture with a green background on the hidden element and a
+blue child:
+
+```text
+green=19966 blue=0
+```
+
+Script/layout probe after the fix:
+
+```text
+hidden contentVisibility=hidden
+control contentVisibility=visible
+control rect=200x100
+hidden child rect=200x100
+```
+
+The child geometry remains measurable because this increment suppresses paint
+traversal only; it does not implement full size/layout containment or skipped
+layout. The original absolute-positioned diagnostic appendix was unsuitable for
+pixel validation in this build because even a no-`content-visibility` control
+blanked in that configuration, so validation used the simpler non-positioned
+fixtures above.

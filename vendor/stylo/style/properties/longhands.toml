@@ -701,7 +701,6 @@ affects = "layout"
 type = "ContentVisibility"
 initial = "computed::ContentVisibility::Visible"
 struct = "box"
-engine = "gecko"
 spec = "https://drafts.csswg.org/css-contain/#content-visibility"
 affects = "layout"
 
