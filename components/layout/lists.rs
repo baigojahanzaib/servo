@@ -76,25 +76,32 @@ fn symbols_fallback(value: i32) -> String {
     value.to_string()
 }
 
-fn numeric_symbols_representation(mut value: i32, symbols: &[Symbol]) -> String {
-    if value < 0 || symbols.len() < 2 {
+fn numeric_symbols_representation(value: i32, symbols: &[Symbol]) -> String {
+    if symbols.len() < 2 {
         return symbols_fallback(value);
     }
-    let base = symbols.len() as i32;
+    let negative = value < 0;
+    let mut magnitude = (value as i64).abs();
+    let base = symbols.len() as i64;
     let mut digits = Vec::new();
     loop {
-        digits.push(&symbols[(value % base) as usize]);
-        value /= base;
-        if value == 0 {
+        digits.push(&symbols[(magnitude % base) as usize]);
+        magnitude /= base;
+        if magnitude == 0 {
             break;
         }
     }
-    digits
+    let representation = digits
         .iter()
         .rev()
         .map(|symbol| symbol_to_string(*symbol))
         .collect::<Vec<_>>()
-        .join("")
+        .join("");
+    if negative {
+        format!("-{representation}")
+    } else {
+        representation
+    }
 }
 
 fn alphabetic_symbols_representation(mut value: i32, symbols: &[Symbol]) -> String {
