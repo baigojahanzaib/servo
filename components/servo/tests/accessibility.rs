@@ -3261,6 +3261,57 @@ fn test_accessibility_contenteditable_element_boundary_caret() {
 }
 
 #[test]
+fn test_accessibility_contenteditable_set_text_selection_action() {
+    let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'>e&%23769;&%23129408;</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('editable').focus();",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+
+    let (target_node, target_tree, text_run_node) = {
+        let root = assert_tree_structure_and_get_root_web_area(&tree);
+        let editable = find_first_matching_node(root.clone(), |node| {
+            node.data().is_content_editable() == Some(true)
+        })
+        .expect("Contenteditable host should be exposed");
+        assert!(editable.data().supports_action(Action::SetTextSelection));
+        let text_run = find_first_matching_node(root, |node| {
+            node.role() == Role::TextRun && node.value().as_deref() == Some("e\u{301}🦀")
+        })
+        .expect("Editable text should be exposed as a text run");
+        let (target_node, target_tree) = editable.locate();
+        (target_node, target_tree, text_run.locate().0)
+    };
+
+    let position = |character_index| TextPosition {
+        node: text_run_node,
+        character_index,
+    };
+    servo_test.servo.forward_accessibility_action(ActionRequest {
+        action: Action::SetTextSelection,
+        target_tree,
+        target_node,
+        data: Some(ActionData::SetTextSelection(TextSelection {
+            anchor: position(2),
+            focus: position(1),
+        })),
+    });
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+
+    assert_eq!(
+        evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "const selection = getSelection(); [selection.anchorNode.textContent, selection.anchorOffset, selection.focusNode.textContent, selection.focusOffset].join(',')",
+        ),
+        Ok(JSValue::String("e\u{301}🦀,4,e\u{301}🦀,2".to_owned()))
+    );
+}
+
+#[test]
 fn test_accessibility_contenteditable_value_action() {
     let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'>initial</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);

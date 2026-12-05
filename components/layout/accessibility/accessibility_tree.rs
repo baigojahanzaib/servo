@@ -8,15 +8,18 @@ use std::iter::repeat;
 use std::sync::atomic;
 use std::sync::atomic::AtomicU64;
 
-use accesskit::{ActionRequest, HasPopup, NodeId, Role};
+use accesskit::{ActionRequest, HasPopup, NodeId, Role, TextPosition};
+use icu_segmenter::GraphemeClusterSegmenter;
 use layout_api::{
-    AccessibilityActionRequest, AccessibilityDamage, LayoutNode, node_id_from_scroll_id,
+    AccessibilityActionRequest, AccessibilityDamage, AccessibilityDocumentSelectionEndpoint,
+    AccessibilityTextSelectionEndpoints, LayoutNode, node_id_from_scroll_id,
 };
 use paint_api::display_list::SpatialTreeNodeInfo;
 use rustc_hash::{FxHashMap, FxHashSet};
 use script::layout_dom::ServoLayoutNode;
 use servo_base::Epoch;
 use servo_base::print_tree::PrintTree;
+use servo_base::text::{AssumeUnder4GB, Utf32CodeUnits};
 use servo_config::opts::{self, DiagnosticsLogging, DiagnosticsLoggingOption};
 use servo_config::pref;
 use style::dom::OpaqueNode;
@@ -33,6 +36,66 @@ pub struct UpdateCounters {
     pub nodes_updated_from_tree: u32,
     pub nodes_updated_bounds: u32,
     pub nodes_in_tree_update: u32,
+}
+
+
+fn grapheme_index_to_utf32_offset(text: &str, grapheme_index: usize) -> Utf32CodeUnits {
+    let mut byte_offset = text.len();
+    for (index, boundary) in GraphemeClusterSegmenter::new().segment_str(text).enumerate() {
+        if index == grapheme_index {
+            byte_offset = boundary;
+            break;
+        }
+    }
+    Utf32CodeUnits::length_of(AssumeUnder4GB, &text[..byte_offset])
+}
+
+fn translate_text_position(
+    tree: &AccessibilityTree,
+    position: TextPosition,
+) -> Option<AccessibilityDocumentSelectionEndpoint> {
+    let node = tree.node_for_id(position.node)?.borrow().clone_accesskit_node();
+    let text = node.value()?;
+    let opaque = tree.id_to_opaque_node.get(&position.node)?;
+    Some(AccessibilityDocumentSelectionEndpoint {
+        node: *opaque,
+        offset: grapheme_index_to_utf32_offset(text, position.character_index),
+    })
+}
+
+
+fn accessibility_node_is_within(
+    tree: &AccessibilityTree,
+    node_id: NodeId,
+    ancestor_id: NodeId,
+) -> bool {
+    let mut current = tree.node_for_id(node_id);
+    while let Some(node) = current {
+        if node.borrow().id() == ancestor_id {
+            return true;
+        }
+        current = node.borrow().parent();
+    }
+    false
+}
+
+fn translate_document_text_selection(
+    tree: &AccessibilityTree,
+    target_node: NodeId,
+    selection: accesskit::TextSelection,
+) -> Option<AccessibilityTextSelectionEndpoints> {
+    let target = tree.node_for_id(target_node)?.borrow().clone_accesskit_node();
+    if target.is_content_editable() != Some(true) {
+        return None;
+    }
+    let anchor = translate_text_position(tree, selection.anchor)?;
+    let focus = translate_text_position(tree, selection.focus)?;
+    if !accessibility_node_is_within(tree, selection.anchor.node, target_node) ||
+        !accessibility_node_is_within(tree, selection.focus.node, target_node)
+    {
+        return None;
+    }
+    Some(AccessibilityTextSelectionEndpoints { anchor, focus })
 }
 
 fn set_container_roles_for_item(role: Role) -> &'static [Role] {
@@ -1107,10 +1170,17 @@ impl<'update> AccessibilityUpdate<'update> {
                 // If the action is on a node which has been dropped, silently drop the action.
                 continue;
             };
+            let document_text_selection = match &action.data {
+                Some(accesskit::ActionData::SetTextSelection(selection)) => {
+                    translate_document_text_selection(tree, action.target_node, *selection)
+                },
+                _ => None,
+            };
             let dom_action_request = AccessibilityActionRequest {
                 action: action.action,
                 target: opaque,
                 data: action.data,
+                document_text_selection,
             };
             tree.pending_actions.push(dom_action_request);
         }

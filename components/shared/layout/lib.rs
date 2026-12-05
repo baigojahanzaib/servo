@@ -276,11 +276,18 @@ pub struct AccessibilityDocumentSelection {
     pub backward: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AccessibilityTextSelectionEndpoints {
+    pub anchor: AccessibilityDocumentSelectionEndpoint,
+    pub focus: AccessibilityDocumentSelectionEndpoint,
+}
+
 #[derive(Debug)]
 pub struct AccessibilityActionRequest {
     pub action: Action,
     pub target: OpaqueNode,
     pub data: Option<ActionData>,
+    pub document_text_selection: Option<AccessibilityTextSelectionEndpoints>,
 }
 
 pub struct LayoutConfig {
