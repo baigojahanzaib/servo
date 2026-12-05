@@ -518,6 +518,17 @@ pub(crate) fn subtree_uses_generated_document_order_state(
         .any(|child| subtree_uses_generated_document_order_state(context, child))
 }
 
+fn generated_marker_quote_pseudo_element<'dom>(
+    node: ServoLayoutNode<'dom>,
+    context: &LayoutContext<'_>,
+) -> Option<ServoLayoutNode<'dom>> {
+    let element_style = node.style(&context.style_context);
+    if !element_style.get_box().display.is_list_item() {
+        return None;
+    }
+    generated_quote_pseudo_element(node, context, PseudoElement::Marker)
+}
+
 fn process_quote_content(
     node: ServoLayoutNode<'_>,
     context: &LayoutContext<'_>,
@@ -590,10 +601,16 @@ fn simulate_quotes_for_node<'dom>(
         }
     }
 
-    if element_generates_contents &&
-        let Some(before) = generated_quote_pseudo_element(node, context, PseudoElement::Before)
-    {
-        process_quote_content(before, context, states, depth);
+    if element_generates_contents {
+        // Marker boxes are the first child of a list item, so their quote operations
+        // affect depth before any `::before` content on the originating element.
+        if let Some(marker) = generated_marker_quote_pseudo_element(node, context) {
+            process_quote_content(marker, context, states, depth);
+        }
+        if let Some(before) = generated_quote_pseudo_element(node, context, PseudoElement::Before)
+        {
+            process_quote_content(before, context, states, depth);
+        }
     }
     for child in node.flat_tree_children() {
         simulate_quotes_for_node(child, context, states, depth);
