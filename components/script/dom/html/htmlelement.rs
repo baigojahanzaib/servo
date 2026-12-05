@@ -8,7 +8,9 @@ use dom_struct::dom_struct;
 use html5ever::{LocalName, Prefix, QualName, local_name, ns};
 use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
-use layout_api::{QueryMsg, ScrollContainerQueryFlags, ScrollContainerResponse};
+use layout_api::{
+    AccessibilityDamage, QueryMsg, ScrollContainerQueryFlags, ScrollContainerResponse,
+};
 use rustc_hash::FxHashSet;
 use script_bindings::callback::RootedCallback;
 use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
@@ -2623,6 +2625,10 @@ impl VirtualMethods for HTMLElement {
                 // propagation intentionally stops at independent formatting
                 // contexts such as table cells.
                 let node = self.upcast::<Node>();
+                node.add_pending_accessibility_damage_for_subtree(
+                    cx.no_gc(),
+                    AccessibilityDamage::Node,
+                );
                 for descendant in node.traverse_preorder(ShadowIncluding::No) {
                     if descendant.is::<Element>() {
                         descendant.dirty(cx.no_gc(), NodeDamage::Other);
