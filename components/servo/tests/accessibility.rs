@@ -3956,7 +3956,7 @@ fn test_accessibility_contenteditable_selection_spanning_multiple_hosts() {
     let url = "data:text/html,<!DOCTYPE html><div id='before'>before</div><div id='first' contenteditable='plaintext-only'>one</div><div>separator</div><div id='second' contenteditable='plaintext-only'>two</div><div id='after'>after</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
 
-    evaluate_javascript(
+    let _ = evaluate_javascript(
         &servo_test,
         webview.clone(),
         "(()=>{const before=document.getElementById('before'); const after=document.getElementById('after'); getSelection().setBaseAndExtent(before.firstChild,1,after.firstChild,1)})()",
@@ -3985,7 +3985,7 @@ fn test_accessibility_contenteditable_selection_spanning_multiple_hosts() {
         host_selection_matches(tree, Some((0, 3)))
     });
 
-    evaluate_javascript(
+    let _ = evaluate_javascript(
         &servo_test,
         webview.clone(),
         "(()=>{const after=document.getElementById('after'); getSelection().setBaseAndExtent(after.firstChild,1,after.firstChild,2)})()",
