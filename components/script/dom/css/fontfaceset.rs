@@ -397,30 +397,48 @@ impl FontFaceSet {
         }
     }
 
-    /// Marks the entries corresponding to removed `@font-face` rules as not [css-connected].
+    /// Removes the entries corresponding to removed `@font-face` rules and marks them
+    /// as not [css-connected].
     ///
     /// [css-connected]: https://drafts.csswg.org/css-font-loading/#css-connected
     pub(crate) fn notify_font_face_rules_removed(
         &self,
+        cx: &mut JSContext,
         removed_font_face_rules: &[ServoArc<FontFaceRuleInfo>],
     ) {
-        let entries = self.set_entries.borrow_mut();
-        for removed_font_face_rule in removed_font_face_rules {
-            let Some(matching_font_face_object) = entries
-                .iter()
-                .find(|entry| entry.is_connected_to_font_face_rule(removed_font_face_rule))
-            else {
-                if cfg!(debug_assertions) {
-                    unreachable!("Removed @font-face that was not previously present");
-                }
-                log::warn!("Removed @font-face that was not previously present");
-                continue;
-            };
+        let mut removed_faces = Vec::new();
+        {
+            let mut entries = self.set_entries.borrow_mut();
+            for removed_font_face_rule in removed_font_face_rules {
+                let Some(index) = entries
+                    .iter()
+                    .position(|entry| entry.is_connected_to_font_face_rule(removed_font_face_rule))
+                else {
+                    if cfg!(debug_assertions) {
+                        unreachable!("Removed @font-face that was not previously present");
+                    }
+                    log::warn!("Removed @font-face that was not previously present");
+                    continue;
+                };
+                removed_faces.push(entries.remove(index));
+            }
+        }
 
+        for removed_face in removed_faces {
             // https://drafts.csswg.org/css-font-loading/#font-face-css-connection:
             // > If a @font-face rule is removed from the document, its corresponding FontFace object is no longer CSS-connected.
             // > The connection is not restorable by any means.
-            matching_font_face_object.disconnect_from_css();
+            removed_face.disconnect_from_css();
+            self.loaded_fonts
+                .safe_borrow_mut(cx.no_gc())
+                .retain(|entry| &**entry != &*removed_face);
+            self.failed_fonts
+                .safe_borrow_mut(cx.no_gc())
+                .retain(|entry| &**entry != &*removed_face);
+            let was_loading = self.remove_from_loading_fonts(cx, &removed_face);
+            if was_loading && self.loading_fonts.borrow().is_empty() {
+                self.maybe_switch_worker_set_to_loaded(cx);
+            }
         }
     }
 
@@ -507,6 +525,30 @@ impl FontFaceSet {
 
         // Step 9. Return matched font faces and the found faces flag.
         Ok(matched_faces)
+    }
+}
+
+fn clear_non_css_connected_faces(font_face_set: &FontFaceSet, cx: &mut JSContext) {
+    font_face_set
+        .set_entries
+        .safe_borrow_mut(cx.no_gc())
+        .retain(|font_face| font_face.is_css_connected());
+    font_face_set
+        .loaded_fonts
+        .safe_borrow_mut(cx.no_gc())
+        .retain(|font_face| font_face.is_css_connected());
+    font_face_set
+        .failed_fonts
+        .safe_borrow_mut(cx.no_gc())
+        .retain(|font_face| font_face.is_css_connected());
+
+    let was_loading = !font_face_set.loading_fonts.borrow().is_empty();
+    if was_loading {
+        font_face_set
+            .loading_fonts
+            .safe_borrow_mut(cx.no_gc())
+            .clear();
+        font_face_set.maybe_switch_worker_set_to_loaded(cx);
     }
 }
 
@@ -621,17 +663,10 @@ impl FontFaceSetMethods<crate::DomTypeHolder> for FontFaceSet {
 
         // Step 1. Remove all non-CSS-connected items from the FontFaceSet’s set entries,
         // its [[LoadedFonts]] list, and its [[FailedFonts]] list.
-        self.set_entries.safe_borrow_mut(cx.no_gc()).clear();
-        self.loaded_fonts.safe_borrow_mut(cx.no_gc()).clear();
-        self.failed_fonts.safe_borrow_mut(cx.no_gc()).clear();
+        clear_non_css_connected_faces(self, cx);
 
         // Step 2. If the FontFaceSet’s [[LoadingFonts]] list is non-empty, remove all items from it,
-        // then switch the FontFaceSet to loaded.
-        let was_loading = !self.loading_fonts.borrow().is_empty();
-        if was_loading {
-            self.loading_fonts.safe_borrow_mut(cx.no_gc()).clear();
-            self.maybe_switch_worker_set_to_loaded(cx);
-        }
+        // then switch the FontFaceSet to loaded. This is handled by the shared clear operation above.
     }
 
     /// <https://drafts.csswg.org/css-font-loading/#dom-fontfaceset-load>
@@ -783,7 +818,7 @@ impl Setlike for FontFaceSet {
     #[inline(always)]
     fn clear(&self, cx: &mut JSContext) {
         self.flush_author_font_set(cx);
-        self.set_entries.safe_borrow_mut(cx.no_gc()).clear();
+        clear_non_css_connected_faces(self, cx);
     }
 
     #[inline(always)]
