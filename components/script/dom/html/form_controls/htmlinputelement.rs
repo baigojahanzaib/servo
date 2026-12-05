@@ -842,6 +842,24 @@ impl HTMLInputElement {
             .map(DomRoot::from_ref)
     }
 
+    fn register_datalist_id_listener(&self) {
+        let element = self.upcast::<Element>();
+        let list = element.get_string_attribute(&local_name!("list"));
+        if !list.is_empty() {
+            element
+                .owner_document()
+                .register_datalist_id_listener(list, element);
+        }
+    }
+
+    fn unregister_datalist_id_listener(&self, id: DOMString) {
+        if !id.is_empty() {
+            self.upcast::<Element>()
+                .owner_document()
+                .unregister_datalist_id_listener(id, self.upcast());
+        }
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#suffering-from-being-missing>
     fn suffers_from_being_missing(&self, no_gc: &NoGC, value: &DOMString) -> bool {
         self.input_type()
@@ -2944,6 +2962,16 @@ impl VirtualMethods for HTMLInputElement {
                     }
                 }
             },
+            local_name!("list") => {
+                if self.upcast::<Node>().is_in_a_document_tree() {
+                    if let Some(old_value) = mutation.old_value(attr) {
+                        self.unregister_datalist_id_listener(old_value.into());
+                    }
+                    if mutation.new_value(attr).is_some() {
+                        self.register_datalist_id_listener();
+                    }
+                }
+            },
             local_name!("form") => {
                 self.form_attribute_mutated(cx, mutation);
             },
@@ -2992,6 +3020,9 @@ impl VirtualMethods for HTMLInputElement {
         if let Some(super_type) = self.super_type() {
             super_type.bind_to_tree(cx, context);
         }
+        if context.tree_is_in_a_document_tree {
+            self.register_datalist_id_listener();
+        }
         self.input_type()
             .as_specific()
             .run_shared_bind_to_tree_or_moving_steps(cx, self);
@@ -3013,6 +3044,10 @@ impl VirtualMethods for HTMLInputElement {
             .embedder_controls()
             .hide_embedder_control_for_element(self.upcast());
 
+        let list = self
+            .upcast::<Element>()
+            .get_string_attribute(&local_name!("list"));
+        self.unregister_datalist_id_listener(list);
         let form_owner = self.form_owner();
         self.super_type().unwrap().unbind_from_tree(cx, context);
 
