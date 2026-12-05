@@ -3335,6 +3335,42 @@ fn test_accessibility_contenteditable_set_text_selection_action() {
 }
 
 #[test]
+fn test_accessibility_dynamic_contenteditable_text_roles() {
+    let url = "data:text/html,<!DOCTYPE html><div id='editable'>editable text</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    {
+        let root = assert_tree_structure_and_get_root_web_area(&tree);
+        assert!(
+            find_first_matching_node(root, |node| {
+                node.role() == Role::Label && node.value().as_deref() == Some("editable text")
+            })
+            .is_some()
+        );
+    }
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('editable').setAttribute('contenteditable', 'true');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let editable = find_first_matching_node(root.clone(), |node| {
+        node.data().is_content_editable() == Some(true)
+    })
+    .expect("Dynamic contenteditable host should be exposed");
+    assert_eq!(editable.role(), Role::MultilineTextInput);
+    assert!(
+        find_first_matching_node(root, |node| {
+            node.role() == Role::TextRun && node.value().as_deref() == Some("editable text")
+        })
+        .is_some(),
+        "Existing text descendants must become editable text runs"
+    );
+}
+
+#[test]
 fn test_accessibility_contenteditable_value_action() {
     let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'>initial</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
