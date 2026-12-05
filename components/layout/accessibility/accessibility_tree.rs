@@ -182,6 +182,9 @@ pub struct AccessibilityTree {
     pending_scroll_updates:
         FxHashMap<ExternalScrollId, (LayoutVector2D, Option<(LayoutVector2D, LayoutVector2D)>)>,
     scroll_ranges: FxHashMap<ExternalScrollId, (LayoutVector2D, LayoutVector2D)>,
+    /// Accessibility nodes which own sticky spatial nodes and therefore need their
+    /// transforms refreshed when scroll offsets change.
+    sticky_nodes: FxHashSet<NodeId>,
     /// Sent to the embedder alongside each [`accesskit::TreeUpdate`], so that the embedder can
     /// drop updates from documents which have been navigated away from.
     embedder_epoch: Epoch,
@@ -263,6 +266,7 @@ impl AccessibilityTree {
             root_node: None,
             pending_scroll_updates: FxHashMap::default(),
             scroll_ranges: FxHashMap::default(),
+            sticky_nodes: FxHashSet::default(),
             embedder_epoch,
             pending_actions: vec![],
             debug: opts::get().debug.clone(),
@@ -286,7 +290,7 @@ impl AccessibilityTree {
 
         self.update_focused_node(context.focused_element, &mut update);
 
-        self.handle_pending_scroll_updates(&mut update);
+        self.handle_pending_scroll_updates(&context, &mut update);
 
         self.update_tree_wide_properties(&mut update);
 
@@ -663,6 +667,18 @@ impl AccessibilityTree {
         }
     }
 
+    pub(super) fn update_sticky_node_membership(
+        &mut self,
+        node_id: NodeId,
+        sticky_owner_fragment_id: Option<u64>,
+    ) {
+        if sticky_owner_fragment_id.is_some() {
+            self.sticky_nodes.insert(node_id);
+        } else {
+            self.sticky_nodes.remove(&node_id);
+        }
+    }
+
     /// Read all scroll offsets directly from the scroll tree, and use them to populate
     /// [`Self::pending_scroll_updates`].
     /// This will clear any previous pending scroll updates, as the scroll tree contains all scroll
@@ -697,7 +713,11 @@ impl AccessibilityTree {
     ///
     /// This should be called after the tree has been updated, so that we can be sure not to miss
     /// any newly-added nodes.
-    fn handle_pending_scroll_updates(&mut self, update: &mut AccessibilityUpdate) {
+    fn handle_pending_scroll_updates(
+        &mut self,
+        context: &AccessibilityContext,
+        update: &mut AccessibilityUpdate,
+    ) {
         let pending_scroll_updates = std::mem::take(&mut self.pending_scroll_updates);
         for (opaque, offset, range) in
             pending_scroll_updates
@@ -717,6 +737,19 @@ impl AccessibilityTree {
                 continue;
             };
             node.borrow_mut().set_scroll_offset(offset, range, update);
+        }
+
+        let sticky_nodes: Vec<_> = self.sticky_nodes.iter().copied().collect();
+        for node_id in sticky_nodes {
+            let Some(node) = self.nodes.get(&node_id).cloned() else {
+                self.sticky_nodes.remove(&node_id);
+                continue;
+            };
+            let mut node = node.borrow_mut();
+            node.refresh_sticky_transform(context);
+            if node.dirty_state().updated() {
+                update.add(&mut node);
+            }
         }
     }
 
@@ -957,6 +990,7 @@ impl AccessibilityTree {
                 self.opaque_node_to_id.remove(&opaque_node);
             }
             let node = self.nodes.remove(&id).expect("Node {id:?} already removed");
+            self.sticky_nodes.remove(&id);
             ids_to_remove.extend(node.borrow().child_ids());
         }
 

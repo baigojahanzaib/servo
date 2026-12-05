@@ -833,6 +833,147 @@ fn test_accessibility_css_transform_composes_with_scroll() {
 }
 
 #[test]
+fn test_accessibility_sticky_position_composes_with_scroll() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <main id='main' style='width:100px;height:100px;overflow:scroll'>                   <div style='height:50px'></div>                   <article style='position:sticky;top:0;width:80px;height:20px'></article>                   <div style='height:1000px'></div>                 </main>               </body>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let article = find_first_matching_node(root, |node| node.role() == Role::Article)
+        .expect("Document should contain an article");
+    assert_rect_eq(
+        article.bounding_box().expect("article should have initial bounds"),
+        Rect::new(0.0, 50.0, 80.0, 70.0),
+    );
+
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "main.scrollTo(0, 100);");
+    let update = expect_single_update(&servo_test, delegate.clone());
+    tree.update_and_process_changes(update, &mut NoOpChangeHandler);
+
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let article = find_first_matching_node(root, |node| node.role() == Role::Article)
+        .expect("Document should contain an article");
+    assert_rect_eq(
+        article
+            .bounding_box()
+            .expect("sticky article should remain at the scrollport top"),
+        Rect::new(0.0, 0.0, 80.0, 20.0),
+    );
+
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "main.scrollTo(0, 0);");
+    let update = expect_single_update(&servo_test, delegate);
+    tree.update_and_process_changes(update, &mut NoOpChangeHandler);
+
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let article = find_first_matching_node(root, |node| node.role() == Role::Article)
+        .expect("Document should contain an article");
+    assert_rect_eq(
+        article
+            .bounding_box()
+            .expect("sticky article should return to its unstuck position"),
+        Rect::new(0.0, 50.0, 80.0, 70.0),
+    );
+}
+
+#[test]
+fn test_accessibility_dynamic_sticky_position_updates() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <main id='main' style='width:100px;height:100px;overflow:scroll'>                   <div style='height:50px'></div>                   <article id='sticky' style='width:80px;height:20px'></article>                   <div style='height:1000px'></div>                 </main>               </body>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "main.scrollTo(0, 100);");
+    let update = expect_single_update(&servo_test, delegate.clone());
+    tree.update_and_process_changes(update, &mut NoOpChangeHandler);
+
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let article = find_first_matching_node(root, |node| node.role() == Role::Article)
+        .expect("Document should contain an article");
+    assert_rect_eq(
+        article
+            .bounding_box()
+            .expect("static article should scroll normally"),
+        Rect::new(0.0, -50.0, 80.0, -30.0),
+    );
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "sticky.style.position = 'sticky'; sticky.style.top = '0px';",
+    );
+    let update = expect_single_update(&servo_test, delegate.clone());
+    tree.update_and_process_changes(update, &mut NoOpChangeHandler);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let article = find_first_matching_node(root, |node| node.role() == Role::Article)
+        .expect("Document should contain an article");
+    assert_rect_eq(
+        article
+            .bounding_box()
+            .expect("newly sticky article should move to the scrollport top"),
+        Rect::new(0.0, 0.0, 80.0, 20.0),
+    );
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "sticky.style.position = 'static';",
+    );
+    let update = expect_single_update(&servo_test, delegate);
+    tree.update_and_process_changes(update, &mut NoOpChangeHandler);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let article = find_first_matching_node(root, |node| node.role() == Role::Article)
+        .expect("Document should contain an article");
+    assert_rect_eq(
+        article
+            .bounding_box()
+            .expect("newly static article should scroll normally again"),
+        Rect::new(0.0, -50.0, 80.0, -30.0),
+    );
+}
+
+#[test]
+fn test_accessibility_sticky_owner_survives_spatial_tree_rebuild() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div id='before' style='width:10px;height:10px'></div>                 <main id='main' style='width:100px;height:100px;overflow:scroll'>                   <article style='position:sticky;top:0;width:80px;height:20px'></article>                   <div style='height:1000px'></div>                 </main>               </body>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "before.style.transform = 'translate(1px, 0)';",
+    );
+    let update = expect_single_update(&servo_test, delegate.clone());
+    tree.update_and_process_changes(update, &mut NoOpChangeHandler);
+
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "main.scrollTo(0, 100);");
+    let update = expect_single_update(&servo_test, delegate);
+    tree.update_and_process_changes(update, &mut NoOpChangeHandler);
+
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let article = find_first_matching_node(root, |node| node.role() == Role::Article)
+        .expect("Document should contain an article");
+    assert_rect_eq(
+        article
+            .bounding_box()
+            .expect("sticky article should resolve its owner after a spatial rebuild"),
+        Rect::new(0.0, 10.0, 80.0, 30.0),
+    );
+}
+
+#[test]
+fn test_accessibility_sticky_position_composes_with_transformed_scroller() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <main id='main' style='width:100px;height:100px;overflow:scroll;                 transform:translate(10px, 0)'>                   <article style='position:sticky;top:0;width:80px;height:20px'></article>                   <div style='height:1000px'></div>                 </main>               </body>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "main.scrollTo(0, 100);");
+    let update = expect_single_update(&servo_test, delegate);
+    tree.update_and_process_changes(update, &mut NoOpChangeHandler);
+
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let article = find_first_matching_node(root, |node| node.role() == Role::Article)
+        .expect("Document should contain an article");
+    assert_rect_eq(
+        article
+            .bounding_box()
+            .expect("sticky article should compose scroller CSS, sticky, and scroll transforms"),
+        Rect::new(10.0, 0.0, 90.0, 20.0),
+    );
+}
+
+#[test]
 fn test_accessibility_webview_bounds_updated_after_hidpi_change() {
     let (servo_test, delegate, webview, mut tree) =
         build_webview_and_tree("data:text/html,<!DOCTYPE html>");
