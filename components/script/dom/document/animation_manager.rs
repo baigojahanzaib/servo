@@ -1552,7 +1552,23 @@ pub(crate) fn queue_script_ready(
     manager.update_running_animations_presence(window, true);
 }
 
-/// Remove a script-driven animation from the manager (cancel semantics).
+/// Queue a script animation's finish event and promise resolution for the
+/// next animation-event flush.
+pub(crate) fn queue_script_finish(
+    effect: &crate::dom::types::AnimationEffect,
+    animation: &crate::dom::types::Animation,
+) {
+    let window = effect.window();
+    let document = window.Document();
+    let manager = document.animation_manager();
+    let mut pending = manager.pending_script_finishes.borrow_mut();
+    if !pending.iter().any(|a| std::ptr::eq(&**a, animation)) {
+        pending.push(Dom::from_ref(animation));
+    }
+    drop(pending);
+    manager.update_running_animations_presence(window, true);
+}
+
 /// Queue a script animation's cancel event for the next animation-event flush.
 /// The unregistration is deferred to the flush (see `send_pending_events`) so
 /// the tick machinery stays armed until the cancel event is delivered.
