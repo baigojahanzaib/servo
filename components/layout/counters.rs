@@ -186,7 +186,7 @@ fn apply_counter_properties(
         let name = counter_name(&increment.name);
         let id = {
             let counter = counter_or_instantiate(counters, &name, origin, depth, resolution);
-            counter.value += increment.value;
+            counter.value = counter.value.saturating_add(increment.value);
             counter.id
         };
         resolution
@@ -205,7 +205,7 @@ fn apply_counter_properties(
         let (id, increment) = {
             let counter = counter_or_instantiate(counters, "list-item", origin, depth, resolution);
             let increment = if counter.reversed { -1 } else { 1 };
-            counter.value += increment;
+            counter.value = counter.value.saturating_add(increment);
             (counter.id, increment)
         };
         resolution
@@ -333,28 +333,28 @@ fn compute_counter_states(context: &LayoutContext<'_>, node: ServoLayoutNode<'_>
 
     let mut dynamic_initial_values = FxHashMap::default();
     for id in first_pass.dynamic_instances.iter().copied() {
-        let mut num = 0;
-        let mut last_nonzero_increment_negated = 0;
+        let mut num = 0i64;
+        let mut last_nonzero_increment_negated = 0i64;
         for (event_id, operation) in first_pass.events.iter().copied() {
             if event_id != id {
                 continue;
             }
             match operation {
                 CounterOperation::Increment(increment) => {
-                    let increment_negated = -increment;
+                    let increment_negated = -(increment as i64);
                     if increment_negated != 0 {
                         last_nonzero_increment_negated = increment_negated;
                     }
                     num += increment_negated;
                 },
                 CounterOperation::Set(value) => {
-                    num += value;
+                    num += value as i64;
                     break;
                 },
             }
         }
         num += last_nonzero_increment_negated;
-        dynamic_initial_values.insert(id, num);
+        dynamic_initial_values.insert(id, num.clamp(i32::MIN as i64 + 1, i32::MAX as i64) as i32);
     }
 
     if dynamic_initial_values.is_empty() {
