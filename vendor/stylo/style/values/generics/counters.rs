@@ -287,9 +287,9 @@ impl<Image> Content<Image> {
 pub enum GenericContentItem<I> {
     /// Literal string content.
     String(crate::OwnedStr),
-    /// `attr(name)`, treated as a string for generated content.
-    #[css(function)]
-    Attr(CustomIdent),
+    /// `attr(name, fallback?)`, treated as a string for generated content.
+    #[css(comma, function)]
+    Attr(CustomIdent, Option<crate::OwnedStr>),
     /// `counter(name, style)`.
     #[css(comma, function)]
     Counter(CustomIdent, #[css(skip_if = "is_decimal")] CounterStyle),

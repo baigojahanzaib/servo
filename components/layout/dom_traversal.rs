@@ -364,21 +364,20 @@ pub(crate) fn generate_pseudo_element_content(
                         ContentItem::String(s) => {
                             Some(PseudoElementContentItem::Text(s.to_string()))
                         },
-                        ContentItem::Attr(name) => {
+                        ContentItem::Attr(name, fallback) => {
                             pseudo_element_info
                                 .node
                                 .set_uses_content_attribute_with_attr(true);
-                            pseudo_element_info
-                                .node
-                                .as_element()
-                                .and_then(|element| {
-                                    element
-                                        .attribute_as_str(
-                                            &ns!(),
-                                            &web_atoms::LocalName::from(name.0.as_ref() as &str),
-                                        )
-                                        .map(str::to_owned)
-                                })
+                            let attribute_value = pseudo_element_info.node.as_element().and_then(|element| {
+                                element
+                                    .attribute_as_str(
+                                        &ns!(),
+                                        &web_atoms::LocalName::from(name.0.as_ref() as &str),
+                                    )
+                                    .map(str::to_owned)
+                            });
+                            attribute_value
+                                .or_else(|| fallback.as_ref().map(|value| value.to_string()))
                                 .map(PseudoElementContentItem::Text)
                         },
                         ContentItem::Image(image) => {
