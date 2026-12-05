@@ -1835,6 +1835,11 @@ impl AccessibilityNode {
         self.aria_controls_ids = split_aria_idrefs(
             dom_element.attribute_as_str(&ns!(), &local_name!("aria-controls")),
         );
+        if let Some(datalist_id) = dom_element.accessibility_datalist_combobox_target() &&
+            !self.aria_controls_ids.contains(&datalist_id)
+        {
+            self.aria_controls_ids.push(datalist_id);
+        }
         self.aria_details_id = single_aria_idref(
             dom_element.attribute_as_str(&ns!(), &local_name!("aria-details")),
         );
@@ -2571,6 +2576,12 @@ impl AccessibilityNode {
                 } else {
                     None
                 }
+            })
+            .or_else(|| {
+                dom_element
+                    .accessibility_datalist_combobox_target()
+                    .is_some()
+                    .then_some(AutoComplete::List)
             });
         if self.accesskit_node.auto_complete() == autocomplete {
             return LocalAccessibilityDamage::empty();
@@ -4751,6 +4762,9 @@ fn input_role(dom_element: &ServoLayoutElement<'_>) -> Role {
         .attribute_as_str(&ns!(), &local_name!("type"))
         .unwrap_or("text")
         .to_ascii_lowercase();
+    if dom_element.accessibility_datalist_combobox_target().is_some() {
+        return Role::ComboBox;
+    }
     match input_type.as_str() {
         "button" | "submit" | "reset" | "image" | "file" => Role::Button,
         "checkbox" => Role::CheckBox,
