@@ -51,7 +51,9 @@ use crate::fragment_tree::{Fragment, FragmentFlags};
 use crate::style_ext::ComputedValuesExt;
 use crate::query::{
     BoxAreaInclusion, process_box_area_request,
-    process_generated_text_character_geometry_request, process_text_character_geometry_request,
+    process_generated_text_character_geometry_request,
+    process_generated_text_sequence_character_geometry_request,
+    process_text_character_geometry_request,
 };
 
 /// Convert a rectangle as layout reports it into the one [`accesskit`] wants.
@@ -695,7 +697,25 @@ fn generated_content_for_pseudo(
     for fragment in &fragments {
         builder.collect_fragment(fragment);
     }
-    builder.finish()
+    let mut parts = builder.finish();
+    let rendered_texts: Vec<_> = parts
+        .iter()
+        .filter(|part| !part.is_image)
+        .map(|part| part.text.clone())
+        .collect();
+    if let Some(geometries) = dom_node.with_pseudo(pseudo).and_then(|pseudo_node| {
+        process_generated_text_sequence_character_geometry_request(
+            context.layout_thread,
+            pseudo_node,
+            &rendered_texts,
+        )
+    }) {
+        let mut geometries = geometries.into_iter();
+        for part in parts.iter_mut().filter(|part| !part.is_image) {
+            part.character_geometry = geometries.next().flatten();
+        }
+    }
+    parts
 }
 
 
