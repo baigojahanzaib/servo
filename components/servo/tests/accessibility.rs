@@ -688,6 +688,70 @@ fn test_accessibility_css_transform_origin() {
 }
 
 #[test]
+fn test_accessibility_rotate_x_transform_projects_to_affine_bounds() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div id='box' style='position:absolute;left:10px;top:20px;                 width:100px;height:50px;transform-origin:0 0;transform:rotateX(60deg)'></div>               </body>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let div = find_first_matching_node(root, |node| node.data().html_tag() == Some("div"))
+        .expect("Document should contain a div");
+
+    assert_rect_eq(
+        div.bounding_box()
+            .expect("rotateX should project to affine accessibility bounds"),
+        Rect::new(10.0, 20.0, 110.0, 45.0),
+    );
+}
+
+#[test]
+fn test_accessibility_rotate_y_transform_projects_to_affine_bounds() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div id='box' style='position:absolute;left:10px;top:20px;                 width:100px;height:50px;transform-origin:0 0;transform:rotateY(60deg)'></div>               </body>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let div = find_first_matching_node(root, |node| node.data().html_tag() == Some("div"))
+        .expect("Document should contain a div");
+
+    assert_rect_eq(
+        div.bounding_box()
+            .expect("rotateY should project to affine accessibility bounds"),
+        Rect::new(10.0, 20.0, 60.0, 70.0),
+    );
+}
+
+#[test]
+fn test_accessibility_constant_perspective_transform_scales_affine_bounds() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div id='box' style='position:absolute;left:10px;top:20px;                 width:100px;height:50px;transform-origin:0 0;                 transform:perspective(3px) translateZ(1px)'></div>               </body>";
+    let (servo_test, _delegate, webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let div = find_first_matching_node(root, |node| node.data().html_tag() == Some("div"))
+        .expect("Document should contain a div");
+
+    assert_rect_eq(
+        div.bounding_box()
+            .expect("constant-denominator perspective should produce affine bounds"),
+        Rect::new(10.0, 20.0, 160.0, 95.0),
+    );
+    assert_js_number(
+        evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "document.getElementById('box').getBoundingClientRect().width",
+        ),
+        150.0,
+    );
+}
+
+#[test]
+fn test_accessibility_nonaffine_projective_transform_remains_omitted() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div id='box' style='width:100px;height:50px;                 transform:matrix3d(1,0,0,0.001,0,1,0,0,0,0,1,0,0,0,0,1)'></div>               </body>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let div = find_first_matching_node(root, |node| node.data().html_tag() == Some("div"))
+        .expect("Document should contain a div");
+
+    assert_eq!(div.direct_transform(), Affine::IDENTITY);
+}
+
+#[test]
 fn test_accessibility_nested_css_transforms_compose() {
     let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div id='outer' style='position:absolute;left:100px;top:100px;                 width:100px;height:100px;transform:translate(10px, 20px)'>                   <div id='inner' style='width:50px;height:50px;                   transform:translate(5px, 7px)'></div>                 </div>               </body>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
