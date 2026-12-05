@@ -251,11 +251,25 @@ fn selection_intersects_host(
 
 fn resolve_document_selection_endpoint(
     host: LayoutDom<'_, Node>,
-    container: LayoutDom<'_, Node>,
-    offset: u32,
+    mut container: LayoutDom<'_, Node>,
+    mut offset: u32,
 ) -> Option<AccessibilityDocumentSelectionEndpoint> {
     if let Some(endpoint) = text_selection_endpoint(container, offset) {
         return Some(endpoint);
+    }
+
+    // A boundary inside a childless element has no text position of its own.
+    // Treat it as the parent child-index boundary occupied by that empty element;
+    // nested empty elements likewise collapse to their nearest non-empty ancestor
+    // boundary. This preserves the visible insertion position without inventing a
+    // text node inside the empty element. Atomic text-position leaves such as
+    // editable line breaks and embedded objects are resolved before this rewrite.
+    while container != host && container.first_child_ref().is_none() {
+        let Some(parent) = container.parent_node_ref() else {
+            break;
+        };
+        offset = layout_child_index(container);
+        container = parent;
     }
 
     let mut child_at_offset = container.first_child_ref();

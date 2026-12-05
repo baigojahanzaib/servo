@@ -3996,6 +3996,26 @@ fn test_accessibility_contenteditable_selection_spanning_multiple_hosts() {
 }
 
 #[test]
+fn test_accessibility_contenteditable_empty_element_caret() {
+    let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'>one<span id='empty'></span>two</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('editable').focus(); getSelection().collapse(document.getElementById('empty'),0);",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let editable = find_first_matching_node(root, |node| {
+        node.data().is_content_editable() == Some(true)
+    })
+    .expect("Contenteditable host should be exposed");
+    let selection = editable.data().text_selection().expect("Caret in empty element should be exposed");
+    assert_eq!(selection.anchor.character_index, 3);
+    assert_eq!(selection.focus.character_index, 3);
+}
+
+#[test]
 fn test_accessibility_contenteditable_collapsed_whitespace_caret() {
     let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'>one  two</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
