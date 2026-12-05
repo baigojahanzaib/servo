@@ -42,6 +42,16 @@ use crate::common::{
     show_webview_and_wait_for_rendering_to_be_ready, wait_for_webview_scene_to_be_up_to_date,
 };
 
+fn assert_js_number(result: Result<JSValue, servo::JavaScriptEvaluationError>, expected: f64) {
+    let Ok(JSValue::Number(actual)) = result else {
+        panic!("Expected JavaScript number {expected}, got {result:?}");
+    };
+    assert!(
+        (actual - expected).abs() < 0.01,
+        "Expected JavaScript number {expected}, got {actual}"
+    );
+}
+
 fn memory_report_bytes(servo_test: &ServoTest, path: &[&str]) -> usize {
     let report: Arc<Mutex<Option<MemoryReportResult>>> = Arc::default();
     let report_from_callback = report.clone();
@@ -676,6 +686,91 @@ fn test_viewport_meta_tag_initial_scale() {
         Ok(JSValue::Number(initial_scale)),
         evaluate_javascript(&servo_test, webview.clone(), "window.visualViewport.scale;")
     );
+}
+
+fn assert_sticky_transform_geometry(
+    sticky_transform: &str,
+    container_transform: &str,
+    scroll_top: f64,
+    expected_offset: f64,
+) {
+    let sticky_transform_rule = if sticky_transform.is_empty() {
+        String::new()
+    } else {
+        format!("transform:{sticky_transform};")
+    };
+    let container_transform_rule = if container_transform.is_empty() {
+        String::new()
+    } else {
+        format!("transform:{container_transform};")
+    };
+    let url = format!(
+        "data:text/html,<!DOCTYPE html> \
+        <body style='margin:0'> \
+          <main id='scroller' style='position:relative;width:100px;height:200px;overflow:hidden'> \
+            <div style='height:500px;width:100%25'> \
+              <div style='height:100px;width:100%25'></div> \
+              <div id='container' style='height:300px;width:100%25;{container_transform_rule}'> \
+                <div style='height:100px;width:100%25'></div> \
+                <article id='sticky' style='top:50px;position:sticky;height:100px;width:100%25;{sticky_transform_rule}'></article> \
+              </div> \
+            </div> \
+          </main> \
+        </body>"
+    );
+
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(Url::parse(&url).unwrap())
+        .build();
+
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        format!("document.getElementById('scroller').scrollTo(0, {scroll_top});"),
+    );
+    assert_js_number(
+        evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "document.getElementById('sticky').getBoundingClientRect().y - \
+             document.getElementById('scroller').getBoundingClientRect().y",
+        ),
+        expected_offset,
+    );
+}
+
+#[test]
+fn test_sticky_scale_transform_applies_after_sticking() {
+    assert_sticky_transform_geometry("scale(2)", "", 200.0, 0.0);
+}
+
+#[test]
+fn test_sticky_rotate_x_transform_applies_after_sticking() {
+    assert_sticky_transform_geometry("rotateX(60deg)", "", 200.0, 75.0);
+}
+
+#[test]
+fn test_sticky_perspective_transform_applies_after_sticking() {
+    assert_sticky_transform_geometry("perspective(3px) translateZ(1px)", "", 200.0, 25.0);
+}
+
+#[test]
+fn test_sticky_negative_translation_can_move_past_sticking_point() {
+    assert_sticky_transform_geometry("translateY(-100%25)", "", 100.0, 0.0);
+}
+
+#[test]
+fn test_stuck_element_can_move_with_positive_translation() {
+    assert_sticky_transform_geometry("translateY(50%25)", "", 200.0, 100.0);
+}
+
+#[test]
+fn test_sticky_compensation_precedes_transformed_container_offset() {
+    assert_sticky_transform_geometry("", "translateY(100px)", 200.0, 150.0);
 }
 
 #[test]
