@@ -495,6 +495,9 @@ impl Animation {
     pub(crate) fn reject_finished_promise(&self, cx: &mut js::context::JSContext) {
         if let Some(promise) = self.finished_promise.borrow().as_ref() {
             promise.reject_error(cx, crate::dom::bindings::error::Error::Abort(None));
+            // Cancellation rejections are often intentionally unobserved by
+            // authors; Web Animations does not report them as unhandled.
+            promise.set_promise_is_handled(cx);
         }
     }
 
