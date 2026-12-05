@@ -18,7 +18,8 @@ before/after the `<br>` among its parent's children before applying the normal d
 ## Validation boundary
 
 Linux runtime tests cover forward serialization of a collapsed caret after `<br>` and reverse
-`SetTextSelection` to the same position, verified as parent boundary offset two in `one<br>`.
+`SetTextSelection` to positions before and after the break, verified as parent boundary offsets
+one and two in `one<br>`.
 Compile validation passes. This is not native macOS VoiceOver validation.
 
 ## Remaining limitations

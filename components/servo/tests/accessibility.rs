@@ -3588,22 +3588,24 @@ fn test_accessibility_contenteditable_line_break_set_text_selection_action() {
         let (target_node, target_tree) = editable.locate();
         (target_node, target_tree, line_break.locate().0)
     };
-    let position = TextPosition { node: line_break_node, character_index: 1 };
-    servo_test.servo.forward_accessibility_action(ActionRequest {
-        action: Action::SetTextSelection,
-        target_tree,
-        target_node,
-        data: Some(ActionData::SetTextSelection(TextSelection { anchor: position, focus: position })),
-    });
-    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
-    assert_eq!(
-        evaluate_javascript(
-            &servo_test,
-            webview.clone(),
-            "const selection=getSelection(); [selection.anchorNode===document.getElementById('editable'),selection.anchorOffset,selection.isCollapsed].join(',')",
-        ),
-        Ok(JSValue::String("true,2,true".to_owned()))
-    );
+    for (character_index, expected) in [(0, 1), (1, 2)] {
+        let position = TextPosition { node: line_break_node, character_index };
+        servo_test.servo.forward_accessibility_action(ActionRequest {
+            action: Action::SetTextSelection,
+            target_tree,
+            target_node,
+            data: Some(ActionData::SetTextSelection(TextSelection { anchor: position, focus: position })),
+        });
+        update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+        assert_eq!(
+            evaluate_javascript(
+                &servo_test,
+                webview.clone(),
+                "(()=>{const selection=getSelection(); return [selection.anchorNode===document.getElementById('editable'),selection.anchorOffset,selection.isCollapsed].join(',')})()",
+            ),
+            Ok(JSValue::String(format!("true,{expected},true")))
+        );
+    }
 }
 
 #[test]
