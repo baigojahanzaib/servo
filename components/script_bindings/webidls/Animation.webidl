@@ -29,8 +29,8 @@ interface Animation : EventTarget {
   undefined updatePlaybackRate(double playbackRate);
   [Throws] undefined reverse();
   undefined persist();
-  // [CEReactions]
-  // undefined commitStyles();
+  [CEReactions]
+  undefined commitStyles();
 };
 
 // https://drafts.csswg.org/web-animations-1/#animationplaystate
