@@ -99,6 +99,9 @@ pub(crate) struct AnimationManager {
     /// Script `Animation` objects whose stylo entries finished since the last
     /// event flush; drained in `send_pending_events` where a JSContext exists.
     pending_script_finishes: DomRefCell<Vec<Dom<crate::dom::types::Animation>>>,
+    /// Script `Animation` objects whose ready promises are waiting for the next
+    /// animation-event flush, where a JSContext is available.
+    pending_script_ready: DomRefCell<Vec<Dom<crate::dom::types::Animation>>>,
     /// Script animations canceled by script: the cancel event is fired at the
     /// animation-event flush, and the unregistration happens there too, so the
     /// tick machinery stays armed until the event is actually delivered.
@@ -131,6 +134,7 @@ impl AnimationManager {
             pending_events: Default::default(),
             script_animations: Default::default(),
             pending_script_finishes: Default::default(),
+            pending_script_ready: Default::default(),
             pending_script_cancels: Default::default(),
             timeline_value_at_last_dirty: Cell::new(0.0),
             image_callback_timer_id: Default::default(),
@@ -742,7 +746,8 @@ impl AnimationManager {
         // presence and disarms on the following tick.
         let new_value = new_value ||
             !self.pending_script_cancels.borrow().is_empty() ||
-            !self.pending_script_finishes.borrow().is_empty();
+            !self.pending_script_finishes.borrow().is_empty() ||
+            !self.pending_script_ready.borrow().is_empty();
         let had_running_animations = self.has_running_animations.get();
         if new_value == had_running_animations {
             return;
@@ -756,7 +761,8 @@ impl AnimationManager {
         let has_running_animations = self.has_running_animations.get();
         let has_pending_events = !self.pending_events.borrow().is_empty() ||
             !self.pending_script_cancels.borrow().is_empty() ||
-            !self.pending_script_finishes.borrow().is_empty();
+            !self.pending_script_finishes.borrow().is_empty() ||
+            !self.pending_script_ready.borrow().is_empty();
 
         // Do not send the AnimationCallbacksAbsent state until all pending
         // animation events are delivered.
@@ -1053,6 +1059,11 @@ impl AnimationManager {
         // 7. Dispatch each of the events in events to dispatch at their corresponding
         // target using the order established in the previous step.
         // Fire queued Web-Animations API finish events on their Animation objects.
+        let script_ready = std::mem::take(&mut *self.pending_script_ready.safe_borrow_mut(cx.no_gc()));
+        for animation in script_ready {
+            animation.resolve_ready_promise(cx);
+        }
+
         let script_finishes = std::mem::take(&mut *self.pending_script_finishes.safe_borrow_mut(cx.no_gc()));
         for animation in script_finishes {
             use crate::dom::bindings::inheritance::Castable;
@@ -1506,6 +1517,25 @@ pub(crate) fn update_script_animation(
     // keep registered as well since fill:forwards must keep the end state.
     // Restyle presence is recomputed below regardless.
     let _ = (effect, animation);
+}
+
+/// Queue a script animation's ready-promise resolution for the next
+/// animation-event flush. Servo's play/pause operations complete synchronously,
+/// so the flush is the first spec-like asynchronous point at which the promise
+/// can be resolved with a JSContext.
+pub(crate) fn queue_script_ready(
+    effect: &crate::dom::types::AnimationEffect,
+    animation: &crate::dom::types::Animation,
+) {
+    let window = effect.window();
+    let document = window.Document();
+    let manager = document.animation_manager();
+    let mut pending = manager.pending_script_ready.borrow_mut();
+    if !pending.iter().any(|a| std::ptr::eq(&**a, animation)) {
+        pending.push(Dom::from_ref(animation));
+    }
+    drop(pending);
+    manager.update_running_animations_presence(window, true);
 }
 
 /// Remove a script-driven animation from the manager (cancel semantics).
