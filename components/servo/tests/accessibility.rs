@@ -6159,6 +6159,22 @@ fn test_accessibility_custom_counter_style_list_markers() {
 }
 
 #[test]
+fn test_accessibility_custom_counter_style_marker_descriptors() {
+    let url = "data:text/html,<!DOCTYPE html><style>@counter-style x{system:numeric;symbols:'0' '1';prefix:'<';suffix:'>';negative:'(' ')';pad:5 '0'}ol{list-style-type:x;counter-reset:list-item 0}li{counter-increment:list-item -1}</style><ol><li>one</li><li>two</li></ol>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| {
+            value == "<(001)>" || value == "<(010)>"
+        })
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["<(001)>", "<(010)>"]);
+}
+
+#[test]
 fn test_accessibility_generated_content_counter_values() {
     let url = "data:text/html,<!DOCTYPE html><style>div{counter-increment:n 2}div::before{content:counter(n)}</style><div>one</div><div>two</div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
