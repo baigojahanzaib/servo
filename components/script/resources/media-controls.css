@@ -7,7 +7,11 @@
 .cue-container {
   flex: 1;
   align-self: stretch;
-  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  padding: 0 5% 1em;
 }
 
 .controls-container {
@@ -233,8 +237,9 @@
 
 /* https://w3c.github.io/webvtt/#applying-css-properties */
 .cue-container > span {
-  position: absolute;
   unicode-bidi: plaintext;
+  max-width: 100%;
+  text-align: center;
   overflow-wrap: break-word;
   text-wrap: balance;
   font: 5vh sans-serif;
