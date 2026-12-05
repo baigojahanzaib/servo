@@ -66,7 +66,16 @@ hidden child rect=200x100
 
 The child geometry remains measurable because this increment suppresses paint
 traversal only; it does not implement full size/layout containment or skipped
-layout. The original absolute-positioned diagnostic appendix was unsuitable for
+layout. Hidden-state propagation is captured in fragment-tree order during
+stacking-context construction, so absolutely positioned descendants are
+suppressed even when painted through an ancestor stacking context. The original absolute-positioned diagnostic appendix was unsuitable for
 pixel validation in this build because even a no-`content-visibility` control
 blanked in that configuration, so validation used the simpler non-positioned
 fixtures above.
+
+Positioned-descendant regression validation:
+
+```text
+hidden: red=9958 blue=0
+control: red=9958 blue=20000
+```

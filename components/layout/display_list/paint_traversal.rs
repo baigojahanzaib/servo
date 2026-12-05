@@ -100,7 +100,7 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
     ) {
         let old_outlines_length = self.outlines.len();
         let state = state.push_stacking_context(stacking_context);
-        if state.content_visibility_hidden {
+        if state.content_visibility_hidden || stacking_context.content_visibility_hidden {
             return;
         }
         let stacking_context_state = self.handler.visit_stacking_context(stacking_context);
@@ -124,9 +124,7 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
         let root_fragment = root_fragment
             .as_ref()
             .map(|root_fragment| root_fragment.with_style());
-        let descendant_state = if root_fragment.as_ref().is_some_and(|root_fragment| {
-            *root_fragment.style().get_box().get_content_visibility() == ContentVisibility::Hidden
-        }) {
+        let descendant_state = if stacking_context.hides_contents {
             state.with_hidden_contents()
         } else {
             state.clone()
