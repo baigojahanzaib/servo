@@ -103,6 +103,7 @@ fn text_selection_endpoint_at_text_end(
 }
 
 fn resolve_document_selection_endpoint(
+    host: LayoutDom<'_, Node>,
     container: LayoutDom<'_, Node>,
     offset: u32,
 ) -> Option<AccessibilityDocumentSelectionEndpoint> {
@@ -131,7 +132,11 @@ fn resolve_document_selection_endpoint(
             return text_selection_endpoint_at_text_end(text_node);
         }
     }
-    None
+
+    (container == host).then(|| AccessibilityDocumentSelectionEndpoint {
+        node: host.opaque(),
+        offset: Utf32CodeUnits(0),
+    })
 }
 
 fn append_layout_text_content(node: LayoutDom<'_, Node>, text: &mut String) {
@@ -661,8 +666,8 @@ impl<'dom> ServoLayoutElement<'dom> {
         {
             return None;
         }
-        let start = resolve_document_selection_endpoint(start_container, range.start.offset)?;
-        let end = resolve_document_selection_endpoint(end_container, range.end.offset)?;
+        let start = resolve_document_selection_endpoint(host, start_container, range.start.offset)?;
+        let end = resolve_document_selection_endpoint(host, end_container, range.end.offset)?;
         Some(AccessibilityDocumentSelection {
             start,
             end,

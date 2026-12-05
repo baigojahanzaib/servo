@@ -52,11 +52,24 @@ fn grapheme_index_to_utf32_offset(text: &str, grapheme_index: usize) -> Utf32Cod
 
 fn translate_text_position(
     tree: &AccessibilityTree,
+    target_node: NodeId,
+    target_opaque: OpaqueNode,
     position: TextPosition,
 ) -> Option<AccessibilityDocumentSelectionEndpoint> {
     let node = tree.node_for_id(position.node)?.borrow().clone_accesskit_node();
     let text = node.value()?;
-    let opaque = tree.id_to_opaque_node.get(&position.node)?;
+    let Some(opaque) = tree.id_to_opaque_node.get(&position.node) else {
+        let is_empty_virtual_child = node.role() == Role::TextRun &&
+            text.is_empty() &&
+            tree
+                .node_for_id(position.node)
+                .and_then(|node| node.borrow().parent())
+                .is_some_and(|parent| parent.borrow().id() == target_node);
+        return is_empty_virtual_child.then(|| AccessibilityDocumentSelectionEndpoint {
+            node: target_opaque,
+            offset: Utf32CodeUnits(0),
+        });
+    };
     Some(AccessibilityDocumentSelectionEndpoint {
         node: *opaque,
         offset: grapheme_index_to_utf32_offset(text, position.character_index),
@@ -82,14 +95,15 @@ fn accessibility_node_is_within(
 fn translate_document_text_selection(
     tree: &AccessibilityTree,
     target_node: NodeId,
+    target_opaque: OpaqueNode,
     selection: accesskit::TextSelection,
 ) -> Option<AccessibilityTextSelectionEndpoints> {
     let target = tree.node_for_id(target_node)?.borrow().clone_accesskit_node();
     if target.is_content_editable() != Some(true) {
         return None;
     }
-    let anchor = translate_text_position(tree, selection.anchor)?;
-    let focus = translate_text_position(tree, selection.focus)?;
+    let anchor = translate_text_position(tree, target_node, target_opaque, selection.anchor)?;
+    let focus = translate_text_position(tree, target_node, target_opaque, selection.focus)?;
     if !accessibility_node_is_within(tree, selection.anchor.node, target_node) ||
         !accessibility_node_is_within(tree, selection.focus.node, target_node)
     {
@@ -127,6 +141,8 @@ fn set_container_roles_for_item(role: Role) -> &'static [Role] {
         _ => &[],
     }
 }
+
+static LAST_ACCESSIBILITY_NODE_ID: AtomicU64 = AtomicU64::new(0);
 
 /// A retained, internal representation of the accessibility tree for a document.
 ///
@@ -849,6 +865,17 @@ impl AccessibilityTree {
         (id, node_ref)
     }
 
+    pub(super) fn create_virtual_node(
+        &mut self,
+        update: &mut AccessibilityUpdate,
+    ) -> (NodeId, ArcRefCell<AccessibilityNode>) {
+        let id = LAST_ACCESSIBILITY_NODE_ID
+            .fetch_add(1, atomic::Ordering::SeqCst)
+            .into();
+        let node = self.get_or_create_node_with_id(id, update);
+        (id, node)
+    }
+
     pub(crate) fn accesskit_node_for_dom_node(
         &self,
         dom_node: &ServoLayoutNode,
@@ -968,7 +995,8 @@ impl AccessibilityTree {
         for (id, change) in update.tree_changes.iter() {
             if change == &TreeChange::Removed {
                 let Some(&opaque_node) = self.id_to_opaque_node.get(id) else {
-                    panic!("No opaque node found for removed node: id {id:?}");
+                    // Synthetic accessibility nodes are not rooted DOM nodes.
+                    continue;
                 };
                 assert!(
                     rooted_nodes.remove(&opaque_node),
@@ -995,8 +1023,9 @@ impl AccessibilityTree {
 
     fn get_or_create_id_for_opaque(&mut self, opaque: OpaqueNode) -> NodeId {
         let id = self.opaque_node_to_id.entry(opaque).or_insert_with(|| {
-            static LAST_ID: AtomicU64 = AtomicU64::new(0);
-            let id = LAST_ID.fetch_add(1, atomic::Ordering::SeqCst).into();
+            let id = LAST_ACCESSIBILITY_NODE_ID
+                .fetch_add(1, atomic::Ordering::SeqCst)
+                .into();
             self.id_to_opaque_node.insert(id, opaque);
             id
         });
@@ -1172,7 +1201,7 @@ impl<'update> AccessibilityUpdate<'update> {
             };
             let document_text_selection = match &action.data {
                 Some(accesskit::ActionData::SetTextSelection(selection)) => {
-                    translate_document_text_selection(tree, action.target_node, *selection)
+                    translate_document_text_selection(tree, action.target_node, opaque, *selection)
                 },
                 _ => None,
             };
