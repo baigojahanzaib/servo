@@ -6127,6 +6127,38 @@ fn test_accessibility_generated_content_inline_symbols_counter_styles() {
 }
 
 #[test]
+fn test_accessibility_generated_content_custom_counter_styles() {
+    let url = "data:text/html,<!DOCTYPE html><style>@counter-style binary{system:numeric;symbols:'0' '1';negative:'(' ')'}@counter-style letters{system:alphabetic;symbols:'x' 'y';fallback:binary;range:1 4}@counter-style additive{system:additive;additive-symbols:10 'X',5 'V',1 'I'}div{counter-reset:n}.pos::before{counter-increment:n 5;content:counter(n,binary)}.neg::before{counter-increment:n -3;content:counter(n,binary)}.inrange::before{counter-increment:n 4;content:counter(n,letters)}.outside::before{counter-increment:n 5;content:counter(n,letters)}.add::before{counter-increment:n 8;content:counter(n,additive)}</style><div class='pos'>a</div><div class='neg'>b</div><div class='inrange'>c</div><div class='outside'>d</div><div class='add'>e</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| {
+            matches!(value, "101" | "(11)" | "xy" | "VIII")
+        })
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["101", "(11)", "xy", "101", "VIII"]);
+}
+
+#[test]
+fn test_accessibility_custom_counter_style_list_markers() {
+    let url = "data:text/html,<!DOCTYPE html><style>@counter-style binary{system:numeric;symbols:'0' '1'}ol{list-style-type:binary}</style><ol><li>one</li><li>two</li></ol>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| {
+            value == "1. " || value == "10. "
+        })
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["1. ", "10. "]);
+}
+
+#[test]
 fn test_accessibility_generated_content_counter_values() {
     let url = "data:text/html,<!DOCTYPE html><style>div{counter-increment:n 2}div::before{content:counter(n)}</style><div>one</div><div>two</div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);

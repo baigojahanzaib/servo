@@ -2,7 +2,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use style::counter_style::{CounterStyle, Symbol, SymbolsType};
+use style::counter_style::{
+    CounterBound, CounterStyle, CounterStyleRule, Symbol, SymbolsType, System,
+};
 use style::properties::longhands::list_style_type::computed_value::T as ListStyleType;
 use style::values::computed::Image;
 use style::values::generics::counters::Content;
@@ -49,6 +51,7 @@ pub(crate) fn make_marker<'dom>(
         Content::None => return None,
         Content::Normal => marker_image().or_else(|| {
             Some(vec![PseudoElementContentItem::Text(marker_string(
+                context,
                 &list_style.list_style_type,
                 crate::counters::counter_value_for_node(
                     context,
@@ -76,12 +79,7 @@ fn symbols_fallback(value: i32) -> String {
     value.to_string()
 }
 
-fn numeric_symbols_representation(value: i32, symbols: &[Symbol]) -> String {
-    if symbols.len() < 2 {
-        return symbols_fallback(value);
-    }
-    let negative = value < 0;
-    let mut magnitude = (value as i64).abs();
+fn numeric_symbols_magnitude(mut magnitude: i64, symbols: &[Symbol]) -> String {
     let base = symbols.len() as i64;
     let mut digits = Vec::new();
     loop {
@@ -91,13 +89,20 @@ fn numeric_symbols_representation(value: i32, symbols: &[Symbol]) -> String {
             break;
         }
     }
-    let representation = digits
+    digits
         .iter()
         .rev()
         .map(|symbol| symbol_to_string(*symbol))
         .collect::<Vec<_>>()
-        .join("");
-    if negative {
+        .join("")
+}
+
+fn numeric_symbols_representation(value: i32, symbols: &[Symbol]) -> String {
+    if symbols.len() < 2 {
+        return symbols_fallback(value);
+    }
+    let representation = numeric_symbols_magnitude((value as i64).abs(), symbols);
+    if value < 0 {
         format!("-{representation}")
     } else {
         representation
@@ -131,6 +136,213 @@ fn symbolic_symbols_representation(value: i32, symbols: &[Symbol]) -> String {
     let index = (value - 1).rem_euclid(count) as usize;
     let repetitions = ((value - 1) / count) + 1;
     symbol_to_string(&symbols[index]).repeat(repetitions as usize)
+}
+
+fn fixed_symbols_representation(value: i32, symbols: &[Symbol], first_symbol_value: i32) -> String {
+    let index = value as i64 - first_symbol_value as i64;
+    if (0..symbols.len() as i64).contains(&index) {
+        symbol_to_string(&symbols[index as usize]).to_string()
+    } else {
+        symbols_fallback(value)
+    }
+}
+
+fn cyclic_symbols_representation(value: i32, symbols: &[Symbol]) -> String {
+    if symbols.is_empty() {
+        return symbols_fallback(value);
+    }
+    symbol_to_string(
+        &symbols[((value as i64 - 1).rem_euclid(symbols.len() as i64)) as usize],
+    )
+    .to_string()
+}
+
+fn additive_symbols_representation(
+    value: i32,
+    additive_symbols: &style::counter_style::AdditiveSymbols,
+) -> Option<String> {
+    if value < 0 {
+        return None;
+    }
+    let tuples = additive_symbols.0.as_ref();
+    if value == 0 {
+        return tuples
+            .iter()
+            .find(|tuple| tuple.weight.resolve() == Some(0))
+            .map(|tuple| symbol_to_string(&tuple.symbol).to_string());
+    }
+    let mut remainder = value;
+    let mut result = String::new();
+    for tuple in tuples {
+        let Some(weight) = tuple.weight.resolve() else {
+            return None;
+        };
+        if weight == 0 {
+            continue;
+        }
+        while remainder >= weight {
+            result.push_str(symbol_to_string(&tuple.symbol));
+            remainder -= weight;
+        }
+    }
+    (remainder == 0).then_some(result)
+}
+
+fn lookup_counter_style_rule(
+    context: &LayoutContext,
+    name: &style::Atom,
+) -> Option<CounterStyleRule> {
+    for (data, origin) in context
+        .style_context
+        .stylist
+        .iter_extra_data_origins()
+    {
+        if let Some(rule) = data.counter_styles.get(name) {
+            return Some(rule.read_with(context.style_context.guards.for_origin(origin)).clone());
+        }
+    }
+    None
+}
+
+fn counter_value_in_ranges(
+    value: i32,
+    ranges: &style::counter_style::CounterRanges,
+) -> bool {
+    if ranges.0.is_empty() {
+        return true;
+    }
+    ranges.0.iter().any(|range| {
+        let start_matches = match &range.start {
+            CounterBound::Integer(start) => start.resolve().is_some_and(|start| value >= start),
+            CounterBound::Infinite => true,
+        };
+        let end_matches = match &range.end {
+            CounterBound::Integer(end) => end.resolve().is_some_and(|end| value <= end),
+            CounterBound::Infinite => true,
+        };
+        start_matches && end_matches
+    })
+}
+
+fn generate_fallback_counter_representation(
+    context: &LayoutContext,
+    rule: &CounterStyleRule,
+    value: i32,
+    depth: usize,
+) -> String {
+    if depth >= 16 {
+        return value.to_string();
+    }
+    let fallback = rule
+        .descriptors()
+        .fallback
+        .as_ref()
+        .map(|fallback| fallback.0.clone());
+    let Some(name) = fallback else {
+        return value.to_string();
+    };
+    generate_named_counter_representation(context, &name.0, value, depth + 1)
+}
+
+fn generate_custom_counter_representation(
+    context: &LayoutContext,
+    rule: &CounterStyleRule,
+    value: i32,
+    depth: usize,
+) -> String {
+    if depth >= 16 {
+        return value.to_string();
+    }
+    let descriptors = rule.descriptors();
+    if let Some(ranges) = descriptors.range.as_ref() &&
+        !counter_value_in_ranges(value, ranges)
+    {
+        return generate_fallback_counter_representation(context, rule, value, depth);
+    }
+
+    let representation = match rule.resolved_system() {
+        System::Cyclic => descriptors
+            .symbols
+            .as_ref()
+            .map(|symbols| cyclic_symbols_representation(value, symbols.0.as_ref())),
+        System::Numeric => descriptors.symbols.as_ref().and_then(|symbols| {
+            let symbols = symbols.0.as_ref();
+            (symbols.len() >= 2).then(|| {
+                let representation = numeric_symbols_magnitude((value as i64).abs(), symbols);
+                if value >= 0 {
+                    representation
+                } else if let Some(negative) = descriptors.negative.as_ref() {
+                    let prefix = symbol_to_string(&negative.0);
+                    let suffix = negative
+                        .1
+                        .as_ref()
+                        .map(symbol_to_string)
+                        .unwrap_or_default();
+                    format!("{prefix}{representation}{suffix}")
+                } else {
+                    format!("-{representation}")
+                }
+            })
+        }),
+        System::Alphabetic => descriptors.symbols.as_ref().and_then(|symbols| {
+            let symbols = symbols.0.as_ref();
+            (value > 0 && symbols.len() >= 2)
+                .then(|| alphabetic_symbols_representation(value, symbols))
+        }),
+        System::Symbolic => descriptors.symbols.as_ref().and_then(|symbols| {
+            let symbols = symbols.0.as_ref();
+            (value > 0 && !symbols.is_empty())
+                .then(|| symbolic_symbols_representation(value, symbols))
+        }),
+        System::Fixed {
+            first_symbol_value,
+        } => descriptors.symbols.as_ref().and_then(|symbols| {
+            let first_symbol_value = first_symbol_value
+                .as_ref()
+                .and_then(|value| value.resolve())
+                .unwrap_or(1);
+            let symbols = symbols.0.as_ref();
+            let index = value as i64 - first_symbol_value as i64;
+            (0..symbols.len() as i64)
+                .contains(&index)
+                .then(|| symbol_to_string(&symbols[index as usize]).to_string())
+        }),
+        System::Additive => descriptors
+            .additive_symbols
+            .as_ref()
+            .and_then(|symbols| additive_symbols_representation(value, symbols)),
+        System::Extends(_) => None,
+    };
+
+    representation.unwrap_or_else(|| {
+        generate_fallback_counter_representation(context, rule, value, depth)
+    })
+}
+
+fn generate_named_counter_representation(
+    context: &LayoutContext,
+    name: &style::Atom,
+    value: i32,
+    depth: usize,
+) -> String {
+    if let Some(rule) = lookup_counter_style_rule(context, name) {
+        return generate_custom_counter_representation(context, &rule, value, depth);
+    }
+    generate_predefined_counter_representation(&CounterStyle::Name(style::values::CustomIdent(name.clone())), value)
+}
+
+fn generate_inline_symbols_representation(
+    ty: SymbolsType,
+    symbols: &[Symbol],
+    value: i32,
+) -> String {
+    match ty {
+        SymbolsType::Cyclic => cyclic_symbols_representation(value, symbols),
+        SymbolsType::Numeric => numeric_symbols_representation(value, symbols),
+        SymbolsType::Alphabetic => alphabetic_symbols_representation(value, symbols),
+        SymbolsType::Symbolic => symbolic_symbols_representation(value, symbols),
+        SymbolsType::Fixed => fixed_symbols_representation(value, symbols, 1),
+    }
 }
 
 fn alphabetic_representation(mut value: i32, uppercase: bool) -> Option<String> {
@@ -187,6 +399,19 @@ fn roman_representation(mut value: i32, uppercase: bool) -> Option<String> {
 
 /// <https://drafts.csswg.org/css-counter-styles-3/#generate-a-counter>
 pub(crate) fn generate_counter_representation(
+    context: &LayoutContext,
+    counter_style: &CounterStyle,
+    value: i32,
+) -> String {
+    if let CounterStyle::Name(name) = counter_style &&
+        let Some(rule) = lookup_counter_style_rule(context, &name.0)
+    {
+        return generate_custom_counter_representation(context, &rule, value, 0);
+    }
+    generate_predefined_counter_representation(counter_style, value)
+}
+
+fn generate_predefined_counter_representation(
     counter_style: &CounterStyle,
     value: i32,
 ) -> String {
@@ -270,32 +495,18 @@ pub(crate) fn generate_counter_representation(
             _ => "0",
         },
         CounterStyle::Symbols { ty, symbols } => {
-            let symbols = symbols.0.as_ref();
-            return match ty {
-                SymbolsType::Cyclic if !symbols.is_empty() => symbol_to_string(
-                    &symbols[((value as i64 - 1).rem_euclid(symbols.len() as i64)) as usize],
-                )
-                .to_string(),
-                SymbolsType::Numeric => numeric_symbols_representation(value, symbols),
-                SymbolsType::Alphabetic => alphabetic_symbols_representation(value, symbols),
-                SymbolsType::Symbolic => symbolic_symbols_representation(value, symbols),
-                SymbolsType::Fixed => {
-                    let index = value as i64 - 1;
-                    if (0..symbols.len() as i64).contains(&index) {
-                        symbol_to_string(&symbols[index as usize]).to_string()
-                    } else {
-                        symbols_fallback(value)
-                    }
-                },
-                SymbolsType::Cyclic => symbols_fallback(value),
-            };
+            return generate_inline_symbols_representation(*ty, symbols.0.as_ref(), value);
         },
     }
     .to_string()
 }
 
 /// <https://drafts.csswg.org/css-lists/#marker-string>
-pub(crate) fn marker_string(list_style_type: &ListStyleType, counter_value: i32) -> Option<String> {
+pub(crate) fn marker_string(
+    context: &LayoutContext,
+    list_style_type: &ListStyleType,
+    counter_value: i32,
+) -> Option<String> {
     let suffix = match &list_style_type.0 {
         CounterStyle::None => return None,
         CounterStyle::String(string) => return Some(string.to_string()),
@@ -329,7 +540,7 @@ pub(crate) fn marker_string(list_style_type: &ListStyleType, counter_value: i32)
     };
     Some(format!(
         "{}{}",
-        generate_counter_representation(&list_style_type.0, counter_value),
+        generate_counter_representation(context, &list_style_type.0, counter_value),
         suffix
     ))
 }
