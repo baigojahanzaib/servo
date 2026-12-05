@@ -259,6 +259,12 @@ pub struct LayoutThread {
     /// See [Layout::force_accessibility_update()].
     force_accessibility_update_if_active: Cell<bool>,
 
+    /// Whether a layout query performed layout without collecting the resulting
+    /// accessibility damage. Layout queries intentionally do not push accessibility
+    /// updates while script is still running, but the next update must recover the
+    /// layout damage that would otherwise have been lost.
+    accessibility_layout_damage_lost: Cell<bool>,
+
     /// Accessibility action requests which have arrived from assistive technology since the last
     /// reflow, in chronological order.
     /// This will be `None` unless [`Self::accessibility_active`] is true.
@@ -930,7 +936,9 @@ impl Layout for LayoutThread {
         if !self.accessibility_active() {
             return false;
         }
-        if self.force_accessibility_update_if_active.get() {
+        if self.force_accessibility_update_if_active.get() ||
+            self.accessibility_layout_damage_lost.get()
+        {
             return true;
         }
         if !self.pending_accessibility_actions.borrow().is_empty() {
@@ -1037,6 +1045,7 @@ impl LayoutThread {
             accessibility_active: Cell::new(false),
             accessibility_tree: Default::default(),
             force_accessibility_update_if_active: Cell::new(false),
+            accessibility_layout_damage_lost: Cell::new(false),
             pending_accessibility_actions: RefCell::new(vec![]),
             web_font_finished_loading_callback: Arc::new(web_font_finished_loading_callback)
                 as StylesheetWebFontLoadFinishedCallback,
@@ -1146,9 +1155,16 @@ impl LayoutThread {
         let Some(reflow_accessibility) = reflow_accessibility else {
             return false;
         };
-        let Some(damage) = accessibility_damage else {
+        let Some(mut damage) = accessibility_damage else {
             return false;
         };
+        if self.accessibility_layout_damage_lost.get() {
+            damage
+                .entry(root_element.opaque())
+                .or_insert((*root_element, AccessibilityDamage::empty()))
+                .1
+                .insert(AccessibilityDamage::Layout);
+        }
         if !self.needs_accessibility_update() && damage.is_empty() {
             return false;
         }
@@ -1200,6 +1216,7 @@ impl LayoutThread {
         reflow_statistics.nodes_in_tree_update = counters.nodes_in_tree_update;
 
         self.force_accessibility_update_if_active.set(false);
+        self.accessibility_layout_damage_lost.set(false);
 
         *pending_accessibility_actions = accessibility_tree.take_pending_actions();
 
@@ -1515,6 +1532,13 @@ impl LayoutThread {
         if self.handle_update_scroll_node_request(&reflow_request) {
             reflow_phases_run.insert(ReflowPhasesRun::UpdatedScrollNodeOffset);
         }
+        if self.accessibility_active() &&
+            reflow_accessibility.is_none() &&
+            reflow_phases_run.contains(ReflowPhasesRun::RanLayout)
+        {
+            self.accessibility_layout_damage_lost.set(true);
+        }
+
         let mut pending_accessibility_actions = vec![];
         if self.handle_accessibility_tree_update(
             &root_element.as_node(),
