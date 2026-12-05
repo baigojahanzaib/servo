@@ -355,7 +355,9 @@ fn spatial_transforms_for_dom_node(
             result.css_transform = affine_for_reference_frame(info);
         },
         SpatialTreeNodeInfo::Sticky(info)
-            if is_sticky && info.owner_fragment_id == owner_fragment_id =>
+            if is_sticky &&
+                owner_fragment_id.is_some() &&
+                info.owner_fragment_id == owner_fragment_id =>
         {
             result.sticky_owner_fragment_id = owner_fragment_id;
             result.sticky_transform =

@@ -547,8 +547,8 @@ impl ScrollTree {
     }
 
     /// Find the current spatial node for a sticky owner. Spatial node indices are
-    /// display-list-epoch-local, so this scans the current tree when an index cached
-    /// by a consumer is invalidated by a layout rebuild.
+    /// display-list-local, so consumers use stable owner identities to resolve nodes
+    /// in the current tree.
     pub fn sticky_node_id_for_owner(
         &self,
         owner_fragment_id: u64,
