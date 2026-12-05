@@ -6280,6 +6280,22 @@ fn test_accessibility_predefined_alphabetic_counter_styles() {
 }
 
 #[test]
+fn test_accessibility_predefined_iroha_counter_styles() {
+    let url = "data:text/html,<!DOCTYPE html><style>.a{counter-reset:n 1}.a::before{content:counter(n,hiragana-iroha)}.b{counter-reset:n 47}.b::before{content:counter(n,hiragana-iroha)}.c{counter-reset:n 48}.c::before{content:counter(n,katakana-iroha)}.d{counter-reset:n 2}.d::before{content:counter(n,katakana-iroha)}</style><div class='a'>ra</div><div class='b'>rb</div><div class='c'>rc</div><div class='d'>rd</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| {
+            matches!(value, "い" | "す" | "イイ" | "ロ")
+        })
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["い", "す", "イイ", "ロ"]);
+}
+
+#[test]
 fn test_accessibility_generated_content_counter_values() {
     let url = "data:text/html,<!DOCTYPE html><style>div{counter-increment:n 2}div::before{content:counter(n)}</style><div>one</div><div>two</div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
