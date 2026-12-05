@@ -15,7 +15,7 @@ interface Animation : EventTarget {
   [Throws]   attribute double?                  currentTime;
              attribute double                   playbackRate;
   readonly attribute AnimationPlayState       playState;
-  // readonly attribute AnimationReplaceState    replaceState;
+  readonly attribute AnimationReplaceState    replaceState;
   readonly attribute boolean                  pending;
   readonly attribute Promise<Animation>       ready;
   readonly attribute Promise<Animation>       finished;
@@ -28,10 +28,13 @@ interface Animation : EventTarget {
   undefined pause();
   undefined updatePlaybackRate(double playbackRate);
   // undefined reverse();
-  // undefined persist();
+  undefined persist();
   // [CEReactions]
   // undefined commitStyles();
 };
 
 // https://drafts.csswg.org/web-animations-1/#animationplaystate
 enum AnimationPlayState { "idle", "running", "paused", "finished" };
+
+// https://drafts.csswg.org/web-animations-1/#animationreplacestate
+enum AnimationReplaceState { "active", "removed", "persisted" };
