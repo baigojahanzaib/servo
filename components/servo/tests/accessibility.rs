@@ -2512,7 +2512,7 @@ fn test_accessibility_aria_autocomplete() {
 
 #[test]
 fn test_accessibility_datalist_combobox() {
-    let url = "data:text/html,<!DOCTYPE html><datalist id='cities'><option value='Paris'></option></datalist><div id='notdatalist'></div><input id='text' type='text' list='cities'><input id='search' type='search' list='cities'><input id='tel' type='tel' list='cities'><input id='url' type='url' list='cities'><input id='email' type='email' list='cities'><input id='bogus' type='bogus' list='cities'><input id='number' type='number' list='cities'><input id='missing' type='text' list='late'><input id='nondata' type='text' list='notdatalist'><input id='plain' type='text'><input id='explicit' type='text' list='cities' aria-autocomplete='both'>";
+    let url = "data:text/html,<!DOCTYPE html><datalist id='cities'><option value='Paris'>Paris</option></datalist><div id='notdatalist'></div><input id='text' type='text' list='cities'><input id='search' type='search' list='cities'><input id='tel' type='tel' list='cities'><input id='url' type='url' list='cities'><input id='email' type='email' list='cities'><input id='bogus' type='bogus' list='cities'><input id='number' type='number' list='cities'><input id='missing' type='text' list='late'><input id='nondata' type='text' list='notdatalist'><input id='plain' type='text'><input id='explicit' type='text' list='cities' aria-autocomplete='both'>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
     fn input_node<'tree>(
         tree: &'tree accesskit_consumer::Tree,
@@ -2558,6 +2558,7 @@ fn test_accessibility_datalist_combobox() {
     .expect("hidden option should be serialized");
     assert_eq!(option.role(), Role::ListBoxOption);
     assert_eq!(option.data().is_selected(), Some(false));
+    assert_eq!(option.label().as_deref(), Some("Paris"));
     assert_eq!(
         input_node(&tree, "text").data().controls(),
         &[datalist.locate().0]
@@ -2574,6 +2575,36 @@ fn test_accessibility_datalist_combobox() {
     })
     .expect("hidden option should remain serialized");
     assert_eq!(option.data().is_selected(), Some(true));
+
+    let assert_option_label = |tree: &accesskit_consumer::Tree, expected| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let option = find_first_matching_node(root, |node| {
+            node.data().html_tag() == Some("option")
+        })
+        .expect("hidden option should remain serialized");
+        assert_eq!(option.label().as_deref(), Some(expected));
+    };
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.querySelector('#cities option').setAttribute('label','City of Paris');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_option_label(&tree, "City of Paris");
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.querySelector('#cities option').removeAttribute('label');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_option_label(&tree, "Paris");
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.querySelector('#cities option').textContent = 'Lyon';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_option_label(&tree, "Lyon");
 
     let assert_text_state = |tree: &accesskit_consumer::Tree, role, autocomplete| {
         let input = input_node(tree, "text");

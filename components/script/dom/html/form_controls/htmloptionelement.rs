@@ -641,10 +641,14 @@ impl VirtualMethods for HTMLOptionElement {
         if let Some(super_type) = self.super_type() {
             super_type.children_changed(cx, mutation);
         }
+        self.upcast::<Node>()
+            .add_pending_accessibility_damage_for_rooted_node(AccessibilityDamage::Node);
         self.update_owner_select_label(cx);
     }
 
     fn descendant_text_changed(&self, cx: &mut JSContext) {
+        self.upcast::<Node>()
+            .add_pending_accessibility_damage_for_rooted_node(AccessibilityDamage::Node);
         self.update_owner_select_label(cx);
     }
 

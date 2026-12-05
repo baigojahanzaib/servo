@@ -2111,7 +2111,8 @@ impl AccessibilityNode {
         let host_uses_attribute_name = matches!(
             local_name,
             local_name!("input") | local_name!("textarea") | local_name!("select") |
-                local_name!("img") | local_name!("iframe") | local_name!("body")
+                local_name!("option") | local_name!("img") | local_name!("iframe") |
+                local_name!("body")
         );
         let uses_explicit_or_attribute_name =
             host_uses_attribute_name || explicit_name.is_some();
@@ -2126,6 +2127,12 @@ impl AccessibilityNode {
         if local_name == local_name!("body") {
             let title = dom_element.accessibility_document_title();
             return self.set_or_clear_label(title.as_deref());
+        }
+        // Native option labels must be computed directly from the light DOM because
+        // hidden datalist options have no rendered text descendants to collect.
+        if local_name == local_name!("option") {
+            let label = dom_element.accessibility_option_displayed_label();
+            return self.set_or_clear_label(label.as_deref());
         }
         // HTML-AAM uses an iframe's `title` as its accessible name rather than merely
         // as tooltip metadata.
