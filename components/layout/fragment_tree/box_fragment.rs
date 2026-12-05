@@ -214,6 +214,9 @@ pub(crate) struct BoxFragment {
     /// used to for determining final viewport size and position of this node and will
     /// also be used in the future for hit testing.
     pub spatial_tree_node: AtomicOptionScrollTreeNodeId,
+
+    /// Shared caret paint state when this fragment is for an editing host with no children.
+    empty_editable_caret_state: AtomicRefCell<Option<ServoArc<AtomicBool>>>,
 }
 
 impl BoxFragment {
@@ -265,7 +268,16 @@ impl BoxFragment {
             rare_data,
             block_level_layout_info: None,
             spatial_tree_node: Default::default(),
+            empty_editable_caret_state: AtomicRefCell::new(None),
         }
+    }
+
+    pub(crate) fn set_empty_editable_caret_state(&self, state: ServoArc<AtomicBool>) {
+        *self.empty_editable_caret_state.borrow_mut() = Some(state);
+    }
+
+    pub(crate) fn empty_editable_caret_state(&self) -> Option<ServoArc<AtomicBool>> {
+        self.empty_editable_caret_state.borrow().clone()
     }
 
     pub(crate) fn with_baselines(mut self, baselines: Baselines) -> Self {

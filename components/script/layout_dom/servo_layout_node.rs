@@ -117,6 +117,24 @@ impl ServoLayoutNode<'_> {
         self.node.is_editable_or_editing_host_for_layout()
     }
 
+
+    /// Whether this node is itself an editing host.
+    pub fn is_editing_host(&self) -> bool {
+        self.node.is_editing_host_for_layout()
+    }
+
+    /// The number of children of this node.
+    pub fn children_count(&self) -> u32 {
+        self.node.children_count()
+    }
+
+
+    /// Whether the current visible collapsed document selection should paint a caret in
+    /// this childless editing host.
+    pub fn empty_editing_host_paints_caret(&self) -> bool {
+        self.node.empty_editing_host_paints_caret_for_layout()
+    }
+
     /// Whether this node is inside a user-agent shadow tree whose contents carry accessibility semantics.
     pub fn is_in_semantic_ua_widget(&self) -> bool {
         if !self.is_in_ua_widget() {

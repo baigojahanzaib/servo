@@ -1011,6 +1011,20 @@ impl Node {
             .as_ref()
             .is_some_and(|layout_data| layout_data.set_element_selection(selected))
     }
+
+
+    /// Set caret paint state for a childless editing host. Returns `true` if a new
+    /// display list is necessary after this update.
+    pub(crate) fn set_empty_editable_caret(&self, paints_caret: bool) -> bool {
+        debug_assert!(
+            self.downcast::<CharacterData>().is_none(),
+            "Should never be called on CharacterData"
+        );
+        self.layout_data()
+            .borrow()
+            .as_ref()
+            .is_some_and(|layout_data| layout_data.set_empty_editable_caret(paints_caret))
+    }
 }
 
 impl Node {

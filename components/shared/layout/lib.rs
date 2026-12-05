@@ -104,6 +104,10 @@ pub trait GenericLayoutDataTrait: Any + MallocSizeOfTrait + Send + Sync + 'stati
     /// if anything changed that requires a new display list.
     fn set_element_selection(&self, selected: bool) -> bool;
 
+    /// Set whether or not an empty editing host should paint a caret. Returns `true`
+    /// if anything changed that requires a new display list.
+    fn set_empty_editable_caret(&self, paints_caret: bool) -> bool;
+
     /// Get the text rendered by this node, if it is a `CharacterData` node and produces
     /// a `TextRun` in the box tree.
     fn rendered_text(&self, range: RangeAny<Utf32CodeUnits>) -> Option<String>;

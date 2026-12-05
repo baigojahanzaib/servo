@@ -293,6 +293,63 @@ impl<'dom> LayoutDom<'dom, Node> {
                     .is_some_and(|selection| selection.paints_caret_for_layout()))
     }
 
+    #[expect(unsafe_code)]
+    pub(crate) fn empty_editing_host_paints_caret_for_layout(&self) -> bool {
+        if !self.is_editing_host_for_layout() || self.children_count() != 0 {
+            return false;
+        }
+        let unsafe_self = self.unsafe_get();
+        if !unsafe_self.get_flag(NodeFlags::OVERLAPS_DOCUMENT_SELECTION) ||
+            unsafe_self.get_flag(NodeFlags::SELECTION_INHIBITED)
+        {
+            return false;
+        }
+        let Some(selection) = self.owner_doc_for_layout().visible_selection_for_layout() else {
+            return false;
+        };
+        if !selection.paints_caret_for_layout() {
+            return false;
+        }
+        let Some(range) = selection.range_for_layout() else {
+            return false;
+        };
+        if range.start.offset != range.end.offset {
+            return false;
+        }
+        let start_container = unsafe { range.start.container.to_layout() };
+        let end_container = unsafe { range.end.container.to_layout() };
+        start_container == end_container && start_container == *self
+    }
+
+    pub(crate) fn is_editing_host_for_layout(&self) -> bool {
+        if !matches!(
+            self.type_id_for_layout(),
+            NodeTypeId::Element(ElementTypeId::HTMLElement(_))
+        ) {
+            return false;
+        }
+        if let Some(element) = self.downcast::<Element>() {
+            if let Some(attr) = element.get_attr_for_layout(&ns!(), &local_name!("contenteditable")) {
+                let value: &str = attr;
+                if value.is_empty() ||
+                    value.eq_ignore_ascii_case("true") ||
+                    value.eq_ignore_ascii_case("plaintext-only")
+                {
+                    return true;
+                }
+                if value.eq_ignore_ascii_case("false") {
+                    return false;
+                }
+            }
+        }
+        matches!(
+            self.type_id_for_layout(),
+            NodeTypeId::Element(ElementTypeId::HTMLElement(
+                HTMLElementTypeId::HTMLBodyElement
+            ))
+        ) && self.owner_doc_for_layout().unsafe_get().design_mode_enabled()
+    }
+
     pub(crate) fn is_editable_or_editing_host_for_layout(&self) -> bool {
         let mut current = Some(*self);
         while let Some(node) = current {

@@ -64,6 +64,10 @@ pub(crate) struct LayoutBoxBase {
 
     pub fragments: AtomicRefCell<Vec<Fragment>>,
     pub parent_box: Option<WeakLayoutBox>,
+
+    /// Caret paint state for an editing host with no children. Unlike ordinary text carets,
+    /// this state cannot live in a text run because such hosts have no DOM text node.
+    empty_editable_caret_state: AtomicRefCell<Option<ServoArc<AtomicBool>>>,
 }
 
 impl LayoutBoxBase {
@@ -81,6 +85,60 @@ impl LayoutBoxBase {
             subtree_size: AtomicUsize::default(),
             fragments: AtomicRefCell::default(),
             parent_box: None,
+            empty_editable_caret_state: AtomicRefCell::new(
+                base_fragment_info
+                    .flags
+                    .contains(crate::fragment_tree::FragmentFlags::IS_EMPTY_EDITING_HOST)
+                    .then(|| {
+                        ServoArc::new(AtomicBool::new(base_fragment_info.flags.contains(
+                            crate::fragment_tree::FragmentFlags::EMPTY_EDITING_HOST_INITIALLY_PAINTS_CARET,
+                        )))
+                    }),
+            ),
+        }
+    }
+
+    pub(crate) fn empty_editable_caret_state(&self) -> Option<ServoArc<AtomicBool>> {
+        self.empty_editable_caret_state.borrow().clone()
+    }
+
+    pub(crate) fn set_empty_editable_caret(&self, paints_caret: bool) -> bool {
+        let Some(state) = self.empty_editable_caret_state() else {
+            return false;
+        };
+        state.swap(paints_caret, Ordering::Relaxed) != paints_caret
+    }
+
+    fn propagate_empty_editable_caret_state_to_fragment(
+        fragment: &Fragment,
+        state: &ServoArc<AtomicBool>,
+    ) {
+        match fragment {
+            Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => {
+                box_fragment.set_empty_editable_caret_state(state.clone());
+            },
+            Fragment::Positioning(positioning_fragment) => {
+                for child in &positioning_fragment.children {
+                    Self::propagate_empty_editable_caret_state_to_fragment(child, state);
+                }
+            },
+            Fragment::LayoutRoot(layout_root_fragment) => {
+                if let Some(fragment) = &layout_root_fragment.fragment.borrow().fragment {
+                    Self::propagate_empty_editable_caret_state_to_fragment(fragment, state);
+                }
+            },
+            Fragment::AbsoluteOrFixedPositionedPlaceholder(shared_fragment) => {
+                if let Some(fragment) = &shared_fragment.borrow().fragment {
+                    Self::propagate_empty_editable_caret_state_to_fragment(fragment, state);
+                }
+            },
+            _ => {},
+        }
+    }
+
+    fn propagate_empty_editable_caret_state(&self, fragment: &Fragment) {
+        if let Some(state) = self.empty_editable_caret_state() {
+            Self::propagate_empty_editable_caret_state_to_fragment(fragment, &state);
         }
     }
 
@@ -130,10 +188,12 @@ impl LayoutBoxBase {
     }
 
     pub(crate) fn add_fragment(&self, fragment: Fragment) {
+        self.propagate_empty_editable_caret_state(&fragment);
         self.fragments.borrow_mut().push(fragment);
     }
 
     pub(crate) fn set_fragment(&self, fragment: Fragment) {
+        self.propagate_empty_editable_caret_state(&fragment);
         *self.fragments.borrow_mut() = vec![fragment];
     }
 
