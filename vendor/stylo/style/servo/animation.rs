@@ -318,6 +318,8 @@ struct PropertyDeclarationOffsets {
 enum AnimationValueOrReference {
     /// This keyframe declares the property with the given value.
     AnimationValue(AnimationValue),
+    /// This keyframe uses the current underlying value for the property.
+    UnderlyingValue,
     /// This keyframe does not declare the property.
     NotDefinedHere(PropertyDeclarationOffsets),
 }
@@ -336,6 +338,9 @@ struct ComputedKeyframe {
     /// The animation values to transition to and from when processing this
     /// keyframe animation step.
     values: Box<[AnimationValueOrReference]>,
+
+    /// The composite operation used by values explicitly declared on this keyframe.
+    composition: AnimationComposition,
 }
 
 /// Composite a keyframe value with the underlying value according to the
@@ -388,7 +393,8 @@ struct KeyframeDataForProperty<'a> {
     /// at what point in an animation iteration this step is.
     start_percentage: f64,
 
-    value: &'a AnimationValue,
+    value: &'a AnimationValueOrReference,
+    composition: AnimationComposition,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -412,36 +418,34 @@ impl Animation {
     /// that sets the property at `property_index`.
     ///
     /// Returns `None` if there is no keyframe in the specified direction that sets the property.
-    fn next_relevant_keyframe_for_property_in_direction(
-        &self,
+    fn next_relevant_keyframe_for_property_in_direction<'a>(
+        &'a self,
         property_index: usize,
         keyframe_index: usize,
         direction: Direction,
-    ) -> Option<KeyframeDataForProperty<'_>> {
+    ) -> Option<KeyframeDataForProperty<'a>> {
         let relevant_keyframe = &self.computed_steps[keyframe_index];
+        let data_for_keyframe = |keyframe: &'a ComputedKeyframe| {
+            let value = &keyframe.values[property_index];
+            if matches!(value, AnimationValueOrReference::NotDefinedHere(_)) {
+                panic!("Referenced keyframe does not set property");
+            }
+            KeyframeDataForProperty {
+                timing_function: &keyframe.timing_function,
+                start_percentage: keyframe.start_percentage,
+                value,
+                composition: keyframe.composition,
+            }
+        };
         let parameters = match &relevant_keyframe.values[property_index] {
-            AnimationValueOrReference::AnimationValue(animation_value) => KeyframeDataForProperty {
-                timing_function: &relevant_keyframe.timing_function,
-                start_percentage: relevant_keyframe.start_percentage,
-                value: animation_value,
-            },
+            AnimationValueOrReference::AnimationValue(_) |
+            AnimationValueOrReference::UnderlyingValue => data_for_keyframe(relevant_keyframe),
             AnimationValueOrReference::NotDefinedHere(offsets) => {
                 let next_relevant_keyframe_index = match direction {
                     Direction::Forward => offsets.following_declaration,
                     Direction::Backward => offsets.preceding_declaration,
                 };
-                let next_relevant_keyframe = &self.computed_steps[next_relevant_keyframe_index];
-                let AnimationValueOrReference::AnimationValue(animation_value) =
-                    &next_relevant_keyframe.values[property_index]
-                else {
-                    panic!("Referenced keyframe does not set property");
-                };
-
-                KeyframeDataForProperty {
-                    timing_function: &next_relevant_keyframe.timing_function,
-                    start_percentage: next_relevant_keyframe.start_percentage,
-                    value: &animation_value,
-                }
+                data_for_keyframe(&self.computed_steps[next_relevant_keyframe_index])
             },
         };
 
@@ -459,7 +463,7 @@ impl ComputedKeyframe {
         resolver: &mut StyleResolverForElement<E>,
         animating_properties: PropertyDeclarationIdSet,
         number_of_animating_properties: usize,
-    ) -> (Box<[Self]>, bool)
+    ) -> (Box<[Self]>, bool, Box<[AnimationValue]>)
     where
         E: TElement,
     {
@@ -511,11 +515,6 @@ impl ComputedKeyframe {
                                 &step_style,
                             )
                             .unwrap();
-                            let animation_value = composite_animation_value(
-                                &animation_values_from_style[property_index],
-                                animation_value,
-                                composition,
-                            );
                             return AnimationValueOrReference::AnimationValue(animation_value);
                         }
 
@@ -525,9 +524,7 @@ impl ComputedKeyframe {
                         // > not specified, then the user agent constructs a 100% keyframe using the computed values
                         // > of the properties being animated.
                         if step_index == 0 || remaining_steps.as_slice().is_empty() {
-                            return AnimationValueOrReference::AnimationValue(
-                                animation_values_from_style[property_index].clone(),
-                            );
+                            return AnimationValueOrReference::UnderlyingValue;
                         }
 
                         // This animating property is not defined on this keyframe - we should act as if this keyframe
@@ -569,6 +566,7 @@ impl ComputedKeyframe {
                 timing_function,
                 start_percentage,
                 values,
+                composition,
             });
 
             step_index += 1;
@@ -580,18 +578,31 @@ impl ComputedKeyframe {
             first_step
                 .values
                 .iter()
-                .all(|value| matches!(value, AnimationValueOrReference::AnimationValue(_)))
+                .all(|value| {
+                    matches!(
+                        value,
+                        AnimationValueOrReference::AnimationValue(_) |
+                            AnimationValueOrReference::UnderlyingValue
+                    )
+                })
         }));
         debug_assert!(computed_steps.last().is_none_or(|first_step| {
             first_step
                 .values
                 .iter()
-                .all(|value| matches!(value, AnimationValueOrReference::AnimationValue(_)))
+                .all(|value| {
+                    matches!(
+                        value,
+                        AnimationValueOrReference::AnimationValue(_) |
+                            AnimationValueOrReference::UnderlyingValue
+                    )
+                })
         }));
 
         (
             computed_steps.into_boxed_slice(),
             uses_non_replace_composition,
+            animation_values_from_style.into_boxed_slice(),
         )
     }
 }
@@ -607,6 +618,11 @@ pub struct Animation {
 
     /// The computed style for each keyframe of this animation.
     computed_steps: Box<[ComputedKeyframe]>,
+
+    /// The unanimated computed values of the animated properties when this
+    /// animation was compiled, in the same order as the property arrays in
+    /// each computed keyframe.
+    base_values: Box<[AnimationValue]>,
 
     /// The time this animation started at, which is the current value of the animation
     /// timeline when this animation was created plus any animation delay.
@@ -936,10 +952,38 @@ impl Animation {
         (current - self.iteration_start.floor()).max(0.0) as u64
     }
 
+    fn underlying_value_for_property(
+        &self,
+        map: &AnimationValueMap,
+        property_index: usize,
+    ) -> AnimationValue {
+        let base_value = &self.base_values[property_index];
+        map.get(&base_value.id().to_owned())
+            .cloned()
+            .unwrap_or_else(|| base_value.clone())
+    }
+
+    fn composite_keyframe_value(
+        value_or_reference: &AnimationValueOrReference,
+        underlying_value: &AnimationValue,
+        composition: AnimationComposition,
+    ) -> AnimationValue {
+        match value_or_reference {
+            AnimationValueOrReference::AnimationValue(value) => {
+                composite_animation_value(underlying_value, value.clone(), composition)
+            },
+            AnimationValueOrReference::UnderlyingValue => underlying_value.clone(),
+            AnimationValueOrReference::NotDefinedHere(_) => {
+                unreachable!("Endpoint references must resolve to a keyframe value")
+            },
+        }
+    }
+
     fn apply_iteration_composition(
         &self,
         property_index: usize,
         value: AnimationValue,
+        underlying_value: &AnimationValue,
         completed_iterations: u64,
     ) -> AnimationValue {
         if !self.accumulate_iterations || completed_iterations == 0 {
@@ -953,11 +997,14 @@ impl Animation {
         let Some(end_keyframe) = end_keyframe else {
             return value;
         };
-        let Some(AnimationValueOrReference::AnimationValue(end_value)) =
-            end_keyframe.values.get(property_index)
-        else {
+        let Some(end_value_or_reference) = end_keyframe.values.get(property_index) else {
             return value;
         };
+        let end_value = Self::composite_keyframe_value(
+            end_value_or_reference,
+            underlying_value,
+            end_keyframe.composition,
+        );
         end_value
             .animate(&value, Procedure::Accumulate {
                 count: completed_iterations,
@@ -1001,12 +1048,22 @@ impl Animation {
         // in order to avoid doing more work.
         let mut add_declarations_to_map = |keyframe: &ComputedKeyframe| {
             for (property_index, value_or_reference) in keyframe.values.iter().enumerate() {
-                let AnimationValueOrReference::AnimationValue(value) = value_or_reference else {
+                if matches!(
+                    value_or_reference,
+                    AnimationValueOrReference::NotDefinedHere(_)
+                ) {
                     unreachable!("First or last keyframes define all properties");
-                };
+                }
+                let underlying_value = self.underlying_value_for_property(map, property_index);
+                let value = Self::composite_keyframe_value(
+                    value_or_reference,
+                    &underlying_value,
+                    keyframe.composition,
+                );
                 let value = self.apply_iteration_composition(
                     property_index,
-                    value.clone(),
+                    value,
+                    &underlying_value,
                     completed_iterations,
                 );
                 map.insert(value.id().to_owned(), value);
@@ -1115,9 +1172,16 @@ impl Animation {
                 Direction::Forward.relative_to_animation_direction(reversed),
             ) else {
                 // This property has finished animating, just use the previous data
+                let underlying_value = self.underlying_value_for_property(map, property_index);
+                let value = Self::composite_keyframe_value(
+                    previous_keyframe.value,
+                    &underlying_value,
+                    previous_keyframe.composition,
+                );
                 let value = self.apply_iteration_composition(
                     property_index,
-                    previous_keyframe.value.clone(),
+                    value,
+                    &underlying_value,
                     completed_iterations,
                 );
                 map.insert(value.id().to_owned(), value);
@@ -1135,20 +1199,32 @@ impl Animation {
             let progress_between_keyframes = (total_progress
                 - direction_aware_prev_keyframe_start_percentage)
                 / percentage_between_keyframes;
-            // Iteration composition applies to the values at the keyframe interval
-            // endpoints before interpolating between them. Besides being what the
-            // Web Animations model specifies, this is observable for values with
-            // discrete or otherwise non-associative animation behavior: whether
-            // accumulation is possible depends on each endpoint's original type.
+            // Effect composition uses the current underlying value at each
+            // keyframe endpoint before interpolating between them. Iteration
+            // composition then accumulates those composited endpoints, also
+            // before interpolation.
+            let underlying_value = self.underlying_value_for_property(map, property_index);
+            let previous_value = Self::composite_keyframe_value(
+                previous_keyframe.value,
+                &underlying_value,
+                previous_keyframe.composition,
+            );
+            let next_value = Self::composite_keyframe_value(
+                next_keyframe.value,
+                &underlying_value,
+                next_keyframe.composition,
+            );
             let animation = PropertyAnimation {
                 from: self.apply_iteration_composition(
                     property_index,
-                    previous_keyframe.value.clone(),
+                    previous_value,
+                    &underlying_value,
                     completed_iterations,
                 ),
                 to: self.apply_iteration_composition(
                     property_index,
-                    next_keyframe.value.clone(),
+                    next_value,
+                    &underlying_value,
                     completed_iterations,
                 ),
                 timing_function: previous_keyframe.timing_function.clone(),
@@ -1628,7 +1704,7 @@ impl ElementAnimationSet {
                 vendor_prefix: None,
             };
 
-            let (computed_steps, uses_non_replace_composition) =
+            let (computed_steps, uses_non_replace_composition, base_values) =
                 ComputedKeyframe::generate_for_keyframes(
                     element,
                     &keyframe_animation,
@@ -1650,6 +1726,7 @@ impl ElementAnimationSet {
                 name: script_name,
                 properties_changed: keyframe_animation.properties_changed.clone(),
                 computed_steps,
+                base_values,
                 started_at: input.started_at,
                 duration: input.duration,
                 delay: input.delay,
@@ -2279,7 +2356,7 @@ pub fn maybe_start_animations<E>(
             }
         }
 
-        let (computed_steps, uses_non_replace_composition) =
+        let (computed_steps, uses_non_replace_composition, base_values) =
             ComputedKeyframe::generate_for_keyframes(
                 element,
                 &keyframe_animation,
@@ -2296,6 +2373,7 @@ pub fn maybe_start_animations<E>(
             name: name.clone(),
             properties_changed: keyframe_animation.properties_changed.clone(),
             computed_steps,
+            base_values,
             started_at,
             duration,
             fill_mode: style.animation_fill_mode_mod(i),
