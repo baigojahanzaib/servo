@@ -105,7 +105,12 @@ fn empty_editable_insertion_bounds(
 
     if style.writing_mode.is_vertical() {
         let y = if style.writing_mode.is_inline_tb() { min_y } else { max_y };
-        Some(accesskit::Rect::new(min_x, y, min_x + line_height, y))
+        let (x0, x1) = if style.writing_mode.is_vertical_lr() {
+            (min_x, min_x + line_height)
+        } else {
+            (max_x - line_height, max_x)
+        };
+        Some(accesskit::Rect::new(x0, y, x1, y))
     } else {
         let x = if style.writing_mode.is_bidi_ltr() { min_x } else { max_x };
         Some(accesskit::Rect::new(x, min_y, x, min_y + line_height))

@@ -29,7 +29,8 @@ Linux engine tests validate:
 - an empty contenteditable caret exposes a zero-width, positive-height insertion rectangle;
 - character positions and widths are present and empty;
 - border and padding are excluded correctly by using the content-box start edge;
-- a style mutation changing padding and line-height updates the exposed caret rectangle.
+- a style mutation changing padding and line-height updates the exposed caret rectangle;
+- `writing-mode: vertical-rl` exposes a zero-height insertion rectangle at the first vertical line's right edge.
 
 This validates engine serialization only. It is not native macOS VoiceOver validation.
 
@@ -39,5 +40,5 @@ This validates engine serialization only. It is not native macOS VoiceOver valid
   node; visual caret painting remains a separate layout/editing issue.
 - Empty-line alignment details such as centered text are approximated by the content-box start
   edge rather than a laid-out empty line fragment.
-- Inline editing hosts fragmented across lines and complex vertical-writing-mode geometry remain
-  approximate.
+- Inline editing hosts fragmented across lines and complex vertical-writing-mode details beyond the
+  first-line start edge remain approximate.

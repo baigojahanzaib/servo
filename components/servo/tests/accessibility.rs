@@ -3474,6 +3474,44 @@ fn test_accessibility_empty_contenteditable_insertion_point_geometry() {
 }
 
 #[test]
+fn test_accessibility_empty_contenteditable_vertical_insertion_point_geometry() {
+    let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only' style='writing-mode:vertical-rl;border:5px solid black;padding:10px 20px;font-size:20px;line-height:30px'></div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "const editable = document.getElementById('editable'); editable.focus(); getSelection().collapse(editable, 0);",
+    );
+    assert_eq!(
+        evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "getComputedStyle(document.getElementById('editable')).getPropertyValue('writing-mode')",
+        ),
+        Ok(JSValue::String("vertical-rl".to_owned()))
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let editable = find_first_matching_node(root.clone(), |node| {
+        node.data().is_content_editable() == Some(true)
+    })
+    .expect("Empty contenteditable host should be exposed");
+    let empty_text_run = find_first_matching_node(root, |node| {
+        node.role() == Role::TextRun && node.value().as_deref() == Some("")
+    })
+    .expect("Empty contenteditable host should expose an empty editable text run");
+    let host_bounds = editable.data().bounds().expect("Host should have bounds");
+    let caret_bounds = empty_text_run
+        .data()
+        .bounds()
+        .expect("Empty editable text run should have insertion-point bounds");
+    assert_eq!(caret_bounds.width(), 30.0);
+    assert_eq!(caret_bounds.height(), 0.0);
+    assert_eq!(caret_bounds.x1, host_bounds.x1 - 25.0);
+    assert_eq!(caret_bounds.y0, host_bounds.y0 + 15.0);
+}
+
+#[test]
 fn test_accessibility_empty_contenteditable_set_text_selection_action() {
     let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'></div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
@@ -5231,6 +5269,7 @@ fn build_test() -> ServoTest {
         preferences.accessibility_enabled = true;
         preferences.dom_servo_helpers_enabled = true;
         preferences.expensive_accessibility_test_assertions_enabled = true;
+        preferences.layout_css_writing_mode_enabled = true;
         let mut opts = Opts::default();
         opts.debug
             .toggle_option(DiagnosticsLoggingOption::AccessibilityTree, true);
