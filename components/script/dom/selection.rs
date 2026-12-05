@@ -1547,6 +1547,10 @@ impl<'dom> LayoutDom<'dom, Selection> {
     pub(crate) fn paints_caret_for_layout(&self) -> bool {
         self.unsafe_get().paints_caret.get()
     }
+
+    pub(crate) fn is_backward_for_layout(&self) -> bool {
+        matches!(self.unsafe_get().direction.get(), Direction::Backwards)
+    }
 }
 
 enum FlatTreeNodePosition {

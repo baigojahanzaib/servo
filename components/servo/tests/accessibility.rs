@@ -3151,6 +3151,113 @@ fn test_accessibility_contenteditable_selection_mutation_updates_tree() {
         "const editable = document.getElementById('editable'); getSelection().collapse(editable.firstChild, 2);",
     );
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let editable = find_first_matching_node(root.clone(), |node| {
+        node.data().is_content_editable() == Some(true)
+    })
+    .expect("Contenteditable host should be exposed");
+    assert_eq!(editable.role(), Role::MultilineTextInput);
+    let text_run = find_first_matching_node(root, |node| {
+        node.role() == Role::TextRun && node.value().as_deref() == Some("initial")
+    })
+    .expect("Editable text should be exposed as a text run");
+    let selection = editable
+        .data()
+        .text_selection()
+        .expect("Contenteditable caret should be exposed");
+    assert_eq!(selection.anchor.node, text_run.locate().0);
+    assert_eq!(selection.focus.node, text_run.locate().0);
+    assert_eq!(selection.anchor.character_index, 2);
+    assert_eq!(selection.focus.character_index, 2);
+}
+
+#[test]
+fn test_accessibility_contenteditable_backward_selection_direction() {
+    let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='true'>initial</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "const editable = document.getElementById('editable'); getSelection().setBaseAndExtent(editable.firstChild, 5, editable.firstChild, 1);",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let editable = find_first_matching_node(root.clone(), |node| {
+        node.data().is_content_editable() == Some(true)
+    })
+    .expect("Contenteditable host should be exposed");
+    let selection = editable
+        .data()
+        .text_selection()
+        .expect("Backward contenteditable selection should be exposed");
+    assert_eq!(selection.anchor.character_index, 5);
+    assert_eq!(selection.focus.character_index, 1);
+}
+
+#[test]
+fn test_accessibility_contenteditable_cross_node_selection() {
+    let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='true'>one<strong>two</strong>three</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "const editable = document.getElementById('editable'); getSelection().setBaseAndExtent(editable.firstChild, 1, editable.lastChild, 2);",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let editable = find_first_matching_node(root.clone(), |node| {
+        node.data().is_content_editable() == Some(true)
+    })
+    .expect("Contenteditable host should be exposed");
+    let one = find_first_matching_node(root.clone(), |node| {
+        node.role() == Role::TextRun && node.value().as_deref() == Some("one")
+    })
+    .expect("First editable text run should be exposed");
+    let three = find_first_matching_node(root, |node| {
+        node.role() == Role::TextRun && node.value().as_deref() == Some("three")
+    })
+    .expect("Last editable text run should be exposed");
+    let selection = editable
+        .data()
+        .text_selection()
+        .expect("Cross-node contenteditable selection should be exposed");
+    assert_eq!(selection.anchor.node, one.locate().0);
+    assert_eq!(selection.anchor.character_index, 1);
+    assert_eq!(selection.focus.node, three.locate().0);
+    assert_eq!(selection.focus.character_index, 2);
+}
+
+#[test]
+fn test_accessibility_contenteditable_element_boundary_caret() {
+    let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='true'><em>one</em><strong>two</strong></div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "const editable = document.getElementById('editable'); getSelection().collapse(editable, 1);",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let editable = find_first_matching_node(root.clone(), |node| {
+        node.data().is_content_editable() == Some(true)
+    })
+    .expect("Contenteditable host should be exposed");
+    let two = find_first_matching_node(root, |node| {
+        node.role() == Role::TextRun && node.value().as_deref() == Some("two")
+    })
+    .expect("Following editable text run should be exposed");
+    let selection = editable
+        .data()
+        .text_selection()
+        .expect("Element-boundary contenteditable caret should be exposed");
+    assert_eq!(selection.anchor.node, two.locate().0);
+    assert_eq!(selection.focus.node, two.locate().0);
+    assert_eq!(selection.anchor.character_index, 0);
+    assert_eq!(selection.focus.character_index, 0);
 }
 
 #[test]

@@ -112,6 +112,11 @@ impl ServoLayoutNode<'_> {
         self.node.is_in_ua_widget()
     }
 
+    /// Whether this node is editable or contained by an editing host.
+    pub fn is_editable_or_editing_host(&self) -> bool {
+        self.node.is_editable_or_editing_host_for_layout()
+    }
+
     /// Whether this node is inside a user-agent shadow tree whose contents carry accessibility semantics.
     pub fn is_in_semantic_ua_widget(&self) -> bool {
         if !self.is_in_ua_widget() {
