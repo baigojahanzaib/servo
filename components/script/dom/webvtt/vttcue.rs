@@ -167,7 +167,7 @@ impl VTTCue {
     /// cue case. Integer snap-to-lines positioning, vertical writing modes,
     /// regions, and overlap avoidance are outside this scoped implementation.
     pub(crate) fn horizontal_percentage_positioning_style(&self) -> Option<String> {
-        if !matches!(self.vertical.get(), DirectionSetting::_empty) || self.snap_to_lines.get() {
+        if !matches!(self.vertical.get(), DirectionSetting::_empty) {
             return None;
         }
 
@@ -209,14 +209,31 @@ impl VTTCue {
             PositionAlignSetting::Auto => unreachable!(),
         };
 
-        let computed_line = match &*self.line.borrow() {
-            LineAndPositionSetting::Double(line) if (0.0..=100.0).contains(line) => *line,
-            _ => 100.0,
-        };
-        let translate_y = match self.line_align.get() {
-            LineAlignSetting::Start => 0.0,
-            LineAlignSetting::Center => -50.0,
-            LineAlignSetting::End => -100.0,
+        let (top, translate_y) = if self.snap_to_lines.get() {
+            let line = match &*self.line.borrow() {
+                LineAndPositionSetting::Double(line) => (*line + 0.5).floor(),
+                LineAndPositionSetting::Auto => return None,
+            };
+            let top = if line < 0.0 {
+                format!("calc(100% - {}lh)", -line)
+            } else if line == 0.0 {
+                "0px".to_string()
+            } else {
+                format!("{}lh", line)
+            };
+            // Line alignment only applies when snap-to-lines is false.
+            (top, 0.0)
+        } else {
+            let computed_line = match &*self.line.borrow() {
+                LineAndPositionSetting::Double(line) if (0.0..=100.0).contains(line) => *line,
+                _ => 100.0,
+            };
+            let translate_y = match self.line_align.get() {
+                LineAlignSetting::Start => 0.0,
+                LineAlignSetting::Center => -50.0,
+                LineAlignSetting::End => -100.0,
+            };
+            (format!("{computed_line}%"), translate_y)
         };
         let text_align = match align {
             AlignSetting::Start => "start",
@@ -226,7 +243,7 @@ impl VTTCue {
             AlignSetting::Right => "right",
         };
         Some(format!(
-            "position:absolute;left:{x_position}%;top:{computed_line}%;width:{size}%;text-align:{text_align};transform:translateY({translate_y}%)"
+            "position:absolute;left:{x_position}%;top:{top};width:{size}%;text-align:{text_align};transform:translateY({translate_y}%)"
         ))
     }
 
