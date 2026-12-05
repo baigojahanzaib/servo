@@ -648,6 +648,51 @@ fn test_accessibility_bounds() {
 }
 
 #[test]
+fn test_accessibility_display_contents_bounds_union_rendered_children() {
+    let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div id='host' style='display:contents'>                   <div style='position:absolute;left:10px;top:20px;width:30px;height:40px'></div>                   <div style='position:absolute;left:50px;top:10px;width:20px;height:20px'></div>                 </div>               </body>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let host = find_first_matching_node(root, |node| node.data().html_tag() == Some("div"))
+        .expect("display contents host should be exposed");
+
+    assert_rect_eq(
+        host.bounding_box()
+            .expect("display contents host should union rendered child bounds"),
+        Rect::new(10.0, 10.0, 70.0, 60.0),
+    );
+}
+
+#[test]
+fn test_accessibility_display_contents_bounds_include_generated_content() {
+    let url = "data:text/html,<!DOCTYPE html>               <style>%23host::before{content:'x';position:absolute;left:10px;top:20px;width:30px;height:40px}</style>               <body style='margin:0'><div id='host' style='display:contents'><div style='position:absolute;left:0;top:0;width:10px;height:10px'></div></div></body>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let host = find_first_matching_node(root, |node| node.data().html_tag() == Some("div"))
+        .expect("display contents host should be exposed");
+
+    assert_rect_eq(
+        host.bounding_box()
+            .expect("display contents host should include generated geometry"),
+        Rect::new(0.0, 0.0, 40.0, 60.0),
+    );
+}
+
+#[test]
+fn test_accessibility_display_contents_generated_only_host_is_exposed() {
+    let url = "data:text/html,<!DOCTYPE html>               <style>%23host::before{content:'x';position:absolute;left:10px;top:20px;width:30px;height:40px}</style>               <body style='margin:0'><div id='host' style='display:contents'></div></body>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let host = find_first_matching_node(root, |node| node.data().html_tag() == Some("div"))
+        .expect("generated-only display contents host should be exposed");
+
+    assert_rect_eq(
+        host.bounding_box()
+            .expect("generated-only host should use generated geometry"),
+        Rect::new(10.0, 20.0, 40.0, 60.0),
+    );
+}
+
+#[test]
 fn test_accessibility_css_transform_translation() {
     let url = "data:text/html,<!DOCTYPE html>               <body style='margin:0'>                 <div id='box' style='position:absolute;left:10px;top:20px;                 width:100px;height:50px;transform:translate(30px, 40px)'></div>               </body>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
