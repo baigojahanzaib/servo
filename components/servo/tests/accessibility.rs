@@ -6153,6 +6153,84 @@ fn test_accessibility_generated_content_dynamic_alt_text() {
 }
 
 
+
+
+#[test]
+fn test_accessibility_generated_mixed_content_sequence() {
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let url = format!(
+        "data:text/html,<!DOCTYPE html><style>.mixed::before{{content:'pre ' url('data:image/png;base64,{png}') ' post'}}.simple::before{{content:'xy'}}</style><div id='target' class='mixed'>real</div>"
+    );
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(&url);
+    update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_first_matching_node(root, |node| node.role() == Role::Image).is_some()
+    });
+    let entries = |tree: &accesskit_consumer::Tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_all_matching_nodes_in_tree_order(root, |node| {
+            matches!(node.role(), Role::Label | Role::Image | Role::TextRun)
+        })
+        .into_iter()
+        .map(|node| {
+            (
+                node.role(),
+                node.value(),
+                node.label(),
+            )
+        })
+        .collect::<Vec<_>>()
+    };
+
+    let initial = entries(&tree);
+    let image_index = initial
+        .iter()
+        .position(|(role, _, _)| *role == Role::Image)
+        .expect("mixed generated content should expose the generated image object");
+    assert_eq!(
+        initial[image_index - 1],
+        (Role::Label, Some("pre ".to_owned()), None),
+        "text before the generated image should be exposed in order, got {initial:?}"
+    );
+    assert_eq!(initial[image_index].2, None);
+    assert_eq!(
+        initial[image_index + 1],
+        (Role::Label, Some(" post".to_owned()), None),
+        "text after the generated image should be exposed in order, got {initial:?}"
+    );
+    assert!(
+        initial.iter().any(|(role, value, _)| *role == Role::Label && value.as_deref() == Some("real")),
+        "real text should remain exposed, got {initial:?}"
+    );
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('target').className='simple';",
+    );
+    update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_first_matching_node(root, |node| {
+            node.role() == Role::Label && node.value().as_deref() == Some("xy")
+        })
+        .is_some()
+    });
+    let updated = entries(&tree);
+    assert!(
+        updated.iter().any(|(role, value, _)| *role == Role::Label && value.as_deref() == Some("xy")),
+        "replacement generated text should be exposed, got {updated:?}"
+    );
+    assert!(
+        !updated.iter().any(|(role, _, _)| *role == Role::Image),
+        "removed generated image node should not remain exposed, got {updated:?}"
+    );
+    assert!(
+        !updated.iter().any(|(_, value, _)| value.as_deref() == Some("pre ") || value.as_deref() == Some(" post")),
+        "split mixed generated text should not remain exposed, got {updated:?}"
+    );
+}
+
+
 #[test]
 fn test_accessibility_generated_image_without_alt_text() {
     let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
