@@ -6295,6 +6295,23 @@ fn test_accessibility_predefined_iroha_counter_styles() {
     assert_eq!(values, vec!["い", "す", "イイ", "ロ"]);
 }
 
+
+#[test]
+fn test_accessibility_predefined_additive_counter_styles() {
+    let url = "data:text/html,<!DOCTYPE html><style>.a{counter-reset:n 16}.a::before{content:counter(n,hebrew)}.b{counter-reset:n 1234}.b::before{content:counter(n,hebrew)}.c{counter-reset:n 1234}.c::before{content:counter(n,upper-armenian)}.d{counter-reset:n 1234}.d::before{content:counter(n,lower-armenian)}.e{counter-reset:n 1234}.e::before{content:counter(n,georgian)}.f{counter-reset:n 20000}.f::before{content:counter(n,georgian)}</style><div class='a'>ra</div><div class='b'>rb</div><div class='c'>rc</div><div class='d'>rd</div><div class='e'>re</div><div class='f'>rf</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| {
+            matches!(value, "טז" | "א׳רלד" | "ՌՄԼԴ" | "ռմլդ" | "ჩსლდ" | "20000")
+        })
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["טז", "א׳רלד", "ՌՄԼԴ", "ռմլդ", "ჩსლდ", "20000"]);
+}
+
 #[test]
 fn test_accessibility_generated_content_counter_values() {
     let url = "data:text/html,<!DOCTYPE html><style>div{counter-increment:n 2}div::before{content:counter(n)}</style><div>one</div><div>two</div>";
