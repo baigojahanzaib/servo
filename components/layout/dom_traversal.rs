@@ -22,7 +22,7 @@ use crate::context::LayoutContext;
 use crate::dom::{BoxSlot, LayoutBox, NodeExt};
 use crate::flow::inline::SharedInlineStyles;
 use crate::lists::generate_counter_representation;
-use crate::quotes::quotes_for_lang;
+use crate::quotes::{QuoteResolution, quote_resolution_for_node, quotes_for_lang};
 use crate::replaced::ReplacedContents;
 use crate::style_ext::{Display, DisplayGeneratingBox, DisplayInside, DisplayOutside};
 
@@ -355,6 +355,7 @@ pub(crate) fn generate_pseudo_element_content(
 ) -> Vec<PseudoElementContentItem> {
     match &pseudo_element_info.style.get_counters().content {
         Content::Items(items) => {
+            let mut quote_occurrence = 0;
             items
                 .items
                 .iter()
@@ -385,10 +386,29 @@ pub(crate) fn generate_pseudo_element_content(
                                 .map(PseudoElementContentItem::Replaced)
                         },
                         ContentItem::OpenQuote | ContentItem::CloseQuote => {
-                            // TODO(xiaochengh): calculate quote depth
+                            let occurrence = quote_occurrence;
+                            quote_occurrence += 1;
+                            // `::marker` quote items are not yet simulated in flattened-tree order.
+                            // Preserve their historical depth-zero behavior rather than dropping
+                            // text that used to render before quote depth was implemented.
+                            let resolution = quote_resolution_for_node(
+                                context,
+                                pseudo_element_info.node,
+                                occurrence,
+                            )
+                            .unwrap_or(QuoteResolution {
+                                depth: 0,
+                                valid: true,
+                            });
+                            if !resolution.valid {
+                                return None;
+                            }
                             let maybe_quote = match &pseudo_element_info.style.get_list().quotes {
                                 Quotes::QuoteList(quote_list) => {
-                                    quote_list.0.first().map(|quote_pair| {
+                                    let index = resolution
+                                        .depth
+                                        .min(quote_list.0.len().saturating_sub(1));
+                                    quote_list.0.get(index).map(|quote_pair| {
                                         get_quote_from_pair(
                                             item,
                                             &*quote_pair.opening,
@@ -398,7 +418,8 @@ pub(crate) fn generate_pseudo_element_content(
                                 },
                                 Quotes::Auto => {
                                     let lang = &pseudo_element_info.style.get_font()._x_lang;
-                                    let quotes = quotes_for_lang(lang.0.as_ref(), 0);
+                                    let quotes =
+                                        quotes_for_lang(lang.0.as_ref(), resolution.depth);
                                     Some(get_quote_from_pair(
                                         item,
                                         &quotes.opening,

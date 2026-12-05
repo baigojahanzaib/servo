@@ -6433,6 +6433,71 @@ fn test_accessibility_nko_ordinal_counter_style() {
     assert_eq!(values, vec!["߁\u{307}", "߂\u{323}", "߂߁\u{307}", "߁߂߀\u{323}"]);
 }
 
+
+#[test]
+fn test_accessibility_nested_generated_quote_depth() {
+    let url = "data:text/html,<!DOCTYPE html><meta charset='utf-8'><style>div{quotes:'\\AB' '\\BB' '\\2039' '\\203A'}q::before{content:open-quote}q::after{content:close-quote}</style><div><q>one<q>two<q>three</q></q></q></div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| {
+            matches!(value, "«" | "»" | "‹" | "›")
+        })
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["«", "‹", "‹", "›", "›", "»"]);
+}
+
+#[test]
+fn test_accessibility_display_contents_generated_quote_depth() {
+    let url = "data:text/html,<!DOCTYPE html><meta charset='utf-8'><style>body{quotes:'\\AB' '\\BB' '\\2039' '\\203A'}.x{display:contents}.x::before,q::before{content:open-quote}.x::after,q::after{content:close-quote}</style><div class='x'><q>inner</q></div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| {
+            matches!(value, "«" | "»" | "‹" | "›")
+        })
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["«", "‹", "›", "»"]);
+}
+
+#[test]
+fn test_accessibility_phantom_and_unmatched_generated_quotes() {
+    let url = "data:text/html,<!DOCTYPE html><meta charset='utf-8'><style>blockquote p::before{content:open-quote}blockquote p::after{content:no-close-quote}blockquote p.last::after{content:close-quote}.x::before{content:close-quote 'x'}</style><blockquote><p>one</p><p>two</p><p class='last'>three</p></blockquote><div class='x'>end</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| {
+            matches!(value, "“" | "”" | "x")
+        })
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["“", "“", "“", "”", "x"]);
+}
+
+#[test]
+fn test_accessibility_unclosed_generated_quote_depth_across_siblings() {
+    let url = "data:text/html,<!DOCTYPE html><meta charset='utf-8'><style>body{quotes:'\\AB' '\\BB' '\\2039' '\\203A'}.opener::before,q::before{content:open-quote}q::after{content:close-quote}</style><div class='opener'>x</div><div><q>inner</q></div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| {
+            matches!(value, "«" | "»" | "‹" | "›")
+        })
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["«", "‹", "›"]);
+}
+
 #[test]
 fn test_accessibility_generated_content_counter_values() {
     let url = "data:text/html,<!DOCTYPE html><style>div{counter-increment:n 2}div::before{content:counter(n)}</style><div>one</div><div>two</div>";
