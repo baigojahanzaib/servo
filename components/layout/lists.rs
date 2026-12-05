@@ -3,7 +3,8 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use style::counter_style::{
-    CounterBound, CounterStyle, CounterStyleRule, Symbol, SymbolsType, System,
+    AdditiveSymbols, CounterBound, CounterRanges, CounterStyle, CounterStyleRule, Fallback,
+    Negative, Pad, Symbol, Symbols, SymbolsType, System,
 };
 use style::properties::longhands::list_style_type::computed_value::T as ListStyleType;
 use style::values::computed::Image;
@@ -205,6 +206,141 @@ fn lookup_counter_style_rule(
 }
 
 #[derive(Clone)]
+enum EffectiveCounterAlgorithm {
+    System {
+        system: System,
+        symbols: Option<Symbols>,
+        additive_symbols: Option<AdditiveSymbols>,
+    },
+    PredefinedDecimal {
+        intrinsic_minimum_length: usize,
+    },
+    Predefined(style::Atom),
+}
+
+/// The descriptors used to generate a counter representation after flattening
+/// `system: extends` chains. Descriptors explicitly present on the extending
+/// rule override the extended rule; the remaining descriptors are inherited.
+#[derive(Clone)]
+struct EffectiveCounterStyle {
+    algorithm: EffectiveCounterAlgorithm,
+    negative: Option<Negative>,
+    prefix: Option<Symbol>,
+    suffix: Option<Symbol>,
+    range: Option<CounterRanges>,
+    pad: Option<Pad>,
+    fallback: Option<Fallback>,
+}
+
+fn decimal_counter_representation(value: i32) -> CustomCounterRepresentation {
+    CustomCounterRepresentation {
+        magnitude: value.to_string(),
+        negative_prefix: String::new(),
+        negative_suffix: String::new(),
+        prefix: None,
+        suffix: None,
+        pad: None,
+    }
+}
+
+fn merge_extended_descriptors(
+    extended: &mut EffectiveCounterStyle,
+    rule: &CounterStyleRule,
+) {
+    let descriptors = rule.descriptors();
+    if let Some(negative) = descriptors.negative.as_ref() {
+        extended.negative = Some(negative.clone());
+    }
+    if let Some(prefix) = descriptors.prefix.as_ref() {
+        extended.prefix = Some(prefix.clone());
+    }
+    if let Some(suffix) = descriptors.suffix.as_ref() {
+        extended.suffix = Some(suffix.clone());
+    }
+    if let Some(range) = descriptors.range.as_ref() {
+        extended.range = Some(range.clone());
+    }
+    if let Some(pad) = descriptors.pad.as_ref() {
+        extended.pad = Some(pad.clone());
+    }
+    if let Some(fallback) = descriptors.fallback.as_ref() {
+        extended.fallback = Some(fallback.clone());
+    }
+}
+
+fn resolve_effective_counter_style(
+    context: &LayoutContext,
+    rule: &CounterStyleRule,
+    depth: usize,
+) -> Option<EffectiveCounterStyle> {
+    if depth >= 16 {
+        return Some(EffectiveCounterStyle {
+            algorithm: EffectiveCounterAlgorithm::Predefined(atom!("decimal")),
+            negative: None,
+            prefix: None,
+            suffix: None,
+            range: None,
+            pad: None,
+            fallback: None,
+        });
+    }
+
+    let descriptors = rule.descriptors();
+    if let System::Extends(name) = rule.resolved_system() {
+        let mut extended = resolve_named_effective_counter_style(context, &name.0, depth + 1)?;
+        merge_extended_descriptors(&mut extended, rule);
+        return Some(extended);
+    }
+
+    Some(EffectiveCounterStyle {
+        algorithm: EffectiveCounterAlgorithm::System {
+            system: rule.resolved_system().clone(),
+            symbols: descriptors.symbols.clone(),
+            additive_symbols: descriptors.additive_symbols.clone(),
+        },
+        negative: descriptors.negative.clone(),
+        prefix: descriptors.prefix.clone(),
+        suffix: descriptors.suffix.clone(),
+        range: descriptors.range.clone(),
+        pad: descriptors.pad.clone(),
+        fallback: descriptors.fallback.clone(),
+    })
+}
+
+fn resolve_named_effective_counter_style(
+    context: &LayoutContext,
+    name: &style::Atom,
+    depth: usize,
+) -> Option<EffectiveCounterStyle> {
+    if depth >= 16 {
+        return None;
+    }
+    if let Some(rule) = lookup_counter_style_rule(context, name) {
+        return resolve_effective_counter_style(context, &rule, depth + 1);
+    }
+    let algorithm = if name == &atom!("decimal") {
+        EffectiveCounterAlgorithm::PredefinedDecimal {
+            intrinsic_minimum_length: 0,
+        }
+    } else if name == &atom!("decimal-leading-zero") {
+        EffectiveCounterAlgorithm::PredefinedDecimal {
+            intrinsic_minimum_length: 2,
+        }
+    } else {
+        EffectiveCounterAlgorithm::Predefined(name.clone())
+    };
+    Some(EffectiveCounterStyle {
+        algorithm,
+        negative: None,
+        prefix: None,
+        suffix: None,
+        range: None,
+        pad: None,
+        fallback: None,
+    })
+}
+
+#[derive(Clone)]
 struct CustomCounterRepresentation {
     magnitude: String,
     negative_prefix: String,
@@ -215,14 +351,7 @@ struct CustomCounterRepresentation {
 }
 
 impl CustomCounterRepresentation {
-    fn counter_text(&self) -> String {
-        format!(
-            "{}{}{}",
-            self.negative_prefix, self.magnitude, self.negative_suffix
-        )
-    }
-
-    fn marker_text(&self, default_suffix: &str) -> String {
+    fn padded_magnitude(&self) -> String {
         let mut magnitude = self.magnitude.clone();
         if let Some((minimum_length, pad_symbol)) = &self.pad {
             let length = magnitude.chars().count() +
@@ -233,28 +362,28 @@ impl CustomCounterRepresentation {
                 magnitude.insert_str(0, &pad_symbol.repeat(missing));
             }
         }
+        magnitude
+    }
+
+    fn counter_text(&self) -> String {
+        format!(
+            "{}{}{}",
+            self.negative_prefix,
+            self.padded_magnitude(),
+            self.negative_suffix
+        )
+    }
+
+    fn marker_text(&self, default_suffix: &str) -> String {
         format!(
             "{}{}{}{}{}",
             self.prefix.as_deref().unwrap_or_default(),
             self.negative_prefix,
-            magnitude,
+            self.padded_magnitude(),
             self.negative_suffix,
             self.suffix.as_deref().unwrap_or(default_suffix),
         )
     }
-}
-
-fn counter_style_descriptors(rule: &CounterStyleRule) -> (Option<String>, Option<String>, Option<(i32, String)>) {
-    let descriptors = rule.descriptors();
-    (
-        descriptors.prefix.as_ref().map(|symbol| symbol_to_string(symbol).to_string()),
-        descriptors.suffix.as_ref().map(|symbol| symbol_to_string(symbol).to_string()),
-        descriptors.pad.as_ref().and_then(|pad| {
-            pad.0.resolve().map(|length| {
-                (length.max(0), symbol_to_string(&pad.1).to_string())
-            })
-        }),
-    )
 }
 
 fn counter_value_in_ranges(
@@ -279,121 +408,144 @@ fn counter_value_in_ranges(
 
 fn fallback_counter_representation(
     context: &LayoutContext,
-    rule: &CounterStyleRule,
+    fallback: Option<&Fallback>,
     value: i32,
     depth: usize,
 ) -> CustomCounterRepresentation {
     if depth >= 16 {
-        return CustomCounterRepresentation {
-            magnitude: value.to_string(),
-            negative_prefix: String::new(),
-            negative_suffix: String::new(),
-            prefix: None,
-            suffix: None,
-            pad: None,
-        };
+        return decimal_counter_representation(value);
     }
-    let fallback = rule
-        .descriptors()
-        .fallback
-        .as_ref()
-        .map(|fallback| fallback.0.clone());
-    let Some(name) = fallback else {
-        return CustomCounterRepresentation {
-            magnitude: value.to_string(),
-            negative_prefix: String::new(),
-            negative_suffix: String::new(),
-            prefix: None,
-            suffix: None,
-            pad: None,
-        };
+    let Some(fallback) = fallback else {
+        return decimal_counter_representation(value);
     };
-    generate_named_counter_representation_parts(context, &name.0, value, depth + 1)
+    generate_named_counter_representation_parts(context, &fallback.0.0, value, depth + 1)
 }
 
-fn generate_custom_counter_representation_parts(
+fn counter_style_metadata(
+    style: &EffectiveCounterStyle,
+) -> (Option<String>, Option<String>, Option<(i32, String)>) {
+    (
+        style.prefix.as_ref().map(|symbol| symbol_to_string(symbol).to_string()),
+        style.suffix.as_ref().map(|symbol| symbol_to_string(symbol).to_string()),
+        style.pad.as_ref().and_then(|pad| {
+            pad.0.resolve().map(|length| {
+                (length.max(0), symbol_to_string(&pad.1).to_string())
+            })
+        }),
+    )
+}
+
+fn generate_effective_counter_representation_parts(
     context: &LayoutContext,
-    rule: &CounterStyleRule,
+    style: &EffectiveCounterStyle,
     value: i32,
     depth: usize,
 ) -> CustomCounterRepresentation {
     if depth >= 16 {
-        return CustomCounterRepresentation {
-            magnitude: value.to_string(),
-            negative_prefix: String::new(),
-            negative_suffix: String::new(),
-            prefix: None,
-            suffix: None,
-            pad: None,
-        };
+        return decimal_counter_representation(value);
     }
-    let descriptors = rule.descriptors();
-    if let Some(ranges) = descriptors.range.as_ref() &&
+    if let Some(ranges) = style.range.as_ref() &&
         !counter_value_in_ranges(value, ranges)
     {
-        return fallback_counter_representation(context, rule, value, depth);
+        return fallback_counter_representation(context, style.fallback.as_ref(), value, depth);
     }
 
     let mut negative_prefix = String::new();
     let mut negative_suffix = String::new();
-    let magnitude = match rule.resolved_system() {
-        System::Cyclic => descriptors
-            .symbols
-            .as_ref()
-            .map(|symbols| cyclic_symbols_representation(value, symbols.0.as_ref())),
-        System::Numeric => descriptors.symbols.as_ref().and_then(|symbols| {
-            let symbols = symbols.0.as_ref();
-            (symbols.len() >= 2).then(|| {
-                if value < 0 {
-                    if let Some(negative) = descriptors.negative.as_ref() {
-                        negative_prefix = symbol_to_string(&negative.0).to_string();
-                        negative_suffix = negative
-                            .1
-                            .as_ref()
-                            .map(symbol_to_string)
-                            .unwrap_or_default()
-                            .to_string();
-                    } else {
-                        negative_prefix = "-".into();
-                    }
+    let magnitude = match &style.algorithm {
+        EffectiveCounterAlgorithm::PredefinedDecimal {
+            intrinsic_minimum_length,
+        } => {
+            if value < 0 {
+                if let Some(negative) = style.negative.as_ref() {
+                    negative_prefix = symbol_to_string(&negative.0).to_string();
+                    negative_suffix = negative
+                        .1
+                        .as_ref()
+                        .map(symbol_to_string)
+                        .unwrap_or_default()
+                        .to_string();
+                } else {
+                    negative_prefix = "-".into();
                 }
-                numeric_symbols_magnitude((value as i64).abs(), symbols)
-            })
-        }),
-        System::Alphabetic => descriptors.symbols.as_ref().and_then(|symbols| {
-            let symbols = symbols.0.as_ref();
-            (value > 0 && symbols.len() >= 2)
-                .then(|| alphabetic_symbols_representation(value, symbols))
-        }),
-        System::Symbolic => descriptors.symbols.as_ref().and_then(|symbols| {
-            let symbols = symbols.0.as_ref();
-            (value > 0 && !symbols.is_empty())
-                .then(|| symbolic_symbols_representation(value, symbols))
-        }),
-        System::Fixed {
-            first_symbol_value,
-        } => descriptors.symbols.as_ref().and_then(|symbols| {
-            let first_symbol_value = first_symbol_value
+            }
+            let digits = (value as i64).abs().to_string();
+            let intrinsic_padding = if style.pad.is_some() {
+                0
+            } else {
+                intrinsic_minimum_length.saturating_sub(
+                    digits.len() +
+                        negative_prefix.chars().count() +
+                        negative_suffix.chars().count(),
+                )
+            };
+            Some(format!("{}{}", "0".repeat(intrinsic_padding), digits))
+        },
+        EffectiveCounterAlgorithm::Predefined(name) => Some(generate_predefined_counter_representation(
+            &CounterStyle::Name(style::values::CustomIdent(name.clone())),
+            value,
+        )),
+        EffectiveCounterAlgorithm::System {
+            system,
+            symbols,
+            additive_symbols,
+        } => match system {
+            System::Cyclic => symbols
                 .as_ref()
-                .and_then(|value| value.resolve())
-                .unwrap_or(1);
-            let symbols = symbols.0.as_ref();
-            let index = value as i64 - first_symbol_value as i64;
-            (0..symbols.len() as i64)
-                .contains(&index)
-                .then(|| symbol_to_string(&symbols[index as usize]).to_string())
-        }),
-        System::Additive => descriptors
-            .additive_symbols
-            .as_ref()
-            .and_then(|symbols| additive_symbols_representation(value, symbols)),
-        System::Extends(_) => None,
+                .map(|symbols| cyclic_symbols_representation(value, symbols.0.as_ref())),
+            System::Numeric => symbols.as_ref().and_then(|symbols| {
+                let symbols = symbols.0.as_ref();
+                (symbols.len() >= 2).then(|| {
+                    if value < 0 {
+                        if let Some(negative) = style.negative.as_ref() {
+                            negative_prefix = symbol_to_string(&negative.0).to_string();
+                            negative_suffix = negative
+                                .1
+                                .as_ref()
+                                .map(symbol_to_string)
+                                .unwrap_or_default()
+                                .to_string();
+                        } else {
+                            negative_prefix = "-".into();
+                        }
+                    }
+                    numeric_symbols_magnitude((value as i64).abs(), symbols)
+                })
+            }),
+            System::Alphabetic => symbols.as_ref().and_then(|symbols| {
+                let symbols = symbols.0.as_ref();
+                (value > 0 && symbols.len() >= 2)
+                    .then(|| alphabetic_symbols_representation(value, symbols))
+            }),
+            System::Symbolic => symbols.as_ref().and_then(|symbols| {
+                let symbols = symbols.0.as_ref();
+                (value > 0 && !symbols.is_empty())
+                    .then(|| symbolic_symbols_representation(value, symbols))
+            }),
+            System::Fixed {
+                first_symbol_value,
+            } => symbols.as_ref().and_then(|symbols| {
+                let first_symbol_value = first_symbol_value
+                    .as_ref()
+                    .and_then(|value| value.resolve())
+                    .unwrap_or(1);
+                let symbols = symbols.0.as_ref();
+                let index = value as i64 - first_symbol_value as i64;
+                (0..symbols.len() as i64)
+                    .contains(&index)
+                    .then(|| symbol_to_string(&symbols[index as usize]).to_string())
+            }),
+            System::Additive => additive_symbols
+                .as_ref()
+                .and_then(|symbols| additive_symbols_representation(value, symbols)),
+            System::Extends(_) => unreachable!("extends systems are flattened before generation"),
+        },
     };
 
     let Some(magnitude) = magnitude else {
-        return fallback_counter_representation(context, rule, value, depth);
+        return fallback_counter_representation(context, style.fallback.as_ref(), value, depth);
     };
-    let (prefix, suffix, pad) = counter_style_descriptors(rule);
+    let (prefix, suffix, pad) = counter_style_metadata(style);
     CustomCounterRepresentation {
         magnitude,
         negative_prefix,
@@ -402,6 +554,18 @@ fn generate_custom_counter_representation_parts(
         suffix,
         pad,
     }
+}
+
+fn generate_custom_counter_representation_parts(
+    context: &LayoutContext,
+    rule: &CounterStyleRule,
+    value: i32,
+    depth: usize,
+) -> CustomCounterRepresentation {
+    let Some(style) = resolve_effective_counter_style(context, rule, depth) else {
+        return decimal_counter_representation(value);
+    };
+    generate_effective_counter_representation_parts(context, &style, value, depth)
 }
 
 fn generate_custom_counter_representation(
@@ -526,7 +690,8 @@ fn generate_predefined_counter_representation(
         if name.0 == atom!("decimal-leading-zero") {
             let sign = if value < 0 { "-" } else { "" };
             let digits = (value as i64).abs().to_string();
-            return format!("{sign}{}{}", "0".repeat(2usize.saturating_sub(digits.len())), digits);
+            let padding = 2usize.saturating_sub(digits.len() + sign.len());
+            return format!("{sign}{}{}", "0".repeat(padding), digits);
         }
         if name.0 == atom!("lower-alpha") || name.0 == atom!("lower-latin") {
             if let Some(representation) = alphabetic_representation(value, false) {
