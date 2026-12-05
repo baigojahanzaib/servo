@@ -22,6 +22,7 @@ Linux validation, not native macOS VoiceOver validation:
 
 - `cargo check -p servo --no-default-features --features harfrust` passes;
 - `test_accessibility_empty_contenteditable_text_alignment_geometry` passes for center, right, center with text indent, and `text-align-last:end` overrides;
+- `test_accessibility_empty_contenteditable_vertical_text_alignment_geometry` passes for vertical center alignment and a `text-align-last:end` override;
 - existing horizontal/dynamic and vertical empty-editable insertion geometry tests pass unchanged.
 
 ## Remaining limitations
