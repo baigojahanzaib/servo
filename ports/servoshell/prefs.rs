@@ -773,6 +773,8 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
         sandbox: cmd_args.sandbox,
         random_pipeline_closure_probability: cmd_args.random_pipeline_closure_probability,
         random_pipeline_closure_seed: cmd_args.random_pipeline_closure_seed,
+        config_dir: config_directory,
+        temporary_storage,
         storage_directory,
         cache_directory,
         shaders_path: cmd_args.shaders,
