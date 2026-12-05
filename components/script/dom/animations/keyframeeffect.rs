@@ -7,7 +7,7 @@ use std::ops::ControlFlow;
 use std::ptr::NonNull;
 use std::sync::LazyLock;
 
-use cssparser::Parser;
+use cssparser::{Parser, Token};
 use dom_struct::dom_struct;
 use js::context::JSContext;
 use js::conversions::{
@@ -48,8 +48,9 @@ use style::properties::{
     SourcePropertyDeclaration,
 };
 use style::stylesheets::CssRuleType;
-use style::values::specified::Number as CssNumber;
-use style_traits::{CssWriter, ParsingMode, ToCss};
+use style::typed_om::NumericBaseType;
+use style::values::specified::calc::{CalcNode, CalcParseFlags, Leaf, PercentageContext};
+use style_traits::{CssWriter, ParseError, ParsingMode, ToCss};
 
 use crate::css::css::parser_context_for_document;
 use crate::dom::Document;
@@ -216,7 +217,7 @@ impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
 
         // Step 7. Initialize the set of keyframes by performing the procedure defined for setKeyframes()
         // passing keyframes as the input.
-        effect.SetKeyframes(cx, keyframes);
+        effect.SetKeyframes(cx, keyframes)?;
 
         Ok(effect)
     }
@@ -604,7 +605,8 @@ fn process_property_indexed_keyframes(
 
         match property_name.as_str() {
             "offset" => {
-                frame_offsets = scalar_or_sequence_f64(cx, property_value.handle());
+                frame_offsets =
+                    scalar_or_sequence_offsets(cx, property_value.handle(), &parser_context)?;
             },
             "easing" => {
                 easing_values = scalar_or_sequence_strings(cx, property_value.handle())?;
@@ -804,51 +806,49 @@ fn scalar_or_sequence_strings(cx: &mut JSContext, value: HandleValue) -> Fallibl
     }
 }
 
-/// Convert a JS value that is either a scalar number or an array of numbers
-/// into per-frame offsets.
+/// Convert a JS value that is either a scalar offset or an array of offsets
+/// into per-frame offsets. Numeric conversion follows the ordinary WebIDL
+/// conversion; strings that remain non-numeric can additionally be resolvable
+/// numeric CSS calc() expressions.
 #[expect(unsafe_code)]
-fn scalar_or_sequence_f64(cx: &mut JSContext, value: HandleValue) -> Vec<Option<f64>> {
-    fn read_number(cx: &mut JSContext, v: HandleValue) -> Option<f64> {
-        if v.is_number() {
-            return Some(v.to_number());
-        }
-        if v.is_null_or_undefined() {
-            return None;
-        }
-        match DOMString::from_jsval(cx, v, StringificationBehavior::Default) {
-            Ok(ConversionResult::Success(dom_string)) => {
-                dom_string.str().trim().parse::<f64>().ok()
-            },
-            _ => None,
-        }
+fn scalar_or_sequence_offsets(
+    cx: &mut JSContext,
+    value: HandleValue,
+    parser_context: &ParserContext<'_>,
+) -> Fallible<Vec<Option<f64>>> {
+    fn read_offset(
+        cx: &mut JSContext,
+        v: HandleValue,
+        parser_context: &ParserContext<'_>,
+    ) -> Fallible<Option<f64>> {
+        Ok(convert_keyframe_offset(cx, v, parser_context)?.map(|offset| *offset))
     }
+
     let mut array_flag = false;
     if value.is_object() && !unsafe { IsArrayObject(cx, value, &mut array_flag) } {
-        return Vec::new();
+        return Err(Error::JSFailed);
     }
     if !array_flag {
-        return read_number(cx, value).map(|n| vec![Some(n)]).unwrap_or_default();
+        return Ok(vec![read_offset(cx, value, parser_context)?]);
     }
     rooted!(&in(cx) let array_obj = value.to_object());
     let mut len = 0;
     if !unsafe { GetArrayLength(cx, array_obj.handle(), &mut len) } {
-        return Vec::new();
+        return Err(Error::JSFailed);
     }
     let mut result = Vec::new();
     for index in 0..len {
         rooted!(&in(cx) let mut id: PropertyKey);
         if !unsafe { JS_IndexToId(cx, index, id.handle_mut()) } {
-            result.push(None);
-            continue;
+            return Err(Error::JSFailed);
         }
         rooted!(&in(cx) let mut element = UndefinedValue());
         if !JS_GetPropertyByIdSafe(cx, array_obj.handle(), id.handle(), element.handle_mut()) {
-            result.push(None);
-            continue;
+            return Err(Error::JSFailed);
         }
-        result.push(read_number(cx, element.handle()));
+        result.push(read_offset(cx, element.handle(), parser_context)?);
     }
-    result
+    Ok(result)
 }
 
 /// Convert the manually represented keyframe offset member.
@@ -873,18 +873,36 @@ fn convert_keyframe_offset(
         return Ok(Some(Finite::wrap(number)));
     }
 
-    // CSS numeric calc() strings are not numbers after ordinary WebIDL
-    // conversion. Parse them as CSS <number> values and accept only calc
-    // expressions that resolve without layout context.
+    // CSS numeric math-function strings are not numbers after ordinary WebIDL
+    // conversion. Parse them as calc trees, treating percentages as fractions
+    // of the 0..1 offset range as browser-compatible keyframe offsets do.
     if raw_value.is_string() {
         rooted!(&in(cx) let js_string = raw_value.to_string());
         if let Some(js_string) = NonNull::new(js_string.get()) {
             let input = unsafe { jsstr_to_string(cx, js_string) };
             let mut parser = Parser::new(&input);
             if let Some(number) = parser
-                .parse_entirely(|input| CssNumber::parse(parser_context, input))
+                .parse_entirely(|input| -> Result<Option<f32>, ParseError> {
+                    let function = match *input.next()? {
+                        Token::Function(ref name) => CalcNode::math_function(parser_context, name)?,
+                        _ => return Err(ParseError::unexpected_token()),
+                    };
+                    let node = CalcNode::parse(
+                        parser_context,
+                        input,
+                        function,
+                        CalcParseFlags::new(PercentageContext::allowed_with_hint(
+                            NumericBaseType::Percent,
+                        )),
+                    )?;
+                    Ok(match node.resolve() {
+                        Ok(Leaf::Number(number)) => Some(number.get()),
+                        Ok(Leaf::Percentage(percentage)) => Some(percentage.get()),
+                        _ => None,
+                    })
+                })
                 .ok()
-                .and_then(|number| number.resolve())
+                .flatten()
                 .filter(|number| number.is_finite())
             {
                 return Ok(Some(Finite::wrap(number as f64)));
