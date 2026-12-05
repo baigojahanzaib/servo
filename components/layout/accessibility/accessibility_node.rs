@@ -409,6 +409,7 @@ struct GeneratedTextContent {
     text: String,
     bounds: Option<accesskit::Rect>,
     character_geometry: Option<crate::query::TextCharacterGeometry>,
+    is_image_alternative: bool,
 }
 
 fn text_for_generated_text_fragment(
@@ -442,25 +443,39 @@ fn collect_generated_fragment_text(fragment: &Fragment, text: &mut String) {
     }
 }
 
-fn generated_content_alternative_text_from_style(style: &ComputedValues) -> Option<String> {
+struct GeneratedContentAlternativeText {
+    text: String,
+    contains_image: bool,
+}
+
+fn generated_content_alternative_text_from_style(
+    style: &ComputedValues,
+) -> Option<GeneratedContentAlternativeText> {
     let Content::Items(items) = &style.get_counters().content else {
         return None;
     };
     if items.alt_start == items.items.len() {
         return None;
     }
-    Some(
-        items.items[items.alt_start..]
-            .iter()
-            .filter_map(|item| match item {
-                ContentItem::String(string) => Some(string.as_ref() as &str),
-                _ => None,
-            })
-            .collect(),
-    )
+    let contains_image = items.items[..items.alt_start]
+        .iter()
+        .any(|item| matches!(item, ContentItem::Image(_)));
+    let text = items.items[items.alt_start..]
+        .iter()
+        .filter_map(|item| match item {
+            ContentItem::String(string) => Some(string.as_ref() as &str),
+            _ => None,
+        })
+        .collect();
+    Some(GeneratedContentAlternativeText {
+        text,
+        contains_image,
+    })
 }
 
-fn generated_content_alternative_text(fragment: &Fragment) -> Option<String> {
+fn generated_content_alternative_text(
+    fragment: &Fragment,
+) -> Option<GeneratedContentAlternativeText> {
     match fragment {
         Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => {
             generated_content_alternative_text_from_style(&box_fragment.style())
@@ -497,11 +512,16 @@ fn generated_content_for_pseudo(
     let alternative_text = fragments
         .iter()
         .find_map(generated_content_alternative_text);
-    if alternative_text.as_deref() == Some("") {
+    if alternative_text.as_ref().is_some_and(|text| text.text.is_empty()) {
         return None;
     }
     let uses_alternative_text = alternative_text.is_some();
-    let text = alternative_text.unwrap_or(rendered_text);
+    let is_image_alternative = alternative_text
+        .as_ref()
+        .is_some_and(|text| text.contains_image);
+    let text = alternative_text
+        .map(|alternative| alternative.text)
+        .unwrap_or(rendered_text);
     if text.is_empty() {
         return None;
     }
@@ -528,6 +548,7 @@ fn generated_content_for_pseudo(
         text,
         bounds,
         character_geometry,
+        is_image_alternative,
     })
 }
 
@@ -950,7 +971,7 @@ impl AccessibilityNode {
                 &node,
                 content,
                 weak_self.clone(),
-                Role::ListMarker,
+                Self::generated_text_role(content, Role::ListMarker),
                 update,
             );
             desired_children.push(DesiredChild {
@@ -968,7 +989,7 @@ impl AccessibilityNode {
                 &node,
                 content,
                 weak_self.clone(),
-                Role::Label,
+                Self::generated_text_role(content, Role::Label),
                 update,
             );
             desired_children.push(DesiredChild {
@@ -1000,7 +1021,7 @@ impl AccessibilityNode {
                 &node,
                 content,
                 weak_self.clone(),
-                Role::Label,
+                Self::generated_text_role(content, Role::Label),
                 update,
             );
             desired_children.push(DesiredChild {
@@ -1082,6 +1103,14 @@ impl AccessibilityNode {
         (id, node)
     }
 
+    fn generated_text_role(content: &GeneratedTextContent, default_role: Role) -> Role {
+        if content.is_image_alternative {
+            Role::Image
+        } else {
+            default_role
+        }
+    }
+
     fn update_generated_text_node(
         node: &ArcRefCell<AccessibilityNode>,
         content: &GeneratedTextContent,
@@ -1092,8 +1121,14 @@ impl AccessibilityNode {
         let mut node = node.borrow_mut();
         node.parent_node = Some(parent);
         node.set_role(role);
-        node.set_value(&content.text);
-        node.set_text_segmentation_for_text(&content.text);
+        if role == Role::Image {
+            node.set_label(&content.text);
+            node.clear_value();
+        } else {
+            node.clear_label();
+            node.set_value(&content.text);
+            node.set_text_segmentation_for_text(&content.text);
+        }
         node.clear_hidden();
         match content.bounds {
             Some(bounds) => node.set_bounds(bounds),

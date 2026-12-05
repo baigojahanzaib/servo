@@ -6117,8 +6117,15 @@ fn test_accessibility_generated_image_alt_text() {
         .filter_map(|node| node.value())
         .collect();
     assert!(
-        values.iter().any(|value| value == "New!"),
-        "generated image alt text should be exposed even without rendered text, got {values:?}"
+        !values.iter().any(|value| value == "New!"),
+        "generated image alternative text should be a name rather than text value, got {values:?}"
+    );
+    let image = find_first_matching_node(root, |node| {
+        node.role() == Role::Image && node.label().as_deref() == Some("New!")
+    });
+    assert!(
+        image.is_some(),
+        "generated image alt text should be exposed as an image object's accessible name"
     );
 }
 
