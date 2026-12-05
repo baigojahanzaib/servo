@@ -47,8 +47,15 @@ fn layout_node_is_within(node: LayoutDom<'_, Node>, ancestor: LayoutDom<'_, Node
     false
 }
 
+fn is_editable_line_break(node: LayoutDom<'_, Node>) -> bool {
+    let node = ServoLayoutNode::from(node);
+    node.as_element()
+        .is_some_and(|element| element.local_name() == &local_name!("br")) &&
+        node.is_editable_or_editing_host()
+}
+
 fn first_text_node_in_subtree(node: LayoutDom<'_, Node>) -> Option<LayoutDom<'_, Node>> {
-    if node.is_text_node_for_layout() {
+    if node.is_text_node_for_layout() || is_editable_line_break(node) {
         return Some(node);
     }
     let mut child = node.first_child_ref();
@@ -62,7 +69,7 @@ fn first_text_node_in_subtree(node: LayoutDom<'_, Node>) -> Option<LayoutDom<'_,
 }
 
 fn last_text_node_in_subtree(node: LayoutDom<'_, Node>) -> Option<LayoutDom<'_, Node>> {
-    if node.is_text_node_for_layout() {
+    if node.is_text_node_for_layout() || is_editable_line_break(node) {
         return Some(node);
     }
     let mut child = node.last_child_ref();
@@ -79,6 +86,12 @@ fn text_selection_endpoint(
     node: LayoutDom<'_, Node>,
     utf16_offset: u32,
 ) -> Option<AccessibilityDocumentSelectionEndpoint> {
+    if is_editable_line_break(node) {
+        return Some(AccessibilityDocumentSelectionEndpoint {
+            node: node.opaque(),
+            offset: Utf32CodeUnits(utf16_offset.min(1)),
+        });
+    }
     if !node.is_text_node_for_layout() {
         return None;
     }
@@ -92,6 +105,12 @@ fn text_selection_endpoint(
 fn text_selection_endpoint_at_text_end(
     node: LayoutDom<'_, Node>,
 ) -> Option<AccessibilityDocumentSelectionEndpoint> {
+    if is_editable_line_break(node) {
+        return Some(AccessibilityDocumentSelectionEndpoint {
+            node: node.opaque(),
+            offset: Utf32CodeUnits(1),
+        });
+    }
     if !node.is_text_node_for_layout() {
         return None;
     }

@@ -3540,6 +3540,73 @@ fn test_accessibility_empty_contenteditable_text_run_lifecycle() {
 }
 
 #[test]
+fn test_accessibility_contenteditable_line_break_caret() {
+    let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'>one<br></div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "const editable=document.getElementById('editable'); editable.focus(); getSelection().collapse(editable,2);",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let line_break = find_first_matching_node(root, |node| {
+        node.role() == Role::TextRun && node.value().as_deref() == Some("\n")
+    })
+    .expect("Editable line break should be exposed as a newline text run");
+    let editable = find_first_matching_node(root, |node| {
+        node.data().is_content_editable() == Some(true)
+    })
+    .expect("Contenteditable host should be exposed");
+    let selection = editable.data().text_selection().expect("Caret should be exposed");
+    assert_eq!(selection.anchor.node, line_break.locate().0);
+    assert_eq!(selection.focus.node, line_break.locate().0);
+    assert_eq!(selection.anchor.character_index, 1);
+    assert_eq!(selection.focus.character_index, 1);
+}
+
+#[test]
+fn test_accessibility_contenteditable_line_break_set_text_selection_action() {
+    let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'>one<br></div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('editable').focus();",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let (target_node, target_tree, line_break_node) = {
+        let root = assert_tree_structure_and_get_root_web_area(&tree);
+        let editable = find_first_matching_node(root.clone(), |node| {
+            node.data().is_content_editable() == Some(true)
+        })
+        .expect("Contenteditable host should be exposed");
+        let line_break = find_first_matching_node(root, |node| {
+            node.role() == Role::TextRun && node.value().as_deref() == Some("\n")
+        })
+        .expect("Editable line break should be exposed as a newline text run");
+        let (target_node, target_tree) = editable.locate();
+        (target_node, target_tree, line_break.locate().0)
+    };
+    let position = TextPosition { node: line_break_node, character_index: 1 };
+    servo_test.servo.forward_accessibility_action(ActionRequest {
+        action: Action::SetTextSelection,
+        target_tree,
+        target_node,
+        data: Some(ActionData::SetTextSelection(TextSelection { anchor: position, focus: position })),
+    });
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_eq!(
+        evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "const selection=getSelection(); [selection.anchorNode===document.getElementById('editable'),selection.anchorOffset,selection.isCollapsed].join(',')",
+        ),
+        Ok(JSValue::String("true,2,true".to_owned()))
+    );
+}
+
+#[test]
 fn test_accessibility_contenteditable_value_action() {
     let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'>initial</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
