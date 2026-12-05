@@ -357,6 +357,7 @@ pub(crate) fn generate_pseudo_element_content(
             items
                 .items
                 .iter()
+                .take(items.alt_start)
                 .filter_map(|item| {
                     match item {
                         ContentItem::String(s) => {

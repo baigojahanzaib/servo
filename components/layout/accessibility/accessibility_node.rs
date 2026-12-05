@@ -28,8 +28,9 @@ use style::Zero;
 use style::counter_style::CounterStyle;
 use style::computed_values::overflow_x::T as ComputedOverflow;
 use style::dom::{NodeInfo, OpaqueNode};
+use style::properties::ComputedValues;
 use style::selector_parser::PseudoElement;
-use style::values::computed::{BaselineShift, Image, TextDecorationLine};
+use style::values::computed::{BaselineShift, Content, ContentItem, Image, TextDecorationLine};
 use style::values::generics::font::LineHeight;
 
 use style::values::computed::font::SingleFontFamily;
@@ -441,6 +442,44 @@ fn collect_generated_fragment_text(fragment: &Fragment, text: &mut String) {
     }
 }
 
+fn generated_content_alternative_text_from_style(style: &ComputedValues) -> Option<String> {
+    let Content::Items(items) = &style.get_counters().content else {
+        return None;
+    };
+    if items.alt_start == items.items.len() {
+        return None;
+    }
+    Some(
+        items.items[items.alt_start..]
+            .iter()
+            .filter_map(|item| match item {
+                ContentItem::String(string) => Some(string.as_ref() as &str),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+fn generated_content_alternative_text(fragment: &Fragment) -> Option<String> {
+    match fragment {
+        Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => {
+            generated_content_alternative_text_from_style(&box_fragment.style())
+        },
+        Fragment::Positioning(positioning_fragment) => {
+            generated_content_alternative_text_from_style(&positioning_fragment.style.borrow())
+        },
+        Fragment::Text(text_fragment) => {
+            generated_content_alternative_text_from_style(&text_fragment.style())
+        },
+        Fragment::Image(image_fragment) => {
+            generated_content_alternative_text_from_style(&image_fragment.style.borrow())
+        },
+        Fragment::LayoutRoot(_) |
+        Fragment::AbsoluteOrFixedPositionedPlaceholder(_) |
+        Fragment::IFrame(_) => None,
+    }
+}
+
 fn generated_content_for_pseudo(
     dom_node: &ServoLayoutNode<'_>,
     pseudo: PseudoElement,
@@ -451,10 +490,18 @@ fn generated_content_for_pseudo(
         return None;
     }
 
-    let mut text = String::new();
+    let mut rendered_text = String::new();
     for fragment in &fragments {
-        collect_generated_fragment_text(fragment, &mut text);
+        collect_generated_fragment_text(fragment, &mut rendered_text);
     }
+    let alternative_text = fragments
+        .iter()
+        .find_map(generated_content_alternative_text);
+    if alternative_text.as_deref() == Some("") {
+        return None;
+    }
+    let uses_alternative_text = alternative_text.is_some();
+    let text = alternative_text.unwrap_or(rendered_text);
     if text.is_empty() {
         return None;
     }
@@ -466,9 +513,17 @@ fn generated_content_for_pseudo(
         })
         .reduce(|unioned_rect, rect| unioned_rect.union(&rect))
         .map(au_rect_to_accesskit_rect);
-    let character_geometry = dom_node.with_pseudo(pseudo).and_then(|pseudo_node| {
-        process_generated_text_character_geometry_request(context.layout_thread, pseudo_node, &text)
-    });
+    let character_geometry = if uses_alternative_text {
+        None
+    } else {
+        dom_node.with_pseudo(pseudo).and_then(|pseudo_node| {
+            process_generated_text_character_geometry_request(
+                context.layout_thread,
+                pseudo_node,
+                &text,
+            )
+        })
+    };
     Some(GeneratedTextContent {
         text,
         bounds,

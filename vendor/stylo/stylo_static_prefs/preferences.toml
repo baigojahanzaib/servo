@@ -17,7 +17,7 @@
 "layout.css.columns.enabled" = false
 "layout.css.contain.enabled" = false
 "layout.css.container-queries.enabled" = false
-"layout.css.content.alt-text.enabled" = false
+"layout.css.content.alt-text.enabled" = true
 "layout.css.corner-shape.enabled" = false
 "layout.css.counters.enabled" = false
 "layout.css.cross-fade.enabled" = false
