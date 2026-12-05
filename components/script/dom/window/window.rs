@@ -4410,9 +4410,19 @@ impl Window {
                                         node.index() + offset.min(1),
                                     );
                                 }
+                                let dom_offset = node
+                                    .layout_data()
+                                    .borrow()
+                                    .as_ref()
+                                    .and_then(|layout_data| {
+                                        layout_data.map_transformed_text_offset_to_dom_offset(
+                                            Utf32CodeUnits(offset),
+                                        )
+                                    })
+                                    .unwrap_or(Utf32CodeUnits(offset));
                                 RootedSelectionBoundary::new_with_utf32_offset(
                                     node,
-                                    Utf32CodeUnitsOrNodeOffset(offset),
+                                    Utf32CodeUnitsOrNodeOffset(dom_offset.0),
                                 )
                             };
                             let anchor = boundary_for_endpoint(
