@@ -3892,6 +3892,110 @@ fn test_accessibility_contenteditable_form_control_is_platform_leaf_text_unit() 
 }
 
 #[test]
+fn test_accessibility_contenteditable_selection_crossing_host_is_clamped() {
+    let url = "data:text/html,<!DOCTYPE html><div id='before'>before</div><div id='editable' contenteditable='plaintext-only'>inside</div><div id='after'>after</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('editable').focus();",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+
+    for (script, expected) in [
+        (
+            "before.firstChild,1,editable.firstChild,2",
+            Some((0, 2)),
+        ),
+        (
+            "editable.firstChild,2,after.firstChild,2",
+            Some((2, 6)),
+        ),
+        (
+            "before.firstChild,1,after.firstChild,2",
+            Some((0, 6)),
+        ),
+        (
+            "editable.firstChild,2,before.firstChild,1",
+            Some((2, 0)),
+        ),
+        (
+            "after.firstChild,1,after.firstChild,2",
+            None,
+        ),
+    ] {
+        let _ = evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            &format!(
+                "(()=>{{const before=document.getElementById('before'); const editable=document.getElementById('editable'); const after=document.getElementById('after'); getSelection().setBaseAndExtent({script})}})()",
+            ),
+        );
+        let selection_matches = |tree: &accesskit_consumer::Tree| {
+            let root = assert_tree_structure_and_get_root_web_area(tree);
+            let Some(editable) = find_first_matching_node(root, |node| {
+                node.data().is_content_editable() == Some(true)
+            }) else {
+                return false;
+            };
+            match (editable.data().text_selection(), expected) {
+                (Some(selection), Some((expected_anchor, expected_focus))) => {
+                    selection.anchor.character_index == expected_anchor &&
+                        selection.focus.character_index == expected_focus
+                },
+                (None, None) => true,
+                _ => false,
+            }
+        };
+        update_tree_until(&servo_test, &delegate, &mut tree, selection_matches);
+    }
+}
+
+#[test]
+fn test_accessibility_contenteditable_selection_spanning_multiple_hosts() {
+    let url = "data:text/html,<!DOCTYPE html><div id='before'>before</div><div id='first' contenteditable='plaintext-only'>one</div><div>separator</div><div id='second' contenteditable='plaintext-only'>two</div><div id='after'>after</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "(()=>{const before=document.getElementById('before'); const after=document.getElementById('after'); getSelection().setBaseAndExtent(before.firstChild,1,after.firstChild,1)})()",
+    );
+
+    let host_selection_matches = |tree: &accesskit_consumer::Tree, expected: Option<(usize, usize)>| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let hosts = find_all_matching_nodes_in_tree_order(root, |node| {
+            node.data().is_content_editable() == Some(true)
+        });
+        if hosts.len() != 2 {
+            return false;
+        }
+        hosts.iter().all(|host| {
+            match (host.data().text_selection(), expected) {
+                (Some(selection), Some((expected_anchor, expected_focus))) => {
+                    selection.anchor.character_index == expected_anchor &&
+                        selection.focus.character_index == expected_focus
+                },
+                (None, None) => true,
+                _ => false,
+            }
+        })
+    };
+    update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
+        host_selection_matches(tree, Some((0, 3)))
+    });
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "(()=>{const after=document.getElementById('after'); getSelection().setBaseAndExtent(after.firstChild,1,after.firstChild,2)})()",
+    );
+    update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
+        host_selection_matches(tree, None)
+    });
+}
+
+#[test]
 fn test_accessibility_contenteditable_collapsed_whitespace_caret() {
     let url = "data:text/html,<!DOCTYPE html><div id='editable' contenteditable='plaintext-only'>one  two</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);

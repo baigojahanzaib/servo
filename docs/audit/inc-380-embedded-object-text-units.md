@@ -34,5 +34,5 @@ Linux validation, not native macOS VoiceOver validation:
 
 - This covers atomic replaced editing elements: images, iframes, embeds, canvas, meter, progress, video, audio with controls, and data-bearing objects. It does not yet model every non-textual inline object or form control as an embedded object character.
 - Rendered object geometry is represented as one unit spanning the object's border box in its inline direction. Complex fragmentation, transforms, and vertical writing-mode details remain approximate.
-- Selections crossing outside the editing host remain unsupported.
+- Selections crossing outside the editing host were a remaining limitation at this increment; increment 381 adds host-local clamping.
 - This is an accessibility text-position representation, not visual caret painting or editing deletion behavior itself.
