@@ -157,7 +157,7 @@ impl RulesForUpdatingTheTextTrackRendering {
             let vtt_cue = cue.downcast::<VTTCue>().expect("Can only have WebVTT cues");
             let horizontal_snap_line = vtt_cue.horizontal_snap_line(automatic_line);
             if let Some(style) =
-                vtt_cue.horizontal_percentage_positioning_style(automatic_line, 0.0)
+                vtt_cue.horizontal_percentage_positioning_style(automatic_line, 0.0, 0.0)
             {
                 boxes.set_string_attribute(cx, &local_name!("style"), style.into());
             }
@@ -176,14 +176,10 @@ impl RulesForUpdatingTheTextTrackRendering {
             // Output consists only of earlier cue boxes. Measure those before
             // appending this box so the overlap loop cannot treat the box as
             // overlapping itself.
-            let output_rects: Vec<CueRect> = if horizontal_snap_line.is_some() {
-                cue_container
-                    .children()
-                    .filter_map(|child| cue_rect(cx, &child))
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let output_rects: Vec<CueRect> = cue_container
+                .children()
+                .filter_map(|child| cue_rect(cx, &child))
+                .collect();
             // Step 14.2.3. Add the CSS boxes in boxes to output.
             let _ = cue_container.AppendChild(cx, boxes.upcast());
             if let Some(line) = horizontal_snap_line {
@@ -194,6 +190,15 @@ impl RulesForUpdatingTheTextTrackRendering {
                     vtt_cue,
                     automatic_line,
                     line,
+                    output_rects,
+                );
+            } else {
+                avoid_horizontal_percentage_overlap(
+                    cx,
+                    cue_container,
+                    &boxes,
+                    vtt_cue,
+                    automatic_line,
                     output_rects,
                 );
             }
@@ -234,6 +239,103 @@ fn cue_rect(cx: &mut JSContext, node: &Node) -> Option<CueRect> {
         right: left + rect.size.width.to_f64_px(),
         bottom: top + rect.size.height.to_f64_px(),
     })
+}
+
+fn shifted(rect: CueRect, dy: f64) -> CueRect {
+    CueRect {
+        left: rect.left,
+        top: rect.top + dy,
+        right: rect.right,
+        bottom: rect.bottom + dy,
+    }
+}
+
+fn horizontally_overlaps(first: CueRect, second: CueRect) -> bool {
+    first.right.min(second.right) - first.left.max(second.left) > TITLE_AREA_EPSILON
+}
+
+fn vertical_overlap_displacement(
+    current: CueRect,
+    outputs: &[CueRect],
+    container: CueRect,
+    direction: f64,
+) -> Option<f64> {
+    let mut displacement = if direction < 0.0 && current.bottom > container.bottom {
+        container.bottom - TITLE_AREA_EPSILON - current.bottom
+    } else if direction > 0.0 && current.top < container.top {
+        container.top + TITLE_AREA_EPSILON - current.top
+    } else {
+        0.0
+    };
+    for _ in 0..64 {
+        let moved = shifted(current, displacement);
+        if moved.top < container.top - TITLE_AREA_EPSILON ||
+            moved.bottom > container.bottom + TITLE_AREA_EPSILON
+        {
+            return None;
+        }
+        let overlapping = outputs.iter().copied().find(|output| {
+            horizontally_overlaps(moved, *output) && moved.overlaps(*output)
+        });
+        let Some(output) = overlapping else {
+            return Some(displacement);
+        };
+        displacement = if direction < 0.0 {
+            output.top - TITLE_AREA_EPSILON - current.bottom
+        } else {
+            output.bottom + TITLE_AREA_EPSILON - current.top
+        };
+    }
+    None
+}
+
+/// Apply the continuous closest-position overlap adjustment used for horizontal
+/// percentage-line cues. Unlike snap-to-lines cues, this adjustment is not
+/// quantized to line heights. Horizontal movement and region-relative positioning
+/// remain outside this scoped implementation.
+fn avoid_horizontal_percentage_overlap(
+    cx: &mut JSContext,
+    cue_container: &Node,
+    boxes: &Element,
+    cue: &VTTCue,
+    automatic_line: Option<f64>,
+    output_rects: Vec<CueRect>,
+) {
+    if cue.horizontal_snap_line(automatic_line).is_some() {
+        return;
+    }
+    let box_node = boxes.upcast::<Node>();
+    let (Some(current), Some(container)) =
+        (cue_rect(cx, box_node), cue_rect(cx, cue_container))
+    else {
+        return;
+    };
+    let overlaps_output = output_rects.iter().any(|output| current.overlaps(*output));
+    let outside_title_area = current.top < container.top - TITLE_AREA_EPSILON ||
+        current.bottom > container.bottom + TITLE_AREA_EPSILON;
+    if !overlaps_output && !outside_title_area {
+        return;
+    }
+
+    let upward = vertical_overlap_displacement(current, &output_rects, container, -1.0);
+    let downward = vertical_overlap_displacement(current, &output_rects, container, 1.0);
+    let displacement = match (upward, downward) {
+        (Some(upward), Some(downward)) => {
+            if upward.abs() <= downward.abs() {
+                upward
+            } else {
+                downward
+            }
+        },
+        (Some(upward), None) => upward,
+        (None, Some(downward)) => downward,
+        (None, None) => return,
+    };
+    if let Some(style) =
+        cue.horizontal_percentage_positioning_style(automatic_line, 0.0, displacement)
+    {
+        boxes.set_string_attribute(cx, &local_name!("style"), style.into());
+    }
 }
 
 /// Apply the horizontal snap-to-lines overlap-avoidance loop using the layouted
@@ -290,7 +392,7 @@ fn avoid_horizontal_snap_overlap(
         }
 
         if let Some(style) =
-            cue.horizontal_percentage_positioning_style(automatic_line, adjustment_lines)
+            cue.horizontal_percentage_positioning_style(automatic_line, adjustment_lines, 0.0)
         {
             boxes.set_string_attribute(cx, &local_name!("style"), style.into());
         }
