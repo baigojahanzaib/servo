@@ -6264,6 +6264,22 @@ fn test_accessibility_predefined_numeric_counter_styles() {
 }
 
 #[test]
+fn test_accessibility_predefined_alphabetic_counter_styles() {
+    let url = "data:text/html,<!DOCTYPE html><style>.a{counter-reset:n 25}.a::before{content:counter(n,lower-greek)}.b{counter-reset:n 49}.b::before{content:counter(n,hiragana)}.c{counter-reset:n 27}.c::before{content:counter(n,katakana)}.d{counter-reset:n 12}.d::before{content:counter(n,cjk-earthly-branch)}.e{counter-reset:n 13}.e::before{content:counter(n,cjk-earthly-branch)}.f{counter-reset:n 10}.f::before{content:counter(n,cjk-heavenly-stem)}.g{counter-reset:n -12}.g::before{content:counter(n,cjk-decimal)}</style><div class='a'>ra</div><div class='b'>rb</div><div class='c'>rc</div><div class='d'>rd</div><div class='e'>re</div><div class='f'>rf</div><div class='g'>rg</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| {
+            matches!(value, "αα" | "ああ" | "ヒ" | "亥" | "一三" | "癸" | "-12")
+        })
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["αα", "ああ", "ヒ", "亥", "一三", "癸", "-12"]);
+}
+
+#[test]
 fn test_accessibility_generated_content_counter_values() {
     let url = "data:text/html,<!DOCTYPE html><style>div{counter-increment:n 2}div::before{content:counter(n)}</style><div>one</div><div>two</div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);

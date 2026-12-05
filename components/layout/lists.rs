@@ -700,6 +700,67 @@ fn predefined_decimal_digits(name: &style::Atom) -> Option<[&'static str; 10]> {
     }
 }
 
+fn alphabetic_str_counter_representation(mut value: i32, symbols: &[&str]) -> String {
+    if value <= 0 {
+        return value.to_string();
+    }
+    let base = symbols.len() as i32;
+    let mut digits = Vec::new();
+    while value > 0 {
+        value -= 1;
+        digits.push(symbols[(value % base) as usize]);
+        value /= base;
+    }
+    digits.iter().rev().copied().collect::<String>()
+}
+
+fn fixed_str_counter_representation(
+    value: i32,
+    symbols: &[&str],
+    fallback: impl FnOnce(i32) -> String,
+) -> String {
+    if (1..=symbols.len() as i32).contains(&value) {
+        symbols[value as usize - 1].to_string()
+    } else {
+        fallback(value)
+    }
+}
+
+fn predefined_alphabetic_symbols(name: &style::Atom) -> Option<&'static [&'static str]> {
+    match *name {
+        atom!("lower-greek") => Some(&[
+            "α", "β", "γ", "δ", "ε", "ζ", "η", "θ", "ι", "κ", "λ", "μ",
+            "ν", "ξ", "ο", "π", "ρ", "σ", "τ", "υ", "φ", "χ", "ψ", "ω",
+        ]),
+        atom!("hiragana") => Some(&[
+            "あ", "い", "う", "え", "お", "か", "き", "く", "け", "こ",
+            "さ", "し", "す", "せ", "そ", "た", "ち", "つ", "て", "と",
+            "な", "に", "ぬ", "ね", "の", "は", "ひ", "ふ", "へ", "ほ",
+            "ま", "み", "む", "め", "も", "や", "ゆ", "よ", "ら", "り",
+            "る", "れ", "ろ", "わ", "ゐ", "ゑ", "を", "ん",
+        ]),
+        atom!("katakana") => Some(&[
+            "ア", "イ", "ウ", "エ", "オ", "カ", "キ", "ク", "ケ", "コ",
+            "サ", "シ", "ス", "セ", "ソ", "タ", "チ", "ツ", "テ", "ト",
+            "ナ", "ニ", "ヌ", "ネ", "ノ", "ハ", "ヒ", "フ", "ヘ", "ホ",
+            "マ", "ミ", "ム", "メ", "モ", "ヤ", "ユ", "ヨ", "ラ", "リ",
+            "ル", "レ", "ロ", "ワ", "ヰ", "ヱ", "ヲ", "ン",
+        ]),
+        _ => None,
+    }
+}
+
+fn cjk_decimal_counter_fallback(value: i32) -> String {
+    if value < 0 {
+        value.to_string()
+    } else {
+        decimal_digit_counter_representation(
+            value,
+            &predefined_decimal_digits(&atom!("cjk-decimal")).expect("cjk-decimal digits"),
+        )
+    }
+}
+
 /// <https://drafts.csswg.org/css-counter-styles-3/#generate-a-counter>
 pub(crate) fn generate_counter_representation(
     context: &LayoutContext,
@@ -752,7 +813,27 @@ fn generate_predefined_counter_representation(
             }
             return value.to_string();
         }
+        if let Some(symbols) = predefined_alphabetic_symbols(&name.0) {
+            return alphabetic_str_counter_representation(value, symbols);
+        }
+        if name.0 == atom!("cjk-earthly-branch") {
+            return fixed_str_counter_representation(
+                value,
+                &["子", "丑", "寅", "卯", "辰", "巳", "午", "未", "申", "酉", "戌", "亥"],
+                cjk_decimal_counter_fallback,
+            );
+        }
+        if name.0 == atom!("cjk-heavenly-stem") {
+            return fixed_str_counter_representation(
+                value,
+                &["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"],
+                cjk_decimal_counter_fallback,
+            );
+        }
         if let Some(digits) = predefined_decimal_digits(&name.0) {
+            if name.0 == atom!("cjk-decimal") && value < 0 {
+                return value.to_string();
+            }
             return decimal_digit_counter_representation(value, &digits);
         }
     }
