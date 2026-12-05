@@ -64,8 +64,8 @@ pub(crate) struct ContainingBlock {
     scroll_node_id: ScrollTreeNodeId,
 
     /// The size of the parent scroll frame of this containing block, used for resolving
-    /// sticky margins. If this is None, then this is a direct descendant of a reference
-    /// frame and sticky positioning isn't taken into account.
+    /// sticky margins. If this is None, then no enclosing scroll frame applies to this
+    /// containing block and sticky positioning isn't taken into account.
     scroll_frame_size: Option<LayoutSize>,
 
     /// The [`ClipId`] to use for the children of this containing block.
@@ -833,6 +833,7 @@ impl BoxFragment {
                         containing_block_info,
                         parent_stacking_context,
                         None, /* reference_frame_info */
+                        false, /* sticky_frame_created_before_reference_frame */
                         parent_info,
                     );
                 },
@@ -858,12 +859,36 @@ impl BoxFragment {
                 stacking_context_tree.transform_animation_binding_for_box(self),
             _ => None,
         };
+
+        // Sticky compensation is a position adjustment outside this element's own
+        // transform. Create the sticky node before the reference frame so that it
+        // becomes the reference frame's parent, instead of incorrectly composing the
+        // compensation inside the element-local transform.
+        let new_scroll_frame_size = containing_block_info
+            .for_non_absolute_descendants
+            .scroll_frame_size;
+        let sticky_node_id = if parent_info.perspective_node.is_none() {
+            self.build_sticky_frame_if_necessary(
+                stacking_context_tree,
+                containing_block.scroll_node_id,
+                &containing_block.rect,
+                &new_scroll_frame_size,
+                containing_block.established_scroll_frame,
+            )
+        } else {
+            // Preserve the existing no-sticky behavior inside a 3D rendering context.
+            // The correct interaction between sticky constraints and shared perspective
+            // is not yet established.
+            None
+        };
         let new_spatial_id = stacking_context_tree.push_reference_frame(
             reference_frame_data.origin.to_webrender(),
             frame_origin_for_query,
-            parent_info
-                .perspective_node
-                .unwrap_or(containing_block.scroll_node_id),
+            sticky_node_id.unwrap_or_else(|| {
+                parent_info
+                    .perspective_node
+                    .unwrap_or(containing_block.scroll_node_id)
+            }),
             style.used_transform_style(self.base.flags).to_webrender(),
             reference_frame_data.transform,
             reference_frame_data.kind,
@@ -884,7 +909,7 @@ impl BoxFragment {
         let adjusted_containing_block = ContainingBlock::new(
             containing_block.rect.translate(-reference_frame_offset),
             new_spatial_id,
-            None,
+            containing_block.scroll_frame_size,
             ClipId::INVALID,
             containing_block.accumulated_reference_frame_offset + reference_frame_offset,
             false,
@@ -903,6 +928,7 @@ impl BoxFragment {
             &new_containing_block_info,
             parent_stacking_context,
             Some(reference_frame_info),
+            sticky_node_id.is_some(),
             parent_info,
         );
     }
@@ -914,6 +940,7 @@ impl BoxFragment {
         containing_block_info: &ContainingBlockInfo,
         parent_stacking_context: &mut StackingContext,
         reference_frame_info: Option<StackingContextReferenceFrameInfo>,
+        sticky_frame_created_before_reference_frame: bool,
         parent_info: &StackingContextParentInfo,
     ) {
         let with_style = &self.with_style();
@@ -932,13 +959,17 @@ impl BoxFragment {
         let new_scroll_frame_size = containing_block_info
             .for_non_absolute_descendants
             .scroll_frame_size;
-        let spatial_id = self.build_sticky_frame_if_necessary(
-            stacking_context_tree,
-            containing_block.scroll_node_id,
-            &containing_block.rect,
-            &new_scroll_frame_size,
-            containing_block.established_scroll_frame,
-        );
+        let spatial_id = if sticky_frame_created_before_reference_frame {
+            None
+        } else {
+            self.build_sticky_frame_if_necessary(
+                stacking_context_tree,
+                containing_block.scroll_node_id,
+                &containing_block.rect,
+                &new_scroll_frame_size,
+                containing_block.established_scroll_frame,
+            )
+        };
 
         let clip_id = with_style.build_clip_frame_if_necessary(
             stacking_context_tree,
@@ -1393,7 +1424,7 @@ impl BoxFragment {
         let scroll_frame_size_for_resolve = match scroll_frame_size {
             Some(size) => size,
             None => {
-                // This is a direct descendant of a reference frame.
+                // No enclosing scroll frame applies to this containing block.
                 &stacking_context_tree
                     .paint_info
                     .viewport_details

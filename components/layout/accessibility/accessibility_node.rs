@@ -353,6 +353,16 @@ fn spatial_transforms_for_dom_node(
     match &scroll_tree_node.info {
         SpatialTreeNodeInfo::ReferenceFrame(info) if has_transform => {
             result.css_transform = affine_for_reference_frame(info);
+            if is_sticky &&
+                owner_fragment_id.is_some() &&
+                let Some(parent) = scroll_tree_node.parent &&
+                let SpatialTreeNodeInfo::Sticky(sticky_info) =
+                    &scroll_tree.get_node(parent).info &&
+                sticky_info.owner_fragment_id == owner_fragment_id
+            {
+                result.sticky_owner_fragment_id = owner_fragment_id;
+                result.sticky_transform = local_sticky_transform(scroll_tree, parent);
+            }
         },
         SpatialTreeNodeInfo::Sticky(info)
             if is_sticky &&
