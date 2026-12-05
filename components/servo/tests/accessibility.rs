@@ -6060,3 +6060,94 @@ fn test_accessibility_generated_content_character_geometry() {
     let bounds_width = (bounds.x1 - bounds.x0) as f32;
     assert!((end - bounds_width).abs() < 1.0, "end {end} should match bounds width {bounds_width}");
 }
+
+
+#[test]
+fn test_accessibility_generated_content_alt_text() {
+    let url = "data:text/html,<!DOCTYPE html><style>div::before{content:'*' / 'required'}</style><div>real</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| node.value().is_some())
+        .into_iter()
+        .filter_map(|node| node.value())
+        .collect();
+    assert!(
+        values.iter().any(|value| value == "required"),
+        "generated content alt text should replace visual text for AT, got {values:?}"
+    );
+    assert!(
+        !values.iter().any(|value| value.contains('*')),
+        "visual generated text should not also be exposed, got {values:?}"
+    );
+    let generated = find_first_matching_node(root, |node| node.value().as_deref() == Some("required"))
+        .expect("generated alt text should be exposed");
+    assert!(
+        generated.data().character_positions().is_none(),
+        "alternative text does not correspond one-to-one with visual glyph geometry"
+    );
+}
+
+#[test]
+fn test_accessibility_generated_content_empty_alt_text() {
+    let url = "data:text/html,<!DOCTYPE html><style>div::before{content:'\\25BA' / ''}</style><div>real</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| node.value().is_some())
+        .into_iter()
+        .filter_map(|node| node.value())
+        .collect();
+    assert_eq!(
+        values,
+        vec!["real".to_owned()],
+        "empty generated-content alt text should hide decorative visuals from AT"
+    );
+}
+
+
+#[test]
+fn test_accessibility_generated_image_alt_text() {
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let url = format!(
+        "data:text/html,<!DOCTYPE html><style>div::before{{content:url('data:image/png;base64,{png}') / 'New!'}}</style><div>real</div>"
+    );
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(&url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| node.value().is_some())
+        .into_iter()
+        .filter_map(|node| node.value())
+        .collect();
+    assert!(
+        !values.iter().any(|value| value == "New!"),
+        "generated image alternative text should be a name rather than text value, got {values:?}"
+    );
+    let image = find_first_matching_node(root, |node| {
+        node.role() == Role::Image && node.label().as_deref() == Some("New!")
+    });
+    assert!(
+        image.is_some(),
+        "generated image alt text should be exposed as an image object's accessible name"
+    );
+}
+
+
+#[test]
+fn test_accessibility_generated_content_dynamic_alt_text() {
+    let url = "data:text/html,<!DOCTYPE html><style>.one::before{content:'*' / 'required'}.two::before{content:'+' / 'optional'}</style><div id='target' class='one'>real</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('target').className='two';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| node.value().is_some())
+        .into_iter()
+        .filter_map(|node| node.value())
+        .collect();
+    assert!(
+        values.iter().any(|value| value == "optional") &&
+            !values.iter().any(|value| value == "required"),
+        "dynamic generated-content alt text should update, got {values:?}"
+    );
+}

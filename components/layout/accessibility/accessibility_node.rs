@@ -28,8 +28,9 @@ use style::Zero;
 use style::counter_style::CounterStyle;
 use style::computed_values::overflow_x::T as ComputedOverflow;
 use style::dom::{NodeInfo, OpaqueNode};
+use style::properties::ComputedValues;
 use style::selector_parser::PseudoElement;
-use style::values::computed::{BaselineShift, Image, TextDecorationLine};
+use style::values::computed::{BaselineShift, Content, ContentItem, Image, TextDecorationLine};
 use style::values::generics::font::LineHeight;
 
 use style::values::computed::font::SingleFontFamily;
@@ -408,6 +409,7 @@ struct GeneratedTextContent {
     text: String,
     bounds: Option<accesskit::Rect>,
     character_geometry: Option<crate::query::TextCharacterGeometry>,
+    is_image_alternative: bool,
 }
 
 fn text_for_generated_text_fragment(
@@ -441,6 +443,58 @@ fn collect_generated_fragment_text(fragment: &Fragment, text: &mut String) {
     }
 }
 
+struct GeneratedContentAlternativeText {
+    text: String,
+    contains_image: bool,
+}
+
+fn generated_content_alternative_text_from_style(
+    style: &ComputedValues,
+) -> Option<GeneratedContentAlternativeText> {
+    let Content::Items(items) = &style.get_counters().content else {
+        return None;
+    };
+    if items.alt_start == items.items.len() {
+        return None;
+    }
+    let contains_image = items.items[..items.alt_start]
+        .iter()
+        .any(|item| matches!(item, ContentItem::Image(_)));
+    let text = items.items[items.alt_start..]
+        .iter()
+        .filter_map(|item| match item {
+            ContentItem::String(string) => Some(string.as_ref() as &str),
+            _ => None,
+        })
+        .collect();
+    Some(GeneratedContentAlternativeText {
+        text,
+        contains_image,
+    })
+}
+
+fn generated_content_alternative_text(
+    fragment: &Fragment,
+) -> Option<GeneratedContentAlternativeText> {
+    match fragment {
+        Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => {
+            generated_content_alternative_text_from_style(&box_fragment.style())
+        },
+        Fragment::Positioning(positioning_fragment) => {
+            generated_content_alternative_text_from_style(&positioning_fragment.style.borrow())
+        },
+        Fragment::Text(text_fragment) => {
+            generated_content_alternative_text_from_style(&text_fragment.style())
+        },
+        Fragment::Image(image_fragment) => {
+            generated_content_alternative_text_from_style(&image_fragment.style.borrow())
+        },
+        Fragment::LayoutRoot(_) |
+        Fragment::AbsoluteOrFixedPositionedPlaceholder(_) |
+        Fragment::IFrame(_) => None,
+    }
+}
+
 fn generated_content_for_pseudo(
     dom_node: &ServoLayoutNode<'_>,
     pseudo: PseudoElement,
@@ -451,10 +505,23 @@ fn generated_content_for_pseudo(
         return None;
     }
 
-    let mut text = String::new();
+    let mut rendered_text = String::new();
     for fragment in &fragments {
-        collect_generated_fragment_text(fragment, &mut text);
+        collect_generated_fragment_text(fragment, &mut rendered_text);
     }
+    let alternative_text = fragments
+        .iter()
+        .find_map(generated_content_alternative_text);
+    if alternative_text.as_ref().is_some_and(|text| text.text.is_empty()) {
+        return None;
+    }
+    let uses_alternative_text = alternative_text.is_some();
+    let is_image_alternative = alternative_text
+        .as_ref()
+        .is_some_and(|text| text.contains_image);
+    let text = alternative_text
+        .map(|alternative| alternative.text)
+        .unwrap_or(rendered_text);
     if text.is_empty() {
         return None;
     }
@@ -466,13 +533,22 @@ fn generated_content_for_pseudo(
         })
         .reduce(|unioned_rect, rect| unioned_rect.union(&rect))
         .map(au_rect_to_accesskit_rect);
-    let character_geometry = dom_node.with_pseudo(pseudo).and_then(|pseudo_node| {
-        process_generated_text_character_geometry_request(context.layout_thread, pseudo_node, &text)
-    });
+    let character_geometry = if uses_alternative_text {
+        None
+    } else {
+        dom_node.with_pseudo(pseudo).and_then(|pseudo_node| {
+            process_generated_text_character_geometry_request(
+                context.layout_thread,
+                pseudo_node,
+                &text,
+            )
+        })
+    };
     Some(GeneratedTextContent {
         text,
         bounds,
         character_geometry,
+        is_image_alternative,
     })
 }
 
@@ -895,7 +971,7 @@ impl AccessibilityNode {
                 &node,
                 content,
                 weak_self.clone(),
-                Role::ListMarker,
+                Self::generated_text_role(content, Role::ListMarker),
                 update,
             );
             desired_children.push(DesiredChild {
@@ -913,7 +989,7 @@ impl AccessibilityNode {
                 &node,
                 content,
                 weak_self.clone(),
-                Role::Label,
+                Self::generated_text_role(content, Role::Label),
                 update,
             );
             desired_children.push(DesiredChild {
@@ -945,7 +1021,7 @@ impl AccessibilityNode {
                 &node,
                 content,
                 weak_self.clone(),
-                Role::Label,
+                Self::generated_text_role(content, Role::Label),
                 update,
             );
             desired_children.push(DesiredChild {
@@ -1027,6 +1103,14 @@ impl AccessibilityNode {
         (id, node)
     }
 
+    fn generated_text_role(content: &GeneratedTextContent, default_role: Role) -> Role {
+        if content.is_image_alternative {
+            Role::Image
+        } else {
+            default_role
+        }
+    }
+
     fn update_generated_text_node(
         node: &ArcRefCell<AccessibilityNode>,
         content: &GeneratedTextContent,
@@ -1037,8 +1121,14 @@ impl AccessibilityNode {
         let mut node = node.borrow_mut();
         node.parent_node = Some(parent);
         node.set_role(role);
-        node.set_value(&content.text);
-        node.set_text_segmentation_for_text(&content.text);
+        if role == Role::Image {
+            node.set_label(&content.text);
+            node.clear_value();
+        } else {
+            node.clear_label();
+            node.set_value(&content.text);
+            node.set_text_segmentation_for_text(&content.text);
+        }
         node.clear_hidden();
         match content.bounds {
             Some(bounds) => node.set_bounds(bounds),
