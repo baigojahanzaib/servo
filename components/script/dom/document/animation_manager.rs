@@ -1459,7 +1459,13 @@ impl AnimationManager {
             use crate::dom::bindings::inheritance::Castable;
             animation.reject_finished_promise(cx);
             Self::fire_script_playback_event(window, cx, &animation, stylo_atoms::atom!("cancel"));
-            unregister_script_animation(&effect, &animation);
+            // Script may have reused the animation after cancel() but before
+            // this event flush. That reuse creates a fresh representation, so
+            // unregistering here would cancel the reuse rather than the old
+            // animation. Only unregister while the animation remains idle.
+            if animation.play_state_for_replacement() == AnimationPlayState::Idle {
+                unregister_script_animation(&effect, &animation);
+            }
         }
 
         let events = std::mem::take(&mut *self.pending_events.safe_borrow_mut(cx.no_gc()));
