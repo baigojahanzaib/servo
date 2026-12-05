@@ -1857,6 +1857,35 @@ impl Stylist {
         self.lookup_element_dependent_at_rule(element, |data| data.animations.get(name))
     }
 
+    /// Returns the registered `@counter-style` rule for the specified name in the
+    /// element's tree scope, searching inner shadow trees before their host trees and
+    /// finally the document tree.
+    /// <https://drafts.csswg.org/css-scoping/#tree-scoped-name-resolution>
+    #[inline]
+    pub fn lookup_counter_style<'a, E>(
+        &'a self,
+        name: &Atom,
+        element: E,
+    ) -> Option<(&'a Arc<Locked<CounterStyleRule>>, Origin)>
+    where
+        E: TElement + 'a,
+    {
+        let target = element.ultimate_originating_element();
+        let mut shadow_root = target.containing_shadow();
+        while let Some(root) = shadow_root {
+            if let Some(data) = root.style_data() &&
+                let Some(rule) = data.extra_data.counter_styles.get(name)
+            {
+                // Shadow-root cascade data is built from author stylesheets.
+                return Some((rule, Origin::Author));
+            }
+            shadow_root = root.host().containing_shadow();
+        }
+
+        self.iter_extra_data_origins()
+            .find_map(|(data, origin)| data.counter_styles.get(name).map(|rule| (rule, origin)))
+    }
+
     /// Returns the last @view-transition rule
     /// <https://drafts.csswg.org/css-view-transitions-2/#resolve-view-transition-rule>
     #[inline]

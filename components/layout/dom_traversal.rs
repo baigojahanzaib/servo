@@ -386,7 +386,13 @@ pub(crate) fn generate_pseudo_element_alternative_text(
                     &crate::counters::counter_name(name),
                 )
                 .unwrap_or(0);
-                Some(generate_counter_representation(context, style, value, is_ltr))
+                Some(generate_counter_representation(
+                    context,
+                    pseudo_element_info.node,
+                    style,
+                    value,
+                    is_ltr,
+                ))
             },
             ContentItem::Counters(name, separator, style) => {
                 let values = crate::counters::nested_counter_values_for_node(
@@ -397,7 +403,15 @@ pub(crate) fn generate_pseudo_element_alternative_text(
                 Some(
                     values
                         .into_iter()
-                        .map(|value| generate_counter_representation(context, style, value, is_ltr))
+                        .map(|value| {
+                            generate_counter_representation(
+                                context,
+                                pseudo_element_info.node,
+                                style,
+                                value,
+                                is_ltr,
+                            )
+                        })
                         .collect::<Vec<_>>()
                         .join(separator),
                 )
@@ -513,6 +527,7 @@ pub(crate) fn generate_pseudo_element_content(
                             Some(PseudoElementContentItem::Text(
                                 generate_counter_representation(
                                     context,
+                                    pseudo_element_info.node,
                                     style,
                                     value,
                                     pseudo_element_info.style.writing_mode.is_bidi_ltr(),
@@ -529,6 +544,7 @@ pub(crate) fn generate_pseudo_element_content(
                                 .into_iter()
                                 .map(|value| generate_counter_representation(
                                     context,
+                                    pseudo_element_info.node,
                                     style,
                                     value,
                                     pseudo_element_info.style.writing_mode.is_bidi_ltr(),

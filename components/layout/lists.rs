@@ -2,6 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use layout_api::{LayoutElement, LayoutNode};
+use script::layout_dom::ServoLayoutNode;
 use style::counter_style::{
     AdditiveSymbols, CounterBound, CounterRanges, CounterStyle, CounterStyleRule, Fallback,
     Negative, Pad, Symbol, Symbols, SymbolsType, System,
@@ -53,6 +55,7 @@ pub(crate) fn make_marker<'dom>(
         Content::Normal => marker_image().or_else(|| {
             Some(vec![PseudoElementContentItem::Text(marker_string(
                 context,
+                info.node,
                 &list_style.list_style_type,
                 crate::counters::counter_value_for_node(
                     context,
@@ -192,15 +195,34 @@ fn additive_symbols_representation(
 
 fn lookup_counter_style_rule(
     context: &LayoutContext,
+    node: ServoLayoutNode<'_>,
     name: &style::Atom,
 ) -> Option<CounterStyleRule> {
+    let read_rule = |rule: &servo_arc::Arc<style::shared_lock::Locked<CounterStyleRule>>, origin| {
+        rule.read_with(context.style_context.guards.for_origin(origin))
+            .clone()
+    };
+
+    if let Some(element) = node.as_element() {
+        // Tree-scope resolution needs to walk containing shadow roots and their hosts.
+        // That parent-chain access is only available through the dangerous style element;
+        // layout uses it here while the DOM is immutable for the layout pass.
+        #[expect(unsafe_code)]
+        let style_element = unsafe { element.dangerous_style_element() };
+        return context
+            .style_context
+            .stylist
+            .lookup_counter_style(name, style_element)
+            .map(|(rule, origin)| read_rule(rule, origin));
+    }
+
     for (data, origin) in context
         .style_context
         .stylist
         .iter_extra_data_origins()
     {
         if let Some(rule) = data.counter_styles.get(name) {
-            return Some(rule.read_with(context.style_context.guards.for_origin(origin)).clone());
+            return Some(read_rule(rule, origin));
         }
     }
     None
@@ -271,6 +293,7 @@ fn merge_extended_descriptors(
 
 fn resolve_effective_counter_style(
     context: &LayoutContext,
+    node: ServoLayoutNode<'_>,
     rule: &CounterStyleRule,
     depth: usize,
 ) -> Option<EffectiveCounterStyle> {
@@ -288,7 +311,8 @@ fn resolve_effective_counter_style(
 
     let descriptors = rule.descriptors();
     if let System::Extends(name) = rule.resolved_system() {
-        let mut extended = resolve_named_effective_counter_style(context, &name.0, depth + 1)?;
+        let mut extended =
+            resolve_named_effective_counter_style(context, node, &name.0, depth + 1)?;
         merge_extended_descriptors(&mut extended, rule);
         return Some(extended);
     }
@@ -310,14 +334,15 @@ fn resolve_effective_counter_style(
 
 fn resolve_named_effective_counter_style(
     context: &LayoutContext,
+    node: ServoLayoutNode<'_>,
     name: &style::Atom,
     depth: usize,
 ) -> Option<EffectiveCounterStyle> {
     if depth >= 16 {
         return None;
     }
-    if let Some(rule) = lookup_counter_style_rule(context, name) {
-        return resolve_effective_counter_style(context, &rule, depth + 1);
+    if let Some(rule) = lookup_counter_style_rule(context, node, name) {
+        return resolve_effective_counter_style(context, node, &rule, depth + 1);
     }
     let algorithm = if name == &atom!("decimal") {
         EffectiveCounterAlgorithm::PredefinedDecimal {
@@ -409,6 +434,7 @@ fn counter_value_in_ranges(
 
 fn fallback_counter_representation(
     context: &LayoutContext,
+    node: ServoLayoutNode<'_>,
     fallback: Option<&Fallback>,
     value: i32,
     depth: usize,
@@ -420,7 +446,14 @@ fn fallback_counter_representation(
     let Some(fallback) = fallback else {
         return decimal_counter_representation(value);
     };
-    generate_named_counter_representation_parts(context, &fallback.0.0, value, depth + 1, is_ltr)
+    generate_named_counter_representation_parts(
+        context,
+        node,
+        &fallback.0.0,
+        value,
+        depth + 1,
+        is_ltr,
+    )
 }
 
 fn counter_style_metadata(
@@ -439,6 +472,7 @@ fn counter_style_metadata(
 
 fn generate_effective_counter_representation_parts(
     context: &LayoutContext,
+    node: ServoLayoutNode<'_>,
     style: &EffectiveCounterStyle,
     value: i32,
     depth: usize,
@@ -450,7 +484,14 @@ fn generate_effective_counter_representation_parts(
     if let Some(ranges) = style.range.as_ref() &&
         !counter_value_in_ranges(value, ranges)
     {
-        return fallback_counter_representation(context, style.fallback.as_ref(), value, depth, is_ltr);
+        return fallback_counter_representation(
+            context,
+            node,
+            style.fallback.as_ref(),
+            value,
+            depth,
+            is_ltr,
+        );
     }
 
     let mut negative_prefix = String::new();
@@ -547,7 +588,14 @@ fn generate_effective_counter_representation_parts(
     };
 
     let Some(magnitude) = magnitude else {
-        return fallback_counter_representation(context, style.fallback.as_ref(), value, depth, is_ltr);
+        return fallback_counter_representation(
+            context,
+            node,
+            style.fallback.as_ref(),
+            value,
+            depth,
+            is_ltr,
+        );
     };
     let (prefix, suffix, pad) = counter_style_metadata(style);
     CustomCounterRepresentation {
@@ -562,36 +610,47 @@ fn generate_effective_counter_representation_parts(
 
 fn generate_custom_counter_representation_parts(
     context: &LayoutContext,
+    node: ServoLayoutNode<'_>,
     rule: &CounterStyleRule,
     value: i32,
     depth: usize,
     is_ltr: bool,
 ) -> CustomCounterRepresentation {
-    let Some(style) = resolve_effective_counter_style(context, rule, depth) else {
+    let Some(style) = resolve_effective_counter_style(context, node, rule, depth) else {
         return decimal_counter_representation(value);
     };
-    generate_effective_counter_representation_parts(context, &style, value, depth, is_ltr)
+    generate_effective_counter_representation_parts(context, node, &style, value, depth, is_ltr)
 }
 
 fn generate_custom_counter_representation(
     context: &LayoutContext,
+    node: ServoLayoutNode<'_>,
     rule: &CounterStyleRule,
     value: i32,
     depth: usize,
     is_ltr: bool,
 ) -> String {
-    generate_custom_counter_representation_parts(context, rule, value, depth, is_ltr).counter_text()
+    generate_custom_counter_representation_parts(context, node, rule, value, depth, is_ltr)
+        .counter_text()
 }
 
 fn generate_named_counter_representation_parts(
     context: &LayoutContext,
+    node: ServoLayoutNode<'_>,
     name: &style::Atom,
     value: i32,
     depth: usize,
     is_ltr: bool,
 ) -> CustomCounterRepresentation {
-    if let Some(rule) = lookup_counter_style_rule(context, name) {
-        return generate_custom_counter_representation_parts(context, &rule, value, depth, is_ltr);
+    if let Some(rule) = lookup_counter_style_rule(context, node, name) {
+        return generate_custom_counter_representation_parts(
+            context,
+            node,
+            &rule,
+            value,
+            depth,
+            is_ltr,
+        );
     }
     CustomCounterRepresentation {
         magnitude: generate_predefined_counter_representation(
@@ -1162,14 +1221,15 @@ fn cjk_decimal_counter_fallback(value: i32) -> String {
 /// <https://drafts.csswg.org/css-counter-styles-3/#generate-a-counter>
 pub(crate) fn generate_counter_representation(
     context: &LayoutContext,
+    node: ServoLayoutNode<'_>,
     counter_style: &CounterStyle,
     value: i32,
     is_ltr: bool,
 ) -> String {
     if let CounterStyle::Name(name) = counter_style &&
-        let Some(rule) = lookup_counter_style_rule(context, &name.0)
+        let Some(rule) = lookup_counter_style_rule(context, node, &name.0)
     {
-        return generate_custom_counter_representation(context, &rule, value, 0, is_ltr);
+        return generate_custom_counter_representation(context, node, &rule, value, 0, is_ltr);
     }
     generate_predefined_counter_representation(counter_style, value, is_ltr)
 }
@@ -1322,6 +1382,7 @@ fn generate_predefined_counter_representation(
 /// <https://drafts.csswg.org/css-lists/#marker-string>
 pub(crate) fn marker_string(
     context: &LayoutContext,
+    node: ServoLayoutNode<'_>,
     list_style_type: &ListStyleType,
     counter_value: i32,
     is_ltr: bool,
@@ -1364,16 +1425,23 @@ pub(crate) fn marker_string(
         CounterStyle::Symbols { .. } => " ",
     };
     if let CounterStyle::Name(name) = &list_style_type.0 &&
-        let Some(rule) = lookup_counter_style_rule(context, &name.0)
+        let Some(rule) = lookup_counter_style_rule(context, node, &name.0)
     {
         return Some(
-            generate_custom_counter_representation_parts(context, &rule, counter_value, 0, is_ltr)
-                .marker_text(suffix),
+            generate_custom_counter_representation_parts(
+                context,
+                node,
+                &rule,
+                counter_value,
+                0,
+                is_ltr,
+            )
+            .marker_text(suffix),
         );
     }
     Some(format!(
         "{}{}",
-        generate_counter_representation(context, &list_style_type.0, counter_value, is_ltr),
+        generate_counter_representation(context, node, &list_style_type.0, counter_value, is_ltr),
         suffix
     ))
 }

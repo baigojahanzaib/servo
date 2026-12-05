@@ -6234,6 +6234,43 @@ fn test_accessibility_generated_content_custom_counter_styles() {
 }
 
 #[test]
+fn test_accessibility_shadow_counter_style_tree_scope() {
+    let url = concat!(
+        "data:text/html,<!DOCTYPE html>",
+        "<style>@counter-style x{system:alphabetic;symbols:'a' 'b'}",
+        ".doc{counter-reset:n 2}.doc::before{content:counter(n,x)}</style>",
+        "<div class='doc'>document</div><div id='fallback-host'></div><div id='override-host'></div>"
+    );
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        concat!(
+            "document.getElementById('fallback-host').attachShadow({mode:'open'}).innerHTML=",
+            "\"<style>.in{counter-reset:n 2}.in::before{content:counter(n,x)}</style><div class='in'>fallback</div>\";",
+            "document.getElementById('override-host').attachShadow({mode:'open'}).innerHTML=",
+            "\"<style>@counter-style x{system:numeric;symbols:'0' '1'}.in{counter-reset:n 2}.in::before{content:counter(n,x)}</style><div class='in'>override</div>\";"
+        ),
+    );
+    update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_first_matching_node(root, |node| node.value().as_deref() == Some("10")).is_some()
+    });
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| matches!(value, "b" | "10"))
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(
+        values,
+        vec!["b".to_owned(), "b".to_owned(), "10".to_owned()],
+        "shadow counter styles should override same-named document styles while unshadowed uses inherit the document scope"
+    );
+}
+
+#[test]
 fn test_accessibility_custom_counter_style_dynamic_update() {
     let url = "data:text/html,<!DOCTYPE html><style id='style'>@counter-style x{system:numeric;symbols:'0' '1'}div{counter-reset:n 1}div::before{content:counter(n,x)}</style><div>real</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
