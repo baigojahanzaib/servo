@@ -7,6 +7,7 @@ use rustc_hash::FxHashMap;
 use script::layout_dom::ServoLayoutNode;
 use style::dom::{NodeInfo, OpaqueNode};
 use style::selector_parser::PseudoElement;
+use style::values::generics::counters::{Content, ContentItem};
 use style::values::CustomIdent;
 
 use crate::context::LayoutContext;
@@ -223,6 +224,22 @@ fn apply_counter_properties(
         resolution.events.push((id, CounterOperation::Set(set.value)));
     }
 
+    // Counter uses instantiate a missing zero-valued counter after reset/increment/set.
+    // Besides making `counters()` emit one zero instead of empty text, that instance
+    // participates in subsequent counter scoping during this document-order pass.
+    if !style.ineffective_content_property() {
+        if let Content::Items(items) = &counter_style.content {
+            for item in items.items.iter().take(items.alt_start) {
+                let name = match item {
+                    ContentItem::Counter(name, _) | ContentItem::Counters(name, _, _) => {
+                        counter_name(name)
+                    },
+                    _ => continue,
+                };
+                counter_or_instantiate(counters, &name, origin, depth, resolution);
+            }
+        }
+    }
 }
 
 fn simulate_counters_for_node<'dom>(
@@ -423,12 +440,13 @@ pub(crate) fn nested_counter_values_for_node(
             .snapshots
             .get(&counter_key(node))
             .map(|counters| {
-                counters
+                let values = counters
                     .iter()
                     .filter(|counter| counter.name == name)
                     .map(|counter| counter.value)
-                    .collect()
+                    .collect::<Vec<_>>();
+                if values.is_empty() { vec![0] } else { values }
             })
-            .unwrap_or_default()
+            .unwrap_or_else(|| vec![0])
     })
 }
