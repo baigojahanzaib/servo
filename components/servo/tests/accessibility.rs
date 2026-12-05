@@ -6168,6 +6168,54 @@ fn test_accessibility_custom_counter_style_dynamic_update() {
 }
 
 #[test]
+fn test_accessibility_extends_counter_styles() {
+    let url = "data:text/html,<!DOCTYPE html><style>@counter-style base{system:alphabetic;symbols:'a' 'b';prefix:'<';suffix:'>';pad:3 '0'}@counter-style ext{system:extends base;suffix:')'}@counter-style extdec{system:extends decimal;suffix:')'}div{counter-reset:n 1}div::before{content:counter(n,ext)}.custom{list-style-type:ext}.predefined{list-style-type:extdec}</style><div>real</div><ol class='custom'><li>one</li></ol><ol class='predefined'><li>two</li></ol>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| {
+            matches!(value, "00a" | "<00a)" | "1)")
+        })
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["00a", "<00a)", "1)"]);
+}
+
+#[test]
+fn test_accessibility_extends_counter_style_descriptor_inheritance() {
+    let url = "data:text/html,<!DOCTYPE html><style>@counter-style base{system:alphabetic;symbols:'a' 'b';range:1 2;fallback:decimal}@counter-style ext{system:extends base}@counter-style over{system:extends base;range:1 5}@counter-style num{system:numeric;symbols:'0' '1';negative:'(' ')'}@counter-style neginherit{system:extends num}@counter-style negover{system:extends num;negative:'[' ']'}.a{counter-reset:n 4}.a::before{content:counter(n,ext)}.b{counter-reset:n 4}.b::before{content:counter(n,over)}.c{counter-reset:n -3}.c::before{content:counter(n,neginherit)}.d{counter-reset:n -3}.d::before{content:counter(n,negover)}</style><div class='a'>ra</div><div class='b'>rb</div><div class='c'>rc</div><div class='d'>rd</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| {
+            matches!(value, "4" | "ab" | "(11)" | "[11]")
+        })
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["4", "ab", "(11)", "[11]"]);
+}
+
+#[test]
+fn test_accessibility_extends_predefined_decimal_descriptors() {
+    let url = "data:text/html,<!DOCTYPE html><style>@counter-style negdec{system:extends decimal;negative:'(' ')'}@counter-style padover{system:extends decimal-leading-zero;pad:4 'x'}@counter-style padinherit{system:extends decimal-leading-zero}.a{counter-reset:n -3}.a::before{content:counter(n,negdec)}.b{counter-reset:n 3}.b::before{content:counter(n,padover)}.c{counter-reset:n 3}.c::before{content:counter(n,padinherit)}.d{counter-reset:n -3}.d::before{content:counter(n,decimal-leading-zero)}</style><div class='a'>ra</div><div class='b'>rb</div><div class='c'>rc</div><div class='d'>rd</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| {
+            matches!(value, "(3)" | "xxx3" | "03" | "-3")
+        })
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["(3)", "xxx3", "03", "-3"]);
+}
+
+#[test]
 fn test_accessibility_custom_counter_style_list_markers() {
     let url = "data:text/html,<!DOCTYPE html><style>@counter-style binary{system:numeric;symbols:'0' '1'}ol{list-style-type:binary}</style><ol><li>one</li><li>two</li></ol>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
