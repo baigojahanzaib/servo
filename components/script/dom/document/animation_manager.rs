@@ -1239,6 +1239,17 @@ fn root_node_and_mark_as_having_animated(
 /// The next identity for a script-driven animation within the process.
 static SCRIPT_ANIMATION_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+fn compiled_playback_rate(playback_rate: f64) -> f64 {
+    // Positive rates can be represented exactly by scaling the forward-time
+    // compiled duration. Zero and negative rates need reverse/frozen-time
+    // machinery and currently retain the historical rate-1 rendering behavior.
+    if playback_rate.is_finite() && playback_rate > 0.0 {
+        playback_rate
+    } else {
+        1.0
+    }
+}
+
 /// Register a script-driven (Web-Animations API) animation with the document's
 /// animation machinery: the keyframes and timing are packaged into a
 /// [`ScriptAnimationInput`] inserted into the shared animation set, where the
@@ -1347,7 +1358,9 @@ pub(crate) fn register_script_animation(
     let (start_delay_ms, duration_ms, iteration_count, fill_mode) = effect.timing_for_sampling();
     let iteration_start = effect.iteration_start_for_sampling();
     let (direction, easing) = effect.direction_easing_for_sampling();
-    let duration_seconds = (duration_ms / 1000.0).max(0.0001);
+    let playback_rate = compiled_playback_rate(animation.playback_rate_for_timing());
+    let duration_seconds = (duration_ms / 1000.0 / playback_rate).max(0.0001);
+    let delay_seconds = start_delay_ms / 1000.0 / playback_rate;
     let initial_iteration = iteration_start.floor();
     let iteration_state = if iteration_count.is_infinite() {
         KeyframesIterationState::Infinite(initial_iteration)
@@ -1376,13 +1389,13 @@ pub(crate) fn register_script_animation(
     let id = SCRIPT_ANIMATION_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     animation.set_script_animation_id(id);
     let fractional_iteration_start = iteration_start - iteration_start.floor();
-    let started_at = document.current_animation_timeline_value() + start_delay_ms / 1000.0 -
+    let started_at = document.current_animation_timeline_value() + delay_seconds -
         fractional_iteration_start * duration_seconds;
     let input = ScriptAnimationInput {
         id,
         steps,
         duration: duration_seconds,
-        delay: start_delay_ms / 1000.0,
+        delay: delay_seconds,
         iteration_state,
         iteration_start,
         fill_mode: stylo_fill_mode,
@@ -1430,14 +1443,16 @@ pub(crate) fn update_script_animation_timing(effect: &crate::dom::types::Animati
     let window = effect.window();
     let document = window.Document();
     let manager = document.animation_manager();
-    let script_animation_id = {
+    let registration = {
         let animations = manager.script_animations.borrow();
         animations
             .iter()
             .find(|(_animation, registered_effect)| std::ptr::eq(&**registered_effect, effect))
-            .map(|(animation, _effect)| animation.script_animation_id())
+            .map(|(animation, _effect)| {
+                (animation.script_animation_id(), animation.playback_rate_for_timing())
+            })
     };
-    let Some(script_animation_id) = script_animation_id else {
+    let Some((script_animation_id, playback_rate)) = registration else {
         return;
     };
 
@@ -1466,8 +1481,8 @@ pub(crate) fn update_script_animation_timing(effect: &crate::dom::types::Animati
     };
     manager.update_script_animation_timing(
         script_animation_id,
-        (duration_ms / 1000.0).max(0.0001),
-        start_delay_ms / 1000.0,
+        (duration_ms / 1000.0 / compiled_playback_rate(playback_rate)).max(0.0001),
+        start_delay_ms / 1000.0 / compiled_playback_rate(playback_rate),
         iteration_count,
         effect.iteration_start_for_sampling(),
         fill_mode,
