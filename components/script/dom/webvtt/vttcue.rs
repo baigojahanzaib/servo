@@ -163,13 +163,25 @@ impl VTTCue {
         )
     }
 
+    /// Computed integer line for horizontal snap-to-lines positioning.
+    pub(crate) fn horizontal_snap_line(&self, automatic_line: Option<f64>) -> Option<f64> {
+        if !matches!(self.vertical.get(), DirectionSetting::_empty) || !self.snap_to_lines.get() {
+            return None;
+        }
+        match &*self.line.borrow() {
+            LineAndPositionSetting::Double(line) => Some((*line + 0.5).floor()),
+            LineAndPositionSetting::Auto => automatic_line,
+        }
+    }
+
     /// Inline positioning style for the ordinary horizontal percentage-line
-    /// cue case. Integer snap-to-lines positioning, vertical writing modes,
-    /// regions, and overlap avoidance beyond automatic per-track line selection
-    /// are outside this scoped implementation.
+    /// cue case. Vertical writing modes and regions are outside this scoped
+    /// implementation. `vertical_adjustment_lines` is the collision-avoidance
+    /// displacement in first-line-height units for snap-to-lines cues.
     pub(crate) fn horizontal_percentage_positioning_style(
         &self,
         automatic_line: Option<f64>,
+        vertical_adjustment_lines: f64,
     ) -> Option<String> {
         if !matches!(self.vertical.get(), DirectionSetting::_empty) {
             return None;
@@ -214,19 +226,22 @@ impl VTTCue {
         };
 
         let (top, translate_y) = if self.snap_to_lines.get() {
-            let line = match &*self.line.borrow() {
-                LineAndPositionSetting::Double(line) => (*line + 0.5).floor(),
-                LineAndPositionSetting::Auto => automatic_line?,
-            };
+            let line = self.horizontal_snap_line(automatic_line)?;
             let top = if line < 0.0 {
-                format!("calc(100% - {}lh)", -line)
-            } else if line == 0.0 {
-                "0px".to_string()
+                // Negative lines are anchored from the bottom. Positive
+                // collision adjustment moves downward towards that anchor;
+                // negative adjustment moves upward away from it.
+                let lines_from_bottom = -line - vertical_adjustment_lines;
+                if lines_from_bottom < 0.0 {
+                    format!("calc(100% + {}lh)", -lines_from_bottom)
+                } else {
+                    format!("calc(100% - {}lh)", lines_from_bottom)
+                }
             } else {
-                format!("{}lh", line)
+                format!("{}lh", line + vertical_adjustment_lines)
             };
             // Line alignment only applies when snap-to-lines is false.
-            (top, 0.0)
+            (top, "0%".to_string())
         } else {
             let computed_line = match &*self.line.borrow() {
                 LineAndPositionSetting::Double(line) if (0.0..=100.0).contains(line) => *line,
@@ -237,7 +252,7 @@ impl VTTCue {
                 LineAlignSetting::Center => -50.0,
                 LineAlignSetting::End => -100.0,
             };
-            (format!("{computed_line}%"), translate_y)
+            (format!("{computed_line}%"), format!("{}%", translate_y))
         };
         let text_align = match align {
             AlignSetting::Start => "start",
@@ -247,7 +262,7 @@ impl VTTCue {
             AlignSetting::Right => "right",
         };
         Some(format!(
-            "position:absolute;left:{x_position}%;top:{top};width:{size}%;text-align:{text_align};transform:translateY({translate_y}%)"
+            "position:absolute;left:{x_position}%;top:{top};width:{size}%;text-align:{text_align};transform:translateY({translate_y})"
         ))
     }
 
