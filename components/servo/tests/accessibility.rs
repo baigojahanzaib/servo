@@ -1977,6 +1977,25 @@ fn test_accessibility_basic_table_structure() {
 }
 
 #[test]
+fn test_accessibility_native_table_cell_indexes() {
+    let url = "data:text/html,<!DOCTYPE html><table><tr><th>A</th><th>B</th></tr><tr><td>C</td><td>D</td></tr><tr><td aria-rowindex='5' aria-colindex='3'>E</td></tr></table>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let native = find_first_matching_node(root, |node| {
+        node.role() == Role::Cell && node.label() == Some("D".to_owned())
+    })
+    .expect("native cell should be exposed");
+    assert_eq!(native.data().row_index(), Some(1));
+    assert_eq!(native.data().column_index(), Some(1));
+    let explicit = find_first_matching_node(root, |node| {
+        node.role() == Role::Cell && node.label() == Some("E".to_owned())
+    })
+    .expect("explicit-index cell should be exposed");
+    assert_eq!(explicit.data().row_index(), Some(4));
+    assert_eq!(explicit.data().column_index(), Some(2));
+}
+
+#[test]
 fn test_accessibility_table_header_roles() {
     let url = "data:text/html,<!DOCTYPE html><table><thead><tr><th>Name</th></tr></thead><tbody><tr><th>Alpha</th><td>1</td></tr><tr><th scope='col'>Beta</th><td>2</td></tr></tbody></table>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
@@ -2473,11 +2492,15 @@ fn test_accessibility_native_cell_spans() {
     })
     .expect("native rowspan should be exposed");
     assert_eq!(row_span.label(), Some("row span".to_owned()));
+    assert_eq!(row_span.data().row_index(), None);
+    assert_eq!(row_span.data().column_index(), None);
     let column_span = find_first_matching_node(root, |node| {
         node.role() == Role::ColumnHeader && node.data().column_span() == Some(3)
     })
     .expect("native colspan should be exposed");
     assert_eq!(column_span.label(), Some("column span".to_owned()));
+    assert_eq!(column_span.data().row_index(), None);
+    assert_eq!(column_span.data().column_index(), None);
 }
 
 #[test]
