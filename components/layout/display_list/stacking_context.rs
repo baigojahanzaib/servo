@@ -28,6 +28,7 @@ use style::computed_values::position::T as ComputedPosition;
 use style::computed_values::text_decoration_style::T as TextDecorationStyle;
 use style::computed_values::text_decoration_thickness::T as TextDecorationThickness;
 use style::properties::ComputedValues;
+use style::properties::longhands::content_visibility::computed_value::T as ContentVisibility;
 use style::values::computed::angle::Angle;
 use style::values::computed::{ClipRectOrAuto, Length, TextDecorationLine};
 use style::values::generics::box_::{OverflowClipMarginBox, Perspective};
@@ -126,6 +127,10 @@ pub(crate) struct StackingContextParentInfo {
     perspective_node: Option<ScrollTreeNodeId>,
     /// The [`ContainerTimingRoots`] established by the parent box.
     container_timing_roots: ContainerTimingRoots,
+    /// Whether an ancestor has `content-visibility: hidden`. Unlike paint traversal state,
+    /// this is captured in tree order so it also applies to positioned descendants that are
+    /// painted through an ancestor stacking context.
+    content_visibility_hidden: bool,
 }
 
 impl StackingContextParentInfo {
@@ -203,6 +208,8 @@ impl StackingContextParentInfo {
                 &self.container_timing_roots,
                 &fragment.base,
             ),
+            content_visibility_hidden: self.content_visibility_hidden ||
+                *style.get_box().get_content_visibility() == ContentVisibility::Hidden,
         }
     }
 }
@@ -585,6 +592,14 @@ pub struct StackingContext {
     /// Whether or not this [`StackingContext`] participates in a 3D rendering context.
     /// See <https://www.w3.org/TR/css-transforms-2/#3d-rendering-contexts>
     pub(crate) participates_in_a_3d_rendering_context: bool,
+
+    /// Whether an ancestor in the fragment tree has `content-visibility: hidden`.
+    /// This suppresses the root fragment of this stacking context as well as its contents.
+    pub(crate) content_visibility_hidden: bool,
+
+    /// Whether the root fragment of this stacking context or one of its fragment-tree
+    /// ancestors hides its contents. This does not suppress the root fragment itself.
+    pub(crate) hides_contents: bool,
 }
 
 impl StackingContext {
@@ -601,6 +616,8 @@ impl StackingContext {
             container_timing_roots: None,
             reference_frame_info: None,
             participates_in_a_3d_rendering_context: false,
+            content_visibility_hidden: false,
+            hides_contents: false,
         }
     }
 
@@ -618,6 +635,9 @@ impl StackingContext {
         let z_index = initializing_fragment
             .style()
             .effective_z_index(initializing_fragment.base.flags);
+        let hides_contents = parent_info.content_visibility_hidden ||
+            *initializing_fragment.style().get_box().get_content_visibility() ==
+                ContentVisibility::Hidden;
         Self {
             fragment: StackingContextFragments::Fragment(initializing_fragment),
             context_type,
@@ -631,6 +651,8 @@ impl StackingContext {
             reference_frame_info,
             participates_in_a_3d_rendering_context: parent_info
                 .participates_in_a_3d_rendering_context,
+            content_visibility_hidden: parent_info.content_visibility_hidden,
+            hides_contents,
         }
     }
 
