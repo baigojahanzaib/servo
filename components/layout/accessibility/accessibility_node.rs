@@ -449,7 +449,10 @@ struct GeneratedContentStyle {
     contains_textual_content: bool,
 }
 
-fn generated_content_style_from_style(style: &ComputedValues) -> Option<GeneratedContentStyle> {
+fn generated_content_style_from_style(
+    style: &ComputedValues,
+    dom_node: &ServoLayoutNode<'_>,
+) -> Option<GeneratedContentStyle> {
     let Content::Items(items) = &style.get_counters().content else {
         return None;
     };
@@ -472,10 +475,19 @@ fn generated_content_style_from_style(style: &ComputedValues) -> Option<Generate
         items.items[items.alt_start..]
             .iter()
             .filter_map(|item| match item {
-                ContentItem::String(string) => Some(string.as_ref() as &str),
+                ContentItem::String(string) => Some(string.to_string()),
+                ContentItem::Attr(name) => dom_node.as_element().and_then(|element| {
+                    element
+                        .attribute_as_str(
+                            &ns!(),
+                            &web_atoms::LocalName::from(name.0.as_ref() as &str),
+                        )
+                        .map(str::to_owned)
+                }),
                 _ => None,
             })
-            .collect()
+            .collect::<Vec<_>>()
+            .concat()
     });
     Some(GeneratedContentStyle {
         alternative_text,
@@ -484,19 +496,22 @@ fn generated_content_style_from_style(style: &ComputedValues) -> Option<Generate
     })
 }
 
-fn generated_content_style(fragment: &Fragment) -> Option<GeneratedContentStyle> {
+fn generated_content_style(
+    fragment: &Fragment,
+    dom_node: &ServoLayoutNode<'_>,
+) -> Option<GeneratedContentStyle> {
     match fragment {
         Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => {
-            generated_content_style_from_style(&box_fragment.style())
+            generated_content_style_from_style(&box_fragment.style(), dom_node)
         },
         Fragment::Positioning(positioning_fragment) => {
-            generated_content_style_from_style(&positioning_fragment.style.borrow())
+            generated_content_style_from_style(&positioning_fragment.style.borrow(), dom_node)
         },
         Fragment::Text(text_fragment) => {
-            generated_content_style_from_style(&text_fragment.style())
+            generated_content_style_from_style(&text_fragment.style(), dom_node)
         },
         Fragment::Image(image_fragment) => {
-            generated_content_style_from_style(&image_fragment.style.borrow())
+            generated_content_style_from_style(&image_fragment.style.borrow(), dom_node)
         },
         Fragment::LayoutRoot(_) |
         Fragment::AbsoluteOrFixedPositionedPlaceholder(_) |
@@ -607,7 +622,9 @@ fn generated_content_for_pseudo(
     for fragment in &fragments {
         collect_generated_fragment_text(fragment, &mut rendered_text);
     }
-    let generated_style = fragments.iter().find_map(generated_content_style);
+    let generated_style = fragments
+            .iter()
+            .find_map(|fragment| generated_content_style(fragment, dom_node));
     let alternative_text = generated_style
         .as_ref()
         .and_then(|style| style.alternative_text.as_ref());
