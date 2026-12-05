@@ -27,8 +27,9 @@ text-run-only placeholder:
   caret updates;
 * the shared state is propagated through box fragments, including positioned/layout-root fragment
   wrappers; and
-* box-fragment display-list construction paints the caret using content-box geometry, line height,
-  text alignment, text indent, writing mode, focus state, caret blinking, and `caret-color`.
+* box-fragment display-list construction paints the caret using content-box geometry, line height
+  resolved with the first available font's metrics, text alignment, text indent, writing mode,
+  focus state, caret blinking, and `caret-color`.
 
 The implementation does not mutate the DOM and does not insert `<br>` into the web-visible document.
 
@@ -42,9 +43,5 @@ a non-empty line also paints a caret. The block-level case uses a painted host b
 that caret paint order is visible above the host background. The inline case disables the focus
 outline because a zero-width inline host's outline would otherwise cover the caret being measured;
 whether focus outlines should be adjusted for empty inline editing hosts is a separate UX question.
-
-## Remaining limitation
-
-Caret height for `line-height: normal` currently uses the computed font size rather than the first
-font's line-gap metric because box-fragment display-list construction does not have access to font
-metrics. Explicit numeric and length line heights are honored.
+The normal-line-height case verifies that a 40px monospace caret uses font metrics rather than the
+computed font size alone.
