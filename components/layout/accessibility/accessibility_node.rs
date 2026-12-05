@@ -151,18 +151,32 @@ fn collect_table_rows<'dom>(
 }
 
 
-/// Infer simple native table dimensions in tree order. As with cell indexes,
-/// span-using tables are skipped rather than exposing incorrect dimensions.
-fn native_table_counts(dom_element: &ServoLayoutElement<'_>) -> Option<(usize, usize)> {
-    if dom_element.local_name() != &local_name!("table") {
-        return None;
-    }
-    let table_node = dom_element.as_node();
+/// Parse an HTML table span attribute, defaulting missing or invalid values to
+/// one as the table model does.
+fn native_table_span(element: &ServoLayoutElement<'_>, name: &LocalName) -> usize {
+    element
+        .attribute_as_str(&ns!(), name)
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(1)
+}
+
+/// Compute a simple HTML table grid: rows in tree order, cells advancing past
+/// columns occupied by earlier row spans. This intentionally does not implement
+/// every malformed-table edge case, but handles ordinary rowspan/colspan grids
+/// instead of withholding all metadata for span-using tables.
+fn native_table_geometry<'dom>(
+    table_node: ServoLayoutNode<'dom>,
+) -> (Vec<(OpaqueNode, usize, usize)>, usize, usize) {
     let mut rows = Vec::new();
     collect_table_rows(table_node, &mut rows);
+    let mut cell_positions = Vec::new();
+    // (exclusive end row, start column, exclusive end column)
+    let mut spanning_cells: Vec<(usize, usize, usize)> = Vec::new();
     let mut column_count = 0;
-    for row in &rows {
-        let mut row_column_count = 0;
+    let mut row_count = rows.len();
+
+    for (row_index, row) in rows.iter().enumerate() {
+        let mut column = 0;
         for child in row.dom_children() {
             let Some(element) = child.as_html_element() else {
                 continue;
@@ -173,27 +187,55 @@ fn native_table_counts(dom_element: &ServoLayoutElement<'_>) -> Option<(usize, u
             ) {
                 continue;
             }
-            let has_span = [&local_name!("rowspan"), &local_name!("colspan")]
-                .into_iter()
-                .any(|name| {
-                    element
-                        .attribute_as_str(&ns!(), name)
-                        .and_then(|value| value.trim().parse::<usize>().ok())
-                        .is_some_and(|value| value > 1)
-                });
-            if has_span {
-                return None;
+
+            while spanning_cells.iter().any(|(end_row, start_column, end_column)| {
+                *end_row > row_index && column >= *start_column && column < *end_column
+            }) {
+                column += 1;
             }
-            row_column_count += 1;
+
+            let parsed_rowspan = native_table_span(&element, &local_name!("rowspan"));
+            // A zero rowspan spans all remaining rows in the table.
+            let rowspan = if parsed_rowspan == 0 {
+                rows.len().saturating_sub(row_index).max(1)
+            } else {
+                parsed_rowspan
+            };
+            let colspan = native_table_span(&element, &local_name!("colspan")).max(1);
+            cell_positions.push((child.opaque(), row_index, column));
+            if rowspan > 1 {
+                spanning_cells.push((row_index + rowspan, column, column + colspan));
+                row_count = row_count.max(row_index + rowspan);
+            }
+            column += colspan;
+            column_count = column_count.max(column);
         }
-        column_count = column_count.max(row_column_count);
+
+        if let Some(occupied_end) = spanning_cells
+            .iter()
+            .filter(|(end_row, _, _)| *end_row > row_index)
+            .map(|(_, _, end_column)| *end_column)
+            .max()
+        {
+            column_count = column_count.max(occupied_end);
+        }
     }
-    (column_count > 0).then(|| (rows.len(), column_count))
+
+    (cell_positions, row_count, column_count)
 }
 
-/// Infer simple native table cell indexes in tree order. Tables using spans are
-/// intentionally skipped rather than exposing incorrect grid coordinates; full
-/// table-grid span placement is a separate increment.
+/// Infer native table dimensions in tree order, including ordinary
+/// rowspan/colspan placement.
+fn native_table_counts(dom_element: &ServoLayoutElement<'_>) -> Option<(usize, usize)> {
+    if dom_element.local_name() != &local_name!("table") {
+        return None;
+    }
+    let (_, row_count, column_count) = native_table_geometry(dom_element.as_node());
+    (column_count > 0).then(|| (row_count, column_count))
+}
+
+/// Infer native table cell indexes in tree order, including ordinary
+/// rowspan/colspan placement.
 #[expect(unsafe_code)]
 fn native_table_cell_indexes(dom_element: &ServoLayoutElement<'_>) -> Option<(usize, usize)> {
     if !matches!(
@@ -205,22 +247,8 @@ fn native_table_cell_indexes(dom_element: &ServoLayoutElement<'_>) -> Option<(us
 
     let cell_node = dom_element.as_node();
     let cell_opaque = cell_node.opaque();
-    let mut row_node = None;
-    let mut ancestor = unsafe { cell_node.dangerous_flat_tree_parent() };
-    while let Some(node) = ancestor {
-        if node
-            .as_html_element()
-            .is_some_and(|element| element.local_name() == &local_name!("tr"))
-        {
-            row_node = Some(node);
-            break;
-        }
-        ancestor = unsafe { node.dangerous_flat_tree_parent() };
-    }
-    let row_node = row_node?;
-
     let mut table_node = None;
-    let mut ancestor = unsafe { row_node.dangerous_flat_tree_parent() };
+    let mut ancestor = unsafe { cell_node.dangerous_flat_tree_parent() };
     while let Some(node) = ancestor {
         if node
             .as_html_element()
@@ -233,55 +261,11 @@ fn native_table_cell_indexes(dom_element: &ServoLayoutElement<'_>) -> Option<(us
     }
     let table_node = table_node?;
 
-    let mut rows = Vec::new();
-    collect_table_rows(table_node, &mut rows);
-    for row in &rows {
-        for child in row.dom_children() {
-            let Some(element) = child.as_html_element() else {
-                continue;
-            };
-            if !matches!(
-                element.local_name(),
-                &local_name!("td") | &local_name!("th")
-            ) {
-                continue;
-            }
-            let has_span = [&local_name!("rowspan"), &local_name!("colspan")]
-                .into_iter()
-                .any(|name| {
-                    element
-                        .attribute_as_str(&ns!(), name)
-                        .and_then(|value| value.trim().parse::<usize>().ok())
-                        .is_some_and(|value| value > 1)
-                });
-            if has_span {
-                return None;
-            }
-        }
-    }
-
-    let row_index = rows
-        .iter()
-        .position(|row| row.opaque() == row_node.opaque())?;
-    let mut column_index = None;
-    let mut current_column = 0;
-    for child in row_node.dom_children() {
-        let Some(element) = child.as_html_element() else {
-            continue;
-        };
-        if !matches!(
-            element.local_name(),
-            &local_name!("td") | &local_name!("th")
-        ) {
-            continue;
-        }
-        if child.opaque() == cell_opaque {
-            column_index = Some(current_column);
-            break;
-        }
-        current_column += 1;
-    }
-    Some((row_index, column_index?))
+    let (cell_positions, _, _) = native_table_geometry(table_node);
+    cell_positions
+        .into_iter()
+        .find(|(opaque, _, _)| *opaque == cell_opaque)
+        .map(|(_, row_index, column_index)| (row_index, column_index))
 }
 
 pub(super) type RadioGroupKey = (Option<String>, Option<OpaqueNode>, OpaqueNode);
