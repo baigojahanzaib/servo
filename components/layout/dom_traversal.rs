@@ -416,7 +416,7 @@ pub(crate) fn generate_pseudo_element_content(
                             )
                             .unwrap_or(0);
                             Some(PseudoElementContentItem::Text(
-                                generate_counter_representation(style, value),
+                                generate_counter_representation(context, style, value),
                             ))
                         },
                         ContentItem::Counters(name, separator, style) => {
@@ -427,7 +427,7 @@ pub(crate) fn generate_pseudo_element_content(
                             );
                             let text = values
                                 .into_iter()
-                                .map(|value| generate_counter_representation(style, value))
+                                .map(|value| generate_counter_representation(context, style, value))
                                 .collect::<Vec<_>>()
                                 .join(separator);
                             Some(PseudoElementContentItem::Text(text))
