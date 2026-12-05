@@ -958,9 +958,9 @@ const TRAD_CHINESE_FORMAL_COUNTER_STYLE: ChineseCounterStyle = ChineseCounterSty
 
 fn predefined_chinese_counter_style(name: &style::Atom) -> Option<&'static ChineseCounterStyle> {
     match *name {
-        atom!("simp-chinese-informal") => Some(&SIMP_CHINESE_INFORMAL_COUNTER_STYLE),
+        atom!("simp-chinese") | atom!("simp-chinese-informal") => Some(&SIMP_CHINESE_INFORMAL_COUNTER_STYLE),
         atom!("simp-chinese-formal") => Some(&SIMP_CHINESE_FORMAL_COUNTER_STYLE),
-        atom!("trad-chinese-informal") | atom!("cjk-ideographic") => {
+        atom!("trad-chinese") | atom!("trad-chinese-informal") | atom!("cjk-ideographic") => {
             Some(&TRAD_CHINESE_INFORMAL_COUNTER_STYLE)
         },
         atom!("trad-chinese-formal") => Some(&TRAD_CHINESE_FORMAL_COUNTER_STYLE),
@@ -1059,10 +1059,10 @@ const KOREAN_HANJA_FORMAL_COUNTER_STYLE: CjkLimitedCounterStyle = CjkLimitedCoun
 
 fn predefined_cjk_limited_counter_style(name: &style::Atom) -> Option<&'static CjkLimitedCounterStyle> {
     match *name {
-        atom!("japanese-informal") => Some(&JAPANESE_INFORMAL_COUNTER_STYLE),
+        atom!("japanese") | atom!("japanese-informal") => Some(&JAPANESE_INFORMAL_COUNTER_STYLE),
         atom!("japanese-formal") => Some(&JAPANESE_FORMAL_COUNTER_STYLE),
-        atom!("korean-hangul-formal") => Some(&KOREAN_HANGUL_COUNTER_STYLE),
-        atom!("korean-hanja-informal") => Some(&KOREAN_HANJA_INFORMAL_COUNTER_STYLE),
+        atom!("korean-hangul") | atom!("korean-hangul-formal") => Some(&KOREAN_HANGUL_COUNTER_STYLE),
+        atom!("korean-hanja") | atom!("korean-hanja-informal") => Some(&KOREAN_HANJA_INFORMAL_COUNTER_STYLE),
         atom!("korean-hanja-formal") => Some(&KOREAN_HANJA_FORMAL_COUNTER_STYLE),
         _ => None,
     }
@@ -1258,11 +1258,13 @@ fn generate_predefined_counter_representation(
             atom!("cjk-heavenly-stem") |
             atom!("japanese-informal") => "\u{3007}", /* "〇" */
             atom!("korean-hangul-formal") => "\u{C601}", /* "영" */
+            atom!("korean-hanja") |
             atom!("korean-hanja-informal") |
             atom!("korean-hanja-formal") |
             atom!("japanese-formal") |
             atom!("simp-chinese-informal") |
             atom!("simp-chinese-formal") |
+            atom!("trad-chinese") |
             atom!("trad-chinese-informal") |
             atom!("trad-chinese-formal") |
             atom!("cjk-ideographic") => "\u{96F6}", /* "零" */
@@ -1298,14 +1300,19 @@ pub(crate) fn marker_string(
             atom!("cjk-decimal") |
             atom!("cjk-earthly-branch") |
             atom!("cjk-heavenly-stem") |
+            atom!("japanese") |
             atom!("japanese-informal") |
             atom!("japanese-formal") |
+            atom!("simp-chinese") |
             atom!("simp-chinese-informal") |
             atom!("simp-chinese-formal") |
+            atom!("trad-chinese") |
             atom!("trad-chinese-informal") |
             atom!("trad-chinese-formal") |
             atom!("cjk-ideographic") => "\u{3001}", /* "、" */
+            atom!("korean-hangul") |
             atom!("korean-hangul-formal") |
+            atom!("korean-hanja") |
             atom!("korean-hanja-informal") |
             atom!("korean-hanja-formal") => ", ",
             atom!("ethiopic-numeric") => "/ ",
