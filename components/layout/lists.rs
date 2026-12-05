@@ -837,6 +837,21 @@ const HEBREW_ADDITIVE_SYMBOLS: &[(i32, &str)] = &[
 
 
 
+
+fn nko_ordinal_counter_representation(value: i32) -> String {
+    const DIGITS: [&str; 10] = [
+        "\u{7C0}", "\u{7C1}", "\u{7C2}", "\u{7C3}", "\u{7C4}",
+        "\u{7C5}", "\u{7C6}", "\u{7C7}", "\u{7C8}", "\u{7C9}",
+    ];
+    let mut representation = decimal_digit_counter_representation(value, &DIGITS);
+    representation.push(if (value as i64).abs() % 10 == 1 {
+        '\u{0307}'
+    } else {
+        '\u{0323}'
+    });
+    representation
+}
+
 struct ChineseCounterStyle {
     digits: [&'static str; 10],
     ten: &'static str,
@@ -1188,6 +1203,9 @@ fn generate_predefined_counter_representation(
             }
             return value.to_string();
         }
+        if name.0 == atom!("nko-ordinal") {
+            return nko_ordinal_counter_representation(value);
+        }
         if let Some(style) = predefined_chinese_counter_style(&name.0) {
             return chinese_counter_representation(value, style);
         }
@@ -1316,6 +1334,7 @@ pub(crate) fn marker_string(
             atom!("korean-hanja-informal") |
             atom!("korean-hanja-formal") => ", ",
             atom!("ethiopic-numeric") => "/ ",
+            atom!("nko-ordinal") => " - ",
             _ => ". ",
         },
         CounterStyle::Symbols { .. } => " ",
