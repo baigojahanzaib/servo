@@ -5,6 +5,7 @@
 #![expect(unsafe_code)]
 #![deny(missing_docs)]
 
+use std::cmp::Ordering;
 use std::fmt;
 use std::hash::Hash;
 
@@ -152,6 +153,100 @@ fn text_selection_endpoint_at_text_end(
         node: node.opaque(),
         offset: transformed_text_selection_offset(node, dom_offset),
     })
+}
+
+fn layout_child_index(node: LayoutDom<'_, Node>) -> u32 {
+    let mut index = 0;
+    let mut sibling = node.prev_sibling_ref();
+    while let Some(current) = sibling {
+        index += 1;
+        sibling = current.prev_sibling_ref();
+    }
+    index
+}
+
+fn layout_child_count(node: LayoutDom<'_, Node>) -> u32 {
+    let mut count = 0;
+    let mut child = node.first_child_ref();
+    while let Some(current) = child {
+        count += 1;
+        child = current.next_sibling_ref();
+    }
+    count
+}
+
+fn layout_node_path(node: LayoutDom<'_, Node>) -> Vec<LayoutDom<'_, Node>> {
+    let mut path = vec![node];
+    let mut current = node.parent_node_ref();
+    while let Some(parent) = current {
+        path.push(parent);
+        current = parent.parent_node_ref();
+    }
+    path.reverse();
+    path
+}
+
+/// Compare two light-DOM boundary points in tree order. This is the ordering needed
+/// to clamp a document selection to the part intersecting an editing host; it is not
+/// a general flat-tree comparison.
+fn compare_layout_boundaries(
+    a_container: LayoutDom<'_, Node>,
+    a_offset: u32,
+    b_container: LayoutDom<'_, Node>,
+    b_offset: u32,
+) -> Ordering {
+    if a_container == b_container {
+        return a_offset.cmp(&b_offset);
+    }
+
+    let a_path = layout_node_path(a_container);
+    let b_path = layout_node_path(b_container);
+    let common_len = a_path
+        .iter()
+        .zip(b_path.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+
+    if common_len == a_path.len() {
+        let child = b_path[common_len];
+        return if a_offset <= layout_child_index(child) {
+            Ordering::Less
+        } else {
+            Ordering::Greater
+        };
+    }
+    if common_len == b_path.len() {
+        let child = a_path[common_len];
+        return if b_offset <= layout_child_index(child) {
+            Ordering::Greater
+        } else {
+            Ordering::Less
+        };
+    }
+
+    layout_child_index(a_path[common_len]).cmp(&layout_child_index(b_path[common_len]))
+}
+
+fn selection_intersects_host(
+    host: LayoutDom<'_, Node>,
+    start_container: LayoutDom<'_, Node>,
+    start_offset: u32,
+    end_container: LayoutDom<'_, Node>,
+    end_offset: u32,
+) -> bool {
+    if layout_node_is_within(start_container, host) ||
+        layout_node_is_within(end_container, host)
+    {
+        return true;
+    }
+    let Some(parent) = host.parent_node_ref() else {
+        return true;
+    };
+    let host_index = layout_child_index(host);
+    compare_layout_boundaries(start_container, start_offset, parent, host_index + 1) ==
+        Ordering::Less &&
+        compare_layout_boundaries(end_container, end_offset, parent, host_index) ==
+            Ordering::Greater
 }
 
 fn resolve_document_selection_endpoint(
@@ -775,13 +870,26 @@ impl<'dom> ServoLayoutElement<'dom> {
 
         let start_container = unsafe { range.start.container.to_layout() };
         let end_container = unsafe { range.end.container.to_layout() };
-        if !layout_node_is_within(start_container, host) ||
-            !layout_node_is_within(end_container, host)
-        {
+        if !selection_intersects_host(
+            host,
+            start_container,
+            range.start.offset,
+            end_container,
+            range.end.offset,
+        ) {
             return None;
         }
-        let start = resolve_document_selection_endpoint(host, start_container, range.start.offset)?;
-        let end = resolve_document_selection_endpoint(host, end_container, range.end.offset)?;
+        let host_child_count = layout_child_count(host);
+        let start = if layout_node_is_within(start_container, host) {
+            resolve_document_selection_endpoint(host, start_container, range.start.offset)?
+        } else {
+            resolve_document_selection_endpoint(host, host, 0)?
+        };
+        let end = if layout_node_is_within(end_container, host) {
+            resolve_document_selection_endpoint(host, end_container, range.end.offset)?
+        } else {
+            resolve_document_selection_endpoint(host, host, host_child_count)?
+        };
         Some(AccessibilityDocumentSelection {
             start,
             end,

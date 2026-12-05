@@ -39,6 +39,7 @@ use crate::dom::iterators::{PrePostIteration, UnrootedFollowingFlatTreeNodesTrav
 use crate::dom::range::Range;
 use crate::dom::selection_range::{RootedSelectionBoundary, SelectionBoundary, SelectionRange};
 use crate::dom::staticrange::StaticRange;
+use crate::dom::node::iterators::ShadowIncluding;
 use crate::dom::traversal::FlatTreeForSelectionNoGcTraversal;
 use crate::dom::types::{HTMLBRElement, HTMLInputElement, HTMLTextAreaElement, ShadowRoot};
 use crate::dom::{
@@ -89,9 +90,11 @@ pub(crate) struct Selection {
     /// Whether or not this [`Selection`] needs to remark DOM nodes with selection flags
     /// after a change to its underlying [`Range`].
     visible_selection_dirty: Cell<bool>,
-    /// The editing host whose accessibility state depends on this selection. This is
+    /// The editing hosts whose accessibility state depends on this selection. This is
     /// tracked separately so moving the selection out of a host can clear stale state there.
-    accessibility_selection_host: MutNullableDom<Node>,
+    /// A selection can cross non-editable content between multiple sibling editing hosts,
+    /// or fully contain a host without either endpoint being editable.
+    accessibility_selection_hosts: DomRefCell<Vec<Dom<Node>>>,
 }
 
 impl Selection {
@@ -106,7 +109,7 @@ impl Selection {
             direction: Cell::new(Direction::Directionless),
             has_scheduled_selectionchange_event: Cell::new(false),
             visible_selection_dirty: Cell::new(false),
-            accessibility_selection_host: MutNullableDom::new(None),
+            accessibility_selection_hosts: Default::default(),
         }
     }
 
@@ -304,30 +307,58 @@ impl Selection {
     }
 
 
+    #[expect(unsafe_code)]
     fn update_accessibility_selection_damage(&self) {
-        let current_host = self.range.try_borrow().ok().and_then(|range| {
-            range.as_ref().and_then(|range| {
-                range
-                    .end
-                    .container
-                    .editing_host_of()
-                    .or_else(|| range.start.container.editing_host_of())
+        let current_hosts = self
+            .range
+            .try_borrow()
+            .ok()
+            .and_then(|range| {
+                range.as_ref().map(|range| {
+                    // SAFETY: This synchronous search only reads DOM tree structure and
+                    // boundary offsets. It neither allocates nor triggers garbage collection,
+                    // and the token is not stored.
+                    let no_gc = unsafe { NoGC::new() };
+                    self.document
+                        .upcast::<Node>()
+                        .traverse_preorder(ShadowIncluding::No)
+                        .filter(|node| node.is_editing_host())
+                        .filter(|host| {
+                            if range.start.container.editing_host_of().as_deref() == Some(host) ||
+                                range.end.container.editing_host_of().as_deref() == Some(host)
+                            {
+                                return true;
+                            }
+                            let Some(parent) = host.GetParentNode() else {
+                                return true;
+                            };
+                            let host_index = host.index();
+                            bp_position(
+                                &no_gc,
+                                &parent,
+                                host_index + 1,
+                                &range.start.container,
+                                range.start.offset,
+                            ) == Ordering::Greater &&
+                                bp_position(
+                                    &no_gc,
+                                    &parent,
+                                    host_index,
+                                    &range.end.container,
+                                    range.end.offset,
+                                ) == Ordering::Less
+                        })
+                        .map(|host| Dom::from_ref(&*host))
+                        .collect::<Vec<_>>()
+                })
             })
-        });
-        let previous_host = self.accessibility_selection_host.get();
-        if let Some(previous_host) = previous_host {
-            previous_host
-                .add_pending_accessibility_damage_for_rooted_node(AccessibilityDamage::Node);
+            .unwrap_or_default();
+
+        let mut previous_hosts = self.accessibility_selection_hosts.borrow_mut();
+        for host in previous_hosts.iter().chain(current_hosts.iter()) {
+            host.add_pending_accessibility_damage_for_rooted_node(AccessibilityDamage::Node);
         }
-        if let Some(current_host) = current_host {
-            if self.accessibility_selection_host.get().as_deref() != Some(&*current_host) {
-                self.accessibility_selection_host.set(Some(&*current_host));
-            }
-            current_host
-                .add_pending_accessibility_damage_for_rooted_node(AccessibilityDamage::Node);
-        } else if self.range.try_borrow().is_ok() {
-            self.accessibility_selection_host.set(None);
-        }
+        *previous_hosts = current_hosts;
     }
 
     fn iter_nodes_with_overlaps_document_selection_flag<'no_gc>(
