@@ -1587,6 +1587,36 @@ impl ElementAnimationSet {
                 });
             }
 
+            if !steps.is_empty() {
+                if steps.first().is_some_and(|step| step.start_offset.percentage.0 != 0.0) {
+                    steps.insert(
+                        0,
+                        KeyframesStep {
+                            start_offset: KeyframeSelector {
+                                range_name: TimelineRangeName::None,
+                                percentage: KeyframePercentage::new(0.0),
+                            },
+                            value: KeyframesStepValue::ComputedValues,
+                            declared_timing_function: false,
+                            declared_composition: false,
+                            composition_override: None,
+                        },
+                    );
+                }
+                if steps.last().is_some_and(|step| step.start_offset.percentage.0 != 1.0) {
+                    steps.push(KeyframesStep {
+                        start_offset: KeyframeSelector {
+                            range_name: TimelineRangeName::None,
+                            percentage: KeyframePercentage::new(1.0),
+                        },
+                        value: KeyframesStepValue::ComputedValues,
+                        declared_timing_function: false,
+                        declared_composition: false,
+                        composition_override: None,
+                    });
+                }
+            }
+
             if steps.is_empty() || number_of_animating_properties == 0 {
                 continue;
             }
