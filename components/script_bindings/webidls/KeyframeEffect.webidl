@@ -33,7 +33,9 @@ dictionary BasePropertyIndexedKeyframe {
 //   (CompositeOperationOrAuto or sequence<CompositeOperationOrAuto>) composite = [];
 };
 dictionary BaseKeyframe {
-   double?                  offset = null;
+   // This member is manually converted so numeric CSS calc() strings can be
+   // accepted without relaxing conversion of the other keyframe members.
+   any                      offset = null;
    DOMString                easing = "linear";
    CompositeOperationOrAuto composite = "auto";
 };
