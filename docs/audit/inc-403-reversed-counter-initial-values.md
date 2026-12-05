@@ -25,7 +25,7 @@ reversed-counter path; without `start`, the dynamic algorithm supplies the initi
 ## Validation
 
 `test_accessibility_reversed_ordered_list_html_values` passes on Linux: a three-item `<ol reversed>`
-exposes markers `3.`, `2.`, and `1.` rather than the former `-1.`, `-2.`, `-3.` sequence.
+exposes markers `3.`, `2.`, and `1.` rather than the former `-1.`, `-2.`, `-3.` sequence. Explicit `reversed start=5` exposes `5.` then `4.`, and nested reversed lists independently expose `2/1` at each scope.
 
 ## Remaining limitations
 
