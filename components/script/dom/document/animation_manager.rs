@@ -1376,7 +1376,9 @@ fn register_script_animation_with_timing_override(
     let mut parsed_steps: Vec<(Option<f64>, servo_arc::Arc<Locked<style::properties::PropertyDeclarationBlock>>, Option<TimingFunction>)> = Vec::new();
     {
         let keyframes = keyframe_effect.keyframes_for_sampling();
-        for keyframe in keyframes.iter() {
+        let computed_offsets =
+            crate::dom::keyframeeffect::compute_missing_keyframe_offsets(&keyframes);
+        for (keyframe, computed_offset) in keyframes.iter().zip(computed_offsets.iter()) {
             if keyframe.declarations.is_empty() {
                 continue;
             }
@@ -1389,52 +1391,13 @@ fn register_script_animation_with_timing_override(
                     merged.push(decl.clone(), importance);
                 }
             }
-            let offset = keyframe.offset.map(|offset| *offset);
-            parsed_steps.push((offset, servo_arc::Arc::new(shared_lock.wrap(merged)), None));
+            parsed_steps.push((*computed_offset, servo_arc::Arc::new(shared_lock.wrap(merged)), None));
         }
     }
 
     if parsed_steps.len() < 2 {
         // Cannot interpolate with fewer than two effective keyframes.
         return;
-    }
-
-    // Distribute offsets: first defaults to 0, last to 1, interior unspecified
-    // offsets are evenly spaced between their specified neighbours.
-    let count = parsed_steps.len();
-    for (index, step) in parsed_steps.iter_mut().enumerate() {
-        if step.0.is_none() {
-            if index == 0 {
-                step.0 = Some(0.0);
-            } else if index == count - 1 {
-                step.0 = Some(1.0);
-            }
-        }
-    }
-    // Fill interior gaps with even spacing.
-    let mut index = 0;
-    while index < count {
-        if parsed_steps[index].0.is_some() {
-            index += 1;
-            continue;
-        }
-        let run_start = index;
-        let mut run_end = index;
-        while run_end < count && parsed_steps[run_end].0.is_none() {
-            run_end += 1;
-        }
-        let start_offset = parsed_steps[run_start - 1].0.unwrap_or(0.0);
-        let end_offset = if run_end < count {
-            parsed_steps[run_end].0.unwrap_or(1.0)
-        } else {
-            1.0
-        };
-        let span = run_end - run_start + 1;
-        for (offset_index, step_index) in (run_start..run_end).enumerate() {
-            parsed_steps[step_index].0 =
-                Some(start_offset + (end_offset - start_offset) * (offset_index + 1) as f64 / span as f64);
-        }
-        index = run_end;
     }
 
     let steps: Vec<(f64, _, _)> = parsed_steps

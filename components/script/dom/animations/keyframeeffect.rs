@@ -269,11 +269,11 @@ impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
         // the computed keyframes for this keyframe effect.
         // Otherwise,
         // the result of applying the procedure compute missing keyframe offsets to the keyframes for this keyframe effect.
-        // TODO: We don't compute missing keyframe offsets yet. But that will likely happen in stylo, not here.
         let keyframes = self.keyframes.borrow();
+        let computed_offsets = compute_missing_keyframe_offsets(&keyframes);
 
         // Step 3. For each keyframe in keyframes perform the following steps:
-        for keyframe in keyframes.iter() {
+        for (keyframe, computed_offset) in keyframes.iter().zip(computed_offsets.iter()) {
             // Step 3.1 Initialize a dictionary object, output keyframe, using the following definition:
             // TODO Step 3.2 Set the offset, computedOffset, easing, and composite members of output keyframe
             // to the respective keyframe offset, computed keyframe offset, keyframe-specific easing function,
@@ -281,9 +281,7 @@ impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
             let base_keyframe = BaseComputedKeyframe {
                 composite: keyframe.composite,
                 offset: keyframe.offset,
-                // FIXME: We don't post-process the offset of keyframes to find suitable offset values for null
-                // keyframe offsets yet, so we just use the offset as-is.
-                computedOffset: keyframe.offset,
+                computedOffset: computed_offset.and_then(Finite::new),
                 easing: keyframe.easing_function.clone(),
             };
             rooted!(&in(cx) let mut output_keyframe = JS_NewObject(cx, None));
@@ -435,6 +433,52 @@ pub(crate) struct Keyframe {
     pub(crate) declarations: Vec<KeyframePropertyDeclaration>,
 }
 
+/// <https://drafts.csswg.org/web-animations-1/#compute-missing-keyframe-offsets>
+pub(crate) fn compute_missing_keyframe_offsets(keyframes: &[Keyframe]) -> Vec<Option<f64>> {
+    let mut computed_offsets: Vec<Option<f64>> = keyframes
+        .iter()
+        .map(|keyframe| keyframe.offset.map(|offset| *offset))
+        .collect();
+    let keyframe_count = computed_offsets.len();
+    if keyframe_count == 0 {
+        return computed_offsets;
+    }
+
+    if keyframe_count > 1 && computed_offsets[0].is_none() {
+        computed_offsets[0] = Some(0.0);
+    }
+    if computed_offsets[keyframe_count - 1].is_none() {
+        computed_offsets[keyframe_count - 1] = Some(1.0);
+    }
+
+    let mut start = 0;
+    while start < keyframe_count {
+        if computed_offsets[start].is_none() {
+            start += 1;
+            continue;
+        }
+        let mut end = start + 1;
+        while end < keyframe_count && computed_offsets[end].is_none() {
+            end += 1;
+        }
+        if end == keyframe_count {
+            break;
+        }
+
+        let start_offset = computed_offsets[start].expect("start offset was checked above");
+        let end_offset = computed_offsets[end].expect("end offset was checked above");
+        let span = end - start;
+        for index in 1..span {
+            computed_offsets[start + index] = Some(
+                start_offset + (end_offset - start_offset) * index as f64 / span as f64,
+            );
+        }
+        start = end;
+    }
+
+    computed_offsets
+}
+
 #[derive(JSTraceable, MallocSizeOf)]
 pub(crate) struct KeyframePropertyDeclaration {
     #[no_trace]
@@ -555,11 +599,7 @@ fn process_property_indexed_keyframes(
                 declarations.push(declaration);
             }
         }
-        let offset = frame_offsets
-            .get(frame_index)
-            .copied()
-            .flatten()
-            .or(frame_offsets.first().copied().flatten());
+        let offset = frame_offsets.get(frame_index).copied().flatten();
         keyframes.push(Keyframe {
             offset: offset.and_then(Finite::new),
             easing_function: "linear".into(),
