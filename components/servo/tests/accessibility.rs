@@ -6307,6 +6307,36 @@ fn test_accessibility_extends_predefined_decimal_descriptors() {
 }
 
 #[test]
+fn test_accessibility_marker_content_counter_values() {
+    let url = "data:text/html,<!DOCTYPE html><style>li::marker{content:'[' counter(list-item) ']'}</style><ol><li>one</li><li>two</li></ol>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value()
+            .as_deref()
+            .is_some_and(|value| value == "[1]" || value == "[2]")
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["[1]", "[2]"]);
+}
+
+#[test]
+fn test_accessibility_marker_counter_properties_do_not_apply() {
+    let url = "data:text/html,<!DOCTYPE html><style>ol{counter-reset:item}li::marker{counter-increment:item;content:counter(item)}</style><ol><li>one</li><li>two</li></ol>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.role() == Role::ListMarker && node.value().as_deref() == Some("0")
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["0", "0"]);
+}
+
+#[test]
 fn test_accessibility_custom_counter_style_list_markers() {
     let url = "data:text/html,<!DOCTYPE html><style>@counter-style binary{system:numeric;symbols:'0' '1'}ol{list-style-type:binary}</style><ol><li>one</li><li>two</li></ol>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);

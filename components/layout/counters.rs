@@ -131,6 +131,27 @@ fn counter_key(node: ServoLayoutNode<'_>) -> (OpaqueNode, PseudoElementChain) {
     (node.opaque(), node.pseudo_element_chain())
 }
 
+fn marker_pseudo_element_generates_box<'dom>(
+    node: ServoLayoutNode<'dom>,
+    context: &LayoutContext<'_>,
+) -> Option<ServoLayoutNode<'dom>> {
+    let element_style = node.style(&context.style_context);
+    if !element_style.get_box().display.is_list_item() {
+        return None;
+    }
+    let pseudo_node = node
+        .as_element()?
+        .with_pseudo(PseudoElement::Marker)?
+        .as_node();
+    let style = pseudo_node.style(&context.style_context);
+    if matches!(Display::from(style.get_box().display), Display::None) ||
+        matches!(style.get_counters().content, Content::None)
+    {
+        return None;
+    }
+    Some(pseudo_node)
+}
+
 fn pseudo_element_generates_box<'dom>(
     node: ServoLayoutNode<'dom>,
     context: &LayoutContext<'_>,
@@ -156,6 +177,35 @@ fn snapshot_counter_state(
     states
         .snapshots
         .insert(counter_key(node), counters.to_vec());
+}
+
+fn instantiate_counter_uses(
+    counters: &mut Vec<CounterInstance>,
+    node: ServoLayoutNode<'_>,
+    context: &LayoutContext<'_>,
+    depth: usize,
+    resolution: &mut CounterResolutionState,
+) {
+    let style = node.style(&context.style_context);
+    let counter_style = style.get_counters();
+    let origin = counter_key(node);
+
+    // Counter uses instantiate a missing zero-valued counter after reset/increment/set.
+    // Besides making `counters()` emit one zero instead of empty text, that instance
+    // participates in subsequent counter scoping during this document-order pass.
+    if !style.ineffective_content_property() {
+        if let Content::Items(items) = &counter_style.content {
+            for item in items.items.iter().take(items.alt_start) {
+                let name = match item {
+                    ContentItem::Counter(name, _) | ContentItem::Counters(name, _, _) => {
+                        counter_name(name)
+                    },
+                    _ => continue,
+                };
+                counter_or_instantiate(counters, &name, origin, depth, resolution);
+            }
+        }
+    }
 }
 
 fn apply_counter_properties(
@@ -223,23 +273,7 @@ fn apply_counter_properties(
         };
         resolution.events.push((id, CounterOperation::Set(set.value)));
     }
-
-    // Counter uses instantiate a missing zero-valued counter after reset/increment/set.
-    // Besides making `counters()` emit one zero instead of empty text, that instance
-    // participates in subsequent counter scoping during this document-order pass.
-    if !style.ineffective_content_property() {
-        if let Content::Items(items) = &counter_style.content {
-            for item in items.items.iter().take(items.alt_start) {
-                let name = match item {
-                    ContentItem::Counter(name, _) | ContentItem::Counters(name, _, _) => {
-                        counter_name(name)
-                    },
-                    _ => continue,
-                };
-                counter_or_instantiate(counters, &name, origin, depth, resolution);
-            }
-        }
-    }
+    instantiate_counter_uses(counters, node, context, depth, resolution);
 }
 
 fn simulate_counters_for_node<'dom>(
@@ -282,6 +316,15 @@ fn simulate_counters_for_node<'dom>(
 
     {
         if is_element_with_box {
+            // Marker boxes are the first child of a list item, before `::before`, and
+            // participate in document-order counter state like other generated boxes.
+            if let Some(marker) = marker_pseudo_element_generates_box(node, context) {
+                // Counter-reset/increment/set do not apply to `::marker`, but counter uses in
+                // its `content` property still participate in counter instantiation and the
+                // marker needs a state snapshot for `counter()`/`counters()` resolution.
+                instantiate_counter_uses(counters, marker, context, depth + 1, resolution);
+                snapshot_counter_state(marker, counters, states);
+            }
             if let Some(before) = pseudo_element_generates_box(node, context, PseudoElement::Before)
             {
                 apply_counter_properties(counters, before, context, depth + 1, None, resolution);
