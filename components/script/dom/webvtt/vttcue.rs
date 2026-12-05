@@ -182,6 +182,7 @@ impl VTTCue {
         &self,
         automatic_line: Option<f64>,
         vertical_adjustment_lines: f64,
+        vertical_adjustment_px: f64,
     ) -> Option<String> {
         if !matches!(self.vertical.get(), DirectionSetting::_empty) {
             return None;
@@ -252,7 +253,14 @@ impl VTTCue {
                 LineAlignSetting::Center => -50.0,
                 LineAlignSetting::End => -100.0,
             };
-            (format!("{computed_line}%"), format!("{}%", translate_y))
+            let top = if vertical_adjustment_px == 0.0 {
+                format!("{computed_line}%")
+            } else if vertical_adjustment_px > 0.0 {
+                format!("calc({computed_line}% + {vertical_adjustment_px}px)")
+            } else {
+                format!("calc({computed_line}% - {}px)", -vertical_adjustment_px)
+            };
+            (top, format!("{}%", translate_y))
         };
         let text_align = match align {
             AlignSetting::Start => "start",
