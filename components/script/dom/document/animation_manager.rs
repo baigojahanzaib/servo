@@ -209,6 +209,23 @@ impl AnimationManager {
         (iteration_state, local_progress)
     }
 
+    fn scaled_total_progress_for_duration_change(
+        iteration_state: &KeyframesIterationState,
+        old_iteration_start: f64,
+        old_duration: f64,
+        new_iteration_start: f64,
+        new_duration: f64,
+        local_progress: f64,
+    ) -> f64 {
+        let current_iteration = match iteration_state {
+            KeyframesIterationState::Finite(current, _) |
+            KeyframesIterationState::Infinite(current) => *current,
+        };
+        let time_progress = (current_iteration + local_progress - old_iteration_start).max(0.0) *
+            old_duration;
+        new_iteration_start + time_progress / new_duration
+    }
+
     /// Set paused progress on either a pending script animation input or its
     /// already-compiled stylo entry, whichever currently exists.
     pub(crate) fn set_script_animation_paused_progress(
@@ -325,12 +342,23 @@ impl AnimationManager {
         let name = format!("__script_animation_{}", script_animation_id);
         let mut sets = self.sets.sets.write();
         let mut found = false;
-        for set in sets.values_mut() {
+        for (key, set) in sets.iter_mut() {
+            let mut mutated_in_set = false;
             for input in set.script_inputs.iter_mut() {
                 if input.id == script_animation_id {
                     let iteration_delta = iteration_start - input.iteration_start;
                     let integer_delta = iteration_delta.floor();
                     let fractional_delta = iteration_delta - integer_delta;
+                    let paused_total_progress = input.paused_progress.map(|local_progress| {
+                        Self::scaled_total_progress_for_duration_change(
+                            &input.iteration_state,
+                            input.iteration_start,
+                            input.duration,
+                            iteration_start,
+                            duration_seconds,
+                            local_progress,
+                        )
+                    });
                     input.started_at += delay_seconds - input.delay -
                         fractional_delta * duration_seconds;
                     input.duration = duration_seconds;
@@ -350,11 +378,20 @@ impl AnimationManager {
                         )
                     };
                     input.iteration_start = iteration_start;
+                    if let Some(total_progress) = paused_total_progress {
+                        let (iteration_state, local_progress) = Self::split_total_paused_progress(
+                            &input.iteration_state,
+                            total_progress,
+                        );
+                        input.iteration_state = iteration_state;
+                        input.paused_progress = Some(local_progress);
+                    }
                     input.fill_mode = fill_mode;
                     input.direction = direction;
                     input.timing_function = timing_function.clone();
                     set.dirty = true;
                     found = true;
+                    mutated_in_set = true;
                 }
             }
             for entry in set.animations.iter_mut() {
@@ -362,6 +399,19 @@ impl AnimationManager {
                     let iteration_delta = iteration_start - entry.iteration_start;
                     let integer_delta = iteration_delta.floor();
                     let fractional_delta = iteration_delta - integer_delta;
+                    let paused_total_progress = match entry.state {
+                        style::animation::AnimationState::Paused(local_progress) => Some(
+                            Self::scaled_total_progress_for_duration_change(
+                                &entry.iteration_state,
+                                entry.iteration_start,
+                                entry.duration,
+                                iteration_start,
+                                duration_seconds,
+                                local_progress,
+                            ),
+                        ),
+                        _ => None,
+                    };
                     entry.started_at += delay_seconds - entry.delay -
                         fractional_delta * duration_seconds;
                     entry.duration = duration_seconds;
@@ -381,6 +431,14 @@ impl AnimationManager {
                         )
                     };
                     entry.iteration_start = iteration_start;
+                    if let Some(total_progress) = paused_total_progress {
+                        let (iteration_state, local_progress) = Self::split_total_paused_progress(
+                            &entry.iteration_state,
+                            total_progress,
+                        );
+                        entry.iteration_state = iteration_state;
+                        entry.state = style::animation::AnimationState::Paused(local_progress);
+                    }
                     entry.fill_mode = fill_mode;
                     entry.direction = direction;
                     entry.current_direction = match direction {
@@ -392,7 +450,11 @@ impl AnimationManager {
                     entry.set_keyframe_timing_function(timing_function.clone());
                     set.dirty = true;
                     found = true;
+                    mutated_in_set = true;
                 }
+            }
+            if mutated_in_set {
+                self.dirty_script_animation_node(key);
             }
         }
         found
