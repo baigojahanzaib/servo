@@ -667,6 +667,10 @@ impl RenderingContext for SoftwareRenderingContext {
         self.surfman_rendering_info.connection()
     }
 
+    fn refresh_driver(&self) -> Option<Rc<dyn RefreshDriver>> {
+        self.surfman_rendering_info.refresh_driver()
+    }
+
     fn adapter(&self) -> Option<Adapter> {
         self.surfman_rendering_info.adapter()
     }

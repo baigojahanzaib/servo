@@ -24,6 +24,7 @@ use crate::dom::bindings::codegen::Bindings::AnimationBinding::{
     AnimationMethods, AnimationPlayState, AnimationReplaceState,
 };
 use crate::dom::bindings::root::MutNullableDom;
+use crate::dom::css::cssstyledeclaration::CSSStyleDeclaration;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::types::AnimationTimeline;
@@ -768,11 +769,12 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
                 }
                 property_names.push(property_name.clone());
                 let value = computed_style
+                    .upcast::<CSSStyleDeclaration>()
                     .GetPropertyValue(cx.no_gc(), property_name.clone().into());
                 if value.str().is_empty() {
                     continue;
                 }
-                let _ = inline_style.SetProperty(
+                let _ = inline_style.upcast::<CSSStyleDeclaration>().SetProperty(
                     cx,
                     property_name.into(),
                     value,

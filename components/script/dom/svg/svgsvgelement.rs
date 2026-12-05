@@ -31,6 +31,7 @@ use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{DomRoot, LayoutDom};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::console::Console;
+use crate::dom::css::cssstyledeclaration::CSSStyleDeclaration;
 use crate::dom::document::Document;
 use crate::dom::element::attributes::storage::AttrRef;
 use crate::dom::element::{AttributeMutation, Element};
@@ -234,7 +235,9 @@ impl SVGSVGElement {
             let computed = window.GetComputedStyle(cx, original_element, None);
             let mut style = String::new();
             for property in INLINED_PROPERTIES {
-                let value = computed.GetPropertyValue(cx.no_gc(), DOMString::from(*property));
+                let value = computed
+                    .upcast::<CSSStyleDeclaration>()
+                    .GetPropertyValue(cx.no_gc(), DOMString::from(*property));
                 let value = value.str();
                 if !value.is_empty() {
                     style.push_str(property);

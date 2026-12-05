@@ -36,7 +36,9 @@ use euclid::{Point2D, Rect, Size2D};
 use http::method::Method;
 use image::{DynamicImage, ImageFormat};
 use keyboard_types::webdriver::{Event as DispatchStringEvent, KeyInputState, send_keys};
-use keyboard_types::{Code, Key, KeyState, KeyboardEvent, Location, Modifiers, NamedKey};
+use keyboard_types::{
+    Code, CompositionState, Key, KeyState, KeyboardEvent, Location, Modifiers, NamedKey,
+};
 use log::{debug, error, info};
 use rustc_hash::FxHashSet;
 use serde::de::{Deserializer, MapAccess, Visitor};
@@ -1772,6 +1774,21 @@ impl Handler {
         )))
     }
 
+    /// <https://w3c.github.io/webdriver/#get-computed-label>
+    fn handle_computed_label(&self, element: &WebElement) -> WebDriverResult<WebDriverResponse> {
+        // Step 1. If session's current browsing context is no longer open,
+        // return error with error code no such window.
+        self.verify_browsing_context_is_open(self.browsing_context_id()?)?;
+        // Step 2. Handle any user prompt.
+        self.handle_any_user_prompts(self.webview_id()?)?;
+        let (sender, receiver) = generic_channel::channel().unwrap();
+        let cmd = WebDriverScriptCommand::GetComputedLabel(element.to_string(), sender);
+        self.browsing_context_script_command(cmd, VerifyBrowsingContextIsOpen::No)?;
+        Ok(WebDriverResponse::Generic(ValueResponse(
+            serde_json::to_value(wait_for_ipc_response_flatten(receiver)?)?,
+        )))
+    }
+
     /// <https://w3c.github.io/webdriver/#get-element-tag-name>
     fn handle_element_tag_name(&self, element: &WebElement) -> WebDriverResult<WebDriverResponse> {
         // Step 1. If session's current browsing context is no longer open,
@@ -2282,9 +2299,22 @@ impl Handler {
                     }
                 },
                 DispatchStringEvent::Composition(event) => {
-                    self.send_blocking_input_event_to_embedder(InputEvent::Ime(
-                        ImeEvent::Composition(event),
-                    ));
+                    // Instead of sending start, update, and end, we send IME events to the
+                    // embedder that correspond to compositionstart, compositionupdate, and
+                    // compositionend.
+                    match event.state {
+                        CompositionState::Start => {},
+                        CompositionState::Update => {
+                            self.send_blocking_input_event_to_embedder(InputEvent::Ime(
+                                ImeEvent::Update(event.data, None),
+                            ));
+                        },
+                        CompositionState::End => {
+                            self.send_blocking_input_event_to_embedder(InputEvent::Ime(
+                                ImeEvent::Commit(event.data),
+                            ));
+                        },
+                    }
                 },
             }
         }
@@ -2823,6 +2853,7 @@ impl WebDriverHandler<ServoExtensionRoute> for Handler {
             WebDriverCommand::GetNamedCookie(name) => self.handle_get_cookie(name),
             WebDriverCommand::GetCookies => self.handle_get_cookies(),
             WebDriverCommand::GetActiveElement => self.handle_active_element(),
+            WebDriverCommand::GetComputedLabel(ref element) => self.handle_computed_label(element),
             WebDriverCommand::GetComputedRole(ref element) => self.handle_computed_role(element),
             WebDriverCommand::GetElementRect(ref element) => self.handle_element_rect(element),
             WebDriverCommand::GetElementText(ref element) => self.handle_element_text(element),

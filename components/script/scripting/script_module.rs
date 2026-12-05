@@ -315,8 +315,8 @@ impl ModuleTree {
             external,
             url,
         };
-        if let Some(unminified_js_dir) = global.unminified_js_dir() {
-            unminify_js(&mut module_source, unminified_js_dir);
+        if global.unminify_javascript() {
+            unminify_js(&mut module_source);
         }
         let mut source = transform_str_to_source_text(&module_source.source);
 
@@ -755,7 +755,7 @@ impl FetchResponseListener for ModuleContext {
                     let headers_ref = response_headers.as_ref().map(|serde| &serde.0);
                     let persistent_disk_cache_active =
                         !pref!(network_http_disk_cache).is_empty() &&
-                            !servo_config::opts::get().temporary_storage;
+                            !servo_config::opts::get().storage_directory.is_none();
                     let eligible = pref!(dom_script_bytecode_cache_enabled) &&
                         persistent_disk_cache_active &&
                         !substituted_local &&

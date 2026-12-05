@@ -64,6 +64,7 @@ use net_traits::image_cache::{
 use net_traits::request::{Origin, Referrer, RequestClient, UpgradeInsecureNavigations};
 use net_traits::{ResourceFetchTiming, ResourceThreads};
 use num_traits::ToPrimitive;
+use paint_api::display_list::scroll_range_for_scrolling_area_and_scrollport;
 use paint_api::{CrossProcessPaintApi, PinchZoomInfos};
 use profile_traits::generic_channel as ProfiledGenericChannel;
 use profile_traits::mem::ProfilerChan as MemProfilerChan;
@@ -76,8 +77,8 @@ use script_bindings::dom::UnrootedDom;
 use script_bindings::domstring::TracedDOMString;
 use script_bindings::interfaces::{HasOrigin, WindowHelpers};
 use script_bindings::js::{JS_DefineProperty, PropertyFlags};
-use script_bindings::like::Setlike;
 use script_bindings::principals::ServoJSPrincipals;
+use script_bindings::like::Setlike;
 use script_bindings::reflector::DomObject;
 use script_bindings::root::Root;
 use script_traits::{ConstellationInputEvent, ScriptThreadMessage, WebViewState};
@@ -85,6 +86,7 @@ use selectors::Parser;
 use selectors::attr::CaseSensitivity;
 use selectors::parser::is_css2_pseudo_element;
 use servo_arc::Arc as ServoArc;
+use servo_base::Epoch;
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::generic_channel::{self, GenericCallback, GenericSender};
 use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
@@ -113,7 +115,9 @@ use style_traits::CSSPixel;
 use stylo_atoms::Atom;
 use time::Duration as TimeDuration;
 use webrender_api::ExternalScrollId;
-use webrender_api::units::{DeviceIntSize, DevicePixel, LayoutPixel, LayoutPoint};
+use webrender_api::units::{
+    DeviceIntSize, DevicePixel, LayoutPixel, LayoutPoint, LayoutRect, LayoutSize,
+};
 
 use crate::dom::StatelessWorkletThreadPool;
 use crate::dom::bindings::callback::RootedCallback;
@@ -156,9 +160,8 @@ use crate::dom::bluetooth::BluetoothExtraPermissionData;
 use crate::dom::closewatchermanager::CloseWatcherManager;
 use crate::dom::cookiestore::cookiestore::CookieStore;
 use crate::dom::csp::GlobalCspReporting;
-use crate::dom::css::cssstyledeclaration::{
-    CSSModificationAccess, CSSStyleDeclaration, CSSStyleOwner,
-};
+use crate::dom::css::cssstyledeclaration::{CSSModificationAccess, CSSStyleOwner};
+use crate::dom::css::cssstyleproperties::CSSStyleProperties;
 use crate::dom::customelementregistry::CustomElementRegistry;
 use crate::dom::document::focus::FocusableArea;
 use crate::dom::document::{
@@ -198,6 +201,7 @@ use crate::dom::selection::Selection;
 use crate::dom::selection_range::RootedSelectionBoundary;
 use crate::dom::serviceworker::cachestorage::CacheStorage;
 use crate::dom::shadowroot::shadowroot::ShadowRoot;
+use crate::dom::speech::speechsynthesis::SpeechSynthesis;
 use crate::dom::storage::Storage;
 #[cfg(feature = "bluetooth")]
 use crate::dom::testrunner::TestRunner;
@@ -225,8 +229,13 @@ use crate::runtime::job_queue::UserMicrotask;
 use crate::runtime::script_runtime::Runtime;
 use crate::tasks::task_manager::TaskManager;
 use crate::tasks::task_source::SendableTaskSource;
-use crate::unminify::unminified_path;
 use crate::window_named_properties;
+
+#[derive(PartialEq)]
+pub(crate) enum PerformReflow {
+    No,
+    Yes,
+}
 
 /// A callback to call when a response comes back from the `ImageCache`.
 ///
@@ -350,6 +359,7 @@ pub(crate) struct Window {
     local_storage: MutNullableDom<Storage>,
     /// <https://cookiestore.spec.whatwg.org/#globals>
     cookie_store: MutNullableDom<CookieStore>,
+    speech_synthesis: MutNullableDom<SpeechSynthesis>,
     status: DomRefCell<TracedDOMString>,
     trusted_types: MutNullableDom<TrustedTypePolicyFactory>,
 
@@ -450,12 +460,12 @@ pub(crate) struct Window {
         HashMapTracedValues<PendingImageRasterizationKey, Vec<Dom<Node>>, FxBuildHasher>,
     >,
 
-    /// Directory to store unminified css for this window if unminify-css
-    /// opt is enabled.
-    unminified_css_dir: DomRefCell<Option<String>>,
+    /// Whether or not to write unminified CSS to disk.
+    unminify_css: bool,
 
-    /// Directory with stored unminified scripts
-    local_script_source: Option<String>,
+    /// A directory with local script source overrides. This allows the embedder to override the
+    /// contents of scripts with one from the local disk.
+    local_script_source_override: Option<String>,
 
     /// Worklets
     test_worklet: MutNullableDom<Worklet>,
@@ -829,21 +839,35 @@ impl Window {
         )
     }
 
-    pub(crate) fn register_image_cache_listener(
-        &self,
-        id: PendingImageId,
-        callback: impl Fn(PendingImageResponse, &mut JSContext) + 'static,
-    ) -> ImageCacheResponseCallback {
-        self.pending_image_callbacks
-            .borrow_mut()
-            .entry(id)
-            .or_default()
-            .push(PendingImageCallback(Box::new(callback)));
-
+    pub(crate) fn image_cache_response_callback(&self) -> ImageCacheResponseCallback {
         let image_cache_sender = self.image_cache_sender.clone();
         Box::new(move |message| {
             let _ = image_cache_sender.send(message);
         })
+    }
+
+    pub(crate) fn register_image_cache_listener(
+        &self,
+        id: PendingImageId,
+        callback: impl Fn(PendingImageResponse, &mut JSContext) + 'static,
+    ) {
+        let is_new_listener = {
+            let mut pending_image_callbacks = self.pending_image_callbacks.borrow_mut();
+            let entry = pending_image_callbacks.entry(id);
+            let is_new = matches!(entry, Entry::Vacant(_));
+            entry
+                .or_default()
+                .push(PendingImageCallback(Box::new(callback)));
+            is_new
+        };
+
+        if is_new_listener {
+            self.image_cache().add_listener(ImageLoadListener::new(
+                self.image_cache_response_callback(),
+                self.pipeline_id(),
+                id,
+            ));
+        }
     }
 
     fn pending_layout_image_notification(&self, no_gc: &NoGC, response: PendingImageResponse) {
@@ -1011,6 +1035,21 @@ impl Window {
         document.destroy_document_and_its_descendants(cx);
         // Step 3-6.
         self.send_to_constellation(ScriptToConstellationMessage::DiscardTopLevelBrowsingContext);
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#close-a-top-level-traversable>
+    pub(crate) fn close(&self, cx: &mut JSContext) {
+        // Step 1. If traversable's is closing is true, then return.
+        if self
+            .window_proxy
+            .get()
+            .is_none_or(|window_proxy| window_proxy.is_closing())
+        {
+            return;
+        }
+
+        // Step 2. Definitely close traversable.
+        self.definitely_close(cx);
     }
 
     /// <https://html.spec.whatwg.org/multipage/#definitely-close-a-top-level-traversable>
@@ -1758,6 +1797,12 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
             .or_init(|| CookieStore::new(cx, self.upcast::<GlobalScope>()))
     }
 
+    /// <https://webaudio.github.io/web-speech-api/#dom-window-speechsynthesis>
+    fn SpeechSynthesis(&self, cx: &mut JSContext) -> DomRoot<SpeechSynthesis> {
+        self.speech_synthesis
+            .or_init(|| SpeechSynthesis::new(cx, self))
+    }
+
     /// <https://dvcs.w3.org/hg/webcrypto-api/raw-file/tip/spec/Overview.html#dfn-GlobalCrypto>
     fn Crypto(&self, cx: &mut JSContext) -> DomRoot<crate::dom::crypto::Crypto> {
         self.crypto
@@ -2136,7 +2181,7 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
         cx: &mut JSContext,
         element: &Element,
         pseudo: Option<DOMString>,
-    ) -> DomRoot<CSSStyleDeclaration> {
+    ) -> DomRoot<CSSStyleProperties> {
         // Step 2: Let obj be elt.
         // We don't store CSSStyleOwner directly because it stores a `Dom` which must be
         // rooted. This avoids the rooting the value temporarily.
@@ -2186,7 +2231,7 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
         // See: https://github.com/w3c/csswg-drafts/issues/6144
         //
         // Step 6:  Return a live CSSStyleProperties object with the following properties:
-        CSSStyleDeclaration::new(
+        CSSStyleProperties::new(
             cx,
             self,
             if is_null {
@@ -2449,7 +2494,7 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
     /// <https://html.spec.whatwg.org/multipage/#dom-name>
     fn SetName(&self, name: DOMString) {
         if let Some(proxy) = self.undiscarded_window_proxy() {
-            proxy.set_name(name);
+            proxy.set_name(&name);
         }
     }
 
@@ -2596,6 +2641,10 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
 }
 
 impl Window {
+    pub(crate) fn unminify_css(&self) -> bool {
+        self.unminify_css
+    }
+
     pub(crate) fn scroll_offset(&self, cx: &mut JSContext) -> Vector2D<f32, LayoutPixel> {
         self.scroll_offset_query_with_external_scroll_id(cx, self.pipeline_id().root_scroll_id())
     }
@@ -3059,6 +3108,7 @@ impl Window {
             accessibility,
             non_passive_wheel_nodes: document.non_passive_wheel_nodes(),
             wheel_listener_generation: document.wheel_listener_generation(),
+            new_top_layer: document.overlay_handler().top_layer_opaque_nodes(),
         };
 
         let Some(reflow_result) = self.layout.borrow_mut().reflow(reflow) else {
@@ -3219,7 +3269,7 @@ impl Window {
         ) {
             return;
         }
-        self.allow_layout_if_necessary(cx);
+        self.allow_layout_if_necessary(cx, PerformReflow::Yes);
     }
 
     /// Block layout for this `Window` until parsing is done. If parsing takes a long time,
@@ -3238,7 +3288,11 @@ impl Window {
 
     /// Inform the [`Window`] that layout is allowed either because `load` has happened
     /// or because parsing the `<body>` took so long that we cannot wait any longer.
-    pub(crate) fn allow_layout_if_necessary(&self, cx: &mut JSContext) {
+    pub(crate) fn allow_layout_if_necessary(
+        &self,
+        cx: &mut JSContext,
+        force_reflow: PerformReflow,
+    ) {
         if matches!(self.layout_blocker.get(), LayoutBlocker::NotBlocked) {
             return;
         }
@@ -3256,6 +3310,9 @@ impl Window {
         // iframe size updates.
         //
         // See <https://github.com/servo/servo/issues/14719>
+        if force_reflow == PerformReflow::No {
+            return;
+        }
         let document = self.Document();
         if !document.is_render_blocked() && document.update_the_rendering(cx).0.needs_frame() {
             self.paint_api()
@@ -3588,8 +3645,11 @@ impl Window {
         cx: &mut JSContext,
         element: TrustedNodeAddress,
     ) -> Option<accesskit::Node> {
+        debug_assert!(pref!(accessibility_enabled));
+        self.layout()
+            .set_accessibility_active(true, Epoch::default());
         self.layout_reflow(cx, QueryMsg::AccessKitNodeQuery);
-        self.layout.borrow().query_accesskit_node(element)
+        self.layout().query_accesskit_node(element)
     }
 
     /// If the given |browsing_context_id| refers to an `<iframe>` that is an element
@@ -3627,10 +3687,11 @@ impl Window {
 
     pub(crate) fn scroll_container_query(
         &self,
+        cx: &mut JSContext,
         node: Option<&Node>,
         flags: ScrollContainerQueryFlags,
     ) -> Option<ScrollContainerResponse> {
-        self.layout_reflow_deprecated(QueryMsg::ScrollParentQuery);
+        self.layout_reflow(cx, QueryMsg::ScrollParentQuery);
         self.layout
             .borrow()
             .query_scroll_container(node.map(Node::to_trusted_node_address), flags)
@@ -3639,10 +3700,11 @@ impl Window {
     #[expect(unsafe_code)]
     pub(crate) fn scrolling_box_query(
         &self,
+        cx: &mut JSContext,
         node: Option<&Node>,
         flags: ScrollContainerQueryFlags,
     ) -> Option<ScrollingBox> {
-        self.scroll_container_query(node, flags)
+        self.scroll_container_query(cx, node, flags)
             .and_then(|response| {
                 Some(match response {
                     ScrollContainerResponse::Viewport(overflow, writing_mode) => (
@@ -4114,12 +4176,8 @@ impl Window {
         self.throttled.get()
     }
 
-    pub(crate) fn unminified_css_dir(&self) -> Option<String> {
-        self.unminified_css_dir.borrow().clone()
-    }
-
     pub(crate) fn local_script_source(&self) -> &Option<String> {
-        &self.local_script_source
+        &self.local_script_source_override
     }
 
     pub(crate) fn set_navigation_start(&self) {
@@ -4282,14 +4340,12 @@ impl Window {
             let mut images = self.pending_layout_images.borrow_mut();
             if !images.contains_key(&id) {
                 let trusted_node = Trusted::new(&*node);
-                let sender = self.register_image_cache_listener(id, move |response, cx| {
+                self.register_image_cache_listener(id, move |response, cx| {
                     trusted_node
                         .root()
                         .owner_window()
                         .pending_layout_image_notification(cx.no_gc(), response);
                 });
-
-                image_cache.add_listener(ImageLoadListener::new(sender, pipeline_id, id));
             }
 
             let nodes = images.entry(id).or_default();
@@ -4685,6 +4741,7 @@ impl Window {
             session_storage: Default::default(),
             local_storage: Default::default(),
             cookie_store: Default::default(),
+            speech_synthesis: Default::default(),
             status: DomRefCell::new(DOMString::new().traced()),
             parent_info,
             dom_static: GlobalStaticData::new(),
@@ -4713,12 +4770,8 @@ impl Window {
             pending_image_callbacks: Default::default(),
             pending_layout_images: Default::default(),
             pending_images_for_rasterization: Default::default(),
-            unminified_css_dir: DomRefCell::new(if unminify_css {
-                Some(unminified_path("unminified-css"))
-            } else {
-                None
-            }),
-            local_script_source,
+            unminify_css,
+            local_script_source_override: local_script_source,
             test_worklet: Default::default(),
             paint_worklet: Default::default(),
             exists_mut_observer: Cell::new(false),

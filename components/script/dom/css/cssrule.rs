@@ -21,6 +21,7 @@ use super::csslayerstatementrule::CSSLayerStatementRule;
 use super::csscontainerrule::CSSContainerRule;
 use super::cssmediarule::CSSMediaRule;
 use super::cssnamespacerule::CSSNamespaceRule;
+use super::csspositiontryrule::CSSPositionTryRule;
 use super::cssnesteddeclarations::CSSNestedDeclarations;
 use super::cssstartingstylerule::CSSStartingStyleRule;
 use super::csspropertyrule::CSSPropertyRule;
@@ -81,6 +82,8 @@ impl CSSRule {
         } else if let Some(rule) = self.downcast::<CSSLayerBlockRule>() {
             rule as &dyn SpecificCSSRule
         } else if let Some(rule) = self.downcast::<CSSLayerStatementRule>() {
+            rule as &dyn SpecificCSSRule
+        } else if let Some(rule) = self.downcast::<CSSPositionTryRule>() {
             rule as &dyn SpecificCSSRule
         } else if let Some(rule) = self.downcast::<CSSNestedDeclarations>() {
             rule as &dyn SpecificCSSRule

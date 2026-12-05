@@ -2438,7 +2438,7 @@ async fn wait_for_inflight_requests(done_chan: &mut DoneChannel, response: &mut 
 
         loop {
             match ch.1.recv().await {
-                Some(Data::ContentLength(_)) | Some(Data::Payload(_)) | Some(Data::Error(_)) => {},
+                Some(Data::ContentLength(_)) | Some(Data::Payload(_, _)) | Some(Data::Error(_)) => {},
                 Some(Data::Done) => break, // Return the full response as if it was initially cached as such.
                 Some(Data::Cancelled) => {
                     // The response was cancelled while the fetch was ongoing.
@@ -2859,7 +2859,7 @@ async fn http_network_fetch(
                 }
                 if let ResponseBody::Receiving(ref mut body) = *response_body_accumulator.lock() {
                     body.extend_from_slice(&chunk);
-                    let _ = done_sender.send(Data::Payload(chunk));
+                    let _ = done_sender.send(Data::Payload(chunk, None));
                 }
                 future::ready(Ok(response_body_accumulator))
             })
@@ -2966,6 +2966,15 @@ async fn http_network_fetch(
     // Ensure we don't override "responseEnd" on successful return of this function
     response_end_timer.neuter();
     response
+}
+
+/// Placeholder guard type for consumers of upstream backpressure-aware [`Data`] payloads.
+/// The fork response path does not currently arm stream backpressure, so payload guards are `None`.
+#[derive(Clone)]
+pub struct BackpressureGuard;
+
+impl BackpressureGuard {
+    pub fn disarm(self) {}
 }
 
 /// [CORS preflight fetch](https://fetch.spec.whatwg.org#cors-preflight-fetch)

@@ -21,7 +21,7 @@ use crate::dom::{LayoutBox, NodeExt, WeakLayoutBox};
 use crate::dom_traversal::{Contents, NodeAndStyleInfo, NonReplacedContents};
 use crate::flexbox::FlexContainer;
 use crate::flow::inline::InlineFormattingContext;
-use crate::flow::{BlockFormattingContext, ContentAlignment};
+use crate::flow::{BlockFormattingContext, BlockFormattingContextKind, ContentAlignment};
 use crate::fragment_tree::{BaseFragmentInfo, FragmentFlags};
 use crate::geom::LogicalVec2;
 use crate::layout_box_base::{IndependentFormattingContextLayoutResult, LayoutBoxBase};
@@ -237,7 +237,7 @@ impl IndependentFormattingContext {
                     non_replaced_contents,
                     propagated_data,
                     is_list_item,
-                    false, /* is_table_cell */
+                    BlockFormattingContextKind::new(node_and_style_info),
                 ))
             },
             DisplayInside::Grid => {
@@ -294,7 +294,7 @@ impl IndependentFormattingContext {
                 NonReplacedContents::OfElement,
                 propagated_data,
                 false, /* is_list_item */
-                false, /* is_table_cell */
+                BlockFormattingContextKind::new(node_and_style_info),
             ));
 
         let box_slot = widget_info.node.box_slot();
@@ -508,7 +508,7 @@ impl IndependentFormattingContext {
                     style: &self.base.style,
                 };
                 if let Some(widget) = widget {
-                    let widget_layout = widget.borrow().layout(
+                    let mut widget_layout = widget.borrow().layout(
                         layout_context,
                         positioning_context,
                         &widget_containing_block,
@@ -669,7 +669,7 @@ impl IndependentFormattingContext {
             // `aspect-ratio` doesn't apply to internal table boxes.
             // Note: Widgets ignore `display`, so check whether this actually is a
             // table cell in layout instead of checking the computed `display`.
-            IndependentFormattingContextContents::Flow(bfc) if bfc.is_table_cell => None,
+            IndependentFormattingContextContents::Flow(bfc) if bfc.is_table_cell() => None,
             // Aspect ratio on tables is underspecified.
             // https://github.com/w3c/csswg-drafts/issues/11419
             IndependentFormattingContextContents::Table(_) => None,
@@ -747,9 +747,9 @@ impl ComputeInlineContentSizes for IndependentFormattingContextContents {
             Self::Replaced(inner, _) => {
                 inner.compute_inline_content_sizes(layout_context, constraint_space)
             },
-            Self::Flow(inner) => inner
-                .contents
-                .compute_inline_content_sizes(layout_context, constraint_space),
+            Self::Flow(inner) => {
+                inner.compute_inline_content_sizes(layout_context, constraint_space)
+            },
             Self::Flex(inner) => {
                 inner.compute_inline_content_sizes(layout_context, constraint_space)
             },

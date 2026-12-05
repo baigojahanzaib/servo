@@ -271,13 +271,14 @@ impl FlexLineItem<'_> {
         let container_writing_mode = containing_block.style.writing_mode;
         let style = self.item.box_.style();
 
-        let physical_content_rect =
-            content_rect.as_physical_deprecated(flex_context.containing_block);
+        let physical_content_size = content_rect
+            .size
+            .to_physical_size(flex_context.containing_block.style.writing_mode);
         let mut fragment = BoxFragment::new(
             fragment_info,
             style.clone(),
             self.layout_result.fragments,
-            physical_content_rect,
+            physical_content_size,
             PhysicalBoxSides::from_logical(
                 flex_context.sides_to_flow_relative(self.item.padding),
                 flex_context.sides_to_flow_relative(self.item.border),
@@ -571,7 +572,7 @@ impl FlexContainer {
             },
             LengthPercentageOrNormal::Normal => Au::zero(),
         };
-        let extra_space_from_main_gap = main_gap * (item_infos.len() as i32 - 1);
+        let extra_space_from_main_gap = gap_sum(main_gap, item_infos.len());
         let mut container_max_content_size = extra_space_from_main_gap;
         let mut container_min_content_size = if self.config.flex_wrap == FlexWrap::NOWRAP {
             extra_space_from_main_gap
@@ -748,7 +749,7 @@ impl FlexContainer {
             .iter()
             .map(|layout| layout.line_size.cross)
             .sum::<Au>() +
-            cross_gap * (line_count as i32 - 1);
+            gap_sum(cross_gap, line_count);
         let content_block_size = match self.config.flex_axis {
             FlexAxis::Row => content_cross_size,
             FlexAxis::Column => container_main_size,
@@ -980,7 +981,7 @@ impl FlexContainer {
         let depends_on_block_constraints = true;
 
         IndependentFormattingContextLayoutResult {
-            fragments: FragmentChildren::Logical(fragments),
+            fragments: FragmentChildren(fragments),
             content_block_size,
             content_inline_size_for_table: None,
             baselines,
@@ -1065,6 +1066,10 @@ impl FlexContainer {
             });
         }
     }
+}
+
+fn gap_sum(gap: Au, count: usize) -> Au {
+    gap * count.saturating_sub(1) as i32
 }
 
 /// Align all flex lines per `align-content` according to
@@ -1238,7 +1243,7 @@ impl InitialFlexLineLayout<'_> {
         let item_count = items.len();
         let (item_used_main_sizes, free_space_in_main_axis) = Self::resolve_flexible_lengths(
             &items,
-            container_main_size - main_gap * (item_count as i32 - 1),
+            container_main_size - gap_sum(main_gap, item_count),
         );
 
         // https://drafts.csswg.org/css-flexbox/#algo-cross-item

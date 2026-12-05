@@ -233,6 +233,71 @@ fn test_accessibility_basic_role_from_attribute() {
 }
 
 #[test]
+fn test_accessibility_html_id_from_attribute() {
+    let url = "data:text/html,<!DOCTYPE html>\
+               <div id='div-id'></div>\
+               <h1 id='heading-id'>Servo</h1>\
+               <p>No id</p>\
+               <div id=''>Empty id</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let children: Vec<_> = root.children().collect();
+    assert_eq!(children.len(), 4);
+    assert_eq!(children[0].data().html_id(), Some("div-id"));
+    assert_eq!(children[1].data().html_id(), Some("heading-id"));
+    assert_eq!(children[2].data().html_id(), None);
+    // An empty id must be treated the same as no ID.
+    assert_eq!(children[3].data().html_id(), None);
+}
+
+#[test]
+fn test_accessibility_html_id_mutations() {
+    let url = "data:text/html,<!DOCTYPE html>\
+               <div id='div1'></div>\
+               <h1 id='h1'>This is an h1</h1>\
+               <p id='p1'></p>\
+               <span></span>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let children: Vec<_> = root.children().collect();
+    assert_eq!(children.len(), 4);
+    assert_eq!(children[0].data().html_id(), Some("div1"));
+    assert_eq!(children[1].data().html_id(), Some("h1"));
+    assert_eq!(children[2].data().html_id(), Some("p1"));
+    assert_eq!(children[3].data().html_id(), None);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "div1.id = 'div-new-id';\
+        h1.removeAttribute('id');\
+        p1.id = '';\
+        document.querySelector('span').id = 'span-id';",
+    );
+
+    let update = expect_single_update(&servo_test, delegate);
+    assert_eq!(update.nodes.len(), 4);
+    let div = find_node_matching(&update, |_id, node| node.html_tag() == Some("div"));
+    assert_eq!(div.html_id(), Some("div-new-id"));
+    let heading = find_node_matching(&update, |_id, node| node.html_tag() == Some("h1"));
+    assert_eq!(heading.html_id(), None);
+    let paragraph = find_node_matching(&update, |_id, node| node.html_tag() == Some("p"));
+    assert_eq!(paragraph.html_id(), None);
+    let span = find_node_matching(&update, |_id, node| node.html_tag() == Some("span"));
+    assert_eq!(span.html_id(), Some("span-id"));
+    tree.update_and_process_changes(update, &mut NoOpChangeHandler);
+
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let children: Vec<_> = root.children().collect();
+    assert_eq!(children.len(), 4);
+    assert_eq!(children[0].data().html_id(), Some("div-new-id"));
+    assert_eq!(children[1].data().html_id(), None);
+    assert_eq!(children[2].data().html_id(), None);
+    assert_eq!(children[3].data().html_id(), Some("span-id"));
+}
+
+#[test]
 fn test_accessibility_basic_name_from_contents() {
     let url = "data:text/html,<!DOCTYPE html><h1>Servo</h1>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
@@ -2288,7 +2353,7 @@ fn test_accessibility_aria_hidden() {
 }
 
 #[test]
-fn test_accessibility_heading_levels() {
+fn test_accessibility_heading_level_overrides() {
     let url = "data:text/html,<!DOCTYPE html><h1 id='native'>Native</h1><h3 aria-level='5'>Override</h3><div id='custom' role='heading'>Custom</div>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
     let assert_heading_level = |tree: &accesskit_consumer::Tree, label, expected| {
@@ -6348,6 +6413,29 @@ fn test_accessibility_only_irrelevant_whitespace_hidden_mutation() {
     );
 }
 
+#[test]
+fn test_accessibility_heading_levels() {
+    // TODO: This would be better as a WPT test, but that's blocked on either the "Accessibility
+    // Properties" WebDriver API (being experimentally prototyped in Chrome/Firefox at time of
+    // writing), or being able to run AAMTests (#43993).
+    let url = "data:text/html,<!DOCTYPE html>\
+               <h1>Heading 1</h1>\
+               <h2>Heading 2</h2>\
+               <h3>Heading 3</h3>\
+               <h4>Heading 4</h4>\
+               <h5>Heading 5</h5>\
+               <h6>Heading 6</h6>";
+
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+
+    let headings: Vec<accesskit_consumer::NodeRef> = root.children().collect();
+    for (heading, level) in headings.iter().zip(1usize..6usize) {
+        assert_eq!(heading.role(), Role::Heading);
+        assert_eq!(heading.level(), Some(level));
+    }
+}
+
 // ************************************************************************************************
 // If you're adding a new test here, consider adding a matching test in
 // tests/wpt/mozilla/tests/accessibility-tree/
@@ -6502,7 +6590,7 @@ fn build_tree(tree_updates: Vec<TreeUpdate>) -> accesskit_consumer::Tree {
 
     root_node.set_children(vec![graft_node_id]);
 
-    let root_tree = accesskit::Tree {
+    let root_tree = accesskit::TreeInfo {
         root: root_node_id,
         toolkit_name: None,
         toolkit_version: None,

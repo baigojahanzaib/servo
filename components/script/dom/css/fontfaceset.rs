@@ -6,7 +6,7 @@ use std::cell::Cell;
 
 use cssparser::{Parser, UnicodeRange};
 use dom_struct::dom_struct;
-use fonts::{FontFaceRuleId, FontFaceRuleInfo};
+use fonts::{FinishedWebFontLoad, FontFaceRuleInfo};
 use js::context::JSContext;
 use js::gc::Handle;
 use js::jsapi::Value;
@@ -147,19 +147,19 @@ impl FontFaceSet {
                         .push(Dom::from_ref(font_face));
                 }
 
-                let (family_name, template) = font_face
-                    .template()
-                    .expect("A loaded web font should have a template");
+                // Fonts loaded from script have a template that must be added to the font context.
+                // Fonts loaded from a `@font-face` rule have already been added by the font context
+                // itself, which also caused the document to be restyled.
                 let global = self.global();
-                if add_template_to_context {
+                if let Some((family_name, template)) = font_face.template() {
                     global
                         .font_context()
                         .add_template_to_font_context(family_name, template);
+                    if let Some(window) = global.downcast::<Window>() {
+                        window.Document().dirty_all_nodes(cx.no_gc());
+                    }
                 }
-                match global.downcast::<Window>() {
-                    Some(window) => window.Document().dirty_all_nodes(cx.no_gc()),
-                    None => self.maybe_switch_worker_set_to_loaded(cx),
-                }
+                self.maybe_switch_worker_set_to_loaded(cx);
             },
             FontFaceLoadStatus::Error => {
                 // Add font face to the FontFaceSet’s [[FailedFonts]] list.
@@ -257,63 +257,6 @@ impl FontFaceSet {
             }));
 
         true
-    }
-
-    /// Mark the CSS-connected `FontFace` for a successfully loaded
-    /// stylesheet font as loaded.
-    pub(crate) fn finish_stylesheet_font_load(
-        &self,
-        cx: &mut JSContext,
-        font_face_rule_id: FontFaceRuleId,
-    ) {
-        let entries: Vec<DomRoot<FontFace>> = self
-            .set_entries
-            .borrow()
-            .iter()
-            .map(|font_face| font_face.as_rooted())
-            .collect();
-        let global = self.global();
-        for font_face in entries {
-            if font_face.Status() != FontFaceLoadStatus::Loading {
-                continue;
-            }
-            let Some(font_face_rule) = font_face.css_font_face_rule().as_ref().cloned() else {
-                continue;
-            };
-            if font_face_rule.id != font_face_rule_id {
-                continue;
-            }
-            if let Some((family_name, template)) = global
-                .font_context()
-                .template_for_font_face_rule(&font_face_rule)
-            {
-                font_face.finish_loading_from_stylesheet(cx, family_name, template);
-            }
-        }
-    }
-
-    /// Mark the CSS-connected `FontFace` for a failed stylesheet font load
-    /// as errored.
-    pub(crate) fn fail_stylesheet_font_load(
-        &self,
-        cx: &mut JSContext,
-        font_face_rule_id: FontFaceRuleId,
-    ) {
-        let entries: Vec<DomRoot<FontFace>> = self
-            .set_entries
-            .borrow()
-            .iter()
-            .map(|font_face| font_face.as_rooted())
-            .collect();
-        for font_face in entries {
-            let matches_rule = font_face
-                .css_font_face_rule()
-                .as_ref()
-                .is_some_and(|font_face_rule| font_face_rule.id == font_face_rule_id);
-            if matches_rule {
-                font_face.fail_loading_from_stylesheet(cx);
-            }
-        }
     }
 
     pub(crate) fn waiting_to_fullfill_promise(&self) -> bool {
@@ -420,7 +363,7 @@ impl FontFaceSet {
                     log::warn!("Removed @font-face that was not previously present");
                     continue;
                 };
-                removed_faces.push(entries.remove(index));
+                removed_faces.push(entries.remove(index).as_rooted());
             }
         }
 
@@ -438,6 +381,43 @@ impl FontFaceSet {
             let was_loading = self.remove_from_loading_fonts(cx, &removed_face);
             if was_loading && self.loading_fonts.borrow().is_empty() {
                 self.maybe_switch_worker_set_to_loaded(cx);
+            }
+        }
+    }
+
+    /// Adds the `FontFace` of a newly added `@font-face` rule to this set. The font of the rule
+    /// starts loading right away, so the `FontFace` is also added to the [[LoadingFonts]] list.
+    pub(crate) fn add_css_connected_font_face(&self, cx: &mut JSContext, font_face: &FontFace) {
+        self.set_entries
+            .safe_borrow_mut(cx.no_gc())
+            .push(Dom::from_ref(font_face));
+        self.handle_font_face_status_changed(cx, font_face);
+    }
+
+    /// Updates the `FontFace`s connected `@font-face` rules whose fonts finished loading.
+    pub(crate) fn handle_finished_web_font_loads(
+        &self,
+        cx: &mut JSContext,
+        finished_loads: Vec<FinishedWebFontLoad>,
+    ) {
+        // Find the matching `FontFace`s first, so that the set entries are not borrowed while
+        // their status changes.
+        let matching_font_faces: Vec<(DomRoot<FontFace>, bool)> = {
+            let entries = self.set_entries.borrow();
+            finished_loads
+                .iter()
+                .filter_map(|finished_load| {
+                    let font_face = entries.iter().find(|entry| {
+                        entry.is_connected_to_font_face_rule(&finished_load.font_face_rule)
+                    })?;
+                    Some((font_face.as_rooted(), finished_load.succeeded))
+                })
+                .collect()
+        };
+
+        for (font_face, succeeded) in matching_font_faces {
+            if font_face.handle_css_font_load_finished(cx, succeeded) {
+                self.handle_font_face_status_changed(cx, &font_face);
             }
         }
     }
