@@ -883,6 +883,16 @@ impl<'dom> ServoLayoutElement<'dom> {
         aria_name_for_layout(self.element)
     }
 
+    /// The displayed label of an `<option>`, computed from its `label` attribute or
+    /// descendant text using the same normalization as native select serialization.
+    pub fn accessibility_option_displayed_label(&self) -> Option<String> {
+        if self.element.local_name() != &local_name!("option") {
+            return None;
+        }
+        let label = option_displayed_label_for_layout(self.element);
+        (!label.is_empty()).then_some(label)
+    }
+
     /// The accessible description for this element. Referenced `aria-describedby`
     /// text wins over direct `aria-description` text, matching accessible-description
     /// precedence, and missing references fall through to the direct attribute.
