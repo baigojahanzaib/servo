@@ -1342,6 +1342,7 @@ pub(crate) fn register_script_animation(
     register_script_animation_with_timing_override(effect, animation, None);
 }
 
+#[expect(unsafe_code)]
 fn register_script_animation_with_timing_override(
     effect: &crate::dom::types::AnimationEffect,
     animation: &crate::dom::types::Animation,
@@ -1480,10 +1481,13 @@ fn register_script_animation_with_timing_override(
         .rooted_animation_nodes
         .borrow_mut()
         .insert(NoTrace(node.to_opaque()), Dom::from_ref(node));
-    // No manual dirty needed here: once presence is armed, the per-frame
-    // `update_animations_and_send_events` → `mark_animating_nodes_as_dirty`
-    // pass dirties all rooted animation nodes (including this one) and the
-    // resulting restyle compiles the script input.
+    // Dirty synchronously as well as arming the tick machinery. Queries such as
+    // getComputedStyle can force a style flush before the next animation tick,
+    // and keyframe replacement must be visible in that flush.
+    // SAFETY: this only propagates dirty flags through the DOM and does not
+    // allocate or otherwise trigger garbage collection while the token is live.
+    let no_gc = unsafe { NoGC::new() };
+    node.dirty(&no_gc, NodeDamage::Style);
     manager.update_running_animations_presence(window, true);
 }
 
