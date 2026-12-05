@@ -6155,6 +6155,32 @@ fn test_accessibility_generated_content_dynamic_alt_text() {
 
 
 
+
+#[test]
+fn test_accessibility_generated_content_attr() {
+    let url = "data:text/html,<!DOCTYPE html><style>div::before{content:attr(data-label)}</style><div id='target' data-label='hello'>real</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let generated_value = |tree: &accesskit_consumer::Tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_first_matching_node(root, |node| {
+            node.role() == Role::Label && node.value().as_deref() != Some("real")
+        })
+        .and_then(|node| node.value())
+    };
+    assert_eq!(generated_value(&tree).as_deref(), Some("hello"));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('target').setAttribute('data-label','updated');",
+    );
+    update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_first_matching_node(root, |node| node.value().as_deref() == Some("updated")).is_some()
+    });
+    assert_eq!(generated_value(&tree).as_deref(), Some("updated"));
+}
+
 #[test]
 fn test_accessibility_generated_mixed_content_sequence() {
     let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
