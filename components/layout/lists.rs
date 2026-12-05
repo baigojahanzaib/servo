@@ -1242,8 +1242,21 @@ fn generate_predefined_counter_representation(
             return decimal_digit_counter_representation(value, &digits);
         }
     }
-    // TODO: Most predefined counter styles still need value-dependent algorithms.
-    // Until then they retain their historical zero-value representation.
+    // Unknown counter-style names fall back to decimal. At this point the
+    // remaining recognized names are symbolic bullet styles whose representation
+    // intentionally does not depend on the counter value.
+    if let CounterStyle::Name(name) = counter_style &&
+        !matches!(
+            name.0,
+            atom!("disc") |
+                atom!("circle") |
+                atom!("square") |
+                atom!("disclosure-open") |
+                atom!("disclosure-closed")
+        )
+    {
+        return value.to_string();
+    }
     match counter_style {
         CounterStyle::None | CounterStyle::String(_) => unreachable!("Invalid counter style"),
         CounterStyle::Name(name) => match name.0 {

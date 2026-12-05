@@ -6556,6 +6556,20 @@ fn test_accessibility_nko_ordinal_counter_style() {
 
 
 #[test]
+fn test_accessibility_unknown_counter_style_falls_back_to_decimal() {
+    let url = "data:text/html,<!DOCTYPE html><style>.a{counter-reset:n 12}.a::before{content:counter(n,not-a-real-style)}ol{list-style-type:not-a-real-style}</style><div class='a'>ra</div><ol><li>one</li><li>two</li></ol>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let values: Vec<_> = find_all_matching_nodes_in_tree_order(root, |node| {
+        node.value().as_deref().is_some_and(|value| matches!(value, "12" | "1. " | "2. "))
+    })
+    .into_iter()
+    .filter_map(|node| node.value())
+    .collect();
+    assert_eq!(values, vec!["12", "1. ", "2. "]);
+}
+
+#[test]
 fn test_accessibility_nested_generated_quote_depth() {
     let url = "data:text/html,<!DOCTYPE html><meta charset='utf-8'><style>div{quotes:'\\AB' '\\BB' '\\2039' '\\203A'}q::before{content:open-quote}q::after{content:close-quote}</style><div><q>one<q>two<q>three</q></q></q></div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
