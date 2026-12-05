@@ -71,6 +71,61 @@ fn symbol_to_string(symbol: &Symbol) -> &str {
 }
 
 
+
+fn symbols_fallback(value: i32) -> String {
+    value.to_string()
+}
+
+fn numeric_symbols_representation(mut value: i32, symbols: &[Symbol]) -> String {
+    if value < 0 || symbols.len() < 2 {
+        return symbols_fallback(value);
+    }
+    let base = symbols.len() as i32;
+    let mut digits = Vec::new();
+    loop {
+        digits.push(&symbols[(value % base) as usize]);
+        value /= base;
+        if value == 0 {
+            break;
+        }
+    }
+    digits
+        .iter()
+        .rev()
+        .map(|symbol| symbol_to_string(*symbol))
+        .collect::<Vec<_>>()
+        .join("")
+}
+
+fn alphabetic_symbols_representation(mut value: i32, symbols: &[Symbol]) -> String {
+    if value <= 0 || symbols.len() < 2 {
+        return symbols_fallback(value);
+    }
+    let base = symbols.len() as i32;
+    let mut digits = Vec::new();
+    while value > 0 {
+        value -= 1;
+        digits.push(&symbols[(value % base) as usize]);
+        value /= base;
+    }
+    digits
+        .iter()
+        .rev()
+        .map(|symbol| symbol_to_string(*symbol))
+        .collect::<Vec<_>>()
+        .join("")
+}
+
+fn symbolic_symbols_representation(value: i32, symbols: &[Symbol]) -> String {
+    if value <= 0 || symbols.is_empty() {
+        return symbols_fallback(value);
+    }
+    let count = symbols.len() as i32;
+    let index = (value - 1).rem_euclid(count) as usize;
+    let repetitions = ((value - 1) / count) + 1;
+    symbol_to_string(&symbols[index]).repeat(repetitions as usize)
+}
+
 fn alphabetic_representation(mut value: i32, uppercase: bool) -> Option<String> {
     if value <= 0 {
         return None;
@@ -207,19 +262,26 @@ pub(crate) fn generate_counter_representation(
             // Fall back to decimal.
             _ => "0",
         },
-        CounterStyle::Symbols { ty, symbols } => match ty {
-            // For numeric, use the first symbol, which represents the value 0.
-            SymbolsType::Numeric => {
-                symbol_to_string(symbols.0.first().expect("symbols() should have symbols"))
-            },
-            // For cyclic, the first symbol represents the value 1. However, it loops back,
-            // so the last symbol represents the value 0.
-            SymbolsType::Cyclic => {
-                symbol_to_string(symbols.0.last().expect("symbols() should have symbols"))
-            },
-            // For the others, the first symbol represents the value 1, and 0 is out of range.
-            // Therefore, fall back to `decimal`.
-            SymbolsType::Alphabetic | SymbolsType::Symbolic | SymbolsType::Fixed => "0",
+        CounterStyle::Symbols { ty, symbols } => {
+            let symbols = symbols.0.as_ref();
+            return match ty {
+                SymbolsType::Cyclic if !symbols.is_empty() => symbol_to_string(
+                    &symbols[((value as i64 - 1).rem_euclid(symbols.len() as i64)) as usize],
+                )
+                .to_string(),
+                SymbolsType::Numeric => numeric_symbols_representation(value, symbols),
+                SymbolsType::Alphabetic => alphabetic_symbols_representation(value, symbols),
+                SymbolsType::Symbolic => symbolic_symbols_representation(value, symbols),
+                SymbolsType::Fixed => {
+                    let index = value as i64 - 1;
+                    if (0..symbols.len() as i64).contains(&index) {
+                        symbol_to_string(&symbols[index as usize]).to_string()
+                    } else {
+                        symbols_fallback(value)
+                    }
+                },
+                SymbolsType::Cyclic => symbols_fallback(value),
+            };
         },
     }
     .to_string()
