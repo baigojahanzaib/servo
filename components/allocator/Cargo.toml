@@ -34,6 +34,7 @@ tikv-jemallocator = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_System_Memory"] }
+mimalloc = "0.1" 
 
 [target.'cfg(target_env = "ohos")'.dependencies]
 libc = { workspace = true }

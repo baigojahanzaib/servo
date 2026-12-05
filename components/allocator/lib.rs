@@ -233,7 +233,10 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
-    pub use std::alloc::System as Allocator;
+    // DIAGNOSTIC (heap-corruption dig): rust allocations route to mimalloc's private
+    // heap instead of the ucrt system heap - separating rust-owned memory from
+    // mozjs/sqlite/ANGLE native memory for corruption attribution.
+    pub use mimalloc::MiMalloc as Allocator;
 
     /// The windows system allocator exposes no cheap live-heap introspection;
     /// report zero so pressure valves silently never trigger rather than
