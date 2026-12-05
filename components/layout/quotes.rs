@@ -470,7 +470,9 @@ fn generated_pseudo_element_uses_document_order_state(
             let Content::Items(items) = &style.get_counters().content else {
                 return false;
             };
-            items.items.iter().take(items.alt_start).any(|item| {
+            // Quote operations are only valid before the slash, but counter uses are valid
+            // in alternative text as well and still require document-order invalidation.
+            items.items.iter().any(|item| {
                 matches!(
                     item,
                     ContentItem::OpenQuote |

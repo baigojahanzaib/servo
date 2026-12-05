@@ -6916,6 +6916,48 @@ fn test_accessibility_generated_content_alt_attr() {
 
 
 #[test]
+fn test_accessibility_generated_content_alt_counters() {
+    let url = "data:text/html,<!DOCTYPE html><style>.chapter{counter-reset:chapter 4}.chapter::before{content:'x' / 'Chapter ' counter(chapter)}.missing::before{content:'x' / 'Item ' counters(missing, '.')}</style><div class='chapter'>real</div><div class='missing'>other</div>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    assert!(
+        find_first_matching_node(root.clone(), |node| {
+            node.value().as_deref() == Some("Chapter 4")
+        })
+        .is_some(),
+        "counter() in generated-content alternative text should resolve in document order"
+    );
+    assert!(
+        find_first_matching_node(root, |node| node.value().as_deref() == Some("Item 0")).is_some(),
+        "missing counters() in generated-content alternative text should instantiate as zero"
+    );
+}
+
+#[test]
+fn test_accessibility_generated_content_dynamic_alt_counter() {
+    let url = "data:text/html,<!DOCTYPE html><style>.host::before{content:'x' / 'Chapter ' counter(chapter)}.initial{counter-reset:chapter 4}.changed{counter-reset:chapter 8}</style><div id='target' class='host initial'>real</div>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('target').className='host changed';",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    assert!(
+        find_first_matching_node(root.clone(), |node| {
+            node.value().as_deref() == Some("Chapter 8")
+        })
+        .is_some(),
+        "counter changes should update generated-content alternative text"
+    );
+    assert!(
+        find_first_matching_node(root, |node| node.value().as_deref() == Some("Chapter 4")).is_none(),
+        "stale generated-content alternative text must not survive counter reconstruction"
+    );
+}
+
+#[test]
 fn test_accessibility_generated_content_attr_fallback() {
     let url = "data:text/html,<!DOCTYPE html><style>.missing::before{content:attr(nope, 'fallback')}.present::before{content:attr(data-label, 'fallback')}</style><div class='missing'>one</div><div class='present' data-label='actual'>two</div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);

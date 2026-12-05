@@ -628,10 +628,16 @@ fn generated_content_for_pseudo(
     let generated_style = fragments
             .iter()
             .find_map(|fragment| generated_content_style(fragment, dom_node));
-    let alternative_text = generated_style
-        .as_ref()
-        .and_then(|style| style.alternative_text.as_ref());
-    if alternative_text.is_some_and(|text| text.is_empty()) {
+    let stored_alternative_text = dom_node.with_pseudo(pseudo).and_then(|pseudo_node| {
+        pseudo_node.with_layout_box_base(|base| base.generated_content_alternative_text())
+    });
+    let alternative_text = match stored_alternative_text {
+        Some(text) => text,
+        None => generated_style
+            .as_ref()
+            .and_then(|style| style.alternative_text.clone()),
+    };
+    if alternative_text.as_ref().is_some_and(|text| text.is_empty()) {
         return Vec::new();
     }
 
@@ -642,7 +648,7 @@ fn generated_content_for_pseudo(
         })
         .reduce(|unioned_rect, rect| unioned_rect.union(&rect));
 
-    if let Some(alternative_text) = alternative_text {
+    if let Some(alternative_text) = alternative_text.as_ref() {
         let is_image = generated_style
             .as_ref()
             .is_some_and(|style| style.contains_image);
