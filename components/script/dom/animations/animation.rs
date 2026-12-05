@@ -446,6 +446,7 @@ impl Animation {
 
     /// <https://drafts.csswg.org/web-animations-1/#finishing-an-animation>
     fn finish_animation(&self) {
+        let was_finished = self.finished.get();
         let end_time = self.effect_end_time_ms();
         // Finish: hold at the end time (for forwards playback).
         self.hold_time.set(Some(if self.playback_rate.get() >= 0.0 {
@@ -459,8 +460,10 @@ impl Animation {
         self.pending.set(false);
         if let Some(effect) = self.associated_effect.get() {
             effect.update_animation_manager_registration(&self);
+            if !was_finished {
+                crate::dom::document::animation_manager::queue_script_finish(&effect, self);
+            }
         }
-        // TODO: fire finish event / resolve finished promise
     }
 }
 
