@@ -190,6 +190,7 @@ pub(crate) struct HTMLSelectElement {
     shadow_tree: DomRefCell<Option<ShadowTree>>,
     typeahead_buffer: DomRefCell<String>,
     typeahead_last_key_time: Cell<Option<std::time::Instant>>,
+    keyboard_focused_option: MutNullableDom<HTMLOptionElement>,
 }
 
 enum SelectListboxVisualRow {
@@ -199,6 +200,7 @@ enum SelectListboxVisualRow {
         disabled: bool,
         label: String,
         indented: bool,
+        focused: bool,
     },
     Separator,
     Group {
@@ -212,6 +214,7 @@ fn select_listbox_option_row(
     index: usize,
     option: &HTMLOptionElement,
     indented: bool,
+    focused: bool,
 ) -> SelectListboxVisualRow {
     let label = option.displayed_label();
     let label = itertools::join(label.str().split_whitespace(), " ");
@@ -221,6 +224,7 @@ fn select_listbox_option_row(
         disabled: option.is_option_disabled(cx.no_gc()),
         label: label.trim().to_owned(),
         indented,
+        focused,
     }
 }
 
@@ -316,6 +320,7 @@ impl HTMLSelectElement {
             shadow_tree: Default::default(),
             typeahead_buffer: Default::default(),
             typeahead_last_key_time: Cell::new(None),
+            keyboard_focused_option: Default::default(),
         }
     }
 
@@ -550,9 +555,23 @@ impl HTMLSelectElement {
     fn listbox_visual_rows(&self, cx: &mut JSContext) -> Vec<SelectListboxVisualRow> {
         let mut rows = Vec::new();
         let mut option_index = 0;
+        let focused_option = self.keyboard_focused_option.get();
+        let control_focused = self.upcast::<Element>().focus_state();
+        let is_focused = |option: &HTMLOptionElement| {
+            control_focused &&
+                focused_option
+                    .as_ref()
+                    .is_some_and(|focused| **focused == *option)
+        };
         for node in self.upcast::<Node>().children() {
             if let Some(option) = node.downcast::<HTMLOptionElement>() {
-                rows.push(select_listbox_option_row(cx, option_index, &option, false));
+                rows.push(select_listbox_option_row(
+                    cx,
+                    option_index,
+                    &option,
+                    false,
+                    is_focused(&option),
+                ));
                 option_index += 1;
             } else if node.is::<HTMLHRElement>() {
                 rows.push(SelectListboxVisualRow::Separator);
@@ -560,7 +579,13 @@ impl HTMLSelectElement {
                 let mut children = Vec::new();
                 for child in node.children() {
                     if let Some(option) = child.downcast::<HTMLOptionElement>() {
-                        children.push(select_listbox_option_row(cx, option_index, &option, true));
+                        children.push(select_listbox_option_row(
+                            cx,
+                            option_index,
+                            &option,
+                            true,
+                            is_focused(&option),
+                        ));
                         option_index += 1;
                     } else if child.is::<HTMLHRElement>() {
                         children.push(SelectListboxVisualRow::Separator);
@@ -612,6 +637,7 @@ impl HTMLSelectElement {
                     disabled,
                     label,
                     indented,
+                    focused,
                 } => {
                     row.remove_attribute(cx, &ns!(), &group_attribute);
                     row.set_tokenlist_attribute(cx, &local_name!("role"), "option".into());
@@ -636,6 +662,9 @@ impl HTMLSelectElement {
                     }
                     if *disabled {
                         style.push_str(" color: GrayText;");
+                    }
+                    if *focused {
+                        style.push_str(" outline: 1px dotted; outline-offset: -1px;");
                     }
                     row.set_string_attribute(cx, &local_name!("style"), style.into());
                     self.set_listbox_row_text(cx, &row, label, &document);
@@ -840,14 +869,61 @@ impl HTMLSelectElement {
         None
     }
 
-    fn keyboard_option_index(&self, cx: &mut JSContext, key: &Key) -> Option<usize> {
-        let options: Vec<_> = self
-            .list_of_options(cx.no_gc())
+    fn rooted_options(&self, no_gc: &NoGC) -> Vec<DomRoot<HTMLOptionElement>> {
+        self.list_of_options(no_gc)
             .map(|option| option.as_rooted())
-            .collect();
+            .collect()
+    }
+
+    fn keyboard_focused_index(&self, cx: &mut JSContext) -> Option<usize> {
+        let options = self.rooted_options(cx.no_gc());
+        if let Some(focused) = self.keyboard_focused_option.get() {
+            if let Some(index) = options
+                .iter()
+                .position(|option| **option == *focused)
+            {
+                return Some(index);
+            }
+            self.keyboard_focused_option.clear();
+        }
+        options
+            .iter()
+            .position(|option| option.Selected())
+            .or_else(|| {
+                options
+                    .iter()
+                    .position(|option| !option.is_option_disabled(cx.no_gc()))
+            })
+    }
+
+    fn move_keyboard_focus(&self, cx: &mut JSContext, index: usize) {
+        let options = self.rooted_options(cx.no_gc());
+        let Some(option) = options.get(index) else {
+            return;
+        };
+        if option.is_option_disabled(cx.no_gc()) {
+            return;
+        }
+        let changed = self
+            .keyboard_focused_option
+            .get()
+            .is_none_or(|focused| *focused != **option);
+        if changed {
+            self.keyboard_focused_option.set(Some(option));
+            self.update_shadow_tree(cx);
+        }
+    }
+
+    fn keyboard_option_index(&self, cx: &mut JSContext, key: &Key) -> Option<usize> {
+        let options = self.rooted_options(cx.no_gc());
         if options.is_empty() {
             return None;
         }
+        let focused_or_selected = if self.Multiple() {
+            self.keyboard_focused_index(cx)
+        } else {
+            options.iter().position(|option| option.Selected())
+        };
         let enabled = |index: usize| {
             !options
                 .get(index)
@@ -855,7 +931,7 @@ impl HTMLSelectElement {
         };
         let first_enabled = (0..options.len()).find(|index| enabled(*index));
         let last_enabled = (0..options.len()).rev().find(|index| enabled(*index));
-        let selected = options.iter().position(|option| option.Selected());
+        let selected = focused_or_selected;
         match key {
             Key::Named(NamedKey::Home) => first_enabled,
             Key::Named(NamedKey::End) => last_enabled,
@@ -981,10 +1057,7 @@ impl HTMLSelectElement {
     }
 
     fn activate_shadow_option(&self, cx: &mut JSContext, index: usize, additive: bool) {
-        let options: Vec<_> = self
-            .list_of_options(cx.no_gc())
-            .map(|option| option.as_rooted())
-            .collect();
+        let options = self.rooted_options(cx.no_gc());
         let Some(option) = options.get(index) else {
             return;
         };
@@ -1011,8 +1084,17 @@ impl HTMLSelectElement {
             }
         }
 
-        if selection_did_change {
+        let focus_changed = self
+            .keyboard_focused_option
+            .get()
+            .is_none_or(|focused| *focused != **option);
+        if focus_changed {
+            self.keyboard_focused_option.set(Some(option));
+        }
+        if selection_did_change || focus_changed {
             self.update_shadow_tree(cx);
+        }
+        if selection_did_change {
             self.send_update_notifications();
         }
     }
@@ -1574,12 +1656,18 @@ impl VirtualMethods for HTMLSelectElement {
 
     fn handle_event(&self, cx: &mut js::context::JSContext, event: &Event) {
         self.super_type().unwrap().handle_event(cx, event);
-        if let Some(event) = event.downcast::<FocusEvent>() &&
-            *event.upcast::<Event>().type_() != *"blur"
-        {
-            self.owner_document()
-                .embedder_controls()
-                .hide_embedder_control_for_element(cx.no_gc(), self.upcast());
+        if let Some(event) = event.downcast::<FocusEvent>() {
+            if *event.upcast::<Event>().type_() == *"blur" {
+                self.update_shadow_tree(cx);
+            } else {
+                self.owner_document()
+                    .embedder_controls()
+                    .hide_embedder_control_for_element(cx.no_gc(), self.upcast());
+                if let Some(index) = self.keyboard_focused_index(cx) {
+                    self.move_keyboard_focus(cx, index);
+                }
+                self.update_shadow_tree(cx);
+            }
         }
 
         if (self.Multiple() || self.display_size() != 1) &&
@@ -1598,14 +1686,16 @@ impl VirtualMethods for HTMLSelectElement {
                         NamedKey::PageUp
                 )
             );
-            let has_modifiers = keyboard_event.CtrlKey() ||
-                keyboard_event.MetaKey() ||
-                keyboard_event.AltKey() ||
-                keyboard_event.ShiftKey();
-            if is_navigation_key && !has_modifiers {
+            let focus_only_modifier = keyboard_event.CtrlKey() || keyboard_event.MetaKey();
+            let has_disallowed_modifiers = keyboard_event.AltKey() || keyboard_event.ShiftKey();
+            if is_navigation_key && !has_disallowed_modifiers {
                 self.clear_typeahead();
                 if let Some(index) = self.keyboard_option_index(cx, &key) {
-                    self.activate_shadow_option(cx, index, false);
+                    if self.Multiple() && focus_only_modifier {
+                        self.move_keyboard_focus(cx, index);
+                    } else if !focus_only_modifier {
+                        self.activate_shadow_option(cx, index, false);
+                    }
                     self.scroll_shadow_option_into_view(cx, index);
                 }
                 event.mark_as_handled();
@@ -1613,6 +1703,19 @@ impl VirtualMethods for HTMLSelectElement {
                 let has_non_shift_modifiers = keyboard_event.CtrlKey() ||
                     keyboard_event.MetaKey() ||
                     keyboard_event.AltKey();
+                if self.Multiple() &&
+                    character == " " &&
+                    !keyboard_event.ShiftKey() &&
+                    !keyboard_event.AltKey()
+                {
+                    self.clear_typeahead();
+                    if let Some(index) = self.keyboard_focused_index(cx) {
+                        self.activate_shadow_option(cx, index, true);
+                        self.scroll_shadow_option_into_view(cx, index);
+                    }
+                    event.mark_as_handled();
+                    return;
+                }
                 let is_typeahead_character = character.chars().count() == 1 &&
                     character.chars().all(|character| !character.is_whitespace());
                 if !has_non_shift_modifiers && is_typeahead_character {
