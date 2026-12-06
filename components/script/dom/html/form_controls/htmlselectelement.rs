@@ -14,6 +14,7 @@ use embedder_traits::{SelectElementOption, SelectElementOptionOrOptgroup};
 use html5ever::{local_name, ns, LocalName, Prefix};
 use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
+use keyboard_types::{Key, NamedKey};
 use layout_api::AccessibilityDamage;
 use script_bindings::cell::{DomRefCell, Ref};
 use script_bindings::dom::UnrootedDom;
@@ -28,6 +29,7 @@ use crate::dom::bindings::codegen::Bindings::HTMLCollectionBinding::HTMLCollecti
 use crate::dom::bindings::codegen::Bindings::HTMLOptionElementBinding::HTMLOptionElementMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLOptionsCollectionBinding::HTMLOptionsCollectionMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLSelectElementBinding::HTMLSelectElementMethods;
+use crate::dom::bindings::codegen::Bindings::KeyboardEventBinding::KeyboardEventMethods;
 use crate::dom::bindings::codegen::Bindings::MouseEventBinding::MouseEventMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 use crate::dom::bindings::codegen::GenericBindings::CharacterDataBinding::CharacterData_Binding::CharacterDataMethods;
@@ -46,6 +48,7 @@ use crate::dom::document_embedder_controls::ControlElement;
 use crate::dom::element::{AttributeMutation, Element};
 use crate::dom::event::Event;
 use crate::dom::event::{EventBubbles, EventCancelable, EventComposed};
+use crate::dom::event::keyboardevent::KeyboardEvent;
 use crate::dom::event::mouseevent::MouseEvent;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::html::htmlcollection::{CollectionFilter, CollectionSource, HTMLCollection};
@@ -673,6 +676,34 @@ impl HTMLSelectElement {
         None
     }
 
+    fn keyboard_option_index(&self, cx: &mut JSContext, key: &Key) -> Option<usize> {
+        let options: Vec<_> = self
+            .list_of_options(cx.no_gc())
+            .map(|option| option.as_rooted())
+            .collect();
+        let enabled = |index: usize| {
+            !options
+                .get(index)
+                .is_none_or(|option| option.is_option_disabled(cx.no_gc()))
+        };
+        let first_enabled = (0..options.len()).find(|index| enabled(*index));
+        let last_enabled = (0..options.len()).rev().find(|index| enabled(*index));
+        let selected = options.iter().position(|option| option.Selected());
+        match key {
+            Key::Named(NamedKey::Home) => first_enabled,
+            Key::Named(NamedKey::End) => last_enabled,
+            Key::Named(NamedKey::ArrowDown) => match selected {
+                Some(selected) => (selected + 1..options.len()).find(|index| enabled(*index)),
+                None => first_enabled,
+            },
+            Key::Named(NamedKey::ArrowUp) => match selected {
+                Some(selected) => (0..selected).rev().find(|index| enabled(*index)),
+                None => last_enabled,
+            },
+            _ => None,
+        }
+    }
+
     fn activate_shadow_option(&self, cx: &mut JSContext, index: usize, additive: bool) {
         let options: Vec<_> = self
             .list_of_options(cx.no_gc())
@@ -1273,6 +1304,29 @@ impl VirtualMethods for HTMLSelectElement {
             self.owner_document()
                 .embedder_controls()
                 .hide_embedder_control_for_element(cx.no_gc(), self.upcast());
+        }
+
+        if (self.Multiple() || self.display_size() != 1) &&
+            *event.upcast::<Event>().type_() == *"keydown" &&
+            let Some(keyboard_event) = event.downcast::<KeyboardEvent>()
+        {
+            let key = keyboard_event.key();
+            let is_navigation_key = matches!(
+                key,
+                Key::Named(
+                    NamedKey::Home | NamedKey::End | NamedKey::ArrowDown | NamedKey::ArrowUp
+                )
+            );
+            let has_modifiers = keyboard_event.CtrlKey() ||
+                keyboard_event.MetaKey() ||
+                keyboard_event.AltKey() ||
+                keyboard_event.ShiftKey();
+            if is_navigation_key && !has_modifiers {
+                if let Some(index) = self.keyboard_option_index(cx, &key) {
+                    self.activate_shadow_option(cx, index, false);
+                }
+                event.mark_as_handled();
+            }
         }
 
         // NOTE: the picker is opened from `activation_behavior` (the spec

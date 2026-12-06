@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 
 use euclid::Point2D;
 use servo::{
-    DeviceIntPoint, EmbedderControl, InputMethodType, JSValue, MouseButton, Scroll, WebViewBuilder,
-    WebViewPoint, WebViewVector,
+    DeviceIntPoint, EmbedderControl, InputEvent, InputMethodType, JSValue, Key, KeyState,
+    KeyboardEvent, MouseButton, NamedKey, Scroll, WebView, WebViewBuilder, WebViewPoint,
+    WebViewVector,
 };
 use url::Url;
 use webrender_api::units::{DeviceIntSize, DevicePoint};
@@ -55,6 +56,16 @@ fn test_control_show_and_hide() {
         DeviceIntPoint::new(10, 20)
     );
     servo_test.spin(|| delegate.number_of_controls_hidden.get() != 1);
+}
+
+
+fn press_named_key(webview: &WebView, key: NamedKey) {
+    for state in [KeyState::Down, KeyState::Up] {
+        webview.notify_input_event(InputEvent::Keyboard(KeyboardEvent::from_state_and_key(
+            state,
+            Key::Named(key),
+        )));
+    }
 }
 
 #[test]
@@ -135,6 +146,48 @@ fn test_select_listbox_row_activation() {
 
     // Persistent listboxes never open the transient embedder picker.
     assert_eq!(delegate.number_of_controls_shown.get(), 0);
+}
+
+#[test]
+fn test_select_listbox_keyboard_navigation() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(
+            Url::parse(
+                "data:text/html,<!DOCTYPE html><select id=select size=3><option selected>one</option><option disabled>two</option><option>three</option></select>",
+            )
+            .unwrap(),
+        )
+        .build();
+
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+    evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('select').focus()",
+    );
+
+    for (key, expected) in [
+        (NamedKey::ArrowDown, 2.0),
+        (NamedKey::ArrowUp, 0.0),
+        (NamedKey::End, 2.0),
+        (NamedKey::Home, 0.0),
+    ] {
+        press_named_key(&webview, key);
+        for _ in 0..10 {
+            servo_test.servo().spin_event_loop();
+        }
+        assert_eq!(
+            Ok(JSValue::Number(expected)),
+            evaluate_javascript(
+                &servo_test,
+                webview.clone(),
+                "document.getElementById('select').selectedIndex"
+            )
+        );
+    }
 }
 
 #[test]
