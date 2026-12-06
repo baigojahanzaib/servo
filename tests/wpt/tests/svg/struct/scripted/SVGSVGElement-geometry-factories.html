@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>SVGSVGElement detached geometry factories</title>
+<link rel="help" href="https://svgwg.org/svg2-draft/struct.html#InterfaceSVGSVGElement">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<script>
+"use strict";
+const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+
+test(() => {
+  const result = svg.createSVGPoint();
+  assert_true(result instanceof DOMPoint);
+  assert_array_equals([result.x, result.y, result.z, result.w], [0, 0, 0, 1]);
+  result.x = 7;
+  assert_equals(svg.createSVGPoint().x, 0);
+}, "createSVGPoint returns an independent, mutable point");
+
+test(() => {
+  const result = svg.createSVGMatrix();
+  assert_true(result instanceof DOMMatrix);
+  assert_true(result.is2D);
+  assert_true(result.isIdentity);
+  result.e = 3;
+  assert_true(svg.createSVGMatrix().isIdentity);
+}, "createSVGMatrix returns an independent, mutable identity matrix");
+
+test(() => {
+  const result = svg.createSVGRect();
+  assert_true(result instanceof DOMRect);
+  assert_array_equals([result.x, result.y, result.width, result.height], [0, 0, 0, 0]);
+  result.width = 4;
+  assert_equals(svg.createSVGRect().width, 0);
+}, "createSVGRect returns an independent, mutable rectangle");
+</script>
