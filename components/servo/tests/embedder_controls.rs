@@ -5,11 +5,13 @@
 //! WebView embedder controls API unit tests.
 mod common;
 
+use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use euclid::Point2D;
 use servo::{
-    DeviceIntPoint, EmbedderControl, InputMethodType, MouseButton, Scroll, WebViewBuilder,
+    DeviceIntPoint, EmbedderControl, InputMethodType, JSValue, MouseButton, Scroll, WebViewBuilder,
     WebViewPoint, WebViewVector,
 };
 use url::Url;
@@ -53,6 +55,86 @@ fn test_control_show_and_hide() {
         DeviceIntPoint::new(10, 20)
     );
     servo_test.spin(|| delegate.number_of_controls_hidden.get() != 1);
+}
+
+#[test]
+fn test_select_listbox_row_activation() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(
+            Url::parse(
+                "data:text/html,<!DOCTYPE html><select id=select size=3 style=\"position:absolute;left:0;top:0;width:200px;border:0;padding:0;font-size:20px\"><option selected>one</option><option disabled>two</option><option>three</option></select>",
+            )
+            .unwrap(),
+        )
+        .build();
+
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+
+    let screenshot = Rc::new(RefCell::new(None));
+    let callback_screenshot = screenshot.clone();
+    webview.take_screenshot(None, move |result| {
+        *callback_screenshot.borrow_mut() = Some(result.unwrap());
+    });
+    servo_test.spin(|| screenshot.borrow().is_none());
+    let image = screenshot.borrow();
+    let image = image.as_ref().unwrap();
+    assert_ne!(image.get_pixel(100, 12), image.get_pixel(100, 60));
+
+    // The second row is disabled, so activating it must not change the selection.
+    click_at_point(&webview, Point2D::new(20., 30.), MouseButton::Primary);
+    for _ in 0..10 {
+        servo_test.servo().spin_event_loop();
+    }
+    assert_eq!(
+        Ok(JSValue::Number(0.0)),
+        evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "document.getElementById('select').selectedIndex"
+        )
+    );
+
+    // The third row is enabled and selectable.
+    click_at_point(&webview, Point2D::new(20., 60.), MouseButton::Primary);
+    assert_eq!(
+        Ok(JSValue::Number(2.0)),
+        evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "document.getElementById('select').selectedIndex"
+        )
+    );
+
+    let screenshot_deadline = Instant::now() + Duration::from_millis(1000);
+    let mut selection_was_repainted = false;
+    let mut last_pixel = None;
+    while Instant::now() < screenshot_deadline {
+        let updated_screenshot = Rc::new(RefCell::new(None));
+        let callback_screenshot = updated_screenshot.clone();
+        webview.take_screenshot(None, move |result| {
+            *callback_screenshot.borrow_mut() = Some(result.unwrap());
+        });
+        servo_test.spin(|| updated_screenshot.borrow().is_none());
+        let updated_image = updated_screenshot.borrow();
+        let updated_image = updated_image.as_ref().unwrap();
+        let pixel = updated_image.get_pixel(100, 60).clone();
+        last_pixel = Some(pixel);
+        if pixel == *image.get_pixel(100, 12) {
+            selection_was_repainted = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        selection_was_repainted,
+        "selection highlight did not repaint; last row pixel was {last_pixel:?}"
+    );
+
+    // Persistent listboxes never open the transient embedder picker.
+    assert_eq!(delegate.number_of_controls_shown.get(), 0);
 }
 
 #[test]

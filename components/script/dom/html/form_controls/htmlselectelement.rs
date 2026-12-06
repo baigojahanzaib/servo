@@ -11,7 +11,7 @@ use std::iter;
 use dom_struct::dom_struct;
 use embedder_traits::{EmbedderControlRequest, SelectElementRequest};
 use embedder_traits::{SelectElementOption, SelectElementOptionOrOptgroup};
-use html5ever::{local_name, LocalName, Prefix};
+use html5ever::{local_name, ns, LocalName, Prefix};
 use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
 use layout_api::AccessibilityDamage;
@@ -28,6 +28,7 @@ use crate::dom::bindings::codegen::Bindings::HTMLCollectionBinding::HTMLCollecti
 use crate::dom::bindings::codegen::Bindings::HTMLOptionElementBinding::HTMLOptionElementMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLOptionsCollectionBinding::HTMLOptionsCollectionMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLSelectElementBinding::HTMLSelectElementMethods;
+use crate::dom::bindings::codegen::Bindings::MouseEventBinding::MouseEventMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 use crate::dom::bindings::codegen::GenericBindings::CharacterDataBinding::CharacterData_Binding::CharacterDataMethods;
 use crate::dom::bindings::codegen::GenericBindings::HTMLOptGroupElementBinding::HTMLOptGroupElement_Binding::HTMLOptGroupElementMethods;
@@ -45,6 +46,7 @@ use crate::dom::document_embedder_controls::ControlElement;
 use crate::dom::element::{AttributeMutation, Element};
 use crate::dom::event::Event;
 use crate::dom::event::{EventBubbles, EventCancelable, EventComposed};
+use crate::dom::event::mouseevent::MouseEvent;
 use crate::dom::eventtarget::EventTarget;
 use crate::dom::html::htmlcollection::{CollectionFilter, CollectionSource, HTMLCollection};
 use crate::dom::html::htmlelement::HTMLElement;
@@ -74,6 +76,32 @@ const SELECT_BOX_STYLE: &str = "
 ";
 
 const TEXT_CONTAINER_STYLE: &str = "flex: 1;";
+
+const LISTBOX_CONTAINER_STYLE: &str = "
+    font: inherit;
+    line-height: 1.2;
+    overflow: auto;
+    width: 100%;
+    min-height: 1em;
+";
+
+const OPTION_ROW_STYLE: &str = "
+    display: block;
+    padding: 0 2px;
+    line-height: 1.2;
+    min-height: 1lh;
+    white-space: pre;
+";
+
+const SELECTED_OPTION_ROW_STYLE: &str = "
+    display: block;
+    padding: 0 2px;
+    line-height: 1.2;
+    min-height: 1lh;
+    white-space: pre;
+    color: HighlightText;
+    background: Highlight;
+";
 
 const CHEVRON_CONTAINER_STYLE: &str = "
     background-image: url('data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"180\" height=\"180\" viewBox=\"0 0 180 180\"> <path d=\"M10 50h160L90 130z\" style=\"fill:currentcolor\"/> </svg>');
@@ -142,6 +170,8 @@ pub(crate) struct HTMLSelectElement {
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 struct ShadowTree {
     selected_option: Dom<Text>,
+    select_box: Dom<Element>,
+    listbox_container: Dom<Element>,
 }
 
 impl UAShadowRoot<ShadowTree> for HTMLSelectElement {
@@ -179,11 +209,24 @@ impl UAShadowRoot<ShadowTree> for HTMLSelectElement {
             .AppendChild(cx, chevron_container.upcast::<Node>())
             .unwrap();
 
+        let listbox_container = self.create_element_in_ua_shadowroot(cx, local_name!("div"));
+        listbox_container.set_string_attribute(
+            cx,
+            &local_name!("style"),
+            format!("{LISTBOX_CONTAINER_STYLE}; display: none;").into(),
+        );
+        shadow_root
+            .upcast::<Node>()
+            .AppendChild(cx, listbox_container.upcast::<Node>())
+            .unwrap();
+
         let _ = self
             .shadow_tree
             .safe_borrow_mut(cx.no_gc())
             .insert(ShadowTree {
                 selected_option: text.as_traced(),
+                select_box: select_box.as_traced(),
+                listbox_container: listbox_container.as_traced(),
             });
     }
 
@@ -472,6 +515,125 @@ impl HTMLSelectElement {
             self.upcast::<Node>()
                 .add_pending_accessibility_damage_for_control_state(AccessibilityDamage::Node);
         }
+
+        let is_listbox = self.Multiple() || self.display_size() > 1;
+        shadow_tree.select_box.set_string_attribute(
+            cx,
+            &local_name!("style"),
+            if is_listbox {
+                format!("{SELECT_BOX_STYLE}; display: none;").into()
+            } else {
+                SELECT_BOX_STYLE.into()
+            },
+        );
+        shadow_tree.listbox_container.set_string_attribute(
+            cx,
+            &local_name!("style"),
+            if is_listbox {
+                format!(
+                    "display: block; height: {}lh;{LISTBOX_CONTAINER_STYLE}",
+                    self.display_size()
+                )
+                .into()
+            } else {
+                format!("{LISTBOX_CONTAINER_STYLE}; display: none;").into()
+            },
+        );
+
+        let existing_rows: Vec<_> = shadow_tree
+            .listbox_container
+            .upcast::<Node>()
+            .children()
+            .collect();
+        if is_listbox {
+            let document = self.owner_document();
+            let options: Vec<_> = self
+                .list_of_options(cx.no_gc())
+                .enumerate()
+                .map(|(index, option)| {
+                    let label = option.displayed_label();
+                    let label = itertools::join(label.str().split_whitespace(), " ");
+                    (
+                        index,
+                        option.Selected(),
+                        option.is_option_disabled(cx.no_gc()),
+                        label.trim().to_owned(),
+                    )
+                })
+                .collect();
+            for (index, selected, disabled, label) in &options {
+                let index = *index;
+                let row = existing_rows
+                    .get(index)
+                    .and_then(|node| node.downcast::<Element>().map(DomRoot::from_ref))
+                    .unwrap_or_else(|| {
+                        self.create_element_in_ua_shadowroot(cx, local_name!("div"))
+                    });
+                row.set_tokenlist_attribute(cx, &local_name!("role"), "option".into());
+                row.set_string_attribute(
+                    cx,
+                    &LocalName::from("data-select-option-index"),
+                    index.to_string().into(),
+                );
+                row.set_string_attribute(
+                    cx,
+                    &local_name!("aria-selected"),
+                    if *selected { "true" } else { "false" }.into(),
+                );
+                if *disabled {
+                    row.set_string_attribute(cx, &local_name!("aria-disabled"), "true".into());
+                } else {
+                    row.remove_attribute(cx, &ns!(), &local_name!("aria-disabled"));
+                }
+                row.set_string_attribute(
+                    cx,
+                    &local_name!("style"),
+                    if *disabled {
+                        format!(
+                            "{} color: GrayText;",
+                            if *selected {
+                                SELECTED_OPTION_ROW_STYLE
+                            } else {
+                                OPTION_ROW_STYLE
+                            }
+                        )
+                        .into()
+                    } else if *selected {
+                        SELECTED_OPTION_ROW_STYLE.into()
+                    } else {
+                        OPTION_ROW_STYLE.into()
+                    },
+                );
+
+                let row_node = row.upcast::<Node>();
+                if let Some(text) = row_node
+                    .GetFirstChild()
+                    .and_then(|node| node.downcast::<Text>().map(DomRoot::from_ref))
+                {
+                    let character_data = text.upcast::<CharacterData>();
+                    if character_data.Data().str() != label.as_str() {
+                        character_data.SetData(cx, label.clone().into());
+                    }
+                } else {
+                    let text = Text::new(cx, label.clone().into(), &document);
+                    row_node.AppendChild(cx, text.upcast::<Node>()).unwrap();
+                }
+                if row_node.GetParentNode().is_none() {
+                    shadow_tree
+                        .listbox_container
+                        .upcast::<Node>()
+                        .AppendChild(cx, row_node)
+                        .unwrap();
+                }
+            }
+            for row in existing_rows.iter().skip(options.len()) {
+                row.remove_self(cx);
+            }
+        } else {
+            for row in existing_rows {
+                row.remove_self(cx);
+            }
+        }
     }
 
     pub(crate) fn selected_option<'b>(
@@ -490,6 +652,62 @@ impl HTMLSelectElement {
         self.list_of_options(no_gc)
             .filter(|opt_elem| opt_elem.Selected())
             .collect()
+    }
+
+    fn shadow_option_index_from_target(&self, target: &EventTarget) -> Option<usize> {
+        let node = target.downcast::<Node>()?;
+        let mut current = node
+            .downcast::<Element>()
+            .map(DomRoot::from_ref)
+            .or_else(|| node.GetParentElement());
+        while let Some(element) = current {
+            let index_name = LocalName::from("data-select-option-index");
+            if element.has_attribute(&index_name) {
+                return element
+                    .get_string_attribute(&index_name)
+                    .parse::<usize>()
+                    .ok();
+            }
+            current = element.upcast::<Node>().GetParentElement();
+        }
+        None
+    }
+
+    fn activate_shadow_option(&self, cx: &mut JSContext, index: usize, additive: bool) {
+        let options: Vec<_> = self
+            .list_of_options(cx.no_gc())
+            .map(|option| option.as_rooted())
+            .collect();
+        let Some(option) = options.get(index) else {
+            return;
+        };
+        if option.is_option_disabled(cx.no_gc()) {
+            return;
+        }
+
+        let mut selection_did_change = false;
+        if self.Multiple() && additive {
+            let selected = !option.Selected();
+            selection_did_change = selected != option.Selected();
+            option.set_selectedness(cx.no_gc(), selected);
+            if selection_did_change {
+                option.set_dirtiness(true);
+            }
+        } else {
+            for (other_index, other_option) in options.iter().enumerate() {
+                let selected = other_index == index;
+                selection_did_change |= other_option.Selected() != selected;
+                other_option.set_selectedness(cx.no_gc(), selected);
+                if other_index == index {
+                    other_option.set_dirtiness(true);
+                }
+            }
+        }
+
+        if selection_did_change {
+            self.update_shadow_tree(cx);
+            self.send_update_notifications();
+        }
     }
 
     pub(crate) fn show_menu(&self, cx: &mut JSContext) {
@@ -1009,6 +1227,12 @@ impl VirtualMethods for HTMLSelectElement {
             },
             _ => {},
         }
+        if matches!(
+            *attr.local_name(),
+            local_name!("multiple") | local_name!("size")
+        ) {
+            self.update_shadow_tree(cx);
+        }
         if could_have_had_embedder_control && !self.may_have_embedder_control() {
             self.owner_document()
                 .embedder_controls()
@@ -1076,7 +1300,7 @@ impl Activatable for HTMLSelectElement {
         &self,
         cx: &mut js::context::JSContext,
         event: &Event,
-        _target: &EventTarget,
+        target: &EventTarget,
     ) {
         // Synthetic clicks (element.click()) must not pop the picker —
         // matches other engines and avoids surprise popups from scripts.
@@ -1086,10 +1310,18 @@ impl Activatable for HTMLSelectElement {
         let element = self.upcast::<Element>();
         if self
             .upcast::<HTMLElement>()
-            .is_form_element_disabled(cx.no_gc()) ||
-            element.state().contains(ElementState::OPEN) ||
-            (self.Multiple() || self.display_size() != 1)
+            .is_form_element_disabled(cx.no_gc())
+            || element.state().contains(ElementState::OPEN)
         {
+            return;
+        }
+        if self.Multiple() || self.display_size() != 1 {
+            if let Some(index) = self.shadow_option_index_from_target(target) {
+                let additive = event
+                    .downcast::<MouseEvent>()
+                    .is_some_and(|event| event.CtrlKey() || event.MetaKey());
+                self.activate_shadow_option(cx, index, additive);
+            }
             return;
         }
         self.show_menu(cx);

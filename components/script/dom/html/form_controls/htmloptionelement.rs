@@ -684,17 +684,14 @@ impl VirtualMethods for HTMLOptionElement {
 }
 
 impl HTMLOptionElement {
-    /// Refresh the owning select when editing text inside this selected option can
-    /// change the displayed label. Direct child mutations reach this through
-    /// `children_changed`; nested character-data edits are forwarded explicitly.
+    /// Refresh the owning select when editing text inside this option can change a
+    /// displayed label. Direct child mutations reach this through `children_changed`;
+    /// nested character-data edits are forwarded explicitly.
     fn update_owner_select_label(&self, cx: &mut JSContext) {
         if !self
             .upcast::<Element>()
             .has_attribute(&local_name!("label")) &&
-            let Some(owner_select) = self.cached_nearest_ancestor_select() &&
-            owner_select
-                .selected_option(cx.no_gc())
-                .is_some_and(|selected_option| *self == **selected_option)
+            let Some(owner_select) = self.cached_nearest_ancestor_select()
         {
             owner_select.update_shadow_tree(cx);
         }
