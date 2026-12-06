@@ -4,10 +4,14 @@
 
 use std::cmp::Ordering;
 
+use html5ever::{QualName, local_name, ns};
 use js::context::JSContext;
 use script_bindings::codegen::GenericBindings::RangeBinding::RangeMethods;
 use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethods;
 use script_bindings::inheritance::Castable;
+use style::properties::shorthands::white_space::LonghandsToSerialize;
+use style::values::specified::{TextWrapMode, WhiteSpaceCollapse};
+use style_traits::ToCss;
 
 use crate::dom::abstractrange::bp_position;
 use crate::dom::bindings::codegen::Bindings::CharacterDataBinding::CharacterDataMethods;
@@ -17,6 +21,7 @@ use crate::dom::bindings::root::{DomRoot, DomSlice};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::characterdata::CharacterData;
 use crate::dom::document::Document;
+use crate::dom::element::Element;
 use crate::dom::execcommand::basecommand::CommandName;
 use crate::dom::execcommand::contenteditable::node::{
     NodeOrString, is_allowed_child, move_preserving_ranges, record_the_values, restore_the_values,
@@ -63,6 +68,102 @@ pub(crate) enum SelectionDeletionTrailingStructure {
     #[default]
     Merge,
     PreserveNestedEndBlocks,
+}
+
+/// Return the RHS white-space value and the UTF-16 split offset for the first
+/// preserved segment break. Leading or trailing breaks have their own caret
+/// and placeholder rules, so leave those cases on the existing path.
+fn paragraph_join_white_space(
+    left: (&WhiteSpaceCollapse, &TextWrapMode),
+    right: (&WhiteSpaceCollapse, &TextWrapMode),
+    text: &str,
+) -> Option<(String, Option<u32>)> {
+    if left == right || text.is_empty() {
+        return None;
+    }
+    let mut split = None;
+    if matches!(
+        right.0,
+        WhiteSpaceCollapse::Preserve |
+            WhiteSpaceCollapse::PreserveBreaks |
+            WhiteSpaceCollapse::BreakSpaces
+    ) {
+        if text.contains('\r') || text.starts_with('\n') || text.ends_with('\n') {
+            return None;
+        }
+        split = text
+            .find('\n')
+            .map(|byte| text[..byte].encode_utf16().count() as u32);
+    }
+    let value = LonghandsToSerialize {
+        white_space_collapse: right.0,
+        text_wrap_mode: right.1,
+    }
+    .to_css_string();
+    Some((value, split))
+}
+
+fn wrap_joined_paragraph_text(
+    cx: &mut JSContext,
+    document: &Document,
+    start: &Node,
+    end: &Node,
+) -> bool {
+    if end.GetPreviousSibling().as_deref() != Some(start) || end.children_count() != 1 {
+        return false;
+    }
+    let plain_paragraph = |element: &Element| {
+        element.is_html_element() &&
+            matches!(element.local_name(), &local_name!("p") | &local_name!("div"))
+    };
+    let Some(left) = start.downcast::<Element>().filter(|e| plain_paragraph(e)) else {
+        return false;
+    };
+    let Some(right) = end.downcast::<Element>().filter(|e| plain_paragraph(e)) else {
+        return false;
+    };
+    let Some(child) = end.GetFirstChild() else {
+        return false;
+    };
+    let Some(text) = child.downcast::<Text>() else {
+        return false;
+    };
+    if !child.is_editable(cx) {
+        return false;
+    }
+    let Some(left_style) = left.style(cx) else {
+        return false;
+    };
+    let Some(right_style) = right.style(cx) else {
+        return false;
+    };
+    let plan = paragraph_join_white_space(
+        (left_style.get_white_space_collapse(), left_style.get_text_wrap_mode()),
+        (right_style.get_white_space_collapse(), right_style.get_text_wrap_mode()),
+        &text.data(),
+    );
+    let Some((white_space, split)) = plan else {
+        return false;
+    };
+
+    // Keep subsequent lines in the original block. Consume only the segment
+    // break replaced by that remaining block boundary.
+    if let Some(offset) = split {
+        let tail = text.SplitText(cx, offset).expect("valid text offset");
+        tail.upcast::<CharacterData>()
+            .DeleteData(cx, 0, 1)
+            .expect("split tail starts with the segment break");
+    }
+    let span = document.create_element(cx, "span");
+    span.set_attribute_from_parser(
+        cx,
+        QualName::new(None, ns!(), local_name!("style")),
+        format!("white-space: {white_space};").into(),
+    );
+    let span = span.upcast::<Node>();
+    start.AppendChild(cx, span).expect("span allowed in paragraph");
+    move_preserving_ranges(cx, &child, |cx| span.AppendChild(cx, &child));
+    true
 }
 
 trait EquivalentPoint {
@@ -987,14 +1088,12 @@ impl Selection {
 
             // Step 34.4. While end block has children,
             // append the first child of end block to start block, preserving ranges.
-            loop {
-                if let Some(first_child) = end_block.children().nth(0) {
+            if !wrap_joined_paragraph_text(cx, context_object, &start_block, &end_block) {
+                while let Some(first_child) = end_block.GetFirstChild() {
                     move_preserving_ranges(cx, &first_child, |cx| {
                         start_block.AppendChild(cx, &first_child)
                     });
-                    continue;
                 }
-                break;
             }
             // Step 34.5. While end block has no children,
             // let parent be the parent of end block, then remove end block from parent,

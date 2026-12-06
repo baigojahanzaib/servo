@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Joining plain paragraphs preserves the moved line’s white-space</title>
+<link rel=help href="https://w3c.github.io/editing/docs/execCommand/#delete-the-selection">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<body>
+<script>
+function join(t, leftMode, rightMode, rightText) {
+  const editor = document.createElement("div");
+  editor.contentEditable = "true";
+  const left = editor.appendChild(document.createElement("p"));
+  const right = editor.appendChild(document.createElement("p"));
+  left.style.whiteSpace = leftMode;
+  right.style.whiteSpace = rightMode;
+  left.textContent = "abc";
+  right.textContent = rightText;
+  document.body.append(editor);
+  t.add_cleanup(() => editor.remove());
+  editor.focus();
+  const selection = getSelection();
+  selection.setBaseAndExtent(left.firstChild, 3, right.firstChild, 0);
+  assert_true(document.execCommand("delete"));
+  assert_true(selection.isCollapsed, "there is a single insertion caret");
+  const before = document.createRange();
+  before.setStart(left, 0);
+  before.setEnd(selection.anchorNode, selection.anchorOffset);
+  assert_equals(before.toString(), "abc", "the caret stays at the join");
+  return { editor, left, right };
+}
+
+test(t => {
+  const {editor, left, right} = join(t, "normal", "pre-wrap", "d😀ef\nghi");
+  assert_equals(editor.children.length, 2, "the later line stays in its paragraph");
+  assert_equals(left.textContent, "abcd😀ef");
+  assert_equals(right.textContent, "ghi");
+  const wrapper = left.querySelector("span");
+  assert_true(!!wrapper);
+  assert_equals(getComputedStyle(wrapper).whiteSpace, "pre-wrap");
+}, "Join only the first preformatted line, including an astral character");
+
+test(t => {
+  const {editor, left} = join(t, "pre", "normal", "def  ghi");
+  assert_equals(editor.children.length, 1);
+  assert_equals(left.textContent, "abcdef  ghi");
+  const wrapper = left.querySelector("span");
+  assert_true(!!wrapper);
+  assert_equals(getComputedStyle(wrapper).whiteSpace, "normal");
+}, "Joined collapsing text retains its white-space style");
+
+test(t => {
+  const {editor, left} = join(t, "normal", "normal", "def");
+  assert_equals(editor.children.length, 1);
+  assert_equals(left.textContent, "abcdef");
+  assert_equals(left.querySelector("span"), null);
+}, "A same-style join needs no new inline wrapper");
+</script>
