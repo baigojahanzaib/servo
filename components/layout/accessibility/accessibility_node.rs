@@ -1039,6 +1039,7 @@ pub(super) struct AccessibilityNode {
     aria_describedby_ids: Vec<String>,
     aria_labelledby_ids: Vec<String>,
     aria_active_descendant_id: Option<String>,
+    internal_select_listbox_focused_option: bool,
     aria_errormessage_id: Option<String>,
     in_page_link_fragment: Option<String>,
     /// The positive `aria-setsize` value declared by this element, if any.
@@ -1091,6 +1092,7 @@ impl AccessibilityNode {
             aria_describedby_ids: Vec::new(),
             aria_labelledby_ids: Vec::new(),
             aria_active_descendant_id: None,
+            internal_select_listbox_focused_option: false,
             aria_errormessage_id: None,
             in_page_link_fragment: None,
             aria_set_size: None,
@@ -1858,6 +1860,9 @@ impl AccessibilityNode {
         self.aria_active_descendant_id = single_aria_idref(
             dom_element.attribute_as_str(&ns!(), &local_name!("aria-activedescendant")),
         );
+        self.internal_select_listbox_focused_option = dom_element
+            .attribute_as_str(&ns!(), &LocalName::from("data-servo-select-focused-option"))
+            .is_some();
         self.aria_errormessage_id = single_aria_idref(
             dom_element.attribute_as_str(&ns!(), &local_name!("aria-errormessage")),
         );
@@ -3977,6 +3982,25 @@ impl AccessibilityNode {
                 update.add(&mut child);
             }
         }
+    }
+
+    pub(super) fn is_native_select_element(&self) -> bool {
+        self.html_tag() == Some("select")
+    }
+
+    pub(super) fn is_internal_select_listbox_focused_option(&self) -> bool {
+        self.internal_select_listbox_focused_option
+    }
+
+    pub(super) fn set_internal_active_descendant(&mut self, target: Option<NodeId>) -> bool {
+        if self.accesskit_node.active_descendant() == target {
+            return false;
+        }
+        match target {
+            Some(target) => self.accesskit_node.set_active_descendant(target),
+            None => self.accesskit_node.clear_active_descendant(),
+        }
+        true
     }
 
     pub(super) fn role(&self) -> Role {

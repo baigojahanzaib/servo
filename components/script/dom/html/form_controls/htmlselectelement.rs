@@ -614,6 +614,7 @@ impl HTMLSelectElement {
         let existing_rows: Vec<_> = container_node.children().collect();
         let group_attribute = LocalName::from("data-select-group");
         let index_attribute = LocalName::from("data-select-option-index");
+        let focused_attribute = LocalName::from("data-servo-select-focused-option");
 
         for (row_index, visual_row) in visual_rows.iter().enumerate() {
             let position = start_index + row_index;
@@ -668,12 +669,18 @@ impl HTMLSelectElement {
                     if *focused {
                         style.push_str(" outline: 1px dotted; outline-offset: -1px;");
                     }
+                    if *focused {
+                        row.set_string_attribute(cx, &focused_attribute, "true".into());
+                    } else {
+                        row.remove_attribute(cx, &ns!(), &focused_attribute);
+                    }
                     row.set_string_attribute(cx, &local_name!("style"), style.into());
                     self.set_listbox_row_text(cx, &row, label, &document);
                 },
                 SelectListboxVisualRow::Separator => {
                     row.remove_attribute(cx, &ns!(), &group_attribute);
                     row.set_tokenlist_attribute(cx, &local_name!("role"), "separator".into());
+                    row.remove_attribute(cx, &ns!(), &focused_attribute);
                     row.remove_attribute(cx, &ns!(), &index_attribute);
                     row.remove_attribute(cx, &ns!(), &local_name!("aria-selected"));
                     row.remove_attribute(cx, &ns!(), &local_name!("aria-disabled"));
@@ -684,6 +691,7 @@ impl HTMLSelectElement {
                     row.set_string_attribute(cx, &group_attribute, "true".into());
                     row.set_tokenlist_attribute(cx, &local_name!("role"), "group".into());
                     row.set_string_attribute(cx, &local_name!("aria-label"), label.clone().into());
+                    row.remove_attribute(cx, &ns!(), &focused_attribute);
                     row.remove_attribute(cx, &ns!(), &index_attribute);
                     row.remove_attribute(cx, &ns!(), &local_name!("aria-selected"));
                     row.remove_attribute(cx, &ns!(), &local_name!("aria-disabled"));

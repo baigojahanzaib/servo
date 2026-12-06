@@ -19,7 +19,8 @@ use accesskit_consumer::{FilterResult, TreeChangeHandler, common_filter};
 use euclid::Scale;
 use servo::{
     DiagnosticsLoggingOption, InputEvent, JSValue, Key, KeyState, KeyboardEvent, LoadStatus,
-    NamedKey, Opts, Preferences, Scroll, WebView, WebViewBuilder, WebViewPoint, WebViewVector,
+    Modifiers, NamedKey, Opts, Preferences, Scroll, WebView, WebViewBuilder, WebViewPoint,
+    WebViewVector,
 };
 use url::Url;
 use webrender_api::units::{DevicePoint, DeviceVector2D};
@@ -6394,6 +6395,77 @@ fn test_accessibility_select_listbox_optgroup_mutations() {
 }
 
 #[test]
+fn test_accessibility_select_listbox_active_descendant() {
+    let url = concat!(
+        "data:text/html,<!DOCTYPE html>",
+        "<select id='select' multiple size='3' aria-label='Choices'>",
+        "<optgroup label='Group'>",
+        "<option selected>One</option><option>Two</option><option>Three</option>",
+        "</optgroup>",
+        "</select>"
+    );
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let active_state = |tree: &accesskit_consumer::Tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let listbox = find_first_matching_node(root, |node| node.role() == Role::ListBox)
+            .expect("listbox select should be exposed");
+        let option = |label| {
+            find_first_matching_node(root, |node| {
+                node.role() == Role::ListBoxOption && node.data().label().as_deref() == Some(label)
+            })
+            .map(|node| node.id())
+        };
+        (
+            listbox.active_descendant().map(|node| node.id()),
+            option("One"),
+            option("Two"),
+        )
+    };
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('select').focus()",
+    );
+    update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_first_matching_node(root, |node| node.role() == Role::ListBox)
+            .is_some_and(|listbox| listbox.active_descendant().is_some())
+    });
+    let (active, one, two) = active_state(&tree);
+    assert_eq!(active, one);
+    assert_eq!(
+        Ok(JSValue::Null),
+        evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "document.getElementById('select').getAttribute('aria-activedescendant')",
+        )
+    );
+    press_named_key_with_modifiers(&webview, NamedKey::ArrowDown, Modifiers::CONTROL);
+    update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_first_matching_node(root, |node| node.role() == Role::ListBox)
+            .and_then(|listbox| listbox.active_descendant())
+            .map(|node| node.id()) == two
+    });
+    let (active, _, _) = active_state(&tree);
+    assert_eq!(active, two);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('select').blur()",
+    );
+    update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_first_matching_node(root, |node| node.role() == Role::ListBox)
+            .is_some_and(|listbox| listbox.active_descendant().is_none())
+    });
+    assert_eq!(active_state(&tree).0, None);
+}
+
+#[test]
 fn test_accessibility_select_value_and_mutation() {
     let url = "data:text/html,<!DOCTYPE html>               <select id='select' aria-label='Choices'><option>One</option><option selected>Two</option></select>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
@@ -7387,6 +7459,13 @@ fn press_tab_key(webview: &servo::WebView) {
     )));
 }
 
+fn press_named_key_with_modifiers(webview: &servo::WebView, key: NamedKey, modifiers: Modifiers) {
+    for state in [KeyState::Down, KeyState::Up] {
+        let mut event = KeyboardEvent::from_state_and_key(state, Key::Named(key));
+        event.event.modifiers = modifiers;
+        webview.notify_input_event(InputEvent::Keyboard(event));
+    }
+}
 
 #[test]
 fn test_accessibility_generated_content() {
