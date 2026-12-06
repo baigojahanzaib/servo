@@ -623,15 +623,20 @@ impl Document {
         {
             if let Some(index) = select.shadow_option_index_from_node(&hit_test_result.node) {
                 let additive = mouse_event.CtrlKey() || mouse_event.MetaKey();
-                if select.mouse_down_shadow_option(
+                let initial_selection = select.option_selectedness(cx);
+                if let Some(active_selection_state) = select.mouse_down_shadow_option(
                     cx,
                     index,
                     additive,
                     mouse_event.ShiftKey(),
                 ) {
+                    let cached_selection = select.option_selectedness(cx);
                     self.event_handler().install_drag_gesture(DragGesture::new(
                         DragHandler::SelectListbox(SelectListboxDragHandler::new(
-                            &select, additive,
+                            &select,
+                            active_selection_state,
+                            cached_selection,
+                            initial_selection,
                         )),
                     ));
                     mouse_event.upcast::<Event>().mark_as_handled();

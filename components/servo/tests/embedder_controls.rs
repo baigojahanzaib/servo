@@ -383,6 +383,36 @@ fn drag_primary_at_points(webview: &WebView, start: DevicePoint, end: DevicePoin
     )));
 }
 
+fn drag_primary_path(webview: &WebView, points: &[DevicePoint]) {
+    let start = points[0].into();
+    webview.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(start)));
+    webview.notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(
+        MouseButtonAction::Down,
+        MouseButton::Primary,
+        start,
+    )));
+    for point in &points[1..] {
+        let point = (*point).into();
+        webview.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(point)));
+    }
+    let end = (*points.last().unwrap()).into();
+    webview.notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(
+        MouseButtonAction::Up,
+        MouseButton::Primary,
+        end,
+    )));
+}
+
+fn ctrl_drag_primary_path(webview: &WebView, points: &[DevicePoint]) {
+    let mut event = KeyboardEvent::from_state_and_key(KeyState::Down, Key::Named(NamedKey::Control));
+    event.event.modifiers = Modifiers::CONTROL;
+    webview.notify_input_event(InputEvent::Keyboard(event));
+    drag_primary_path(webview, points);
+    let mut event = KeyboardEvent::from_state_and_key(KeyState::Up, Key::Named(NamedKey::Control));
+    event.event.modifiers = Modifiers::CONTROL;
+    webview.notify_input_event(InputEvent::Keyboard(event));
+}
+
 #[test]
 fn test_select_multiple_mouse_drag_range_selection() {
     let servo_test = ServoTest::new();
@@ -462,6 +492,96 @@ fn test_select_multiple_ctrl_click_toggles_once() {
     assert_eq!(
         JSValue::String("0,3".into()),
         selected_option_indices(&servo_test, &webview)
+    );
+}
+
+#[test]
+fn test_select_multiple_ctrl_drag_restores_contracted_selection() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(
+            Url::parse(
+                "data:text/html,<!DOCTYPE html><select id=select multiple size=5 style=\"position:absolute;left:0;top:0;width:200px;border:0;padding:0;font-size:20px\"><option selected>one</option><option>two</option><option>three</option><option>four</option><option>five</option></select>",
+            )
+            .unwrap(),
+        )
+        .build();
+
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+
+    ctrl_drag_primary_path(
+        &webview,
+        &[
+            Point2D::new(20., 36.),
+            Point2D::new(20., 84.),
+            Point2D::new(20., 60.),
+        ],
+    );
+    spin_input_events(&servo_test);
+    assert_eq!(
+        JSValue::String("0,1,2".into()),
+        selected_option_indices(&servo_test, &webview)
+    );
+}
+
+#[test]
+fn test_select_multiple_ctrl_drag_deselects_from_selected_anchor() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(
+            Url::parse(
+                "data:text/html,<!DOCTYPE html><select id=select multiple size=5 style=\"position:absolute;left:0;top:0;width:200px;border:0;padding:0;font-size:20px\"><option selected>one</option><option>two</option><option selected>three</option><option>four</option><option>five</option></select>",
+            )
+            .unwrap(),
+        )
+        .build();
+
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+
+    ctrl_drag_primary_path(
+        &webview,
+        &[Point2D::new(20., 60.), Point2D::new(20., 84.)],
+    );
+    spin_input_events(&servo_test);
+    assert_eq!(
+        JSValue::String("0".into()),
+        selected_option_indices(&servo_test, &webview)
+    );
+}
+
+#[test]
+fn test_select_listbox_mouse_selection_notifies_on_release() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(
+            Url::parse(
+                "data:text/html,<!DOCTYPE html><select id=select size=3 style=\"position:absolute;left:0;top:0;width:200px;border:0;padding:0;font-size:20px\"><option selected>one</option><option>two</option><option>three</option></select>",
+            )
+            .unwrap(),
+        )
+        .build();
+
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "window.events=[]; const select=document.getElementById('select'); select.addEventListener('input',()=>events.push('input')); select.addEventListener('change',()=>events.push('change'));",
+    );
+
+    click_at_point(&webview, Point2D::new(20., 36.), MouseButton::Primary);
+    for _ in 0..100 {
+        servo_test.servo().spin_event_loop();
+    }
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "0");
+    assert_eq!(
+        JSValue::String("input,change".into()),
+        evaluate_javascript(&servo_test, webview.clone(), "events.join(',')").unwrap()
     );
 }
 

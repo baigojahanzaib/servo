@@ -55,6 +55,13 @@ impl DragGesture {
                 handler.released(cx, hit_test_result, event);
                 false
             },
+            DragHandler::SelectListbox(handler) => {
+                if event.primary_button_is_pressed() {
+                    return true;
+                }
+                handler.released(cx);
+                false
+            },
             _ => self.handle_mouse_button_event(event),
         }
     }
