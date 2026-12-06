@@ -16,6 +16,7 @@ use keyboard_types::{
 };
 use layout_api::{QueryMsg, SegmentGranularity};
 use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
+use script_bindings::codegen::GenericBindings::MouseEventBinding::MouseEventMethods;
 use script_bindings::codegen::GenericBindings::EventBinding::EventMethods;
 use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethods;
 use script_bindings::codegen::GenericBindings::UIEventBinding::UIEventMethods as _;
@@ -31,6 +32,7 @@ use crate::dom::clipboardevent::ClipboardEventType;
 use crate::dom::event::{EventBubbles, EventCancelable, EventFlags};
 use crate::dom::event::inputevent::{InputEvent, InputEventFlags};
 use crate::dom::execcommand::execcommands::DocumentExecCommandSupport;
+use crate::dom::html::htmlselectelement::{HTMLSelectElement, SelectListboxDragHandler};
 use crate::dom::inputevent::HitTestResult;
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::selection_range::{RootedSelectionBoundary, SelectionRange};
@@ -612,6 +614,30 @@ impl Document {
             ));
             mouse_event.upcast::<Event>().mark_as_handled();
             return;
+        }
+
+        if let Some(select) = hit_test_result
+            .node
+            .inclusive_ancestors(ShadowIncluding::Yes)
+            .find_map(DomRoot::downcast::<HTMLSelectElement>)
+        {
+            if let Some(index) = select.shadow_option_index_from_node(&hit_test_result.node) {
+                let additive = mouse_event.CtrlKey() || mouse_event.MetaKey();
+                if select.mouse_down_shadow_option(
+                    cx,
+                    index,
+                    additive,
+                    mouse_event.ShiftKey(),
+                ) {
+                    self.event_handler().install_drag_gesture(DragGesture::new(
+                        DragHandler::SelectListbox(SelectListboxDragHandler::new(
+                            &select, additive,
+                        )),
+                    ));
+                    mouse_event.upcast::<Event>().mark_as_handled();
+                    return;
+                }
+            }
         }
 
         let Some(action) = MouseButtonSelectionAction::from_mouse_event(mouse_event) else {

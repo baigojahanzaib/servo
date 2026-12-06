@@ -59,6 +59,7 @@ use crate::dom::html::htmloptgroupelement::HTMLOptGroupElement;
 use crate::dom::html::htmloptionelement::HTMLOptionElement;
 use crate::dom::html::htmlhrelement::HTMLHRElement;
 use crate::dom::html::htmloptionscollection::HTMLOptionsCollection;
+use crate::dom::inputevent::HitTestResult;
 use crate::dom::node::{ChildrenMutation, Node, NodeTraits,  UnbindContext};
 use crate::dom::nodelist::NodeList;
 use crate::dom::activation::Activatable;
@@ -192,6 +193,7 @@ pub(crate) struct HTMLSelectElement {
     typeahead_last_key_time: Cell<Option<std::time::Instant>>,
     keyboard_focused_option: MutNullableDom<HTMLOptionElement>,
     selection_anchor_option: MutNullableDom<HTMLOptionElement>,
+    suppress_shadow_click_activation: Cell<bool>,
 }
 
 enum SelectListboxVisualRow {
@@ -331,6 +333,7 @@ impl HTMLSelectElement {
             typeahead_last_key_time: Cell::new(None),
             keyboard_focused_option: Default::default(),
             selection_anchor_option: Default::default(),
+            suppress_shadow_click_activation: Cell::new(false),
         }
     }
 
@@ -867,8 +870,7 @@ impl HTMLSelectElement {
             .collect()
     }
 
-    fn shadow_option_index_from_target(&self, target: &EventTarget) -> Option<usize> {
-        let node = target.downcast::<Node>()?;
+    pub(crate) fn shadow_option_index_from_node(&self, node: &Node) -> Option<usize> {
         let mut current = node
             .downcast::<Element>()
             .map(DomRoot::from_ref)
@@ -884,6 +886,48 @@ impl HTMLSelectElement {
             current = element.upcast::<Node>().GetParentElement();
         }
         None
+    }
+
+    fn shadow_option_index_from_target(&self, target: &EventTarget) -> Option<usize> {
+        target
+            .downcast::<Node>()
+            .and_then(|node| self.shadow_option_index_from_node(node))
+    }
+
+    pub(crate) fn mouse_down_shadow_option(
+        &self,
+        cx: &mut JSContext,
+        index: usize,
+        additive: bool,
+        shift: bool,
+    ) -> bool {
+        let options = self.rooted_options(cx.no_gc());
+        if options
+            .get(index)
+            .is_none_or(|option| option.is_option_disabled(cx.no_gc()))
+        {
+            return false;
+        }
+        self.suppress_shadow_click_activation.set(true);
+        if shift && self.Multiple() {
+            self.shift_activate_shadow_option(cx, index);
+        } else {
+            self.activate_shadow_option(cx, index, additive && self.Multiple());
+        }
+        true
+    }
+
+    pub(crate) fn drag_shadow_option_to(&self, cx: &mut JSContext, index: usize, additive: bool) {
+        if !self.Multiple() {
+            self.activate_shadow_option(cx, index, false);
+        } else if let Some(anchor_index) = self.selection_anchor_index(cx) {
+            self.select_range_to_index(cx, anchor_index, index, additive);
+        }
+        self.scroll_shadow_option_into_view(cx, index);
+    }
+
+    fn take_suppressed_shadow_click_activation(&self) -> bool {
+        self.suppress_shadow_click_activation.replace(false)
     }
 
     fn rooted_options(&self, no_gc: &NoGC) -> Vec<DomRoot<HTMLOptionElement>> {
@@ -943,7 +987,7 @@ impl HTMLSelectElement {
         }
     }
 
-    fn selection_anchor_index(&self, cx: &mut JSContext) -> Option<usize> {
+    fn stored_selection_anchor_index(&self, cx: &mut JSContext) -> Option<usize> {
         let options = self.rooted_options(cx.no_gc());
         if let Some(anchor) = self.selection_anchor_option.get() {
             if let Some(index) = options.iter().position(|option| **option == *anchor) {
@@ -951,7 +995,12 @@ impl HTMLSelectElement {
             }
             self.selection_anchor_option.clear();
         }
-        self.keyboard_focused_index(cx)
+        None
+    }
+
+    fn selection_anchor_index(&self, cx: &mut JSContext) -> Option<usize> {
+        self.stored_selection_anchor_index(cx)
+            .or_else(|| self.keyboard_focused_index(cx))
     }
 
     fn shift_activate_shadow_option(&self, cx: &mut JSContext, index: usize) {
@@ -1798,7 +1847,8 @@ impl VirtualMethods for HTMLSelectElement {
                     .embedder_controls()
                     .hide_embedder_control_for_element(cx.no_gc(), self.upcast());
                 if let Some(index) = self.keyboard_focused_index(cx) {
-                    self.move_keyboard_focus(cx, index, true);
+                    let update_anchor = self.stored_selection_anchor_index(cx).is_none();
+                    self.move_keyboard_focus(cx, index, update_anchor);
                 }
                 self.update_shadow_tree(cx);
             }
@@ -1909,6 +1959,9 @@ impl Activatable for HTMLSelectElement {
             return;
         }
         if self.Multiple() || self.display_size() != 1 {
+            if self.take_suppressed_shadow_click_activation() {
+                return;
+            }
             if let Some(index) = self.shadow_option_index_from_target(target) {
                 let mouse_event = event.downcast::<MouseEvent>();
                 if mouse_event.as_ref().is_some_and(|event| event.ShiftKey()) &&
@@ -1924,6 +1977,41 @@ impl Activatable for HTMLSelectElement {
             return;
         }
         self.show_menu(cx);
+    }
+}
+
+
+#[derive(JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+pub(crate) struct SelectListboxDragHandler {
+    select: Dom<HTMLSelectElement>,
+    additive: bool,
+}
+
+impl SelectListboxDragHandler {
+    pub(crate) fn new(select: &HTMLSelectElement, additive: bool) -> Self {
+        Self {
+            select: Dom::from_ref(select),
+            additive,
+        }
+    }
+
+    pub(crate) fn still_connected(&self) -> bool {
+        self.select.upcast::<Node>().is_connected()
+    }
+
+    pub(crate) fn moved(&self, cx: &mut JSContext, hit_test_result: &HitTestResult) -> bool {
+        if !self.still_connected() {
+            return false;
+        }
+        if let Some(index) = self
+            .select
+            .shadow_option_index_from_node(&hit_test_result.node)
+        {
+            self.select
+                .drag_shadow_option_to(cx, index, self.additive);
+        }
+        true
     }
 }
 
