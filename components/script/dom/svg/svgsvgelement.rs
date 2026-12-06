@@ -9,6 +9,7 @@ use atomic_refcell::AtomicRefCell;
 use base64::Engine as _;
 use cssparser::Parser;
 use dom_struct::dom_struct;
+use euclid::default::Transform3D;
 use html5ever::{LocalName, Prefix, QualName, local_name, ns};
 use js::context::{JSContext, NoGC};
 use js::rust::HandleObject;
@@ -35,6 +36,9 @@ use crate::dom::bindings::str::DOMString;
 use crate::dom::console::Console;
 use crate::dom::css::cssstyledeclaration::CSSStyleDeclaration;
 use crate::dom::document::Document;
+use crate::dom::dommatrix::DOMMatrix;
+use crate::dom::dompoint::DOMPoint;
+use crate::dom::domrect::DOMRect;
 use crate::dom::element::attributes::storage::AttrRef;
 use crate::dom::element::{AttributeMutation, Element};
 use crate::dom::iterators::ShadowIncluding;
@@ -477,6 +481,21 @@ impl<'dom> LayoutDom<'dom, SVGSVGElement> {
 }
 
 impl SVGSVGElementMethods<crate::DomTypeHolder> for SVGSVGElement {
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__createSVGPoint>
+    fn CreateSVGPoint(&self, cx: &mut JSContext) -> DomRoot<DOMPoint> {
+        DOMPoint::new(cx, &self.global(), 0.0, 0.0, 0.0, 1.0)
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__createSVGMatrix>
+    fn CreateSVGMatrix(&self, cx: &mut JSContext) -> DomRoot<DOMMatrix> {
+        DOMMatrix::new(cx, &self.global(), true, Transform3D::identity())
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__createSVGRect>
+    fn CreateSVGRect(&self, cx: &mut JSContext) -> DomRoot<DOMRect> {
+        DOMRect::new(cx, &self.global(), 0.0, 0.0, 0.0, 0.0)
+    }
+
     /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__getElementById>
     fn GetElementById(&self, element_id: DOMString) -> Option<DomRoot<Element>> {
         if element_id.is_empty() {
