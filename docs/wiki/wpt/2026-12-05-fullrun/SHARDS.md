@@ -15,7 +15,7 @@ of test files whose subtests all pass.
 - Parallelism per lane: `--processes=12` (upstream's hardcoded Servo value)
 - Timeout multiplier: none (upstream scoreboard default)
 - Chunking: `--chunk-type id_hash --total-chunks 3`; deterministic and non-overlapping
-- Logging: mach logging disabled; no raw structured log
+- Logging: mach logging disabled; pytest stdout discarded; no raw structured log
 - Scheduling: `nice -n 10` where supported so interactive lane work is not starved
 
 `id_hash` assigns each test by `md5(test.id) % 3`. Expected shard sizes based on
@@ -73,7 +73,7 @@ nice -n 10 python3 tests/wpt/tests/wpt run \
   --no-fail-on-unexpected \
   --total-chunks 3 --this-chunk 1 --chunk-type id_hash \
   --log-wptreport "$OUT/wptfyi-wptreport.json" \
-  servo >"$OUT/wptfyi-stdout.log" 2>&1
+  servo >/dev/null 2>"$OUT/wptfyi-stderr.log"
 printf '%s\n' "$OUT/wptfyi-wptreport.json"
 ```
 
@@ -93,7 +93,7 @@ nice -n 10 python3 tests/wpt/tests/wpt run \
   --no-fail-on-unexpected \
   --total-chunks 3 --this-chunk 2 --chunk-type id_hash \
   --log-wptreport "$OUT/wptfyi-wptreport.json" \
-  servo >"$OUT/wptfyi-stdout.log" 2>&1
+  servo >/dev/null 2>"$OUT/wptfyi-stderr.log"
 printf '%s\n' "$OUT/wptfyi-wptreport.json"
 ```
 
@@ -118,7 +118,7 @@ python3 tests/wpt/tests/wpt run \
   --no-fail-on-unexpected \
   --total-chunks 3 --this-chunk 3 --chunk-type id_hash \
   --log-wptreport "$OUT/wptfyi-wptreport.json" \
-  servo >"$OUT/wptfyi-stdout.log" 2>&1
+  servo >/dev/null 2>"$OUT/wptfyi-stderr.log"
 printf '%s\n' "$OUT/wptfyi-wptreport.json"
 ```
 
@@ -127,7 +127,7 @@ printf '%s\n' "$OUT/wptfyi-wptreport.json"
 Each lane must preserve these files after completion:
 
 - `shard-N-of-3/wptfyi-wptreport.json` — required raw result artifact
-- `shard-N-of-3/wptfyi-stdout.log` — small diagnostic artifact (mach logging is intentionally disabled)
+- `shard-N-of-3/wptfyi-stderr.log` — small diagnostic artifact; stdout is discarded because wdspec pytest failure output is inherently verbose
 - the exact binary commit/platform used
 
 Copy all three `wptfyi-wptreport.json` files onto the Linux aggregation lane,
