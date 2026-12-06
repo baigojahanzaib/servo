@@ -4833,11 +4833,11 @@ fn collect_accessibility_flat_tree_children<'dom>(
             continue;
         }
         // Preserve light DOM assigned through slots in user-agent widgets while
-        // still hiding the private shadow nodes around those slots.
-        if child
-            .as_element()
-            .is_some_and(|element| element.local_name() == &local_name!("slot"))
-        {
+        // still hiding the private shadow nodes around those slots. Otherwise,
+        // recurse through private elements so intentionally semantic descendants
+        // (such as native listbox option rows) can be exposed without exposing
+        // their anonymous containers.
+        if child.as_element().is_some() {
             collect_accessibility_flat_tree_children(&child, children);
         }
     }
