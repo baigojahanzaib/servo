@@ -2218,7 +2218,7 @@ impl Element {
         if actually_disabled && (self.is::<HTMLInputElement>() || self.is::<HTMLSelectElement>()) {
             self.owner_document()
                 .embedder_controls()
-                .hide_embedder_control_for_element(self);
+                .hide_embedder_control_for_element(cx.no_gc(), self);
         }
     }
 

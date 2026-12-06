@@ -6034,6 +6034,26 @@ fn test_accessibility_select_expanded_state() {
     select.submit();
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
     assert_eq!(select_node(&tree).data().is_expanded(), Some(false));
+
+    let (target_node, target_tree) = select_node(&tree).locate();
+    servo_test.servo.forward_accessibility_action(ActionRequest {
+        action: Action::Click,
+        target_tree,
+        target_node,
+        data: None,
+    });
+    servo_test.spin(|| delegate.number_of_controls_shown.get() < 2);
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_eq!(select_node(&tree).data().is_expanded(), Some(true));
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        _webview.clone(),
+        "document.querySelector('select').disabled = true;",
+    );
+    servo_test.spin(|| delegate.number_of_controls_hidden.get() == 0);
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_eq!(select_node(&tree).data().is_expanded(), Some(false));
 }
 
 #[test]

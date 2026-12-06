@@ -552,6 +552,15 @@ impl HTMLSelectElement {
             .add_pending_accessibility_damage_for_control_state(AccessibilityDamage::Node);
     }
 
+    pub(crate) fn cancel_embedder_response(&self, no_gc: &NoGC) {
+        let element = self.upcast::<Element>();
+        if element.state().contains(ElementState::OPEN) {
+            element.set_open_state(no_gc, false);
+            self.upcast::<Node>()
+                .add_pending_accessibility_damage_for_control_state(AccessibilityDamage::Node);
+        }
+    }
+
     pub(crate) fn handle_embedder_response(&self, cx: &mut JSContext, selected_values: Vec<usize>) {
         self.upcast::<Element>().set_open_state(cx.no_gc(), false);
         self.upcast::<Node>()
@@ -1003,7 +1012,7 @@ impl VirtualMethods for HTMLSelectElement {
         if could_have_had_embedder_control && !self.may_have_embedder_control() {
             self.owner_document()
                 .embedder_controls()
-                .hide_embedder_control_for_element(self.upcast());
+                .hide_embedder_control_for_element(cx.no_gc(), self.upcast());
         }
     }
 
@@ -1011,7 +1020,7 @@ impl VirtualMethods for HTMLSelectElement {
         self.super_type().unwrap().unbind_from_tree(cx, context);
         self.owner_document_unrooted(cx.no_gc())
             .embedder_controls()
-            .hide_embedder_control_for_element(self.upcast());
+            .hide_embedder_control_for_element(cx.no_gc(), self.upcast());
     }
 
     fn children_changed(&self, cx: &mut JSContext, mutation: &ChildrenMutation) {
@@ -1039,7 +1048,7 @@ impl VirtualMethods for HTMLSelectElement {
         {
             self.owner_document()
                 .embedder_controls()
-                .hide_embedder_control_for_element(self.upcast());
+                .hide_embedder_control_for_element(cx.no_gc(), self.upcast());
         }
 
         // NOTE: the picker is opened from `activation_behavior` (the spec

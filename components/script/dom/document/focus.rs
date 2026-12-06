@@ -629,7 +629,7 @@ impl DocumentFocusHandler {
                 self.window
                     .Document()
                     .embedder_controls()
-                    .hide_embedder_control_for_element(html_element.upcast());
+                    .hide_embedder_control_for_element(cx.no_gc(), html_element.upcast());
             }
         }
 

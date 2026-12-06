@@ -2669,7 +2669,7 @@ impl HTMLInputElement {
         if *event_type == *"blur" && !matches!(&*self.input_type(), InputType::File(..)) {
             document
                 .embedder_controls()
-                .hide_embedder_control_for_element(self.upcast());
+                .hide_embedder_control_for_element(cx.no_gc(), self.upcast());
         } else if *event_type == *"focus" {
             let input_type = &*self.input_type();
             let Ok(mut input_method_type) = input_type.try_into() else {
@@ -2991,7 +2991,7 @@ impl VirtualMethods for HTMLInputElement {
         if could_have_had_embedder_control && !self.may_have_embedder_control() {
             self.owner_document()
                 .embedder_controls()
-                .hide_embedder_control_for_element(self.upcast());
+                .hide_embedder_control_for_element(cx.no_gc(), self.upcast());
         }
     }
 
@@ -3043,7 +3043,7 @@ impl VirtualMethods for HTMLInputElement {
         // Always attempt to hide IME when unbinding input elements from the tree.
         self.owner_document_unrooted(cx.no_gc())
             .embedder_controls()
-            .hide_embedder_control_for_element(self.upcast());
+            .hide_embedder_control_for_element(cx.no_gc(), self.upcast());
 
         let list = self
             .upcast::<Element>()

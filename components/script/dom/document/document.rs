@@ -962,7 +962,7 @@ impl Document {
         }
 
         // If any element has requested to open a control, we should hide all of them
-        self.embedder_controls().hide_all_embedder_controls();
+        self.embedder_controls().hide_all_embedder_controls(cx.no_gc());
     }
 
     pub(crate) fn track_websocket(&self, websocket: &WebSocket) {
