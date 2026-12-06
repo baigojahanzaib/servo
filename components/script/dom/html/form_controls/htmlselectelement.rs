@@ -1087,7 +1087,8 @@ impl Activatable for HTMLSelectElement {
         if self
             .upcast::<HTMLElement>()
             .is_form_element_disabled(cx.no_gc()) ||
-            element.state().contains(ElementState::OPEN)
+            element.state().contains(ElementState::OPEN) ||
+            self.display_size() != 1
         {
             return;
         }

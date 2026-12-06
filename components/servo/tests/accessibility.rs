@@ -6069,6 +6069,26 @@ fn test_accessibility_select_expanded_state() {
 }
 
 #[test]
+fn test_accessibility_select_listbox_activation_does_not_open_picker() {
+    let url = "data:text/html,<!DOCTYPE html><select aria-label='Choices' size='2'><option selected>One</option><option>Two</option></select>";
+    let (servo_test, delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let select = find_first_matching_node(root, |node| node.role() == Role::ListBox)
+        .expect("listbox select should be exposed");
+    let (target_node, target_tree) = select.locate();
+    servo_test.servo.forward_accessibility_action(ActionRequest {
+        action: Action::Click,
+        target_tree,
+        target_node,
+        data: None,
+    });
+    for _ in 0..10 {
+        servo_test.servo.spin_event_loop();
+    }
+    assert_eq!(delegate.number_of_controls_shown.get(), 0);
+}
+
+#[test]
 fn test_accessibility_select_listbox_semantics() {
     let url = concat!(
         "data:text/html,<!DOCTYPE html>",
