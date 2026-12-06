@@ -1,0 +1,12 @@
+<!doctype html><html><body><script>
+// heavy sync+async execution: many closures, arrays, promises, string ops
+(async () => {
+  let acc = [];
+  for (let i = 0; i < 3000; i++) {
+    const a = new Array(200).fill(0).map((_, j) => ({k: j, v: 'x'.repeat(50)}));
+    acc.push(JSON.stringify(a).length + await Promise.resolve(i));
+    if (i % 100 === 0) await new Promise(r => setTimeout(r, 0));
+  }
+  document.title = 'done' + acc.length;
+})();
+</script></body></html>

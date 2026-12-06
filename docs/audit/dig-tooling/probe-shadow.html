@@ -1,0 +1,13 @@
+<!doctype html><html><body>
+<script>
+for (let i = 0; i < 60; i++) {
+  class X extends HTMLElement {
+    constructor() { super(); const s = this.attachShadow({mode:'open'});
+      s.innerHTML = '<div><slot></slot><style>:host{display:block}</style><span>x</span></div>'; }
+    connectedCallback() { this.textContent = 'n' + i; }
+  }
+  customElements.define('x-el' + i, X);
+  const el = document.createElement('x-el' + i);
+  document.body.appendChild(el);
+}
+</script></body></html>

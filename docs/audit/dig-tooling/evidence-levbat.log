@@ -1,0 +1,23 @@
+ctl-r0 rc=0 stop=1 t=10.2
+nojit-r0 rc=0 stop=1 t=10.2
+simple-r0 rc=alive stop=0 t=14.3
+ctl-r1 rc=alive stop=1 t=14.3
+nojit-r1 rc=0 stop=1 t=10.6
+simple-r1 rc=alive stop=0 t=14.3
+ctl-r2 rc=alive stop=1 t=14.3
+nojit-r2 rc=0 stop=1 t=10.6
+simple-r2 rc=alive stop=0 t=14.3
+done
+ctl-r0 rc=alive stop=1 t=14.3
+noglmedia-r0 rc=0 stop=1 t=10.6
+simple-r0 rc=alive stop=0 t=14.3
+wiki-r0 rc=alive stop=0 t=14.3
+ctl-r1 rc=0 stop=1 t=10.2
+noglmedia-r1 rc=alive stop=1 t=14.3
+simple-r1 rc=alive stop=0 t=14.3
+wiki-r1 rc=alive stop=0 t=14.3
+ctl-r2 rc=0 stop=1 t=10.2
+noglmedia-r2 rc=0 stop=1 t=10.2
+simple-r2 rc=alive stop=0 t=14.3
+wiki-r2 rc=alive stop=0 t=14.3
+done

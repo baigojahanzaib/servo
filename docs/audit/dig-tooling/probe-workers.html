@@ -1,0 +1,9 @@
+<!doctype html><html><body><script>
+// dedicated workers + postMessage structured clone traffic
+const src = 'onmessage = e => { let s = 0; for (const x of e.data) s += x; postMessage(s); }';
+const blob = new Blob([src], {type: 'application/javascript'});
+for (let i = 0; i < 6; i++) {
+  const w = new Worker(URL.createObjectURL(blob));
+  for (let j = 0; j < 50; j++) w.postMessage(new Array(500).fill(j));
+}
+</script></body></html>

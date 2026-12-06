@@ -1,0 +1,9 @@
+ctl-r0 rc=0 stop=1 t=9.4
+servo-r0 rc=alive stop=0 t=14.3
+ctl-r1 rc=alive stop=0 t=14.3
+servo-r1 rc=alive stop=0 t=14.3
+ctl-r2 rc=alive stop=0 t=14.3
+servo-r2 rc=alive stop=0 t=14.3
+ctl-r3 rc=alive stop=0 t=14.3
+servo-r3 rc=alive stop=0 t=14.4
+done
