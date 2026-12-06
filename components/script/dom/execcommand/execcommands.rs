@@ -69,7 +69,7 @@ fn bump_selection_out_of_invalid_node(cx: &mut JSContext, selection: &Selection)
 /// <https://w3c.github.io/editing/docs/execCommand/#dfn-map-an-edit-command-to-input-type-value>
 fn mapped_value_of_command(command: CommandName) -> DOMString {
     match command {
-        CommandName::BackColor => "formatBackColor",
+        CommandName::BackColor | CommandName::HiliteColor => "formatBackColor",
         CommandName::Bold => "formatBold",
         CommandName::CreateLink => "insertLink",
         CommandName::Cut => "deleteByCut",
@@ -84,6 +84,7 @@ fn mapped_value_of_command(command: CommandName) -> DOMString {
         CommandName::InsertParagraph => "insertParagraph",
         CommandName::InsertText => "insertText",
         CommandName::InsertUnorderedList => "insertUnorderedList",
+        CommandName::Italic => "formatItalic",
         CommandName::JustifyCenter => "formatJustifyCenter",
         CommandName::JustifyFull => "formatJustifyFull",
         CommandName::JustifyLeft => "formatJustifyLeft",
@@ -91,8 +92,11 @@ fn mapped_value_of_command(command: CommandName) -> DOMString {
         CommandName::Outdent => "formatOutdent",
         CommandName::Paste => "insertFromPaste",
         CommandName::Redo => "historyRedo",
+        CommandName::RemoveFormat => "formatRemove",
         CommandName::Strikethrough => "formatStrikeThrough",
+        CommandName::Subscript => "formatSubscript",
         CommandName::Superscript => "formatSuperscript",
+        CommandName::Underline => "formatUnderline",
         CommandName::Undo => "historyUndo",
         _ => "",
     }
@@ -417,5 +421,29 @@ impl DocumentExecCommandSupport for Document {
             }
         }
         command.execute(cx, self, &selection, value)
+    }
+}
+
+#[cfg(test)]
+mod input_type_tests {
+    use super::{CommandName, mapped_value_of_command};
+
+    #[test]
+    fn rich_text_formatting_has_nonempty_matching_input_types() {
+        let cases = [
+            (CommandName::Italic, "formatItalic"),
+            (CommandName::Underline, "formatUnderline"),
+            (CommandName::Subscript, "formatSubscript"),
+            (CommandName::RemoveFormat, "formatRemove"),
+            (CommandName::HiliteColor, "formatBackColor"),
+        ];
+        for (command, expected) in cases {
+            assert_eq!(mapped_value_of_command(command).str(), expected);
+        }
+    }
+
+    #[test]
+    fn unmapped_command_stays_unmapped() {
+        assert_eq!(mapped_value_of_command(CommandName::Unlink).str(), "");
     }
 }
