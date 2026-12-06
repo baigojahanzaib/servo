@@ -92,8 +92,14 @@ only be reconsidered if embedder-owned popups prove unworkable for focus and
 
 ## Proposed first implementable piece (part of A, engine-only)
 
-Serialize expanded state on the combobox while the embedder control request
-is open: set expanded on open, clear on the embedder control's dismissal or
-selection submission, with mutation damage so platform ATs are notified.
-This is small, testable in embedder-control tests, and required under every
-ownership option.
+~~Serialize expanded state on the combobox while the embedder control request
+is open.~~ **Already implemented** — verified in tree on 2026-12-06:
+`show_menu` sets `ElementState::OPEN` with accessibility damage, both
+`cancel_embedder_response` and `handle_embedder_response` clear it with
+damage, and the accessibility serializer maps it to combobox expanded state
+(`accessibility_select_open_state`). The shell-side egui listbox semantics
+polish (roles, selection, typeahead in the dropdown widget) is the remaining
+part of option A and is feather-side work.
+
+What remains genuinely open for the fleet decision is option B's virtual
+listbox ownership versus accepting option A's cross-tree shape.
