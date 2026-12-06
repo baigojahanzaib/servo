@@ -5963,6 +5963,38 @@ fn test_accessibility_numeric_input_increment_decrement_actions() {
 }
 
 #[test]
+fn test_accessibility_option_disabled_state() {
+    let url = "data:text/html,<!DOCTYPE html><datalist id='cities'><option id='option' disabled>Paris</option></datalist>";
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let option_state = |tree: &accesskit_consumer::Tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let option = find_first_matching_node(root, |node| {
+            node.data().html_id() == Some("option")
+        })
+        .expect("option should be exposed");
+        assert_eq!(option.role(), Role::ListBoxOption);
+        option.data().is_disabled()
+    };
+    assert_eq!(option_state(&tree), true);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('option').removeAttribute('disabled');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_eq!(option_state(&tree), false);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('option').setAttribute('aria-disabled','true');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_eq!(option_state(&tree), true);
+}
+
+#[test]
 fn test_accessibility_select_listbox_semantics() {
     let url = concat!(
         "data:text/html,<!DOCTYPE html>",
