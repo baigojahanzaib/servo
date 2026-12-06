@@ -1120,6 +1120,14 @@ impl HTMLSelectElement {
         self.typeahead_last_key_time.set(None);
     }
 
+    fn typeahead_session_active(&self) -> bool {
+        !self.typeahead_buffer.borrow().is_empty() &&
+            self.typeahead_last_key_time.get().is_some_and(|last| {
+                std::time::Instant::now().duration_since(last) <=
+                    std::time::Duration::from_secs(1)
+            })
+    }
+
     fn activate_shadow_option(&self, cx: &mut JSContext, index: usize, additive: bool) {
         let options = self.rooted_options(cx.no_gc());
         let Some(option) = options.get(index) else {
@@ -1769,11 +1777,13 @@ impl VirtualMethods for HTMLSelectElement {
                 let has_non_shift_modifiers = keyboard_event.CtrlKey() ||
                     keyboard_event.MetaKey() ||
                     keyboard_event.AltKey();
-                if self.Multiple() &&
+                let typeahead_session_active = self.typeahead_session_active();
+                let space_toggles_selection = self.Multiple() &&
                     character == " " &&
                     !keyboard_event.ShiftKey() &&
-                    !keyboard_event.AltKey()
-                {
+                    !keyboard_event.AltKey() &&
+                    (has_non_shift_modifiers || !typeahead_session_active);
+                if space_toggles_selection {
                     self.clear_typeahead();
                     if let Some(index) = self.keyboard_focused_index(cx) {
                         self.activate_shadow_option(cx, index, true);
@@ -1783,7 +1793,8 @@ impl VirtualMethods for HTMLSelectElement {
                     return;
                 }
                 let is_typeahead_character = character.chars().count() == 1 &&
-                    character.chars().all(|character| !character.is_whitespace());
+                    (typeahead_session_active ||
+                        character.chars().all(|character| !character.is_whitespace()));
                 if !has_non_shift_modifiers && is_typeahead_character {
                     if let Some(index) = self.typeahead_option_index(cx, character) {
                         self.activate_shadow_option(cx, index, false);
