@@ -118,6 +118,9 @@ pub(crate) struct AnimationManager {
         )>,
     >,
 
+    /// Whether a task is already queued to flush script animation events.
+    script_event_flush_task_pending: Cell<bool>,
+
     /// The timeline value at the last time all animations were marked dirty.
     /// This is used to prevent marking animations dirty when the timeline
     /// has not changed.
@@ -142,6 +145,7 @@ impl AnimationManager {
             pending_script_finishes: Default::default(),
             pending_script_ready: Default::default(),
             pending_script_cancels: Default::default(),
+            script_event_flush_task_pending: Cell::new(false),
             timeline_value_at_last_dirty: Cell::new(0.0),
             image_callback_timer_id: Default::default(),
         }
@@ -1154,6 +1158,23 @@ impl AnimationManager {
             .min()
     }
 
+    fn schedule_script_event_flush(&self, window: &Window) {
+        if self.script_event_flush_task_pending.replace(true) {
+            return;
+        }
+        let trusted_window = Trusted::new(window);
+        window
+            .task_manager()
+            .rendering_task_source()
+            .queue(task!(flush_script_animation_events: move |cx| {
+                let window = trusted_window.root();
+                let document = window.Document();
+                let manager = document.animation_manager();
+                manager.script_event_flush_task_pending.set(false);
+                manager.send_pending_events(&window, cx);
+            }));
+    }
+
     fn update_running_animations_presence(&self, window: &Window, new_value: bool) {
         // Canceling or finishing the last running script animation must not
         // disarm the tick machinery before the queued script events are
@@ -2039,6 +2060,7 @@ pub(crate) fn queue_script_ready(
     }
     drop(pending);
     manager.update_running_animations_presence(window, true);
+    manager.schedule_script_event_flush(window);
 }
 
 /// Queue a script animation's finish event and promise resolution for the
@@ -2066,6 +2088,7 @@ pub(crate) fn queue_script_finish(
     }
     drop(pending);
     manager.update_running_animations_presence(window, true);
+    manager.schedule_script_event_flush(window);
 }
 
 /// Queue a script animation's cancel event for the next animation-event flush.
@@ -2083,6 +2106,9 @@ pub(crate) fn queue_script_cancel(
         let timeline_time_ms = window.Document().current_animation_timeline_value() * 1000.0;
         pending.push((Dom::from_ref(animation), Dom::from_ref(effect), timeline_time_ms));
     }
+    drop(pending);
+    manager.update_running_animations_presence(window, true);
+    manager.schedule_script_event_flush(window);
 }
 
 pub(crate) fn unregister_script_animation(
