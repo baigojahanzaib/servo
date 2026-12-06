@@ -41,7 +41,7 @@ Linux example:
 cd ~/repos/servo
 git fetch origin
 git checkout 62ae22c7a4b2
-SYSTEM_DEPS_DAV1D_BUILD_INTERNAL=always cargo build --release
+SYSTEM_DEPS_DAV1D_BUILD_INTERNAL=always ./mach build --release
 ```
 
 Generate the checkout-local manifest once per lane (this avoids downloading a
