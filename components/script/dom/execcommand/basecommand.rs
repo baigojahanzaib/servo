@@ -19,6 +19,7 @@ use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::str::DOMString;
 use crate::dom::css::cssstyledeclaration::CSSStyleDeclaration;
 use crate::dom::document::Document;
+use crate::dom::document::editing::EditingContext;
 use crate::dom::element::Element;
 use crate::dom::execcommand::commands::backcolor::execute_backcolor_command;
 use crate::dom::execcommand::commands::bold::execute_bold_command;
@@ -825,6 +826,20 @@ impl CommandName {
         selection: &Selection,
         value: DOMString,
     ) -> bool {
+        if *self == CommandName::SelectAll {
+            // Match the selection command used by Ctrl/Cmd+A. Resolve the
+            // actual focused control, not a text control merely containing
+            // a document selection endpoint.
+            let context = document
+                .focus_handler()
+                .focused_area()
+                .element()
+                .map(|element| document.editing_context(cx.no_gc(), element.upcast::<Node>()))
+                .unwrap_or_else(|| EditingContext::Document(DomRoot::from_ref(document)));
+            context.select_all(cx);
+            return true;
+        }
+
         let _extraneous_line_break_cache_guard = ExtraneousLineBreakCacheGuard::new();
 
         // https://w3c.github.io/editing/docs/execCommand/#preserves-overrides
