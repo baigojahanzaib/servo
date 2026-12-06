@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use std::cell::Cell;
 use std::default::Default;
@@ -71,6 +72,7 @@ use crate::dom::validation::{is_barred_by_datalist_ancestor, Validatable};
 use crate::dom::validitystate::{ValidationFlags, ValidityState};
 use crate::dom::window::scrolling_box::ScrollAxisState;
 use crate::dom::node::virtualmethods::VirtualMethods;
+use crate::event_loop::timers::OneshotTimerCallback;
 
 const DEFAULT_SELECT_SIZE: u32 = 0;
 
@@ -178,6 +180,14 @@ impl CollectionSource for SelectedOptionsSource {
     }
 }
 
+#[derive(JSTraceable, MallocSizeOf)]
+struct ListboxAutoscrollState {
+    direction: i8,
+    active_selection_state: bool,
+    cached_selection: Vec<bool>,
+    generation: u64,
+}
+
 #[dom_struct]
 pub(crate) struct HTMLSelectElement {
     htmlelement: HTMLElement,
@@ -194,6 +204,8 @@ pub(crate) struct HTMLSelectElement {
     keyboard_focused_option: MutNullableDom<HTMLOptionElement>,
     selection_anchor_option: MutNullableDom<HTMLOptionElement>,
     suppress_shadow_click_activation: Cell<bool>,
+    listbox_autoscroll: DomRefCell<Option<ListboxAutoscrollState>>,
+    listbox_autoscroll_generation: Cell<u64>,
 }
 
 enum SelectListboxVisualRow {
@@ -334,6 +346,8 @@ impl HTMLSelectElement {
             keyboard_focused_option: Default::default(),
             selection_anchor_option: Default::default(),
             suppress_shadow_click_activation: Cell::new(false),
+            listbox_autoscroll: Default::default(),
+            listbox_autoscroll_generation: Cell::new(0),
         }
     }
 
@@ -975,6 +989,102 @@ impl HTMLSelectElement {
             }
         }
         self.scroll_shadow_option_into_view(cx, index);
+    }
+
+    pub(crate) fn clear_listbox_autoscroll(&self) {
+        self.listbox_autoscroll.borrow_mut().take();
+    }
+
+    pub(crate) fn update_listbox_autoscroll(
+        &self,
+        cx: &mut JSContext,
+        point_in_frame_y: f32,
+        active_selection_state: bool,
+        cached_selection: &[bool],
+    ) {
+        let direction = self
+            .upcast::<Node>()
+            .border_box(cx)
+            .map(|rect| {
+                let y = point_in_frame_y as f64;
+                if y < rect.origin.y.to_f64_px() {
+                    -1
+                } else if y > rect.origin.y.to_f64_px() + rect.size.height.to_f64_px() {
+                    1
+                } else {
+                    0
+                }
+            })
+            .unwrap_or(0);
+        if direction == 0 {
+            self.clear_listbox_autoscroll();
+            return;
+        }
+        let was_inactive = self.listbox_autoscroll.borrow().is_none();
+        if was_inactive {
+            self.listbox_autoscroll_generation.set(
+                self.listbox_autoscroll_generation.get().wrapping_add(1),
+            );
+        }
+        let generation = self.listbox_autoscroll_generation.get();
+        *self.listbox_autoscroll.borrow_mut() = Some(ListboxAutoscrollState {
+            direction,
+            active_selection_state,
+            cached_selection: cached_selection.to_vec(),
+            generation,
+        });
+        if was_inactive {
+            self.schedule_listbox_autoscroll_tick(generation);
+        }
+    }
+
+    fn schedule_listbox_autoscroll_tick(&self, generation: u64) {
+        let this = Trusted::new(self);
+        self.owner_global().schedule_callback(
+            OneshotTimerCallback::SelectListboxAutoscroll(SelectListboxAutoscrollCallback {
+                select: this,
+                generation,
+            }),
+            Duration::from_millis(50),
+        );
+    }
+
+    fn listbox_autoscroll_tick(&self, cx: &mut JSContext, generation: u64) {
+        let Some((direction, active_selection_state, cached_selection)) = self
+            .listbox_autoscroll
+            .borrow()
+            .as_ref()
+            .filter(|state| state.generation == generation)
+            .map(|state| {
+                (
+                    state.direction,
+                    state.active_selection_state,
+                    state.cached_selection.clone(),
+                )
+            })
+        else {
+            return;
+        };
+        if !self.upcast::<Node>().is_connected() {
+            self.clear_listbox_autoscroll();
+            return;
+        }
+        let options = self.rooted_options(cx.no_gc());
+        let Some(current_end) = self.stored_keyboard_focused_index(cx) else {
+            self.clear_listbox_autoscroll();
+            return;
+        };
+        let next_end = if direction > 0 {
+            current_end.checked_add(1).filter(|index| *index < options.len())
+        } else {
+            current_end.checked_sub(1)
+        };
+        let Some(next_end) = next_end else {
+            self.clear_listbox_autoscroll();
+            return;
+        };
+        self.drag_shadow_option_to(cx, next_end, active_selection_state, &cached_selection);
+        self.schedule_listbox_autoscroll_tick(generation);
     }
 
     pub(crate) fn finish_mouse_selection_drag(
@@ -2087,6 +2197,20 @@ impl Activatable for HTMLSelectElement {
 
 
 #[derive(JSTraceable, MallocSizeOf)]
+pub(crate) struct SelectListboxAutoscrollCallback {
+    #[ignore_malloc_size_of = "Because it is non-owning"]
+    select: Trusted<HTMLSelectElement>,
+    generation: u64,
+}
+
+impl SelectListboxAutoscrollCallback {
+    pub(crate) fn invoke(self, cx: &mut JSContext) {
+        let select = self.select.root();
+        select.listbox_autoscroll_tick(cx, self.generation);
+    }
+}
+
+#[derive(JSTraceable, MallocSizeOf)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 pub(crate) struct SelectListboxDragHandler {
     select: Dom<HTMLSelectElement>,
@@ -2122,9 +2246,17 @@ impl SelectListboxDragHandler {
             .select
             .shadow_option_index_from_node(&hit_test_result.node)
         {
+            self.select.clear_listbox_autoscroll();
             self.select.drag_shadow_option_to(
                 cx,
                 index,
+                self.active_selection_state,
+                &self.cached_selection,
+            );
+        } else {
+            self.select.update_listbox_autoscroll(
+                cx,
+                hit_test_result.point_in_frame.y,
                 self.active_selection_state,
                 &self.cached_selection,
             );
@@ -2134,6 +2266,7 @@ impl SelectListboxDragHandler {
 
     pub(crate) fn released(&self, cx: &mut JSContext) {
         if self.still_connected() {
+            self.select.clear_listbox_autoscroll();
             self.select
                 .finish_mouse_selection_drag(cx, &self.initial_selection);
         }
