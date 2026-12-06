@@ -683,6 +683,9 @@ impl HTMLSelectElement {
             .list_of_options(cx.no_gc())
             .map(|option| option.as_rooted())
             .collect();
+        if options.is_empty() {
+            return None;
+        }
         let enabled = |index: usize| {
             !options
                 .get(index)
@@ -700,6 +703,25 @@ impl HTMLSelectElement {
             },
             Key::Named(NamedKey::ArrowUp) => match selected {
                 Some(selected) => (0..selected).rev().find(|index| enabled(*index)),
+                None => last_enabled,
+            },
+            Key::Named(NamedKey::PageDown) => match selected {
+                Some(selected) => {
+                    let target = (selected + self.display_size() as usize).min(options.len() - 1);
+                    (target..options.len())
+                        .find(|index| enabled(*index))
+                        .or_else(|| (selected + 1..target).rev().find(|index| enabled(*index)))
+                },
+                None => first_enabled,
+            },
+            Key::Named(NamedKey::PageUp) => match selected {
+                Some(selected) => {
+                    let target = selected.saturating_sub(self.display_size() as usize);
+                    (0..=target)
+                        .rev()
+                        .find(|index| enabled(*index))
+                        .or_else(|| (target + 1..selected).find(|index| enabled(*index)))
+                },
                 None => last_enabled,
             },
             _ => None,
@@ -1343,7 +1365,12 @@ impl VirtualMethods for HTMLSelectElement {
             let is_navigation_key = matches!(
                 key,
                 Key::Named(
-                    NamedKey::Home | NamedKey::End | NamedKey::ArrowDown | NamedKey::ArrowUp
+                    NamedKey::Home |
+                        NamedKey::End |
+                        NamedKey::ArrowDown |
+                        NamedKey::ArrowUp |
+                        NamedKey::PageDown |
+                        NamedKey::PageUp
                 )
             );
             let has_modifiers = keyboard_event.CtrlKey() ||

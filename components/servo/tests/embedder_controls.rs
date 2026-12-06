@@ -264,6 +264,49 @@ fn test_select_listbox_keyboard_scrolls_selection_into_view() {
 }
 
 #[test]
+fn test_select_listbox_page_key_navigation() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(
+            Url::parse(
+                "data:text/html,<!DOCTYPE html><select id=select size=3><option selected>0</option><option>1</option><option>2</option><option disabled>3</option><option>4</option><option>5</option><option>6</option></select>",
+            )
+            .unwrap(),
+        )
+        .build();
+
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+    evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('select').focus()",
+    );
+
+    for (key, expected) in [
+        (NamedKey::PageDown, 4.0),
+        (NamedKey::PageDown, 6.0),
+        (NamedKey::PageDown, 6.0),
+        (NamedKey::PageUp, 2.0),
+        (NamedKey::PageUp, 0.0),
+    ] {
+        press_named_key(&webview, key);
+        for _ in 0..10 {
+            servo_test.servo().spin_event_loop();
+        }
+        assert_eq!(
+            Ok(JSValue::Number(expected)),
+            evaluate_javascript(
+                &servo_test,
+                webview.clone(),
+                "document.getElementById('select').selectedIndex"
+            )
+        );
+    }
+}
+
+#[test]
 fn test_control_rect_with_pinch_zoom() {
     let servo_test = ServoTest::new();
     let delegate = Rc::new(WebViewDelegateImpl::default());
