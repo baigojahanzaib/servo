@@ -295,6 +295,67 @@ fn test_select_listbox_keyboard_scrolls_selection_into_view() {
 }
 
 
+fn shift_click_at_point(webview: &WebView, point: DevicePoint, button: MouseButton) {
+    let mut event = KeyboardEvent::from_state_and_key(KeyState::Down, Key::Named(NamedKey::Shift));
+    event.event.modifiers = Modifiers::SHIFT;
+    webview.notify_input_event(InputEvent::Keyboard(event));
+    click_at_point(webview, point, button);
+    let mut event = KeyboardEvent::from_state_and_key(KeyState::Up, Key::Named(NamedKey::Shift));
+    event.event.modifiers = Modifiers::SHIFT;
+    webview.notify_input_event(InputEvent::Keyboard(event));
+}
+
+#[test]
+fn test_select_multiple_shift_click_range_selection() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(
+            Url::parse(
+                "data:text/html,<!DOCTYPE html><select id=select multiple size=5 style=\"position:absolute;left:0;top:0;width:200px;border:0;padding:0;font-size:20px\"><option selected>one</option><option>two</option><option>three</option><option>four</option><option>five</option></select>",
+            )
+            .unwrap(),
+        )
+        .build();
+
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+
+    // With no prior mouse anchor, the first selected option initializes the
+    // anchor, and the shift-clicked option becomes the range end.
+    shift_click_at_point(&webview, Point2D::new(20., 60.), MouseButton::Primary);
+    spin_input_events(&servo_test);
+    assert_eq!(
+        JSValue::String("0,1,2".into()),
+        selected_option_indices(&servo_test, &webview)
+    );
+
+    // Shift-clicking does not move the selection anchor, so contracting back
+    // toward it clears options outside the new range.
+    shift_click_at_point(&webview, Point2D::new(20., 36.), MouseButton::Primary);
+    spin_input_events(&servo_test);
+    assert_eq!(
+        JSValue::String("0,1".into()),
+        selected_option_indices(&servo_test, &webview)
+    );
+
+    click_at_point(&webview, Point2D::new(20., 108.), MouseButton::Primary);
+    spin_input_events(&servo_test);
+    assert_eq!(
+        JSValue::String("4".into()),
+        selected_option_indices(&servo_test, &webview)
+    );
+
+    // A following shift-click selects back to the plain-click anchor and clears
+    // the previous range outside it.
+    shift_click_at_point(&webview, Point2D::new(20., 60.), MouseButton::Primary);
+    spin_input_events(&servo_test);
+    assert_eq!(
+        JSValue::String("2,3,4".into()),
+        selected_option_indices(&servo_test, &webview)
+    );
+}
+
 #[test]
 fn test_select_multiple_keyboard_focus_and_toggle() {
     let servo_test = ServoTest::new();
