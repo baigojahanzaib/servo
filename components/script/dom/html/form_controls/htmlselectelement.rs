@@ -1800,7 +1800,7 @@ impl VirtualMethods for HTMLSelectElement {
                 let typeahead_session_active = self.typeahead_session_active();
                 let space_toggles_selection = self.Multiple() &&
                     character == " " &&
-                    !keyboard_event.ShiftKey() &&
+                    (!keyboard_event.ShiftKey() || has_non_shift_modifiers) &&
                     !keyboard_event.AltKey() &&
                     (has_non_shift_modifiers || !typeahead_session_active);
                 if space_toggles_selection {

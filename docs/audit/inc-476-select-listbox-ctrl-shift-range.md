@@ -14,6 +14,8 @@ than unmodified Shift range replacement.
 Unmodified Shift+navigation retains the existing behavior: it selects the contiguous
 range from the selection anchor and replaces options outside that range.
 Ctrl/Command+navigation without Shift still moves focus only.
+Ctrl/Command+Shift+Space toggles the focused option, matching the explicit
+toggle behavior of Ctrl/Command+Space; Shift does not suppress that chord.
 
 The behavior is aligned with Mozilla bug 672810, whose regression test shows that
 Ctrl+Shift+Arrow preserves an existing non-contiguous selection, selects each newly
@@ -24,14 +26,13 @@ traversed option, and does not deselect when moving back upward.
 `test_select_multiple_ctrl_shift_extends_selection` verifies that Ctrl+Arrow focus
 movement preserves the initial selection, repeated Ctrl+Shift+ArrowDown adds the
 newly traversed options without dropping that selection, and Ctrl+Shift+ArrowUp
-does not contract the additive range.
+does not contract the additive range, and Ctrl+Shift+Space toggles the focused
+option off and back on.
 
 Separate-process regressions pass for unmodified Shift range selection,
 Ctrl/Command focus movement and Space toggling, and ordinary keyboard navigation.
 
 ## Deferred
 
-- Exact Ctrl+Shift+Space behavior; Shift-modified Space is currently not treated
-  as the explicit toggle chord.
 - Exact platform-native behavior for whether active descendant persists while
   blurred.

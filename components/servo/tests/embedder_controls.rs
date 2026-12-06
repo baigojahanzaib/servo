@@ -430,6 +430,19 @@ fn test_select_multiple_ctrl_shift_extends_selection() {
             selected_option_indices(&servo_test, &webview)
         );
     }
+
+    for expected in ["0,2,4", "0,2,3,4"] {
+        for state in [KeyState::Down, KeyState::Up] {
+            let mut event = KeyboardEvent::from_state_and_key(state, Key::Character(" ".into()));
+            event.event.modifiers = ctrl_shift;
+            webview.notify_input_event(InputEvent::Keyboard(event));
+        }
+        spin_input_events(&servo_test);
+        assert_eq!(
+            JSValue::String(expected.into()),
+            selected_option_indices(&servo_test, &webview)
+        );
+    }
 }
 
 #[test]
