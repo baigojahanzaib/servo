@@ -5375,7 +5375,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         }
 
         // Step 6. Run the procedure to play an animation for animation with the auto-rewind flag set to true.
-        animation.play_animation(true);
+        animation.play_animation(cx, true);
 
         // Step 7. Return animation.
         Ok(animation)

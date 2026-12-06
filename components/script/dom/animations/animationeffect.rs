@@ -476,12 +476,16 @@ impl AnimationEffectMethods<crate::DomTypeHolder> for AnimationEffect {
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-animationeffect-updatetiming>
-    fn UpdateTiming(&self, timing: &OptionalEffectTiming) -> Fallible<()> {
+    fn UpdateTiming(
+        &self,
+        cx: &mut js::context::JSContext,
+        timing: &OptionalEffectTiming,
+    ) -> Fallible<()> {
         // > Updates the specified timing properties of this animation effect by performing the procedure
         // > to update the timing properties of an animation effect passing the timing parameter as input.
         let result = self.update_the_timing_properties(timing);
         if result.is_ok() {
-            crate::dom::document::animation_manager::update_script_animation_timing(self);
+            crate::dom::document::animation_manager::update_script_animation_timing(self, Some(cx));
         }
         result
     }

@@ -103,7 +103,7 @@ pub(crate) struct AnimationManager {
 
     /// Script `Animation` objects whose stylo entries finished since the last
     /// event flush; drained in `send_pending_events` where a JSContext exists.
-    pending_script_finishes: DomRefCell<Vec<Dom<crate::dom::types::Animation>>>,
+    pending_script_finishes: DomRefCell<Vec<(Dom<crate::dom::types::Animation>, bool)>>,
     /// Script `Animation` objects whose ready promises are waiting for the next
     /// animation-event flush, where a JSContext is available.
     pending_script_ready: DomRefCell<Vec<Dom<crate::dom::types::Animation>>>,
@@ -849,6 +849,14 @@ impl AnimationManager {
         let pipeline_id = window.pipeline_id();
         let mut sets = self.sets.sets.write();
 
+        // Script animations can have empty keyframes and therefore no compiled
+        // stylo entry whose completion can be observed. Check their clocks as
+        // part of the frame-based animation update so time-driven natural
+        // completion is independent of whether layout produced damage.
+        for (animation, _effect) in self.script_animations.borrow().iter() {
+            animation.queue_async_finish_if_at_boundary(None);
+        }
+
         for (key, set) in sets.iter_mut() {
             self.start_pending_animations(key, set, now, pipeline_id);
 
@@ -870,6 +878,18 @@ impl AnimationManager {
             self.finish_running_animations(key, set, now, pipeline_id);
         }
 
+        // Recompute presence on the frame-based animation update as well as
+        // after reflow. Script animations with no animated properties often
+        // produce no layout damage, so relying only on the post-reflow update
+        // can leave a stale presence latch and prevent a later animation from
+        // re-arming the refresh driver.
+        let have_running_animations = sets.values().any(|state| state.needs_animation_ticks()) ||
+            self.script_animations.borrow().iter().any(|(animation, _)| {
+                animation.play_state_for_replacement() == AnimationPlayState::Running &&
+                    animation.playback_rate_for_timing() != 0.0
+            });
+        self.update_running_animations_presence(window, have_running_animations);
+
         self.unroot_unused_nodes(&sets);
     }
 
@@ -889,8 +909,8 @@ impl AnimationManager {
             if animation.script_animation_id() == id {
                 animation.latch_finished_state();
                 let mut pending = self.pending_script_finishes.borrow_mut();
-                if !pending.iter().any(|a| std::ptr::eq(&**a, &**animation)) {
-                    pending.push(Dom::from_ref(&**animation));
+                if !pending.iter().any(|(a, _)| std::ptr::eq(&**a, &**animation)) {
+                    pending.push((Dom::from_ref(&**animation), false));
                 }
             }
         }
@@ -962,7 +982,11 @@ impl AnimationManager {
         // up space as soon as we are no longer tracking any animations for
         // a node.
         sets.retain(|_, state| !state.is_empty());
-        let have_running_animations = sets.values().any(|state| state.needs_animation_ticks());
+        let have_running_animations = sets.values().any(|state| state.needs_animation_ticks()) ||
+            self.script_animations.borrow().iter().any(|(animation, _)| {
+                animation.play_state_for_replacement() == AnimationPlayState::Running &&
+                    animation.playback_rate_for_timing() != 0.0
+            });
 
         self.update_running_animations_presence(window, have_running_animations);
 
@@ -1447,8 +1471,18 @@ impl AnimationManager {
         }
 
         let script_finishes = std::mem::take(&mut *self.pending_script_finishes.safe_borrow_mut(cx.no_gc()));
-        for animation in script_finishes {
+        for (animation, synchronously_notified) in script_finishes {
             use crate::dom::bindings::inheritance::Castable;
+            // Asynchronous finish notification is canceled if the animation
+            // leaves the finished state before the notification flush. A
+            // synchronously notified finish() remains queued even across such
+            // a later state change; its promise was already resolved inline.
+            if !synchronously_notified &&
+                animation.play_state_for_replacement() != AnimationPlayState::Finished
+            {
+                continue;
+            }
+            animation.latch_finished_state();
             animation.resolve_finished_promise(cx);
             Self::fire_script_playback_event(window, cx, &animation, stylo_atoms::atom!("finish"));
         }
@@ -1457,7 +1491,6 @@ impl AnimationManager {
         let script_cancels = std::mem::take(&mut *self.pending_script_cancels.safe_borrow_mut(cx.no_gc()));
         for (animation, effect) in script_cancels {
             use crate::dom::bindings::inheritance::Castable;
-            animation.reject_finished_promise(cx);
             Self::fire_script_playback_event(window, cx, &animation, stylo_atoms::atom!("cancel"));
             // Script may have reused the animation after cancel() but before
             // this event flush. That reuse creates a fresh representation, so
@@ -1899,7 +1932,10 @@ pub(crate) fn replace_script_animation_keyframes(effect: &crate::dom::types::Ani
 
 /// Propagate dynamic timing updates from a script `AnimationEffect` into the
 /// pending or compiled stylo representation of its owning animation.
-pub(crate) fn update_script_animation_timing(effect: &crate::dom::types::AnimationEffect) {
+pub(crate) fn update_script_animation_timing(
+    effect: &crate::dom::types::AnimationEffect,
+    cx: Option<&mut js::context::JSContext>,
+) {
     let window = effect.window();
     let document = window.Document();
     let manager = document.animation_manager();
@@ -1909,10 +1945,14 @@ pub(crate) fn update_script_animation_timing(effect: &crate::dom::types::Animati
             .iter()
             .find(|(_animation, registered_effect)| std::ptr::eq(&**registered_effect, effect))
             .map(|(animation, _effect)| {
-                (animation.script_animation_id(), animation.playback_rate_for_timing())
+                (
+                    animation.clone(),
+                    animation.script_animation_id(),
+                    animation.playback_rate_for_timing(),
+                )
             })
     };
-    let Some((script_animation_id, playback_rate)) = registration else {
+    let Some((animation, script_animation_id, playback_rate)) = registration else {
         return;
     };
 
@@ -1944,6 +1984,7 @@ pub(crate) fn update_script_animation_timing(effect: &crate::dom::types::Animati
         direction,
         easing,
     );
+    animation.update_finished_state_after_timing_mutation(cx);
 }
 
 /// Update the registration after a pause/finish transition. Registration is
@@ -1983,13 +2024,19 @@ pub(crate) fn queue_script_ready(
 pub(crate) fn queue_script_finish(
     effect: &crate::dom::types::AnimationEffect,
     animation: &crate::dom::types::Animation,
+    synchronously_notified: bool,
 ) {
     let window = effect.window();
     let document = window.Document();
     let manager = document.animation_manager();
     let mut pending = manager.pending_script_finishes.borrow_mut();
-    if !pending.iter().any(|a| std::ptr::eq(&**a, animation)) {
-        pending.push(Dom::from_ref(animation));
+    if let Some((_, synchronous)) = pending
+        .iter_mut()
+        .find(|(a, _)| std::ptr::eq(&**a, animation))
+    {
+        *synchronous |= synchronously_notified;
+    } else {
+        pending.push((Dom::from_ref(animation), synchronously_notified));
     }
     drop(pending);
     manager.update_running_animations_presence(window, true);
