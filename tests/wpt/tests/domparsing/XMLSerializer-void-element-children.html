@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>XMLSerializer includes DOM children of HTML void elements</title>
+<link rel="help" href="https://w3c.github.io/DOM-Parsing/#the-xmlserializer-interface">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<script>
+"use strict";
+test(() => {
+  const img = document.createElement("img");
+  img.append(document.createElement("span"), "sample");
+  assert_equals(img.outerHTML, "<img>");
+  assert_equals(new XMLSerializer().serializeToString(img),
+                '<img xmlns="http://www.w3.org/1999/xhtml"><span></span>sample</img>');
+}, "The HTML void rule does not apply to XML serialization");
+</script>
