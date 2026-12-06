@@ -3521,6 +3521,22 @@ fn test_accessibility_native_text_semantic_roles() {
 }
 
 #[test]
+fn test_accessibility_native_semantic_container_roles() {
+    let url = "data:text/html,<!DOCTYPE html><dfn>term</dfn><address>contact</address><hgroup><h1>heading</h1></hgroup><s>removed</s>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let role_for_tag = |tag| {
+        find_first_matching_node(root, |node| node.data().html_tag() == Some(tag))
+            .unwrap_or_else(|| panic!("{tag} should be exposed"))
+            .role()
+    };
+    assert_eq!(role_for_tag("dfn"), Role::Term);
+    assert_eq!(role_for_tag("address"), Role::Group);
+    assert_eq!(role_for_tag("hgroup"), Role::Group);
+    assert_eq!(role_for_tag("s"), Role::ContentDeletion);
+}
+
+#[test]
 fn test_accessibility_dpub_roles() {
     let url = "data:text/html,<!DOCTYPE html>        <div role='doc-abstract' aria-label='abstract'></div>        <div role='doc-bibliography' aria-label='bibliography'></div>        <div role='doc-pagebreak' aria-label='pagebreak'></div>        <div role='doc-pullquote' aria-label='pullquote'></div>        <div role='doc-toc' aria-label='contents'></div>";
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
