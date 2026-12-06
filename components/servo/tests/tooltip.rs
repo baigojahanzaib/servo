@@ -87,6 +87,46 @@ impl TooltipTest {
 }
 
 #[test]
+fn test_title_text_tooltip() {
+    let test = TooltipTest::new(concat!(
+        "<!DOCTYPE html>",
+        "<div title=\"hello title\" ",
+        "style=\"position:absolute;left:0;top:0;width:100px;height:100px\">text</div>",
+    ));
+
+    assert_eq!(test.hover_and_get_tooltip(50., 50.).text, "hello title");
+}
+
+#[test]
+fn test_title_text_tooltip_inherited_from_ancestor() {
+    let test = TooltipTest::new(concat!(
+        "<!DOCTYPE html>",
+        "<div title=\"ancestor title\" ",
+        "style=\"position:absolute;left:0;top:0;width:100px;height:100px\">",
+        "<span style=\"display:block;width:100px;height:100px\">text</span></div>",
+    ));
+
+    assert_eq!(test.hover_and_get_tooltip(50., 50.).text, "ancestor title");
+}
+
+#[test]
+fn test_empty_title_overrides_ancestor_tooltip() {
+    let test = TooltipTest::new(&format!(
+        concat!(
+            "<!DOCTYPE html><div title=\"ancestor title\">",
+            "<span title=\"\" ",
+            "style=\"position:absolute;left:0;top:0;width:100px;height:100px\">text</span></div>",
+            "{}",
+        ),
+        image(200, "alt=\"sentinel\""),
+    ));
+
+    test.move_mouse(50., 50.);
+    assert_eq!(test.hover_and_get_tooltip(50., 250.).text, "sentinel");
+    assert_eq!(test.delegate.number_of_controls_shown.get(), 1);
+}
+
+#[test]
 fn test_alt_text_tooltip() {
     let test = TooltipTest::new(&format!("<!DOCTYPE html>{}", image(0, "alt=\"hello alt\"")));
 
@@ -151,7 +191,7 @@ fn test_alt_test_changed_between_two_images() {
 
 #[test]
 fn test_tooltip_not_redisplayed_for_the_same_alt() {
-    // `update_image_alt_text` returns early when the alt text is unchanged.
+    // `update_hover_tooltip` returns early when the tooltip text is unchanged.
     let test = TooltipTest::new(&format!(
         "<!DOCTYPE html>{}{}{}",
         image(0, "alt=\"same\""),
