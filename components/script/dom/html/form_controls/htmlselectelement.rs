@@ -548,10 +548,14 @@ impl HTMLSelectElement {
                 None,
             );
         self.upcast::<Element>().set_open_state(cx.no_gc(), true);
+        self.upcast::<Node>()
+            .add_pending_accessibility_damage_for_control_state(AccessibilityDamage::Node);
     }
 
     pub(crate) fn handle_embedder_response(&self, cx: &mut JSContext, selected_values: Vec<usize>) {
         self.upcast::<Element>().set_open_state(cx.no_gc(), false);
+        self.upcast::<Node>()
+            .add_pending_accessibility_damage_for_control_state(AccessibilityDamage::Node);
 
         let selected_values = if self.Multiple() {
             selected_values
