@@ -412,6 +412,30 @@ impl AccessibilityTree {
         }
     }
 
+    fn find_internal_select_focused_descendant(
+        &self,
+        root: &AccessibilityNode,
+    ) -> Option<NodeId> {
+        let mut pending = root.child_ids().to_vec();
+        while let Some(node_id) = pending.pop() {
+            let Some(node) = self.nodes.get(&node_id) else {
+                continue;
+            };
+            let (focused, children) = {
+                let node = node.borrow();
+                (
+                    node.is_internal_select_listbox_focused_option(),
+                    node.child_ids().to_vec(),
+                )
+            };
+            if focused {
+                return Some(node_id);
+            }
+            pending.extend(children);
+        }
+        None
+    }
+
     /// Resolve tree-wide properties after all damaged nodes have been updated.
     /// Relationship targets and set containers can be created or removed independently
     /// of the source, so these are not resolved during per-node serialization.
@@ -435,6 +459,30 @@ impl AccessibilityTree {
             }
             let mut node = node.borrow_mut();
             if node.resolve_dom_relationships(|id| ids_to_node_ids.get(id).copied()) {
+                update.add(&mut node);
+            }
+        }
+
+        for node_id in &ordered_live_node_ids {
+            let Some(node) = self.nodes.get(node_id) else {
+                continue;
+            };
+            let (is_native_select, focused_descendant) = {
+                let node = node.borrow();
+                let is_native_select =
+                    node.role() == Role::ListBox && node.is_native_select_element();
+                let focused_descendant = if is_native_select {
+                    self.find_internal_select_focused_descendant(&node)
+                } else {
+                    None
+                };
+                (is_native_select, focused_descendant)
+            };
+            if !is_native_select {
+                continue;
+            }
+            let mut node = node.borrow_mut();
+            if node.set_internal_active_descendant(focused_descendant) {
                 update.add(&mut node);
             }
         }
