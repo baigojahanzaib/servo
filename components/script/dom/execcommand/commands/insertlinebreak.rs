@@ -119,7 +119,7 @@ pub(crate) fn execute_insert_line_break_command(
     // Step 7. Let br be the result of calling createElement("br") on the context object.
     //
     // Browsers use a newline character for insertion when the CSS style for "white-space"
-    // preserves whitespace (that's the case for "pre", "pre-line" and "pre-wrap"). However,
+    // preserves segment breaks, including "break-spaces". However,
     // confusingly they don't do that when the node is exactly a `<pre>`.
     let start_container = active_range.start_container();
     let has_preformatted_styling = start_container
@@ -129,9 +129,12 @@ pub(crate) fn execute_insert_line_break_command(
         .filter(|element| !element.is::<HTMLPreElement>())
         .and_then(|element| element.style(cx))
         .is_some_and(|style| {
-            let white_space_collapse = style.get_inherited_text().white_space_collapse;
-            white_space_collapse == WhiteSpaceCollapse::Preserve ||
-                white_space_collapse == WhiteSpaceCollapse::PreserveBreaks
+            matches!(
+                style.get_inherited_text().white_space_collapse,
+                WhiteSpaceCollapse::Preserve |
+                    WhiteSpaceCollapse::PreserveBreaks |
+                    WhiteSpaceCollapse::BreakSpaces
+            )
         });
 
     let newline_node = if has_preformatted_styling {

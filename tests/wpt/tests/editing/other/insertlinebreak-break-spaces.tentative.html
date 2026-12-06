@@ -1,0 +1,48 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>insertLineBreak respects preserved segment breaks in a rich-text editor</title>
+<link rel=help href="https://w3c.github.io/editing/docs/execCommand/#the-insertlinebreak-command">
+<link rel=help href="https://drafts.csswg.org/css-text-4/#white-space-collapsing">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<body>
+<script>
+for (const [hostMode, spanMode, usesLineFeed] of [
+  ["break-spaces", null, true],
+  ["normal", "break-spaces", true],
+  ["break-spaces", "normal", false],
+  ["pre-wrap", null, true],
+]) {
+  test(t => {
+    const host = document.createElement("div");
+    host.contentEditable = "true";
+    host.style.whiteSpace = hostMode;
+    const span = host.appendChild(document.createElement("span"));
+    if (spanMode !== null) {
+      span.style.whiteSpace = spanMode;
+    }
+    span.textContent = "ab";
+    document.body.append(host);
+    t.add_cleanup(() => host.remove());
+    host.focus();
+
+    const selection = getSelection();
+    selection.collapse(span.firstChild, 1);
+    assert_true(document.execCommand("insertLineBreak"));
+    assert_true(selection.isCollapsed, "the command leaves one caret");
+    assert_true(host.contains(selection.anchorNode), "the caret stays inside the editor");
+
+    if (usesLineFeed) {
+      assert_equals(host.textContent, "a\nb");
+      assert_equals(host.querySelector("br"), null);
+      const beforeCaret = document.createRange();
+      beforeCaret.setStart(host, 0);
+      beforeCaret.setEnd(selection.anchorNode, selection.anchorOffset);
+      assert_equals(beforeCaret.toString(), "a\n", "the caret follows the inserted newline");
+    } else {
+      assert_equals(host.textContent, "ab");
+      assert_equals(host.querySelectorAll("br").length, 1);
+    }
+  }, `host white-space: ${hostMode}; span: ${spanMode ?? "inherits"}`);
+}
+</script>
