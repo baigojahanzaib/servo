@@ -31,6 +31,10 @@ option removal, option insertion and removal of every row when the control leave
 This is the important ownership/rooting case: removal must not trigger `Node removed from
 accessibility tree wasn't rooted`.
 
+`test_accessibility_select_listbox_option_click_action` verifies that enabled rows support the
+AccessKit click action, disabled rows do not, and forwarding click activation to an enabled row
+selects the corresponding light-DOM option through the normal trusted click activation path.
+
 Focused neighboring regressions passed for native text semantics, text-input selection, native
 input click actions and datalist combobox semantics.
 
@@ -45,8 +49,8 @@ accessibility parent rather than hiding rows again.
 
 ## Deferred
 
-- AccessKit actions on option rows;
 - active descendant/focused-option state and keyboard focus synchronization;
+- non-click option actions or richer selection actions if platform ATs require them;
 - optgroup and separator rows;
 - ensuring row scroll positions and bounds remain correct inside a scrolled listbox;
 - open datalist suggestion popup ownership.
