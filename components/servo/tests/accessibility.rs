@@ -2546,6 +2546,7 @@ fn test_accessibility_datalist_combobox() {
         input_node(&tree, "explicit").data().auto_complete(),
         Some(AutoComplete::Both)
     );
+    assert_eq!(input_node(&tree, "text").data().is_expanded(), Some(false));
     let root = assert_tree_structure_and_get_root_web_area(&tree);
     let datalist = find_first_matching_node(root.clone(), |node| {
         node.data().html_id() == Some("cities")
@@ -6005,6 +6006,7 @@ fn test_accessibility_select_listbox_semantics() {
     assert_eq!(select.role(), Role::ComboBox);
     assert_eq!(select.data().is_multiselectable(), false);
     assert_eq!(select.data().has_popup(), Some(HasPopup::Listbox));
+    assert_eq!(select.data().is_expanded(), Some(false));
     assert_eq!(select.orientation(), None);
     assert_eq!(select.value().as_deref(), Some("One"));
 
@@ -6024,6 +6026,7 @@ fn test_accessibility_select_listbox_semantics() {
     assert_eq!(select.data().has_popup(), None);
     assert_eq!(select.orientation(), Some(Orientation::Vertical));
     assert_eq!(select.value(), None);
+    assert_eq!(select.data().is_expanded(), None);
 }
 
 #[test]

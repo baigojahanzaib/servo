@@ -2845,7 +2845,8 @@ impl AccessibilityNode {
             .map(str::to_owned);
         let mut local_damage = LocalAccessibilityDamage::empty();
         let expanded = aria_bool(&local_name!("aria-expanded"))
-            .or_else(|| dom_element.accessibility_native_disclosure_state());
+            .or_else(|| dom_element.accessibility_native_disclosure_state())
+            .or_else(|| (self.role() == Role::ComboBox).then_some(false));
         local_damage.insert(self.set_or_clear_expanded(expanded));
         let expansion_disabled = dom_element
             .attribute(&ns!(), &local_name!("disabled"))
