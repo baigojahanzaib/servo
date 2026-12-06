@@ -24,7 +24,7 @@ use crate::dom::html::htmloptionelement::HTMLOptionElement;
 use crate::dom::html::htmlselectelement::HTMLSelectElement;
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::node::virtualmethods::VirtualMethods;
-use crate::dom::node::{BindContext, Node, UnbindContext};
+use crate::dom::node::{BindContext, ChildrenMutation, Node, UnbindContext};
 use crate::dom::validation::Validatable;
 use crate::dom::validitystate::ValidationFlags;
 
@@ -143,6 +143,14 @@ impl VirtualMethods for HTMLOptGroupElement {
                 option.upcast::<Element>().invalidate_disabled_state(cx);
             }
         }
+        if matches!(
+            *attr.local_name(),
+            local_name!("disabled") | local_name!("label")
+        ) &&
+            let Some(select) = self.owner_select_element()
+        {
+            select.update_shadow_tree(cx);
+        }
     }
 
     fn bind_to_tree(&self, cx: &mut JSContext, context: &BindContext) {
@@ -150,6 +158,15 @@ impl VirtualMethods for HTMLOptGroupElement {
             super_type.bind_to_tree(cx, context);
         }
         self.update_select_validity(cx);
+    }
+
+    fn children_changed(&self, cx: &mut JSContext, mutation: &ChildrenMutation) {
+        if let Some(super_type) = self.super_type() {
+            super_type.children_changed(cx, mutation);
+        }
+        if let Some(select) = self.owner_select_element() {
+            select.update_shadow_tree(cx);
+        }
     }
 
     fn moving_steps(&self, cx: &mut JSContext, context: &MoveContext) {

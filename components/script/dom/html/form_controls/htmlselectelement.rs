@@ -108,6 +108,8 @@ const SELECTED_OPTION_ROW_STYLE: &str = "
     background: Highlight;
 ";
 
+const GROUP_CONTAINER_STYLE: &str = "display: contents;";
+
 const GROUP_LABEL_ROW_STYLE: &str = "
     display: block;
     padding: 0 2px;
@@ -190,12 +192,36 @@ pub(crate) struct HTMLSelectElement {
     typeahead_last_key_time: Cell<Option<std::time::Instant>>,
 }
 
-struct SelectListboxVisualRow {
-    option_index: Option<usize>,
-    group_label: bool,
-    selected: bool,
-    disabled: bool,
-    label: String,
+enum SelectListboxVisualRow {
+    Option {
+        index: usize,
+        selected: bool,
+        disabled: bool,
+        label: String,
+        indented: bool,
+    },
+    Separator,
+    Group {
+        label: String,
+        children: Vec<SelectListboxVisualRow>,
+    },
+}
+
+fn select_listbox_option_row(
+    cx: &mut JSContext,
+    index: usize,
+    option: &HTMLOptionElement,
+    indented: bool,
+) -> SelectListboxVisualRow {
+    let label = option.displayed_label();
+    let label = itertools::join(label.str().split_whitespace(), " ");
+    SelectListboxVisualRow::Option {
+        index,
+        selected: option.Selected(),
+        disabled: option.is_option_disabled(cx.no_gc()),
+        label: label.trim().to_owned(),
+        indented,
+    }
 }
 
 /// Holds handles to all elements in the UA shadow tree
@@ -524,42 +550,188 @@ impl HTMLSelectElement {
     fn listbox_visual_rows(&self, cx: &mut JSContext) -> Vec<SelectListboxVisualRow> {
         let mut rows = Vec::new();
         let mut option_index = 0;
-        let mut pending: Vec<_> = self.upcast::<Node>().children().collect();
-        pending.reverse();
-        while let Some(node) = pending.pop() {
+        for node in self.upcast::<Node>().children() {
             if let Some(option) = node.downcast::<HTMLOptionElement>() {
-                let label = option.displayed_label();
-                let label = itertools::join(label.str().split_whitespace(), " ");
-                rows.push(SelectListboxVisualRow {
-                    option_index: Some(option_index),
-                    group_label: false,
-                    selected: option.Selected(),
-                    disabled: option.is_option_disabled(cx.no_gc()),
-                    label: label.trim().to_owned(),
-                });
+                rows.push(select_listbox_option_row(cx, option_index, &option, false));
                 option_index += 1;
             } else if node.is::<HTMLHRElement>() {
-                rows.push(SelectListboxVisualRow {
-                    option_index: None,
-                    group_label: false,
-                    selected: false,
-                    disabled: false,
-                    label: String::new(),
-                });
+                rows.push(SelectListboxVisualRow::Separator);
             } else if let Some(optgroup) = node.downcast::<HTMLOptGroupElement>() {
-                rows.push(SelectListboxVisualRow {
-                    option_index: None,
-                    group_label: true,
-                    selected: false,
-                    disabled: false,
+                let mut children = Vec::new();
+                for child in node.children() {
+                    if let Some(option) = child.downcast::<HTMLOptionElement>() {
+                        children.push(select_listbox_option_row(cx, option_index, &option, true));
+                        option_index += 1;
+                    } else if child.is::<HTMLHRElement>() {
+                        children.push(SelectListboxVisualRow::Separator);
+                    }
+                }
+                rows.push(SelectListboxVisualRow::Group {
                     label: optgroup.Label().str().trim().to_owned(),
+                    children,
                 });
-                let mut children: Vec<_> = node.children().collect();
-                children.reverse();
-                pending.extend(children);
             }
         }
         rows
+    }
+
+    fn reconcile_listbox_rows(
+        &self,
+        cx: &mut JSContext,
+        container: &Element,
+        visual_rows: &[SelectListboxVisualRow],
+        start_index: usize,
+    ) {
+        let document = self.owner_document();
+        let container_node = container.upcast::<Node>();
+        let existing_rows: Vec<_> = container_node.children().collect();
+        let group_attribute = LocalName::from("data-select-group");
+        let index_attribute = LocalName::from("data-select-option-index");
+
+        for (row_index, visual_row) in visual_rows.iter().enumerate() {
+            let position = start_index + row_index;
+            let row = existing_rows
+                .get(position)
+                .and_then(|node| node.downcast::<Element>().map(DomRoot::from_ref))
+                .unwrap_or_else(|| {
+                    self.create_element_in_ua_shadowroot(cx, local_name!("div"))
+                });
+            let row_node = row.upcast::<Node>();
+            let was_group = row.has_attribute(&group_attribute);
+            let is_group = matches!(visual_row, SelectListboxVisualRow::Group { .. });
+            if was_group != is_group {
+                while let Some(child) = row_node.GetFirstChild() {
+                    child.remove_self(cx);
+                }
+            }
+
+            match visual_row {
+                SelectListboxVisualRow::Option {
+                    index,
+                    selected,
+                    disabled,
+                    label,
+                    indented,
+                } => {
+                    row.remove_attribute(cx, &ns!(), &group_attribute);
+                    row.set_tokenlist_attribute(cx, &local_name!("role"), "option".into());
+                    row.set_string_attribute(cx, &index_attribute, index.to_string().into());
+                    row.set_string_attribute(
+                        cx,
+                        &local_name!("aria-selected"),
+                        if *selected { "true" } else { "false" }.into(),
+                    );
+                    if *disabled {
+                        row.set_string_attribute(cx, &local_name!("aria-disabled"), "true".into());
+                    } else {
+                        row.remove_attribute(cx, &ns!(), &local_name!("aria-disabled"));
+                    }
+                    let mut style = if *selected {
+                        SELECTED_OPTION_ROW_STYLE.to_owned()
+                    } else {
+                        OPTION_ROW_STYLE.to_owned()
+                    };
+                    if *indented {
+                        style.push_str(" padding-left: 1em;");
+                    }
+                    if *disabled {
+                        style.push_str(" color: GrayText;");
+                    }
+                    row.set_string_attribute(cx, &local_name!("style"), style.into());
+                    self.set_listbox_row_text(cx, &row, label, &document);
+                },
+                SelectListboxVisualRow::Separator => {
+                    row.remove_attribute(cx, &ns!(), &group_attribute);
+                    row.set_tokenlist_attribute(cx, &local_name!("role"), "separator".into());
+                    row.remove_attribute(cx, &ns!(), &index_attribute);
+                    row.remove_attribute(cx, &ns!(), &local_name!("aria-selected"));
+                    row.remove_attribute(cx, &ns!(), &local_name!("aria-disabled"));
+                    row.set_string_attribute(cx, &local_name!("style"), SEPARATOR_ROW_STYLE.into());
+                    self.set_listbox_row_text(cx, &row, "", &document);
+                },
+                SelectListboxVisualRow::Group { label, children } => {
+                    row.set_string_attribute(cx, &group_attribute, "true".into());
+                    row.set_tokenlist_attribute(cx, &local_name!("role"), "group".into());
+                    row.set_string_attribute(cx, &local_name!("aria-label"), label.clone().into());
+                    row.remove_attribute(cx, &ns!(), &index_attribute);
+                    row.remove_attribute(cx, &ns!(), &local_name!("aria-selected"));
+                    row.remove_attribute(cx, &ns!(), &local_name!("aria-disabled"));
+                    row.set_string_attribute(cx, &local_name!("style"), GROUP_CONTAINER_STYLE.into());
+
+                    let group_rows: Vec<_> = row_node.children().collect();
+                    let label_row = group_rows
+                        .first()
+                        .and_then(|node| node.downcast::<Element>().map(DomRoot::from_ref))
+                        .unwrap_or_else(|| {
+                            self.create_element_in_ua_shadowroot(cx, local_name!("div"))
+                        });
+                    label_row.set_tokenlist_attribute(
+                        cx,
+                        &local_name!("role"),
+                        "presentation".into(),
+                    );
+                    label_row.set_string_attribute(
+                        cx,
+                        &local_name!("aria-hidden"),
+                        "true".into(),
+                    );
+                    label_row.remove_attribute(cx, &ns!(), &index_attribute);
+                    label_row.remove_attribute(cx, &ns!(), &local_name!("aria-selected"));
+                    label_row.remove_attribute(cx, &ns!(), &local_name!("aria-disabled"));
+                    label_row.set_string_attribute(
+                        cx,
+                        &local_name!("style"),
+                        GROUP_LABEL_ROW_STYLE.into(),
+                    );
+                    self.set_listbox_row_text(cx, &label_row, label, &document);
+                    if label_row.upcast::<Node>().GetParentNode().is_none() {
+                        row_node.AppendChild(cx, label_row.upcast::<Node>()).unwrap();
+                    }
+                    self.reconcile_listbox_rows(cx, &row, children, 1);
+                },
+            }
+
+            if row_node.GetParentNode().is_none() {
+                container_node.AppendChild(cx, row_node).unwrap();
+            }
+        }
+
+        for row in existing_rows
+            .iter()
+            .skip(start_index + visual_rows.len())
+        {
+            row.remove_self(cx);
+        }
+    }
+
+    fn set_listbox_row_text(
+        &self,
+        cx: &mut JSContext,
+        row: &Element,
+        label: &str,
+        document: &Document,
+    ) {
+        let row_node = row.upcast::<Node>();
+        if let Some(text) = row_node
+            .GetFirstChild()
+            .and_then(|node| node.downcast::<Text>().map(DomRoot::from_ref))
+        {
+            let character_data = text.upcast::<CharacterData>();
+            if character_data.Data().str() != label {
+                character_data.SetData(cx, label.into());
+            }
+            let mut next = text.upcast::<Node>().GetNextSibling();
+            while let Some(child) = next {
+                next = child.GetNextSibling();
+                child.remove_self(cx);
+            }
+        } else {
+            while let Some(child) = row_node.GetFirstChild() {
+                child.remove_self(cx);
+            }
+            let text = Text::new(cx, label.into(), document);
+            row_node.AppendChild(cx, text.upcast::<Node>()).unwrap();
+        }
     }
 
     pub(crate) fn update_shadow_tree(&self, cx: &mut JSContext) {
@@ -616,92 +788,15 @@ impl HTMLSelectElement {
             },
         );
 
-        let existing_rows: Vec<_> = shadow_tree
-            .listbox_container
-            .upcast::<Node>()
-            .children()
-            .collect();
         if is_listbox {
-            let document = self.owner_document();
             let visual_rows = self.listbox_visual_rows(cx);
-            for (row_index, visual_row) in visual_rows.iter().enumerate() {
-                let row = existing_rows
-                    .get(row_index)
-                    .and_then(|node| node.downcast::<Element>().map(DomRoot::from_ref))
-                    .unwrap_or_else(|| {
-                        self.create_element_in_ua_shadowroot(cx, local_name!("div"))
-                    });
-                let index_name = LocalName::from("data-select-option-index");
-                if let Some(index) = visual_row.option_index {
-                    row.set_tokenlist_attribute(cx, &local_name!("role"), "option".into());
-                    row.set_string_attribute(cx, &index_name, index.to_string().into());
-                    row.set_string_attribute(
-                        cx,
-                        &local_name!("aria-selected"),
-                        if visual_row.selected { "true" } else { "false" }.into(),
-                    );
-                    if visual_row.disabled {
-                        row.set_string_attribute(cx, &local_name!("aria-disabled"), "true".into());
-                    } else {
-                        row.remove_attribute(cx, &ns!(), &local_name!("aria-disabled"));
-                    }
-                    row.set_string_attribute(
-                        cx,
-                        &local_name!("style"),
-                        if visual_row.disabled {
-                            format!(
-                                "{} color: GrayText;",
-                                if visual_row.selected {
-                                    SELECTED_OPTION_ROW_STYLE
-                                } else {
-                                    OPTION_ROW_STYLE
-                                }
-                            )
-                            .into()
-                        } else if visual_row.selected {
-                            SELECTED_OPTION_ROW_STYLE.into()
-                        } else {
-                            OPTION_ROW_STYLE.into()
-                        },
-                    );
-                } else {
-                    row.remove_attribute(cx, &ns!(), &index_name);
-                    row.remove_attribute(cx, &ns!(), &local_name!("aria-selected"));
-                    row.remove_attribute(cx, &ns!(), &local_name!("aria-disabled"));
-                    if visual_row.group_label {
-                        row.remove_attribute(cx, &ns!(), &local_name!("role"));
-                        row.set_string_attribute(cx, &local_name!("style"), GROUP_LABEL_ROW_STYLE.into());
-                    } else {
-                        row.set_tokenlist_attribute(cx, &local_name!("role"), "separator".into());
-                        row.set_string_attribute(cx, &local_name!("style"), SEPARATOR_ROW_STYLE.into());
-                    }
-                }
-
-                let row_node = row.upcast::<Node>();
-                if let Some(text) = row_node
-                    .GetFirstChild()
-                    .and_then(|node| node.downcast::<Text>().map(DomRoot::from_ref))
-                {
-                    let character_data = text.upcast::<CharacterData>();
-                    if character_data.Data().str() != visual_row.label.as_str() {
-                        character_data.SetData(cx, visual_row.label.clone().into());
-                    }
-                } else {
-                    let text = Text::new(cx, visual_row.label.clone().into(), &document);
-                    row_node.AppendChild(cx, text.upcast::<Node>()).unwrap();
-                }
-                if row_node.GetParentNode().is_none() {
-                    shadow_tree
-                        .listbox_container
-                        .upcast::<Node>()
-                        .AppendChild(cx, row_node)
-                        .unwrap();
-                }
-            }
-            for row in existing_rows.iter().skip(visual_rows.len()) {
-                row.remove_self(cx);
-            }
+            self.reconcile_listbox_rows(cx, &shadow_tree.listbox_container, &visual_rows, 0);
         } else {
+            let existing_rows: Vec<_> = shadow_tree
+                .listbox_container
+                .upcast::<Node>()
+                .children()
+                .collect();
             for row in existing_rows {
                 row.remove_self(cx);
             }
@@ -801,7 +896,7 @@ impl HTMLSelectElement {
         let Some(row) = shadow_tree
             .listbox_container
             .upcast::<Node>()
-            .children()
+            .traverse_preorder(ShadowIncluding::No)
             .filter_map(|node| node.downcast::<Element>().map(DomRoot::from_ref))
             .find(|element| {
                 element
