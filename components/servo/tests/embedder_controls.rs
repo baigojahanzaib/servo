@@ -207,7 +207,7 @@ fn test_select_listbox_keyboard_scrolls_selection_into_view() {
         .map(|index| format!("<option>option {index}</option>"))
         .collect::<String>();
     let url = format!(
-        "data:text/html,<!DOCTYPE html><select id=select size=3 style=\"position:absolute;left:0;top:0;width:200px;border:0;padding:0;font-size:20px\"><option selected>first</option>{options}</select>"
+        "data:text/html,<!DOCTYPE html><select id=select size=3 style=\"position:absolute;left:0;top:0;width:200px;border:0;padding:0;font-size:20px\"><option selected>first</option><optgroup label=\"Group\">{options}</optgroup></select>"
     );
     let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
         .delegate(delegate.clone())

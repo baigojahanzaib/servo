@@ -6305,6 +6305,95 @@ fn test_accessibility_select_listbox_separator_row() {
 }
 
 #[test]
+fn test_accessibility_select_listbox_optgroup_hierarchy() {
+    let url = concat!(
+        "data:text/html,<!DOCTYPE html>",
+        "<select size='4' aria-label='Choices'>",
+        "<optgroup label='Group'><option selected>One</option><option>Two</option></optgroup>",
+        "</select>"
+    );
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let listbox = find_first_matching_node(root, |node| node.role() == Role::ListBox)
+        .expect("listbox select should be exposed");
+    let groups: Vec<_> = listbox.filtered_children(common_filter).collect();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].role(), Role::Group);
+    assert_eq!(groups[0].data().label().as_deref(), Some("Group"));
+
+    let options: Vec<_> = groups[0].filtered_children(common_filter).collect();
+    assert_eq!(options.len(), 2);
+    assert!(options.iter().all(|option| option.role() == Role::ListBoxOption));
+    assert_eq!(options[0].data().label().as_deref(), Some("One"));
+    assert_eq!(options[1].data().label().as_deref(), Some("Two"));
+}
+
+#[test]
+fn test_accessibility_select_listbox_optgroup_mutations() {
+    let url = concat!(
+        "data:text/html,<!DOCTYPE html>",
+        "<select id='select' size='4' aria-label='Choices'>",
+        "<optgroup id='group' label='Group'><option selected>One</option><option>Two</option></optgroup>",
+        "</select>"
+    );
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let group_state = |tree: &accesskit_consumer::Tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let listbox = find_first_matching_node(root, |node| node.role() == Role::ListBox)
+            .expect("listbox select should be exposed");
+        let groups: Vec<_> = listbox.filtered_children(common_filter).collect();
+        groups.first().map(|group| {
+            (
+                group.data().label().unwrap_or_default().to_owned(),
+                group
+                    .filtered_children(common_filter)
+                    .map(|option| option.data().label().unwrap_or_default().to_owned())
+                    .collect::<Vec<_>>(),
+                groups.len(),
+            )
+        })
+    };
+    assert_eq!(
+        group_state(&tree),
+        Some(("Group".to_owned(), vec!["One".to_owned(), "Two".to_owned()], 1))
+    );
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('group').setAttribute('label', 'Changed');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_eq!(
+        group_state(&tree),
+        Some(("Changed".to_owned(), vec!["One".to_owned(), "Two".to_owned()], 1))
+    );
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "const option = document.createElement('option'); option.textContent = 'Three'; document.getElementById('group').appendChild(option);",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_eq!(
+        group_state(&tree),
+        Some((
+            "Changed".to_owned(),
+            vec!["One".to_owned(), "Two".to_owned(), "Three".to_owned()],
+            1
+        ))
+    );
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('group').remove();",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_eq!(group_state(&tree), None);
+}
+
+#[test]
 fn test_accessibility_select_value_and_mutation() {
     let url = "data:text/html,<!DOCTYPE html>               <select id='select' aria-label='Choices'><option>One</option><option selected>Two</option></select>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
