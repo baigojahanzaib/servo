@@ -15,7 +15,7 @@ of test files whose subtests all pass.
 - Parallelism per lane: `--processes=12` (upstream's hardcoded Servo value)
 - Timeout multiplier: none (upstream scoreboard default)
 - Chunking: `--chunk-type id_hash --total-chunks 3`; deterministic and non-overlapping
-- Logging: low verbosity (`--log-mach-level=error`); no raw structured log
+- Logging: mach logging disabled; no raw structured log
 - Scheduling: `nice -n 10` where supported so interactive lane work is not starved
 
 `id_hash` assigns each test by `md5(test.id) % 3`. Expected shard sizes based on
@@ -68,13 +68,12 @@ export RUST_BACKTRACE=1 RUST_LOG=error
 nice -n 10 python3 tests/wpt/tests/wpt run \
   --no-manifest-download \
   --manifest "$HOME/wltest/full-wpt-2026-12-05/shared/upstream-MANIFEST.json" \
-  --log-mach-level=error --log-mach="$OUT/wptfyi-driver.log" \
   -y --no-pause --no-restart-on-unexpected --install-fonts --verify-log-full \
   --processes=12 --binary target/release/servoshell --headless \
   --no-fail-on-unexpected \
   --total-chunks 3 --this-chunk 1 --chunk-type id_hash \
   --log-wptreport "$OUT/wptfyi-wptreport.json" \
-  servo
+  servo >"$OUT/wptfyi-stdout.log" 2>&1
 printf '%s\n' "$OUT/wptfyi-wptreport.json"
 ```
 
@@ -89,13 +88,12 @@ export RUST_BACKTRACE=1 RUST_LOG=error
 nice -n 10 python3 tests/wpt/tests/wpt run \
   --no-manifest-download \
   --manifest "$HOME/wltest/full-wpt-2026-12-05/shared/upstream-MANIFEST.json" \
-  --log-mach-level=error --log-mach="$OUT/wptfyi-driver.log" \
   -y --no-pause --no-restart-on-unexpected --install-fonts --verify-log-full \
   --processes=12 --binary target/release/servoshell --headless \
   --no-fail-on-unexpected \
   --total-chunks 3 --this-chunk 2 --chunk-type id_hash \
   --log-wptreport "$OUT/wptfyi-wptreport.json" \
-  servo
+  servo >"$OUT/wptfyi-stdout.log" 2>&1
 printf '%s\n' "$OUT/wptfyi-wptreport.json"
 ```
 
@@ -115,13 +113,12 @@ export RUST_BACKTRACE=1 RUST_LOG=error
 python3 tests/wpt/tests/wpt run \
   --no-manifest-download \
   --manifest "$HOME/wltest/full-wpt-2026-12-05/shared/upstream-MANIFEST.json" \
-  --log-mach-level=error --log-mach="$OUT/wptfyi-driver.log" \
   -y --no-pause --no-restart-on-unexpected --install-fonts --verify-log-full \
   --processes=12 --binary target/release/servoshell.exe --headless \
   --no-fail-on-unexpected \
   --total-chunks 3 --this-chunk 3 --chunk-type id_hash \
   --log-wptreport "$OUT/wptfyi-wptreport.json" \
-  servo
+  servo >"$OUT/wptfyi-stdout.log" 2>&1
 printf '%s\n' "$OUT/wptfyi-wptreport.json"
 ```
 
@@ -130,7 +127,7 @@ printf '%s\n' "$OUT/wptfyi-wptreport.json"
 Each lane must preserve these files after completion:
 
 - `shard-N-of-3/wptfyi-wptreport.json` — required raw result artifact
-- `shard-N-of-3/wptfyi-driver.log` — diagnostic artifact
+- `shard-N-of-3/wptfyi-stdout.log` — small diagnostic artifact (mach logging is intentionally disabled)
 - the exact binary commit/platform used
 
 Copy all three `wptfyi-wptreport.json` files onto the Linux aggregation lane,
