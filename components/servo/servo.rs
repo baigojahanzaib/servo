@@ -139,14 +139,23 @@ mod media_platform {
             }
 
             let plugin_list = crate::gstreamer_plugins::gstreamer_plugins();
-            match GStreamerBackend::init_with_plugins(plugin_dir, &plugin_list) {
-                Ok(backend) => return backend,
-                Err(error) => {
-                    log::warn!(
-                        "Error initializing GStreamer: {error:?}. \
-                        Trying fallback initialization."
-                    );
-                },
+            // Packaged installs ship the plugins next to the executable;
+            // dev binaries do not, and probing then fails noisily for every
+            // plugin before the fallback init — which fully succeeds — runs.
+            // Only probe when the first plugin actually exists.
+            let probing_viable = plugin_list
+                .first()
+                .is_some_and(|first| plugin_dir.join(first).exists());
+            if probing_viable {
+                match GStreamerBackend::init_with_plugins(plugin_dir, &plugin_list) {
+                    Ok(backend) => return backend,
+                    Err(error) => {
+                        log::warn!(
+                            "Error initializing GStreamer: {error:?}. \
+                            Trying fallback initialization."
+                        );
+                    },
+                }
             }
 
             GStreamerBackend::init()
