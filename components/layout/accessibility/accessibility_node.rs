@@ -3177,13 +3177,20 @@ impl AccessibilityNode {
             }
             let box_style = style.get_box();
             let clips_children = box_style.overflow_x != ComputedOverflow::Visible ||
-                box_style.overflow_y != ComputedOverflow::Visible;
+                box_style.overflow_y != ComputedOverflow::Visible ||
+                (dom_element.local_name() == &local_name!("select") &&
+                    self.role() == Role::ListBox);
             local_damage.insert(self.set_or_clear_flag(
                 Some(clips_children),
                 self.accesskit_node.clips_children(),
                 accesskit::Node::set_clips_children,
                 accesskit::Node::clear_clips_children,
             ));
+            if dom_element.local_name() == &local_name!("select") &&
+                self.role() != Role::ListBox
+            {
+                self.clear_scroll_metadata();
+            }
             local_damage.insert(self.update_modal_from_dom_element(&dom_element));
             let spatial_transforms = spatial_transforms_for_dom_node(dom_node, context);
             tree.update_sticky_node_membership(
@@ -3925,14 +3932,42 @@ impl AccessibilityNode {
         self.accesskit_node.children()
     }
 
-    pub(super) fn set_scroll_offset(
+    fn clear_scroll_metadata(&mut self) {
+        let mut changed = false;
+        if self.accesskit_node.scroll_x().is_some() {
+            self.accesskit_node.clear_scroll_x();
+            changed = true;
+        }
+        if self.accesskit_node.scroll_x_min().is_some() {
+            self.accesskit_node.clear_scroll_x_min();
+            changed = true;
+        }
+        if self.accesskit_node.scroll_x_max().is_some() {
+            self.accesskit_node.clear_scroll_x_max();
+            changed = true;
+        }
+        if self.accesskit_node.scroll_y().is_some() {
+            self.accesskit_node.clear_scroll_y();
+            changed = true;
+        }
+        if self.accesskit_node.scroll_y_min().is_some() {
+            self.accesskit_node.clear_scroll_y_min();
+            changed = true;
+        }
+        if self.accesskit_node.scroll_y_max().is_some() {
+            self.accesskit_node.clear_scroll_y_max();
+            changed = true;
+        }
+        if changed {
+            self.dirty_state |= DirtyState::Updated;
+        }
+    }
+
+    fn update_scroll_metadata(
         &mut self,
         offset: LayoutVector2D,
         scroll_range: Option<(LayoutVector2D, LayoutVector2D)>,
-        update: &mut AccessibilityUpdate,
-    ) {
-        self.scroll_offset = Some(offset);
-        self.scroll_range = scroll_range;
+    ) -> bool {
         let scroll_x = offset.x.to_f64().unwrap_or(0.0);
         let scroll_y = offset.y.to_f64().unwrap_or(0.0);
         let mut scroll_state_changed = false;
@@ -3966,7 +4001,30 @@ impl AccessibilityNode {
                 scroll_state_changed = true;
             }
         }
-        if scroll_state_changed {
+        scroll_state_changed
+    }
+
+    pub(super) fn set_scroll_metadata(
+        &mut self,
+        offset: LayoutVector2D,
+        scroll_range: Option<(LayoutVector2D, LayoutVector2D)>,
+        update: &mut AccessibilityUpdate,
+    ) {
+        if self.update_scroll_metadata(offset, scroll_range) {
+            self.dirty_state |= DirtyState::Updated;
+            update.add(self);
+        }
+    }
+
+    pub(super) fn set_scroll_offset(
+        &mut self,
+        offset: LayoutVector2D,
+        scroll_range: Option<(LayoutVector2D, LayoutVector2D)>,
+        update: &mut AccessibilityUpdate,
+    ) {
+        self.scroll_offset = Some(offset);
+        self.scroll_range = scroll_range;
+        if self.update_scroll_metadata(offset, scroll_range) {
             self.dirty_state |= DirtyState::Updated;
             update.add(self);
         }
