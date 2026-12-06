@@ -72,11 +72,15 @@ fn press_named_key_with_modifiers(webview: &WebView, key: NamedKey, modifiers: M
 }
 
 fn press_character_key(webview: &WebView, character: &str) {
+    press_character_key_with_modifiers(webview, character, Modifiers::empty());
+}
+
+fn press_character_key_with_modifiers(webview: &WebView, character: &str, modifiers: Modifiers) {
     for state in [KeyState::Down, KeyState::Up] {
-        webview.notify_input_event(InputEvent::Keyboard(KeyboardEvent::from_state_and_key(
-            state,
-            Key::Character(character.to_owned()),
-        )));
+        let mut event =
+            KeyboardEvent::from_state_and_key(state, Key::Character(character.to_owned()));
+        event.event.modifiers = modifiers;
+        webview.notify_input_event(InputEvent::Keyboard(event));
     }
 }
 
@@ -467,6 +471,55 @@ fn test_select_listbox_typeahead_navigation() {
             )
         );
     }
+}
+
+#[test]
+fn test_select_multiple_typeahead_includes_spaces() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(
+            Url::parse(
+                "data:text/html,<!DOCTYPE html><select id=select multiple size=3><option selected>a one</option><option>a two</option><option>other</option></select>",
+            )
+            .unwrap(),
+        )
+        .build();
+
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('select').focus()",
+    );
+    assert_eq!(
+        JSValue::String("0".into()),
+        selected_option_indices(&servo_test, &webview)
+    );
+
+    press_character_key(&webview, "a");
+    spin_input_events(&servo_test);
+    press_character_key(&webview, " ");
+    spin_input_events(&servo_test);
+    assert_eq!(
+        JSValue::String("0".into()),
+        selected_option_indices(&servo_test, &webview)
+    );
+
+    press_character_key(&webview, "t");
+    spin_input_events(&servo_test);
+    assert_eq!(
+        JSValue::String("1".into()),
+        selected_option_indices(&servo_test, &webview)
+    );
+
+    press_character_key_with_modifiers(&webview, " ", Modifiers::CONTROL);
+    spin_input_events(&servo_test);
+    assert_eq!(
+        JSValue::String("".into()),
+        selected_option_indices(&servo_test, &webview)
+    );
 }
 
 #[test]
