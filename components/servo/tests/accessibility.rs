@@ -5948,10 +5948,14 @@ fn test_accessibility_select_listbox_semantics() {
     assert_eq!(multiple.role(), Role::ListBox);
     assert_eq!(multiple.data().is_multiselectable(), true);
     assert_eq!(multiple.data().has_popup(), None);
+    assert_eq!(multiple.orientation(), Some(Orientation::Vertical));
+    assert_eq!(multiple.value(), None);
     let sized = select("sized");
     assert_eq!(sized.role(), Role::ListBox);
     assert_eq!(sized.data().is_multiselectable(), false);
     assert_eq!(sized.data().has_popup(), None);
+    assert_eq!(sized.orientation(), Some(Orientation::Vertical));
+    assert_eq!(sized.value(), None);
 
     let _ = evaluate_javascript(
         &servo_test,
@@ -5967,6 +5971,8 @@ fn test_accessibility_select_listbox_semantics() {
     assert_eq!(select.role(), Role::ComboBox);
     assert_eq!(select.data().is_multiselectable(), false);
     assert_eq!(select.data().has_popup(), Some(HasPopup::Listbox));
+    assert_eq!(select.orientation(), None);
+    assert_eq!(select.value().as_deref(), Some("One"));
 
     let _ = evaluate_javascript(
         &servo_test,
@@ -5982,6 +5988,8 @@ fn test_accessibility_select_listbox_semantics() {
     assert_eq!(select.role(), Role::ListBox);
     assert_eq!(select.data().is_multiselectable(), false);
     assert_eq!(select.data().has_popup(), None);
+    assert_eq!(select.orientation(), Some(Orientation::Vertical));
+    assert_eq!(select.value(), None);
 }
 
 #[test]
