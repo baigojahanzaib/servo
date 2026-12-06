@@ -20,12 +20,14 @@ use style::str::char_is_whitespace;
 use style::stylesheets::Origin;
 use style::values::specified::LengthPercentage;
 use style_traits::ParsingMode;
+use stylo_atoms::Atom;
 use uuid::Uuid;
 use xml5ever::serialize::TraversalScope;
 
 use crate::dom::bindings::codegen::Bindings::AttrBinding::AttrMethods;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
+use crate::dom::bindings::codegen::Bindings::SVGSVGElementBinding::SVGSVGElementMethods;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{DomRoot, LayoutDom};
@@ -471,6 +473,22 @@ impl<'dom> LayoutDom<'dom, SVGSVGElement> {
             view_box_ratio,
             svg_id,
         }
+    }
+}
+
+impl SVGSVGElementMethods<crate::DomTypeHolder> for SVGSVGElement {
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__getElementById>
+    fn GetElementById(&self, element_id: DOMString) -> Option<DomRoot<Element>> {
+        if element_id.is_empty() {
+            return None;
+        }
+
+        let id = Atom::from(element_id);
+        self.upcast::<Node>()
+            .traverse_preorder(ShadowIncluding::No)
+            .skip(1)
+            .filter_map(DomRoot::downcast::<Element>)
+            .find(|element| element.get_id().as_ref() == Some(&id))
     }
 }
 
