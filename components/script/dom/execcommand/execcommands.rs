@@ -177,6 +177,7 @@ impl Document {
             "italic" => CommandName::Italic,
             "outdent" => CommandName::Outdent,
             "removeformat" => CommandName::RemoveFormat,
+            "selectall" => CommandName::SelectAll,
             "strikethrough" => CommandName::Strikethrough,
             "stylewithcss" => CommandName::StyleWithCss,
             "subscript" => CommandName::Subscript,
