@@ -305,6 +305,16 @@ fn shift_click_at_point(webview: &WebView, point: DevicePoint, button: MouseButt
     webview.notify_input_event(InputEvent::Keyboard(event));
 }
 
+fn ctrl_click_at_point(webview: &WebView, point: DevicePoint, button: MouseButton) {
+    let mut event = KeyboardEvent::from_state_and_key(KeyState::Down, Key::Named(NamedKey::Control));
+    event.event.modifiers = Modifiers::CONTROL;
+    webview.notify_input_event(InputEvent::Keyboard(event));
+    click_at_point(webview, point, button);
+    let mut event = KeyboardEvent::from_state_and_key(KeyState::Up, Key::Named(NamedKey::Control));
+    event.event.modifiers = Modifiers::CONTROL;
+    webview.notify_input_event(InputEvent::Keyboard(event));
+}
+
 #[test]
 fn test_select_multiple_shift_click_range_selection() {
     let servo_test = ServoTest::new();
@@ -397,6 +407,60 @@ fn test_select_multiple_mouse_drag_range_selection() {
     spin_input_events(&servo_test);
     assert_eq!(
         JSValue::String("1,2,3".into()),
+        selected_option_indices(&servo_test, &webview)
+    );
+}
+
+#[test]
+fn test_select_listbox_mouse_drag_moves_selection() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(
+            Url::parse(
+                "data:text/html,<!DOCTYPE html><select id=select size=5 style=\"position:absolute;left:0;top:0;width:200px;border:0;padding:0;font-size:20px\"><option selected>one</option><option>two</option><option>three</option><option>four</option><option>five</option></select>",
+            )
+            .unwrap(),
+        )
+        .build();
+
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+
+    drag_primary_at_points(
+        &webview,
+        Point2D::new(20., 36.),
+        Point2D::new(20., 84.),
+    );
+    spin_input_events(&servo_test);
+    assert_eq!(
+        JSValue::String("3".into()),
+        selected_option_indices(&servo_test, &webview)
+    );
+}
+
+#[test]
+fn test_select_multiple_ctrl_click_toggles_once() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(
+            Url::parse(
+                "data:text/html,<!DOCTYPE html><select id=select multiple size=5 style=\"position:absolute;left:0;top:0;width:200px;border:0;padding:0;font-size:20px\"><option selected>one</option><option>two</option><option>three</option><option>four</option><option>five</option></select>",
+            )
+            .unwrap(),
+        )
+        .build();
+
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+
+    ctrl_click_at_point(&webview, Point2D::new(20., 60.), MouseButton::Primary);
+    ctrl_click_at_point(&webview, Point2D::new(20., 84.), MouseButton::Primary);
+    ctrl_click_at_point(&webview, Point2D::new(20., 60.), MouseButton::Primary);
+    spin_input_events(&servo_test);
+    assert_eq!(
+        JSValue::String("0,3".into()),
         selected_option_indices(&servo_test, &webview)
     );
 }

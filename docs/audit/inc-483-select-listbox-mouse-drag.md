@@ -27,8 +27,10 @@ than the first selected row as its anchor on the next Shift+click.
 
 `test_select_multiple_mouse_drag_range_selection` verifies dragging from the
 second row through the fourth row selects the contiguous row range after mouseup.
-Focused regressions pass for Shift+click ranges, ordinary row activation,
-keyboard focus/toggling, and Ctrl+Shift additive ranges.
+`test_select_listbox_mouse_drag_moves_selection` covers single-selection drag
+movement, and `test_select_multiple_ctrl_click_toggles_once` covers the
+click-suppression requirement. Focused regressions pass for Shift+click ranges,
+ordinary row activation, keyboard focus/toggling, and Ctrl+Shift additive ranges.
 
 ## Deferred
 
