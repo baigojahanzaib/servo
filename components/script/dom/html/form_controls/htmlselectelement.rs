@@ -1083,9 +1083,11 @@ impl Activatable for HTMLSelectElement {
         if !event.IsTrusted() {
             return;
         }
+        let element = self.upcast::<Element>();
         if self
             .upcast::<HTMLElement>()
-            .is_form_element_disabled(cx.no_gc())
+            .is_form_element_disabled(cx.no_gc()) ||
+            element.state().contains(ElementState::OPEN)
         {
             return;
         }

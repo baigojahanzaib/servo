@@ -6046,6 +6046,18 @@ fn test_accessibility_select_expanded_state() {
     update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
     assert_eq!(select_node(&tree).data().is_expanded(), Some(true));
 
+    let (target_node, target_tree) = select_node(&tree).locate();
+    servo_test.servo.forward_accessibility_action(ActionRequest {
+        action: Action::Click,
+        target_tree,
+        target_node,
+        data: None,
+    });
+    for _ in 0..10 {
+        servo_test.servo.spin_event_loop();
+    }
+    assert_eq!(delegate.number_of_controls_shown.get(), 2);
+
     let _ = evaluate_javascript(
         &servo_test,
         _webview.clone(),
