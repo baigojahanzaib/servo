@@ -8,6 +8,7 @@
 use std::fmt;
 
 use atomic_refcell::AtomicRef;
+use html5ever::{local_name, ns};
 use layout_api::{
     GenericLayoutData, HTMLCanvasData, HTMLMediaData, LayoutDataTrait, LayoutElement, LayoutNode,
     LayoutNodeType, PseudoElementChain, SVGElementData, TextAreaSize, TrustedNodeAddress,
@@ -147,12 +148,33 @@ impl ServoLayoutNode<'_> {
         if !self.is_in_ua_widget() {
             return false;
         }
-        self.node
+        if self
+            .node
             .containing_shadow_root_for_layout()
             .is_some_and(|shadow_root| {
                 ServoLayoutElement::from(shadow_root.get_host_for_layout())
                     .accessibility_preserves_ua_widget_contents()
             })
+        {
+            return true;
+        }
+
+        // User-agent shadow nodes with explicit roles are intentional semantic
+        // widget contents rather than private implementation details. Include
+        // their descendants as well: semantic rows commonly contain the text
+        // runs that carry their accessible names.
+        let mut current = Some(self.node);
+        while let Some(node) = current {
+            if let Some(element) = node.downcast::<Element>() &&
+                ServoLayoutElement::from(element)
+                    .attribute(&ns!(), &local_name!("role"))
+                    .is_some()
+            {
+                return true;
+            }
+            current = node.parent_node_ref();
+        }
+        false
     }
 }
 

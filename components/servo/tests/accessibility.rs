@@ -6001,7 +6001,7 @@ fn test_accessibility_option_disabled_state() {
 
 #[test]
 fn test_accessibility_select_expanded_state() {
-    let url = "data:text/html,<!DOCTYPE html><select aria-label='Choices'><option selected>One</option><option>Two</option></select>";
+    let url = "data:text/html,<!DOCTYPE html><select aria-label='Choices'><option selected>One</option><option disabled>Two</option></select>";
     let (servo_test, delegate, _webview, mut tree) = build_webview_and_tree(url);
     fn select_node<'tree>(
         tree: &'tree accesskit_consumer::Tree,
@@ -6093,7 +6093,7 @@ fn test_accessibility_select_listbox_semantics() {
     let url = concat!(
         "data:text/html,<!DOCTYPE html>",
         "<select id='multiple' multiple aria-label='Choices'>",
-        "<option selected>One</option><option>Two</option>",
+        "<option selected>One</option><option disabled>Two</option>",
         "</select>",
         "<select id='sized' size='2' aria-label='More'>",
         "<option selected>Three</option><option>Four</option>",
@@ -6117,6 +6117,18 @@ fn test_accessibility_select_listbox_semantics() {
     assert_eq!(sized.data().has_popup(), None);
     assert_eq!(sized.orientation(), Some(Orientation::Vertical));
     assert_eq!(sized.value(), None);
+    let options: Vec<_> = multiple.children().collect();
+    assert_eq!(options.len(), 2);
+    assert!(options.iter().all(|option| option.role() == Role::ListBoxOption));
+    assert_eq!(options[0].data().label().as_deref(), Some("One"));
+    assert_eq!(options[0].data().is_selected(), Some(true));
+    assert_eq!(options[1].data().label().as_deref(), Some("Two"));
+    assert_eq!(options[1].data().is_selected(), Some(false));
+    assert!(options[1].data().is_disabled());
+    assert_eq!(
+        options[0].children().next().map(|text| text.value()),
+        Some(Some("One".into()))
+    );
 
     let _ = evaluate_javascript(
         &servo_test,
@@ -6153,6 +6165,129 @@ fn test_accessibility_select_listbox_semantics() {
     assert_eq!(select.orientation(), Some(Orientation::Vertical));
     assert_eq!(select.value(), None);
     assert_eq!(select.data().is_expanded(), None);
+}
+
+#[test]
+fn test_accessibility_select_listbox_option_row_mutations() {
+    let url = concat!(
+        "data:text/html,<!DOCTYPE html>",
+        "<select id='select' size='2' aria-label='Choices'>",
+        "<option selected>One</option><option>Two</option>",
+        "</select>"
+    );
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let option_states = |tree: &accesskit_consumer::Tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let select = find_first_matching_node(root, |node| {
+            node.data().html_id() == Some("select")
+        })
+        .expect("select should be exposed");
+        select
+            .children()
+            .filter(|child| child.role() == Role::ListBoxOption)
+            .map(|option| {
+                (
+                    option.data().label().unwrap_or_default().to_owned(),
+                    option.data().is_selected().unwrap_or_default(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        option_states(&tree),
+        vec![("One".to_owned(), true), ("Two".to_owned(), false)]
+    );
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('select').selectedIndex = 1;",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_eq!(
+        option_states(&tree),
+        vec![("One".to_owned(), false), ("Two".to_owned(), true)]
+    );
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.querySelector('#select option').remove();",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_eq!(option_states(&tree), vec![("Two".to_owned(), true)]);
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "const option = document.createElement('option'); option.textContent = 'Three'; document.getElementById('select').appendChild(option);",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_eq!(
+        option_states(&tree),
+        vec![("Two".to_owned(), true), ("Three".to_owned(), false)]
+    );
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('select').removeAttribute('size');",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_eq!(option_states(&tree).len(), 0);
+}
+
+#[test]
+fn test_accessibility_select_listbox_option_click_action() {
+    let url = concat!(
+        "data:text/html,<!DOCTYPE html>",
+        "<select id='select' size='3' aria-label='Choices'>",
+        "<option selected>One</option><option disabled>Two</option><option>Three</option>",
+        "</select>"
+    );
+    let (servo_test, _delegate, webview, mut tree) = build_webview_and_tree(url);
+    fn option<'tree>(
+        tree: &'tree accesskit_consumer::Tree,
+        label: &str,
+    ) -> accesskit_consumer::NodeRef<'tree> {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_first_matching_node(root, |node| {
+            node.role() == Role::ListBoxOption && node.label().as_deref() == Some(label)
+        })
+        .unwrap_or_else(|| panic!("option {label} should be exposed"))
+    }
+    assert!(option(&tree, "One").data().supports_action(Action::Click));
+    assert!(!option(&tree, "Two").data().supports_action(Action::Click));
+    assert!(option(&tree, "Three").data().supports_action(Action::Click));
+
+    let (target_node, target_tree) = option(&tree, "Three").locate();
+    servo_test.servo.forward_accessibility_action(ActionRequest {
+        action: Action::Click,
+        target_tree,
+        target_node,
+        data: None,
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    while evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('select').selectedIndex"
+    ) != Ok(JSValue::Number(2.0)) &&
+        std::time::Instant::now() < deadline
+    {
+        servo_test.servo.spin_event_loop();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(
+        Ok(JSValue::Number(2.0)),
+        evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "document.getElementById('select').selectedIndex"
+        )
+    );
+    update_tree_after_min_updates(&servo_test, &_delegate, &mut tree, 1);
+    assert_eq!(option(&tree, "Three").data().is_selected(), Some(true));
 }
 
 #[test]
