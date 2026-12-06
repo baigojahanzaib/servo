@@ -40,3 +40,40 @@ During drag, apply the active state inside the anchor/end range and restore the
 cached state outside it. Defer change notification until release. Keep keyboard
 and click behavior unchanged. Autoscroll remains a separate follow-up unless a
 small integration point already exists.
+
+## Implementation outcome (2026-12-06)
+
+Implemented Chromium-aligned active mouse selection:
+
+- `mouse_down_shadow_option` computes the active selection state up front:
+  Ctrl/Command on an already-selected option begins a subtractive drag; all
+  other gestures select. Both shift-click and drag run with notifications
+  suppressed.
+- `drag_shadow_option_to` applies the active state inside the anchor/end range
+  and restores the post-mousedown cached selection outside it during
+  contraction.
+- The drag handler captures `initial_selection` before mousedown and
+  `cached_selection` after mousedown (matching Chromium, which caches the state
+  when the anchor is set after the initial mousedown mutation).
+- `finish_mouse_selection_drag` on mouse release compares current selectedness
+  to the initial pre-gesture state and sends the deferred `input`/`change`
+  notification only if the selection actually changed.
+- Autoscroll remains unimplemented; it requires integration with Servo's
+  scrolling/input behavior and is a separate follow-up.
+
+Regression coverage added in `components/servo/tests/embedder_controls.rs`:
+
+- `test_select_multiple_ctrl_drag_restores_contracted_selection` — Ctrl-drag
+  extending then contracting restores cached selectedness outside the final
+  range.
+- `test_select_multiple_ctrl_drag_deselects_from_selected_anchor` —
+  Ctrl-drag from an already selected option deselects the dragged range.
+- `test_select_listbox_mouse_selection_notifies_on_release` — a single-select
+  listbox row click produces exactly one `input` then `change` event pair,
+  observed after release.
+
+Test harness note: the user-interaction task that carries the deferred
+notification runs after the input-event task completes; tests must pump the
+script event loop (one `evaluate_javascript` round trip is sufficient) before
+reading `events.join(',')`. The first notification test initially failed only
+because the harness read the result before the queued task ran.
