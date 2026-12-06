@@ -601,7 +601,7 @@ impl DocumentEventHandler {
             self.current_cursor.set(None);
         }
 
-        self.hide_alt_image_tooltip();
+        self.hide_tooltip();
 
         self.current_hover_target.set(None);
         self.most_recent_mousemove_point.set(None);
@@ -900,7 +900,7 @@ impl DocumentEventHandler {
         let previous_hover_target = self.current_hover_target.get();
         self.current_hover_target.set(new_hover_target.as_deref());
 
-        self.update_image_alt_text(cx, new_hover_target.as_deref());
+        self.update_hover_tooltip(cx, new_hover_target.as_deref());
 
         // If the new hover target is an anchor with a status value, inform the embedder
         // of the new value.
@@ -933,28 +933,64 @@ impl DocumentEventHandler {
         }
     }
 
-    /// Notify the embedder about the current image alt text, if found.
-    fn update_image_alt_text(&self, cx: &mut JSContext, current: Option<&Element>) {
-        let alt_text_of = |element: Option<&Element>| {
-            element
-                .filter(|element| element.is::<HTMLImageElement>())
-                .and_then(|image| image.get_attribute_string_ref(&local_name!("alt")))
-                .filter(|alt| !alt.is_empty())
-                .map(|alt| alt.value().to_string())
-        };
+    /// Notify the embedder about the current element's tooltip text, if found.
+    ///
+    /// The `title` attribute applies from the nearest inclusive ancestor that
+    /// has the attribute; an empty value suppresses ancestor tooltip text.
+    /// If no title attribute applies, preserve Servo's legacy image `alt`
+    /// tooltip behavior.
+    fn update_hover_tooltip(&self, cx: &mut JSContext, current: Option<&Element>) {
+        let new_tooltip = current.and_then(|element| {
+            let mut title_attribute_found = false;
+            let mut title_tooltip = None;
+            for node in element
+                .upcast::<Node>()
+                .inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::Yes)
+            {
+                let Some(html_element) = node.downcast::<HTMLElement>() else {
+                    continue;
+                };
+                let title_owner = html_element.upcast::<Element>();
+                if !title_owner.has_attribute(&local_name!("title")) {
+                    continue;
+                }
+                title_attribute_found = true;
+                if let Some(title) = title_owner
+                    .get_attribute_string_ref(&local_name!("title"))
+                    .filter(|title| !title.is_empty())
+                {
+                    title_tooltip = Some((title.value().to_string(), Dom::from_ref(html_element)));
+                }
+                break;
+            }
+            title_tooltip.or_else(|| {
+                if title_attribute_found {
+                    return None;
+                }
+                let image_element = element.downcast::<HTMLImageElement>()?;
+                image_element
+                    .upcast::<Element>()
+                    .get_attribute_string_ref(&local_name!("alt"))
+                    .filter(|alt| !alt.is_empty())
+                    .map(|alt| {
+                        (
+                            alt.value().to_string(),
+                            Dom::from_ref(image_element.upcast::<HTMLElement>()),
+                        )
+                    })
+            })
+        });
 
-        let new_alt_text = alt_text_of(current);
         let mut last_tooltip = self.last_tooltip.borrow_mut();
-        if last_tooltip.as_deref() == new_alt_text.as_deref() {
+        if last_tooltip.as_deref() == new_tooltip.as_ref().map(|(text, _)| text.as_str()) {
             return;
         }
 
         let document = self.window.Document();
         let embedder_controls = document.embedder_controls();
 
-        let (Some(alt_text), Some(image_element), Some(point)) = (
-            new_alt_text,
-            current.and_then(|element| element.downcast::<HTMLImageElement>()),
+        let (Some((text, element)), Some(point)) = (
+            new_tooltip,
             self.most_recent_mousemove_point.get(),
         ) else {
             *last_tooltip = None;
@@ -962,16 +998,11 @@ impl DocumentEventHandler {
             return;
         };
 
-        *last_tooltip = Some(alt_text.clone());
-        embedder_controls.show_tooltip(
-            cx,
-            alt_text,
-            image_element.upcast::<HTMLElement>(),
-            point.cast_unit(),
-        );
+        *last_tooltip = Some(text.clone());
+        embedder_controls.show_tooltip(cx, text, &element, point.cast_unit());
     }
 
-    fn hide_alt_image_tooltip(&self) {
+    fn hide_tooltip(&self) {
         *self.last_tooltip.borrow_mut() = None;
         self.window.Document().embedder_controls().hide_tooltip();
     }
@@ -1124,7 +1155,7 @@ impl DocumentEventHandler {
 
         let mouse_button = mouse_button_event.button;
         if mouse_button_event.action == MouseButtonAction::Down {
-            self.hide_alt_image_tooltip();
+            self.hide_tooltip();
             self.button_click_state
                 .safe_borrow_mut(cx.no_gc())
                 .on_mouse_down(mouse_button, hit_test_result.point_in_frame);
