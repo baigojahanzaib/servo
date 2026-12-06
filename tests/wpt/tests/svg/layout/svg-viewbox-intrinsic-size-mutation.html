@@ -1,0 +1,63 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>Inline SVG intrinsic aspect ratio follows viewBox mutations</title>
+<link rel=help href="https://svgwg.org/svg2-draft/coords.html#ViewBoxAttribute">
+<link rel=help href="https://svgwg.org/svg2-draft/coords.html#IntrinsicSizing">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<div id="container" style="width: 500px">
+  <svg id="parsed" viewBox="0 0 2 1" style="display: block; height: 100px"></svg>
+</div>
+<script>
+const container = document.getElementById("container");
+const svgNS = "http://www.w3.org/2000/svg";
+const widthOf = svg => svg.getBoundingClientRect().width;
+
+function makeSvg(t, viewBox) {
+  const svg = document.createElementNS(svgNS, "svg");
+  svg.style.cssText = "display: block; height: 100px";
+  if (viewBox !== undefined) {
+    svg.setAttribute("viewBox", viewBox);
+  }
+  container.append(svg);
+  t.add_cleanup(() => svg.remove());
+  return svg;
+}
+
+test(t => {
+  const svg = makeSvg(t, "0 0 2 1");
+  const withoutViewBox = makeSvg(t);
+  assert_equals(widthOf(svg), 200, "a 2:1 viewBox supplies the initial ratio");
+  svg.removeAttribute("viewBox");
+  assert_equals(widthOf(svg), widthOf(withoutViewBox), "the ratio is cleared");
+  svg.setAttribute("viewBox", "0 0 1 1");
+  assert_equals(widthOf(svg), 100, "the replacement ratio is used");
+}, "Removing and re-adding viewBox updates intrinsic sizing");
+
+test(t => {
+  const svg = makeSvg(t, "0 0 2 1");
+  const withoutViewBox = makeSvg(t);
+  const viewBox = svg.getAttributeNode("viewBox");
+  viewBox.value = "0 0 1 1";
+  assert_equals(widthOf(svg), 100, "changing the Attr value updates the ratio");
+  svg.removeAttributeNode(viewBox);
+  assert_equals(widthOf(svg), widthOf(withoutViewBox), "removing the Attr clears the ratio");
+}, "Attr mutations update the same intrinsic sizing state");
+
+test(t => {
+  const svg = makeSvg(t, "0 0 2 1");
+  const attr = document.createAttributeNS("urn:test", "test:viewBox");
+  attr.value = "0 0 4 1";
+  svg.setAttributeNodeNS(attr);
+  assert_equals(widthOf(svg), 200, "a foreign attribute cannot supply the ratio");
+}, "A namespaced attribute with the same local name is not an SVG viewBox");
+
+test(t => {
+  const svg = document.getElementById("parsed");
+  const clone = svg.cloneNode();
+  container.append(clone);
+  t.add_cleanup(() => clone.remove());
+  assert_equals(widthOf(svg), 200, "parser-created attribute");
+  assert_equals(widthOf(clone), 200, "cloned attribute");
+}, "HTML parsing and cloning initialize the aspect ratio");
+</script>
