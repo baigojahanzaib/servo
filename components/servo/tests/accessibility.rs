@@ -6585,6 +6585,56 @@ fn test_accessibility_select_listbox_scroll_bounds() {
         one.y1 <= listbox.y0 + 0.1,
         "first option should move above the visible listbox after End: listbox {listbox:?}, one {one:?}"
     );
+
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let listbox_node = find_first_matching_node(root, |node| node.role() == Role::ListBox)
+        .expect("listbox should remain exposed");
+    assert!(listbox_node.data().clips_children());
+    let scroll_y = listbox_node
+        .data()
+        .scroll_y()
+        .expect("listbox should expose its vertical scroll position");
+    let scroll_y_max = listbox_node
+        .data()
+        .scroll_y_max()
+        .expect("listbox should expose its vertical scroll range");
+    assert!(scroll_y > 0.0, "End should scroll the listbox vertically");
+    assert!(scroll_y <= scroll_y_max);
+
+    let option = |label| {
+        find_first_matching_node(root, |node| {
+            node.role() == Role::ListBoxOption && node.data().label().as_deref() == Some(label)
+        })
+        .unwrap_or_else(|| panic!("option {label} should remain in the tree"))
+    };
+    assert_eq!(
+        common_filter(&option("One")),
+        FilterResult::ExcludeSubtree,
+        "the clipped first option should be hidden from platform consumers"
+    );
+    assert_eq!(
+        common_filter(&option("Eight")),
+        FilterResult::Include,
+        "the visible last option should remain available to platform consumers"
+    );
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "const select=document.getElementById('select'); select.removeAttribute('multiple'); select.removeAttribute('size');",
+    );
+    update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_first_matching_node(root, |node| node.data().html_id() == Some("select"))
+            .is_some_and(|select| select.role() == Role::ComboBox)
+    });
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let select = find_first_matching_node(root, |node| node.data().html_id() == Some("select"))
+        .expect("select should remain exposed");
+    assert_eq!(select.role(), Role::ComboBox);
+    assert!(!select.data().clips_children());
+    assert_eq!(select.data().scroll_y(), None);
+    assert_eq!(select.data().scroll_y_max(), None);
 }
 
 #[test]

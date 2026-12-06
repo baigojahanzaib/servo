@@ -825,7 +825,20 @@ impl AccessibilityTree {
             let Some(node) = self.node_for_opaque(opaque) else {
                 continue;
             };
+            let listbox_metadata_target = {
+                let node = node.borrow();
+                node.parent().and_then(|parent| {
+                    let parent_ref = parent.borrow();
+                    (parent_ref.is_native_select_element() && parent_ref.role() == Role::ListBox)
+                        .then(|| parent.clone())
+                })
+            };
             node.borrow_mut().set_scroll_offset(offset, range, update);
+            if let Some(listbox) = listbox_metadata_target {
+                listbox
+                    .borrow_mut()
+                    .set_scroll_metadata(offset, range, update);
+            }
         }
 
         let sticky_nodes: Vec<_> = self.sticky_nodes.iter().copied().collect();
