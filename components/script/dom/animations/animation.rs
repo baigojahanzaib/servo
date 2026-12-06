@@ -502,7 +502,7 @@ impl Animation {
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#finishing-an-animation>
-    fn finish_animation(&self) {
+    fn finish_animation(&self, cx: &mut js::context::JSContext) {
         let was_finished = self.finished.get();
         let end_time = self.effect_end_time_ms();
         // Finish: hold at the end time (for forwards playback).
@@ -518,6 +518,11 @@ impl Animation {
         if let Some(hold_time) = self.hold_time.get().filter(|time| time.is_finite()) {
             self.set_compiled_paused_progress(hold_time);
         }
+        // Promise resolution is synchronous in `finish()`: resolving with
+        // this animation must immediately inspect a script-defined `then`
+        // property, even though the finish event itself is dispatched at the
+        // next animation-event flush.
+        self.resolve_finished_promise(cx);
         if let Some(effect) = self.associated_effect.get() {
             effect.update_animation_manager_registration(&self);
             if !was_finished {
@@ -892,8 +897,8 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-finish>
-    fn Finish(&self) {
-        self.finish_animation();
+    fn Finish(&self, cx: &mut js::context::JSContext) {
+        self.finish_animation(cx);
     }
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-onfinish>
     event_handler!(finish, GetOnfinish, SetOnfinish);
