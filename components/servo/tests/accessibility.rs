@@ -2546,6 +2546,7 @@ fn test_accessibility_datalist_combobox() {
         input_node(&tree, "explicit").data().auto_complete(),
         Some(AutoComplete::Both)
     );
+    assert_eq!(input_node(&tree, "text").data().is_expanded(), Some(false));
     let root = assert_tree_structure_and_get_root_web_area(&tree);
     let datalist = find_first_matching_node(root.clone(), |node| {
         node.data().html_id() == Some("cities")
@@ -4128,6 +4129,40 @@ fn test_accessibility_slider_orientation() {
     })
     .expect("Tree should still include the slider");
     assert_eq!(horizontal.orientation(), Some(Orientation::Vertical));
+}
+
+#[test]
+fn test_accessibility_widget_orientation_defaults() {
+    let url = concat!(
+        "data:text/html,<!DOCTYPE html>",
+        "<div role='menu' aria-label='Menu'></div>",
+        "<div role='menubar' aria-label='Menu bar'></div>",
+        "<div role='tablist' aria-label='Tabs'></div>",
+        "<div role='toolbar' aria-label='Toolbar'></div>",
+        "<div role='tree' aria-label='Tree'></div>",
+        "<div role='treegrid' aria-label='Tree grid'></div>"
+    );
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let node_by_label = |label: &str| {
+        find_first_matching_node(root.clone(), |node| node.label().as_deref() == Some(label))
+            .unwrap_or_else(move || panic!("{label} should be exposed"))
+    };
+    assert_eq!(node_by_label("Menu").orientation(), Some(Orientation::Vertical));
+    assert_eq!(
+        node_by_label("Menu bar").orientation(),
+        Some(Orientation::Horizontal)
+    );
+    assert_eq!(
+        node_by_label("Tabs").orientation(),
+        Some(Orientation::Horizontal)
+    );
+    assert_eq!(
+        node_by_label("Toolbar").orientation(),
+        Some(Orientation::Horizontal)
+    );
+    assert_eq!(node_by_label("Tree").orientation(), Some(Orientation::Vertical));
+    assert_eq!(node_by_label("Tree grid").orientation(), None);
 }
 
 #[test]
@@ -5948,10 +5983,14 @@ fn test_accessibility_select_listbox_semantics() {
     assert_eq!(multiple.role(), Role::ListBox);
     assert_eq!(multiple.data().is_multiselectable(), true);
     assert_eq!(multiple.data().has_popup(), None);
+    assert_eq!(multiple.orientation(), Some(Orientation::Vertical));
+    assert_eq!(multiple.value(), None);
     let sized = select("sized");
     assert_eq!(sized.role(), Role::ListBox);
     assert_eq!(sized.data().is_multiselectable(), false);
     assert_eq!(sized.data().has_popup(), None);
+    assert_eq!(sized.orientation(), Some(Orientation::Vertical));
+    assert_eq!(sized.value(), None);
 
     let _ = evaluate_javascript(
         &servo_test,
@@ -5967,6 +6006,9 @@ fn test_accessibility_select_listbox_semantics() {
     assert_eq!(select.role(), Role::ComboBox);
     assert_eq!(select.data().is_multiselectable(), false);
     assert_eq!(select.data().has_popup(), Some(HasPopup::Listbox));
+    assert_eq!(select.data().is_expanded(), Some(false));
+    assert_eq!(select.orientation(), None);
+    assert_eq!(select.value().as_deref(), Some("One"));
 
     let _ = evaluate_javascript(
         &servo_test,
@@ -5982,6 +6024,9 @@ fn test_accessibility_select_listbox_semantics() {
     assert_eq!(select.role(), Role::ListBox);
     assert_eq!(select.data().is_multiselectable(), false);
     assert_eq!(select.data().has_popup(), None);
+    assert_eq!(select.orientation(), Some(Orientation::Vertical));
+    assert_eq!(select.value(), None);
+    assert_eq!(select.data().is_expanded(), None);
 }
 
 #[test]

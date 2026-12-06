@@ -2201,8 +2201,9 @@ impl AccessibilityNode {
     }
 
     /// Update orientation from explicit ARIA state and role-specific defaults.
-    /// ARIA defines a horizontal default for sliders and a vertical default for
-    /// scrollbars; other roles remain undefined unless the attribute is explicit.
+    /// ARIA defines horizontal defaults for sliders, menu bars, tab lists, and
+    /// toolbars, and vertical defaults for scrollbars, listboxes, menus, and trees;
+    /// other roles remain undefined unless the attribute is explicit.
     fn update_orientation_from_dom_element(
         &mut self,
         dom_element: &ServoLayoutElement<'_>,
@@ -2217,8 +2218,12 @@ impl AccessibilityNode {
             _ => None,
         };
         let orientation = explicit.or(match self.role() {
-            Role::Slider => Some(Orientation::Horizontal),
-            Role::ScrollBar => Some(Orientation::Vertical),
+            Role::Slider | Role::MenuBar | Role::TabList | Role::Toolbar => {
+                Some(Orientation::Horizontal)
+            },
+            Role::ScrollBar | Role::ListBox | Role::Menu | Role::Tree => {
+                Some(Orientation::Vertical)
+            },
             _ => None,
         });
         self.set_or_clear_orientation(orientation)
@@ -2840,7 +2845,8 @@ impl AccessibilityNode {
             .map(str::to_owned);
         let mut local_damage = LocalAccessibilityDamage::empty();
         let expanded = aria_bool(&local_name!("aria-expanded"))
-            .or_else(|| dom_element.accessibility_native_disclosure_state());
+            .or_else(|| dom_element.accessibility_native_disclosure_state())
+            .or_else(|| (self.role() == Role::ComboBox).then_some(false));
         local_damage.insert(self.set_or_clear_expanded(expanded));
         let expansion_disabled = dom_element
             .attribute(&ns!(), &local_name!("disabled"))
@@ -2971,7 +2977,9 @@ impl AccessibilityNode {
         let value = if is_range_control {
             aria_value_text.map(str::to_owned)
         } else if dom_element.local_name() == &local_name!("select") {
-            dom_element.accessibility_select_value()
+            (self.role() == Role::ComboBox)
+                .then(|| dom_element.accessibility_select_value())
+                .flatten()
         } else {
             dom_element.accessibility_value()
         };
