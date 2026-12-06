@@ -159,10 +159,11 @@ impl ServoLayoutNode<'_> {
             return true;
         }
 
-        // User-agent shadow nodes with explicit roles are intentional semantic
-        // widget contents rather than private implementation details. Include
-        // their descendants as well: semantic rows commonly contain the text
-        // runs that carry their accessible names.
+        // User-agent shadow nodes with explicit roles are intentional widget
+        // contents rather than private implementation details. This includes
+        // presentational nodes whose structure carries geometry or scrolling.
+        // Include their descendants as well: semantic rows commonly contain
+        // the text runs that carry their accessible names.
         let mut current = Some(self.node);
         while let Some(node) = current {
             if let Some(element) = node.downcast::<Element>() &&

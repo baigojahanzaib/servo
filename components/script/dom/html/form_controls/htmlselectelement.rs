@@ -277,6 +277,11 @@ impl UAShadowRoot<ShadowTree> for HTMLSelectElement {
             .unwrap();
 
         let listbox_container = self.create_element_in_ua_shadowroot(cx, local_name!("div"));
+        listbox_container.set_tokenlist_attribute(
+            cx,
+            &local_name!("role"),
+            "presentation".into(),
+        );
         listbox_container.set_string_attribute(
             cx,
             &local_name!("style"),
