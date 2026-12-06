@@ -658,6 +658,39 @@ impl AccessibilityTree {
             }
         }
 
+        let mut listbox_options_by_container: FxHashMap<NodeId, Vec<NodeId>> =
+            FxHashMap::default();
+        for node_id in &ordered_live_node_ids {
+            let Some(node) = self.nodes.get(node_id) else {
+                continue;
+            };
+            let (role, mut ancestor) = {
+                let node = node.borrow();
+                (node.role(), node.parent())
+            };
+            if role != Role::ListBoxOption {
+                continue;
+            }
+            let mut option_container = None;
+            while let Some(current) = ancestor {
+                let (current_id, role, parent) = {
+                    let current = current.borrow();
+                    (current.id(), current.role(), current.parent())
+                };
+                if role == Role::ListBox {
+                    option_container = Some(current_id);
+                    break;
+                }
+                ancestor = parent;
+            }
+            if let Some(container) = option_container {
+                listbox_options_by_container
+                    .entry(container)
+                    .or_default()
+                    .push(*node_id);
+            }
+        }
+
         let mut inferred_positions = FxHashMap::default();
         let mut inferred_levels = FxHashMap::default();
         for (container, items) in list_items_by_container {
@@ -665,6 +698,12 @@ impl AccessibilityTree {
             for (index, (item, nesting_depth)) in items.into_iter().enumerate() {
                 inferred_positions.insert(item, index);
                 inferred_levels.insert(item, nesting_depth.saturating_sub(1));
+            }
+        }
+        for (container, options) in listbox_options_by_container {
+            set_sizes.entry(container).or_insert(options.len());
+            for (index, option) in options.into_iter().enumerate() {
+                inferred_positions.insert(option, index);
             }
         }
 
@@ -676,12 +715,13 @@ impl AccessibilityTree {
             if node.update_size_of_set(set_sizes.get(&node_id).copied()) {
                 update.add(&mut node);
             }
+            if matches!(node.role(), Role::ListItem | Role::ListBoxOption) &&
+                node.aria_pos_in_set().is_none() &&
+                node.update_position_in_set(inferred_positions.get(&node_id).copied())
+            {
+                update.add(&mut node);
+            }
             if node.role() == Role::ListItem {
-                if node.aria_pos_in_set().is_none() &&
-                    node.update_position_in_set(inferred_positions.get(&node_id).copied())
-                {
-                    update.add(&mut node);
-                }
                 let level = node
                     .aria_level()
                     .map(|level| level - 1)

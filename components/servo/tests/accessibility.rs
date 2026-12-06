@@ -3076,6 +3076,63 @@ fn test_accessibility_list_item_marker_style() {
 }
 
 #[test]
+fn test_accessibility_select_listbox_option_positions() {
+    let url = concat!(
+        "data:text/html,<!DOCTYPE html>",
+        "<select id='select' multiple size='5' aria-label='Choices'>",
+        "<option>One</option>",
+        "<optgroup label='Group'><option>Two</option><option>Three</option></optgroup>",
+        "<hr><option>Four</option>",
+        "</select>"
+    );
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let assert_positions = |tree: &accesskit_consumer::Tree,
+                            expected_size,
+                            expected: &[(&str, Option<usize>)]| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let listbox = find_first_matching_node(root, |node| node.role() == Role::ListBox)
+            .expect("Listbox should be exposed");
+        assert_eq!(listbox.data().size_of_set(), expected_size);
+        let options = find_all_matching_nodes_in_tree_order(root, |node| {
+            node.role() == Role::ListBoxOption
+        });
+        assert_eq!(options.len(), expected.len());
+        for (option, (label, position)) in options.iter().zip(expected) {
+            assert_eq!(option.data().label().as_deref(), Some(*label));
+            assert_eq!(option.data().position_in_set(), *position);
+        }
+    };
+    assert_positions(
+        &tree,
+        Some(4),
+        &[
+            ("One", Some(0)),
+            ("Two", Some(1)),
+            ("Three", Some(2)),
+            ("Four", Some(3)),
+        ],
+    );
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "const option=document.createElement('option'); option.textContent='Five'; document.getElementById('select').appendChild(option);",
+    );
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_positions(
+        &tree,
+        Some(5),
+        &[
+            ("One", Some(0)),
+            ("Two", Some(1)),
+            ("Three", Some(2)),
+            ("Four", Some(3)),
+            ("Five", Some(4)),
+        ],
+    );
+}
+
+#[test]
 fn test_accessibility_list_item_position_and_set_size() {
     let url = "data:text/html,<!DOCTYPE html><ul id='list'><li>One</li><li>Two</li><li>Three</li></ul>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
