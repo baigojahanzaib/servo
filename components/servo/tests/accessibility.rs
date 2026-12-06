@@ -6528,6 +6528,66 @@ fn test_accessibility_select_listbox_active_descendant() {
 }
 
 #[test]
+fn test_accessibility_select_listbox_scroll_bounds() {
+    let url = concat!(
+        "data:text/html,<!DOCTYPE html><style>body{margin:0}</style>",
+        "<select id='select' multiple size='3' aria-label='Choices' ",
+        "style='position:absolute;left:0;top:0;width:200px;border:0;padding:0;font-size:20px'>",
+        "<option>One</option><option>Two</option><option>Three</option>",
+        "<optgroup label='Group'><option>Four</option>",
+        "<option>Five</option><option>Six</option><option>Seven</option><option>Eight</option></optgroup>",
+        "</select>"
+    );
+    let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
+    let geometry = |tree: &accesskit_consumer::Tree| {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        let listbox = find_first_matching_node(root, |node| node.role() == Role::ListBox)?;
+        let option = |label| {
+            find_first_matching_node(root, |node| {
+                node.role() == Role::ListBoxOption && node.data().label().as_deref() == Some(label)
+            })
+        };
+        Some((
+            listbox.bounding_box()?,
+            option("One")?.bounding_box()?,
+            option("Eight")?.bounding_box()?,
+        ))
+    };
+
+    let Some((listbox, _, eight)) = geometry(&tree) else {
+        panic!("listbox and options should have initial bounds");
+    };
+    assert!(
+        eight.y0 > listbox.y1,
+        "last option should start outside the visible listbox: listbox {listbox:?}, eight {eight:?}"
+    );
+
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('select').focus()",
+    );
+    press_named_key_with_modifiers(&webview, NamedKey::End, Modifiers::empty());
+    update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
+        geometry(tree).is_some_and(|(listbox, _, eight)| {
+            eight.y0 >= listbox.y0 && eight.y1 <= listbox.y1 + 0.1
+        })
+    });
+
+    let Some((listbox, one, eight)) = geometry(&tree) else {
+        panic!("listbox and options should have bounds after scrolling");
+    };
+    assert!(
+        eight.y0 >= listbox.y0 && eight.y1 <= listbox.y1 + 0.1,
+        "last option should move into the visible listbox after End: listbox {listbox:?}, eight {eight:?}"
+    );
+    assert!(
+        one.y1 <= listbox.y0 + 0.1,
+        "first option should move above the visible listbox after End: listbox {listbox:?}, one {one:?}"
+    );
+}
+
+#[test]
 fn test_accessibility_select_value_and_mutation() {
     let url = "data:text/html,<!DOCTYPE html>               <select id='select' aria-label='Choices'><option>One</option><option selected>Two</option></select>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
