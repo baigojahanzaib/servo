@@ -586,6 +586,85 @@ fn test_select_listbox_mouse_selection_notifies_on_release() {
 }
 
 #[test]
+fn test_select_multiple_drag_autoscroll_extends_selection() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let rows = (0..30)
+        .map(|index| format!("<option>row{index}</option>"))
+        .collect::<String>();
+    let url = Url::parse(&format!(
+        "data:text/html,<!DOCTYPE html><select id=select multiple size=4 style=\"position:absolute;left:0;top:0;width:200px;border:0;padding:0;font-size:20px\">{rows}</select>"
+    ))
+    .unwrap();
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(url)
+        .build();
+
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "window.events=[]; const select=document.getElementById('select'); select.addEventListener('input',()=>events.push('input')); select.addEventListener('change',()=>events.push('change'));",
+    );
+
+    let start = DevicePoint::new(20., 36.).into();
+    webview.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(start)));
+    webview.notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(
+        MouseButtonAction::Down,
+        MouseButton::Primary,
+        start,
+    )));
+    let below = DevicePoint::new(20., 300.).into();
+    webview.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(below)));
+    for _ in 0..600 {
+        servo_test.servo().spin_event_loop();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    // Notification is deferred until release even though autoscroll ticks mutated the selection.
+    assert_eq!(
+        JSValue::String("".into()),
+        evaluate_javascript(&servo_test, webview.clone(), "events.join(',')").unwrap()
+    );
+
+    webview.notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(
+        MouseButtonAction::Up,
+        MouseButton::Primary,
+        below,
+    )));
+    spin_input_events(&servo_test);
+
+    let Ok(JSValue::Number(selected_after_release)) = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "select.selectedOptions.length",
+    ) else {
+        panic!("selectedOptions.length should evaluate to a number");
+    };
+    assert!(
+        selected_after_release >= 5.0,
+        "autoscroll should extend the selection beyond the visible rows, got {selected_after_release}"
+    );
+
+    // Autoscroll stops at release: further idle time must not extend the selection.
+    for _ in 0..300 {
+        servo_test.servo().spin_event_loop();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        Ok(JSValue::Number(selected_after_release)),
+        evaluate_javascript(&servo_test, webview.clone(), "select.selectedOptions.length")
+    );
+
+    let _ = evaluate_javascript(&servo_test, webview.clone(), "0");
+    assert_eq!(
+        JSValue::String("input,change".into()),
+        evaluate_javascript(&servo_test, webview.clone(), "events.join(',')").unwrap()
+    );
+}
+
+#[test]
 fn test_select_multiple_keyboard_focus_and_toggle() {
     let servo_test = ServoTest::new();
     let delegate = Rc::new(WebViewDelegateImpl::default());

@@ -41,6 +41,7 @@ use crate::dom::csp::CspReporting;
 use crate::dom::document::RefreshRedirectDue;
 use crate::dom::eventsource::EventSourceTimeoutCallback;
 use crate::dom::geolocation::geolocation::GeolocationTimeoutCallback;
+use crate::dom::html::htmlselectelement::SelectListboxAutoscrollCallback;
 use crate::dom::globalscope::GlobalScope;
 #[cfg(feature = "testbinding")]
 use crate::dom::testbinding::TestBindingCallback;
@@ -209,6 +210,7 @@ impl RootedOneshotTimerOrJsCallback {
 #[derive(JSTraceable, MallocSizeOf)]
 pub(crate) enum OneshotTimerCallback {
     XhrTimeout(XHRTimeoutCallback),
+    SelectListboxAutoscroll(SelectListboxAutoscrollCallback),
     EventSourceTimeout(EventSourceTimeoutCallback),
     /// <https://www.w3.org/TR/geolocation/#dom-positionoptions-timeout>
     GeolocationTimeout(GeolocationTimeoutCallback),
@@ -234,6 +236,7 @@ impl OneshotTimerCallback {
     fn invoke(self, cx: &mut JSContext, global: &GlobalScope) {
         match self {
             OneshotTimerCallback::XhrTimeout(callback) => callback.invoke(cx),
+            OneshotTimerCallback::SelectListboxAutoscroll(callback) => callback.invoke(cx),
             OneshotTimerCallback::EventSourceTimeout(callback) => callback.invoke(),
             OneshotTimerCallback::GeolocationTimeout(callback) => callback.invoke(),
             #[cfg(feature = "testbinding")]
