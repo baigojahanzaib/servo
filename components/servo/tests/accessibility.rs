@@ -5995,6 +5995,43 @@ fn test_accessibility_option_disabled_state() {
 }
 
 #[test]
+fn test_accessibility_select_expanded_state() {
+    let url = "data:text/html,<!DOCTYPE html><select aria-label='Choices'><option selected>One</option><option>Two</option></select>";
+    let (servo_test, delegate, _webview, mut tree) = build_webview_and_tree(url);
+    fn select_node<'tree>(
+        tree: &'tree accesskit_consumer::Tree,
+    ) -> accesskit_consumer::NodeRef<'tree> {
+        let root = assert_tree_structure_and_get_root_web_area(tree);
+        find_first_matching_node(root, |node| node.role() == Role::ComboBox)
+            .expect("select should be exposed")
+    }
+    assert_eq!(select_node(&tree).data().is_expanded(), Some(false));
+
+    let (target_node, target_tree) = select_node(&tree).locate();
+    servo_test.servo.forward_accessibility_action(ActionRequest {
+        action: Action::Click,
+        target_tree,
+        target_node,
+        data: None,
+    });
+    servo_test.spin(|| delegate.number_of_controls_shown.get() == 0);
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_eq!(select_node(&tree).data().is_expanded(), Some(true));
+
+    let control = delegate
+        .controls_shown
+        .borrow_mut()
+        .pop()
+        .expect("select control should be shown");
+    let servo::EmbedderControl::SelectElement(select) = control else {
+        panic!("expected select control");
+    };
+    select.submit();
+    update_tree_after_min_updates(&servo_test, &delegate, &mut tree, 1);
+    assert_eq!(select_node(&tree).data().is_expanded(), Some(false));
+}
+
+#[test]
 fn test_accessibility_select_listbox_semantics() {
     let url = concat!(
         "data:text/html,<!DOCTYPE html>",

@@ -1031,6 +1031,12 @@ impl<'dom> ServoLayoutElement<'dom> {
         (parent_element.local_name() == &local_name!("details")).then(|| is_open(parent_element))
     }
 
+    /// Whether this `<select>` element's embedder-owned picker is open.
+    pub fn accessibility_select_open_state(&self) -> Option<bool> {
+        (self.element.local_name() == &local_name!("select"))
+            .then(|| self.element.get_state_for_layout().contains(ElementState::OPEN))
+    }
+
     /// Whether this is a `<dialog>` element whose live state is modal.
     pub fn accessibility_is_modal_dialog(&self) -> bool {
         self.element.local_name() == &local_name!("dialog") &&

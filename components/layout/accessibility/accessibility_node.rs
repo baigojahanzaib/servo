@@ -2844,9 +2844,17 @@ impl AccessibilityNode {
             .filter(|value| !value.is_empty())
             .map(str::to_owned);
         let mut local_damage = LocalAccessibilityDamage::empty();
+        let combobox_expanded = (self.role() == Role::ComboBox).then(|| {
+            if dom_element.local_name() == &local_name!("select") {
+                dom_element.accessibility_select_open_state()
+            } else {
+                None
+            }
+            .unwrap_or(false)
+        });
         let expanded = aria_bool(&local_name!("aria-expanded"))
             .or_else(|| dom_element.accessibility_native_disclosure_state())
-            .or_else(|| (self.role() == Role::ComboBox).then_some(false));
+            .or(combobox_expanded);
         local_damage.insert(self.set_or_clear_expanded(expanded));
         let expansion_disabled = dom_element
             .attribute(&ns!(), &local_name!("disabled"))
