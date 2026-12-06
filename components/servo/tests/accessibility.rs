@@ -6459,10 +6459,11 @@ fn test_accessibility_select_listbox_active_descendant() {
     );
     update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
         let root = assert_tree_structure_and_get_root_web_area(tree);
-        find_first_matching_node(root, |node| node.role() == Role::ListBox)
-            .is_some_and(|listbox| listbox.active_descendant().is_none())
+        let listbox = find_first_matching_node(root, |node| node.role() == Role::ListBox);
+        let focused_id = tree.state().focus().map(|node| node.id());
+        listbox.is_some_and(|listbox| focused_id != Some(listbox.id()))
     });
-    assert_eq!(active_state(&tree).0, None);
+    assert_eq!(active_state(&tree).0, two);
 }
 
 #[test]

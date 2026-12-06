@@ -202,6 +202,7 @@ enum SelectListboxVisualRow {
         label: String,
         indented: bool,
         focused: bool,
+        show_focus_ring: bool,
     },
     Separator,
     Group {
@@ -216,6 +217,7 @@ fn select_listbox_option_row(
     option: &HTMLOptionElement,
     indented: bool,
     focused: bool,
+    show_focus_ring: bool,
 ) -> SelectListboxVisualRow {
     let label = option.displayed_label();
     let label = itertools::join(label.str().split_whitespace(), " ");
@@ -226,6 +228,7 @@ fn select_listbox_option_row(
         label: label.trim().to_owned(),
         indented,
         focused,
+        show_focus_ring,
     }
 }
 
@@ -560,10 +563,12 @@ impl HTMLSelectElement {
         let focused_option = self.keyboard_focused_option.get();
         let control_focused = self.upcast::<Element>().focus_state();
         let is_focused = |option: &HTMLOptionElement| {
-            control_focused &&
-                focused_option
-                    .as_ref()
-                    .is_some_and(|focused| **focused == *option)
+            focused_option
+                .as_ref()
+                .is_some_and(|focused| **focused == *option)
+        };
+        let show_focus_ring = |option: &HTMLOptionElement| {
+            control_focused && is_focused(option)
         };
         for node in self.upcast::<Node>().children() {
             if let Some(option) = node.downcast::<HTMLOptionElement>() {
@@ -573,6 +578,7 @@ impl HTMLSelectElement {
                     &option,
                     false,
                     is_focused(&option),
+                    show_focus_ring(&option),
                 ));
                 option_index += 1;
             } else if node.is::<HTMLHRElement>() {
@@ -587,6 +593,7 @@ impl HTMLSelectElement {
                             &option,
                             true,
                             is_focused(&option),
+                            show_focus_ring(&option),
                         ));
                         option_index += 1;
                     } else if child.is::<HTMLHRElement>() {
@@ -641,6 +648,7 @@ impl HTMLSelectElement {
                     label,
                     indented,
                     focused,
+                    show_focus_ring,
                 } => {
                     row.remove_attribute(cx, &ns!(), &group_attribute);
                     row.set_tokenlist_attribute(cx, &local_name!("role"), "option".into());
@@ -666,7 +674,7 @@ impl HTMLSelectElement {
                     if *disabled {
                         style.push_str(" color: GrayText;");
                     }
-                    if *focused {
+                    if *show_focus_ring {
                         style.push_str(" outline: 1px dotted; outline-offset: -1px;");
                     }
                     if *focused {
