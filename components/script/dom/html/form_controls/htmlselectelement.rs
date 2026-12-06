@@ -949,6 +949,33 @@ impl HTMLSelectElement {
         self.keyboard_focused_index(cx)
     }
 
+    fn shift_activate_shadow_option(&self, cx: &mut JSContext, index: usize) {
+        let options = self.rooted_options(cx.no_gc());
+        if options
+            .get(index)
+            .is_none_or(|option| option.is_option_disabled(cx.no_gc()))
+        {
+            return;
+        }
+
+        let stored_anchor_index = self.selection_anchor_option.get().and_then(|anchor| {
+            options.iter().position(|option| **option == *anchor)
+        });
+        if stored_anchor_index.is_none() {
+            self.selection_anchor_option.clear();
+        }
+        let anchor_index = stored_anchor_index.unwrap_or_else(|| {
+            let anchor_index = options
+                .iter()
+                .position(|option| option.Selected())
+                .unwrap_or(index);
+            self.selection_anchor_option
+                .set(Some(&options[anchor_index]));
+            anchor_index
+        });
+        self.select_range_to_index(cx, anchor_index, index, false);
+    }
+
     fn select_range_to_focus(&self, cx: &mut JSContext, index: usize) {
         let Some(anchor_index) = self.selection_anchor_index(cx) else {
             return;
@@ -1878,10 +1905,16 @@ impl Activatable for HTMLSelectElement {
         }
         if self.Multiple() || self.display_size() != 1 {
             if let Some(index) = self.shadow_option_index_from_target(target) {
-                let additive = event
-                    .downcast::<MouseEvent>()
-                    .is_some_and(|event| event.CtrlKey() || event.MetaKey());
-                self.activate_shadow_option(cx, index, additive);
+                let mouse_event = event.downcast::<MouseEvent>();
+                if mouse_event.as_ref().is_some_and(|event| event.ShiftKey()) &&
+                    self.Multiple()
+                {
+                    self.shift_activate_shadow_option(cx, index);
+                } else {
+                    let additive = mouse_event
+                        .is_some_and(|event| event.CtrlKey() || event.MetaKey());
+                    self.activate_shadow_option(cx, index, additive);
+                }
             }
             return;
         }
