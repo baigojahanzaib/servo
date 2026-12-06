@@ -388,6 +388,64 @@ fn test_select_multiple_shift_range_selection() {
 }
 
 #[test]
+fn test_select_multiple_ctrl_shift_extends_selection() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(
+            Url::parse(
+                "data:text/html,<!DOCTYPE html><select id=select multiple size=6><option selected>one</option><option>two</option><option>three</option><option>four</option><option>five</option><option>six</option></select>",
+            )
+            .unwrap(),
+        )
+        .build();
+
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+    let _ = evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('select').focus()",
+    );
+
+    for _ in 0..2 {
+        press_named_key_with_modifiers(&webview, NamedKey::ArrowDown, Modifiers::CONTROL);
+    }
+    spin_input_events(&servo_test);
+    assert_eq!(
+        JSValue::String("0".into()),
+        selected_option_indices(&servo_test, &webview)
+    );
+
+    let ctrl_shift = Modifiers::CONTROL | Modifiers::SHIFT;
+    for (key, expected) in [
+        (NamedKey::ArrowDown, "0,2,3"),
+        (NamedKey::ArrowDown, "0,2,3,4"),
+        (NamedKey::ArrowUp, "0,2,3,4"),
+    ] {
+        press_named_key_with_modifiers(&webview, key, ctrl_shift);
+        spin_input_events(&servo_test);
+        assert_eq!(
+            JSValue::String(expected.into()),
+            selected_option_indices(&servo_test, &webview)
+        );
+    }
+
+    for expected in ["0,2,4", "0,2,3,4"] {
+        for state in [KeyState::Down, KeyState::Up] {
+            let mut event = KeyboardEvent::from_state_and_key(state, Key::Character(" ".into()));
+            event.event.modifiers = ctrl_shift;
+            webview.notify_input_event(InputEvent::Keyboard(event));
+        }
+        spin_input_events(&servo_test);
+        assert_eq!(
+            JSValue::String(expected.into()),
+            selected_option_indices(&servo_test, &webview)
+        );
+    }
+}
+
+#[test]
 fn test_select_listbox_page_key_navigation() {
     let servo_test = ServoTest::new();
     let delegate = Rc::new(WebViewDelegateImpl::default());
