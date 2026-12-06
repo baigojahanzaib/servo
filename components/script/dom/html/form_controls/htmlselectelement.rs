@@ -939,6 +939,26 @@ impl HTMLSelectElement {
     }
 
     fn select_range_to_focus(&self, cx: &mut JSContext, index: usize) {
+        let Some(anchor_index) = self.selection_anchor_index(cx) else {
+            return;
+        };
+        self.select_range_to_index(cx, anchor_index, index, false);
+    }
+
+    fn add_range_from_focus_to_index(&self, cx: &mut JSContext, index: usize) {
+        let Some(start_index) = self.keyboard_focused_index(cx) else {
+            return;
+        };
+        self.select_range_to_index(cx, start_index, index, true);
+    }
+
+    fn select_range_to_index(
+        &self,
+        cx: &mut JSContext,
+        start_index: usize,
+        index: usize,
+        preserve_existing: bool,
+    ) {
         let options = self.rooted_options(cx.no_gc());
         let Some(focused) = options.get(index) else {
             return;
@@ -946,15 +966,13 @@ impl HTMLSelectElement {
         if focused.is_option_disabled(cx.no_gc()) {
             return;
         }
-        let Some(anchor_index) = self.selection_anchor_index(cx) else {
-            return;
-        };
-        let start = anchor_index.min(index);
-        let end = anchor_index.max(index);
+        let start = start_index.min(index);
+        let end = start_index.max(index);
         let mut selection_did_change = false;
         for (option_index, option) in options.iter().enumerate() {
-            let selected = (start..=end).contains(&option_index) &&
+            let in_range = (start..=end).contains(&option_index) &&
                 !option.is_option_disabled(cx.no_gc());
+            let selected = in_range || (preserve_existing && option.Selected());
             let option_did_change = option.Selected() != selected;
             selection_did_change |= option_did_change;
             option.set_selectedness(cx.no_gc(), selected);
@@ -1763,7 +1781,9 @@ impl VirtualMethods for HTMLSelectElement {
             if is_navigation_key && !keyboard_event.AltKey() {
                 self.clear_typeahead();
                 if let Some(index) = self.keyboard_option_index(cx, &key) {
-                    if self.Multiple() && keyboard_event.ShiftKey() && !focus_only_modifier {
+                    if self.Multiple() && keyboard_event.ShiftKey() && focus_only_modifier {
+                        self.add_range_from_focus_to_index(cx, index);
+                    } else if self.Multiple() && keyboard_event.ShiftKey() && !focus_only_modifier {
                         self.select_range_to_focus(cx, index);
                     } else if self.Multiple() && focus_only_modifier && !keyboard_event.ShiftKey() {
                         self.move_keyboard_focus(cx, index, false);
