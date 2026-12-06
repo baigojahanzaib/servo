@@ -332,7 +332,7 @@ impl Event {
 
         let mut target = DomRoot::from_ref(target);
 
-        // Save the original dispatch target. Keyboard default actions need the
+        // Save the original dispatch target. Default and activation behaviors need the
         // element the event was originally fired on, not the retargeted host.
         let original_target = target.clone();
 
@@ -739,7 +739,7 @@ impl Event {
                 // Step 12.1. If event’s canceled flag is unset, then run activationTarget’s
                 // activation behavior with event.
                 if !self.DefaultPrevented() {
-                    activatable.activation_behavior(cx, self, &target);
+                    activatable.activation_behavior(cx, self, &original_target);
                 }
                 // Step 12.2. Otherwise, if activationTarget has legacy-canceled-activation behavior, then run
                 // activationTarget’s legacy-canceled-activation behavior.
