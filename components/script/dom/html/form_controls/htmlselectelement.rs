@@ -108,6 +108,15 @@ const SELECTED_OPTION_ROW_STYLE: &str = "
     background: Highlight;
 ";
 
+const GROUP_LABEL_ROW_STYLE: &str = "
+    display: block;
+    padding: 0 2px;
+    line-height: 1.2;
+    min-height: 1lh;
+    white-space: pre;
+    font-weight: bold;
+";
+
 const SEPARATOR_ROW_STYLE: &str = "
     display: block;
     padding: 0;
@@ -183,6 +192,7 @@ pub(crate) struct HTMLSelectElement {
 
 struct SelectListboxVisualRow {
     option_index: Option<usize>,
+    group_label: bool,
     selected: bool,
     disabled: bool,
     label: String,
@@ -522,6 +532,7 @@ impl HTMLSelectElement {
                 let label = itertools::join(label.str().split_whitespace(), " ");
                 rows.push(SelectListboxVisualRow {
                     option_index: Some(option_index),
+                    group_label: false,
                     selected: option.Selected(),
                     disabled: option.is_option_disabled(cx.no_gc()),
                     label: label.trim().to_owned(),
@@ -530,11 +541,19 @@ impl HTMLSelectElement {
             } else if node.is::<HTMLHRElement>() {
                 rows.push(SelectListboxVisualRow {
                     option_index: None,
+                    group_label: false,
                     selected: false,
                     disabled: false,
                     label: String::new(),
                 });
-            } else if node.is::<HTMLOptGroupElement>() {
+            } else if let Some(optgroup) = node.downcast::<HTMLOptGroupElement>() {
+                rows.push(SelectListboxVisualRow {
+                    option_index: None,
+                    group_label: true,
+                    selected: false,
+                    disabled: false,
+                    label: optgroup.Label().str().trim().to_owned(),
+                });
                 let mut children: Vec<_> = node.children().collect();
                 children.reverse();
                 pending.extend(children);
@@ -646,11 +665,16 @@ impl HTMLSelectElement {
                         },
                     );
                 } else {
-                    row.set_tokenlist_attribute(cx, &local_name!("role"), "separator".into());
                     row.remove_attribute(cx, &ns!(), &index_name);
                     row.remove_attribute(cx, &ns!(), &local_name!("aria-selected"));
                     row.remove_attribute(cx, &ns!(), &local_name!("aria-disabled"));
-                    row.set_string_attribute(cx, &local_name!("style"), SEPARATOR_ROW_STYLE.into());
+                    if visual_row.group_label {
+                        row.remove_attribute(cx, &ns!(), &local_name!("role"));
+                        row.set_string_attribute(cx, &local_name!("style"), GROUP_LABEL_ROW_STYLE.into());
+                    } else {
+                        row.set_tokenlist_attribute(cx, &local_name!("role"), "separator".into());
+                        row.set_string_attribute(cx, &local_name!("style"), SEPARATOR_ROW_STYLE.into());
+                    }
                 }
 
                 let row_node = row.upcast::<Node>();
