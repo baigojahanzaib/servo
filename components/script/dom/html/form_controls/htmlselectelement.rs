@@ -108,6 +108,15 @@ const SELECTED_OPTION_ROW_STYLE: &str = "
     background: Highlight;
 ";
 
+const SEPARATOR_ROW_STYLE: &str = "
+    display: block;
+    padding: 0;
+    margin: 2px 0;
+    border-top: 1px solid GrayText;
+    line-height: 0;
+    min-height: 0;
+";
+
 const CHEVRON_CONTAINER_STYLE: &str = "
     background-image: url('data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"180\" height=\"180\" viewBox=\"0 0 180 180\"> <path d=\"M10 50h160L90 130z\" style=\"fill:currentcolor\"/> </svg>');
     background-size: 100%;
@@ -170,6 +179,13 @@ pub(crate) struct HTMLSelectElement {
     shadow_tree: DomRefCell<Option<ShadowTree>>,
     typeahead_buffer: DomRefCell<String>,
     typeahead_last_key_time: Cell<Option<std::time::Instant>>,
+}
+
+struct SelectListboxVisualRow {
+    option_index: Option<usize>,
+    selected: bool,
+    disabled: bool,
+    label: String,
 }
 
 /// Holds handles to all elements in the UA shadow tree
@@ -495,6 +511,38 @@ impl HTMLSelectElement {
         }
     }
 
+    fn listbox_visual_rows(&self, cx: &mut JSContext) -> Vec<SelectListboxVisualRow> {
+        let mut rows = Vec::new();
+        let mut option_index = 0;
+        let mut pending: Vec<_> = self.upcast::<Node>().children().collect();
+        pending.reverse();
+        while let Some(node) = pending.pop() {
+            if let Some(option) = node.downcast::<HTMLOptionElement>() {
+                let label = option.displayed_label();
+                let label = itertools::join(label.str().split_whitespace(), " ");
+                rows.push(SelectListboxVisualRow {
+                    option_index: Some(option_index),
+                    selected: option.Selected(),
+                    disabled: option.is_option_disabled(cx.no_gc()),
+                    label: label.trim().to_owned(),
+                });
+                option_index += 1;
+            } else if node.is::<HTMLHRElement>() {
+                rows.push(SelectListboxVisualRow {
+                    option_index: None,
+                    selected: false,
+                    disabled: false,
+                    label: String::new(),
+                });
+            } else if node.is::<HTMLOptGroupElement>() {
+                let mut children: Vec<_> = node.children().collect();
+                children.reverse();
+                pending.extend(children);
+            }
+        }
+        rows
+    }
+
     pub(crate) fn update_shadow_tree(&self, cx: &mut JSContext) {
         let shadow_tree = self.shadow_tree(cx);
 
@@ -556,63 +604,54 @@ impl HTMLSelectElement {
             .collect();
         if is_listbox {
             let document = self.owner_document();
-            let options: Vec<_> = self
-                .list_of_options(cx.no_gc())
-                .enumerate()
-                .map(|(index, option)| {
-                    let label = option.displayed_label();
-                    let label = itertools::join(label.str().split_whitespace(), " ");
-                    (
-                        index,
-                        option.Selected(),
-                        option.is_option_disabled(cx.no_gc()),
-                        label.trim().to_owned(),
-                    )
-                })
-                .collect();
-            for (index, selected, disabled, label) in &options {
-                let index = *index;
+            let visual_rows = self.listbox_visual_rows(cx);
+            for (row_index, visual_row) in visual_rows.iter().enumerate() {
                 let row = existing_rows
-                    .get(index)
+                    .get(row_index)
                     .and_then(|node| node.downcast::<Element>().map(DomRoot::from_ref))
                     .unwrap_or_else(|| {
                         self.create_element_in_ua_shadowroot(cx, local_name!("div"))
                     });
-                row.set_tokenlist_attribute(cx, &local_name!("role"), "option".into());
-                row.set_string_attribute(
-                    cx,
-                    &LocalName::from("data-select-option-index"),
-                    index.to_string().into(),
-                );
-                row.set_string_attribute(
-                    cx,
-                    &local_name!("aria-selected"),
-                    if *selected { "true" } else { "false" }.into(),
-                );
-                if *disabled {
-                    row.set_string_attribute(cx, &local_name!("aria-disabled"), "true".into());
-                } else {
-                    row.remove_attribute(cx, &ns!(), &local_name!("aria-disabled"));
-                }
-                row.set_string_attribute(
-                    cx,
-                    &local_name!("style"),
-                    if *disabled {
-                        format!(
-                            "{} color: GrayText;",
-                            if *selected {
-                                SELECTED_OPTION_ROW_STYLE
-                            } else {
-                                OPTION_ROW_STYLE
-                            }
-                        )
-                        .into()
-                    } else if *selected {
-                        SELECTED_OPTION_ROW_STYLE.into()
+                let index_name = LocalName::from("data-select-option-index");
+                if let Some(index) = visual_row.option_index {
+                    row.set_tokenlist_attribute(cx, &local_name!("role"), "option".into());
+                    row.set_string_attribute(cx, &index_name, index.to_string().into());
+                    row.set_string_attribute(
+                        cx,
+                        &local_name!("aria-selected"),
+                        if visual_row.selected { "true" } else { "false" }.into(),
+                    );
+                    if visual_row.disabled {
+                        row.set_string_attribute(cx, &local_name!("aria-disabled"), "true".into());
                     } else {
-                        OPTION_ROW_STYLE.into()
-                    },
-                );
+                        row.remove_attribute(cx, &ns!(), &local_name!("aria-disabled"));
+                    }
+                    row.set_string_attribute(
+                        cx,
+                        &local_name!("style"),
+                        if visual_row.disabled {
+                            format!(
+                                "{} color: GrayText;",
+                                if visual_row.selected {
+                                    SELECTED_OPTION_ROW_STYLE
+                                } else {
+                                    OPTION_ROW_STYLE
+                                }
+                            )
+                            .into()
+                        } else if visual_row.selected {
+                            SELECTED_OPTION_ROW_STYLE.into()
+                        } else {
+                            OPTION_ROW_STYLE.into()
+                        },
+                    );
+                } else {
+                    row.set_tokenlist_attribute(cx, &local_name!("role"), "separator".into());
+                    row.remove_attribute(cx, &ns!(), &index_name);
+                    row.remove_attribute(cx, &ns!(), &local_name!("aria-selected"));
+                    row.remove_attribute(cx, &ns!(), &local_name!("aria-disabled"));
+                    row.set_string_attribute(cx, &local_name!("style"), SEPARATOR_ROW_STYLE.into());
+                }
 
                 let row_node = row.upcast::<Node>();
                 if let Some(text) = row_node
@@ -620,11 +659,11 @@ impl HTMLSelectElement {
                     .and_then(|node| node.downcast::<Text>().map(DomRoot::from_ref))
                 {
                     let character_data = text.upcast::<CharacterData>();
-                    if character_data.Data().str() != label.as_str() {
-                        character_data.SetData(cx, label.clone().into());
+                    if character_data.Data().str() != visual_row.label.as_str() {
+                        character_data.SetData(cx, visual_row.label.clone().into());
                     }
                 } else {
-                    let text = Text::new(cx, label.clone().into(), &document);
+                    let text = Text::new(cx, visual_row.label.clone().into(), &document);
                     row_node.AppendChild(cx, text.upcast::<Node>()).unwrap();
                 }
                 if row_node.GetParentNode().is_none() {
@@ -635,7 +674,7 @@ impl HTMLSelectElement {
                         .unwrap();
                 }
             }
-            for row in existing_rows.iter().skip(options.len()) {
+            for row in existing_rows.iter().skip(visual_rows.len()) {
                 row.remove_self(cx);
             }
         } else {

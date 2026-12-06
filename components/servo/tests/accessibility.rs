@@ -6291,6 +6291,20 @@ fn test_accessibility_select_listbox_option_click_action() {
 }
 
 #[test]
+fn test_accessibility_select_listbox_separator_row() {
+    let url = "data:text/html,<!DOCTYPE html><select size='4' aria-label='Choices'><option>One</option><hr><option>Two</option></select>";
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let listbox = find_first_matching_node(root, |node| node.role() == Role::ListBox)
+        .expect("listbox select should be exposed");
+    let roles: Vec<_> = listbox.children().map(|child| child.role()).collect();
+    assert_eq!(
+        roles,
+        vec![Role::ListBoxOption, Role::Splitter, Role::ListBoxOption]
+    );
+}
+
+#[test]
 fn test_accessibility_select_value_and_mutation() {
     let url = "data:text/html,<!DOCTYPE html>               <select id='select' aria-label='Choices'><option>One</option><option selected>Two</option></select>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
