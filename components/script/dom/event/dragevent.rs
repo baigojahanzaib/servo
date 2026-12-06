@@ -76,9 +76,9 @@ impl DragEvent {
             cancelable,
             view,
             detail,
-            screen_point,
-            client_point,
-            page_point,
+            screen_point.to_f64(),
+            client_point.to_f64(),
+            page_point.to_f64(),
             modifiers,
             button,
             buttons,
@@ -107,8 +107,8 @@ impl DragEventMethods<crate::DomTypeHolder> for DragEvent {
         let cancelable = EventCancelable::from(init.parent.parent.parent.parent.cancelable);
         let scroll_offset = window.scroll_offset(cx);
         let page_point = Point2D::new(
-            scroll_offset.x as i32 + init.parent.clientX,
-            scroll_offset.y as i32 + init.parent.clientY,
+            f64::from(scroll_offset.x) + *init.parent.clientX,
+            f64::from(scroll_offset.y) + *init.parent.clientY,
         );
         let ev = DragEvent::new_uninitialized_with_proto(cx, window, proto);
         ev.mouseevent.initialize_mouse_event(
@@ -117,8 +117,8 @@ impl DragEventMethods<crate::DomTypeHolder> for DragEvent {
             cancelable,
             init.parent.parent.parent.view.as_deref(),
             init.parent.parent.parent.detail,
-            Point2D::new(init.parent.screenX, init.parent.screenY),
-            Point2D::new(init.parent.clientX, init.parent.clientY),
+            Point2D::new(*init.parent.screenX, *init.parent.screenY),
+            Point2D::new(*init.parent.clientX, *init.parent.clientY),
             page_point,
             init.parent.parent.modifiers(),
             init.parent.button.into(),

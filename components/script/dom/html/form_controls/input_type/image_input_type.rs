@@ -7,7 +7,6 @@ use std::cell::{Cell, Ref};
 use euclid::Point2D;
 use js::context::JSContext;
 use script_bindings::cell::DomRefCell;
-use script_bindings::codegen::GenericBindings::MouseEventBinding::MouseEventMethods;
 use script_bindings::domstring::DOMString;
 use script_bindings::inheritance::Castable;
 use script_bindings::root::Dom;
@@ -81,10 +80,8 @@ impl ImageInputType {
             return;
         };
         let rect = input.upcast::<Node>().client_rect(cx);
-        self.selected_coordinate.set(Point2D::new(
-            mouse_event.ClientX() - rect.origin.x,
-            mouse_event.ClientY() - rect.origin.y,
-        ));
+        self.selected_coordinate
+            .set(mouse_event.client_point() - rect.origin.to_vector());
     }
 
     pub(crate) fn selected_coordinate(&self) -> Point2D<i32, CSSPixel> {
