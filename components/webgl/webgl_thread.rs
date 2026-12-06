@@ -412,13 +412,25 @@ impl WebGLThread {
             return;
         }
 
-        // Rather than doing version detection, it does not hurt to enable GL_POINT_SPRITE and
-        // PROGRAM_POINT_SIZE always.
+        // GL_POINT_SPRITE only exists in compatibility profiles; in core
+        // profiles point sprite coordinates are always enabled and the enum
+        // itself is invalid, producing GL_INVALID_ENUM on every context
+        // creation (macOS only offers core profile for GL 3.2+).
         const GL_POINT_SPRITE: u32 = 0x8861;
-        unsafe { gl_context_data.gl.enable(GL_POINT_SPRITE) };
-        let error = unsafe { gl_context_data.gl.get_error() };
-        if error != 0 {
-            warn!("Error enabling GL point sprites: {error}");
+        const GL_CONTEXT_PROFILE_MASK: u32 = 0x9126;
+        const GL_CONTEXT_CORE_PROFILE_BIT: i32 = 0x1;
+        let version = gl_context_data.gl.version();
+        let is_core_profile = (version.major, version.minor) >= (3, 2);
+        let is_core_profile = is_core_profile &&
+            unsafe { gl_context_data.gl.get_parameter_i32(GL_CONTEXT_PROFILE_MASK) } &
+                GL_CONTEXT_CORE_PROFILE_BIT !=
+                0;
+        if !is_core_profile {
+            unsafe { gl_context_data.gl.enable(GL_POINT_SPRITE) };
+            let error = unsafe { gl_context_data.gl.get_error() };
+            if error != 0 {
+                warn!("Error enabling GL point sprites: {error}");
+            }
         }
 
         unsafe { gl_context_data.gl.enable(gl::PROGRAM_POINT_SIZE) };
