@@ -200,7 +200,7 @@ impl SpecificInputType for ColorInputType {
 
     fn attribute_mutated(
         &self,
-        _cx: &mut JSContext,
+        cx: &mut JSContext,
         input: &HTMLInputElement,
         attr: AttrRef<'_>,
         _mutation: AttributeMutation,
@@ -220,7 +220,7 @@ impl SpecificInputType for ColorInputType {
 
     fn unbind_from_tree(
         &self,
-        _cx: &mut JSContext,
+        cx: &mut JSContext,
         input: &HTMLInputElement,
         _form_owner: Option<DomRoot<HTMLFormElement>>,
         _context: &UnbindContext,
@@ -228,7 +228,7 @@ impl SpecificInputType for ColorInputType {
         input
             .owner_document()
             .embedder_controls()
-            .hide_embedder_control_for_element(input.upcast());
+            .hide_embedder_control_for_element(cx.no_gc(), input.upcast());
     }
 }
 

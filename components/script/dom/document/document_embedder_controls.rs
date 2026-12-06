@@ -13,7 +13,7 @@ use embedder_traits::{
     EmbedderControlRequest, EmbedderControlResponse, EmbedderMsg, PipelineRect, TooltipRequest,
 };
 use euclid::{Point2D, Rect, Size2D};
-use js::context::JSContext;
+use js::context::{JSContext, NoGC};
 use net_traits::CoreResourceMsg;
 use net_traits::filemanager_thread::FileManagerThreadMsg;
 use rustc_hash::FxHashMap;
@@ -179,17 +179,17 @@ impl DocumentEmbedderControls {
         }
     }
 
-    pub(crate) fn hide_all_embedder_controls(&self) {
-        self.hide_embedder_controls_given(|_| false)
+    pub(crate) fn hide_all_embedder_controls(&self, no_gc: &NoGC) {
+        self.hide_embedder_controls_given(no_gc, |_| false)
     }
 
-    pub(crate) fn hide_embedder_control_for_element(&self, element: &Element) {
-        self.hide_embedder_controls_given(|control_element| {
+    pub(crate) fn hide_embedder_control_for_element(&self, no_gc: &NoGC, element: &Element) {
+        self.hide_embedder_controls_given(no_gc, |control_element| {
             control_element.node() != element.upcast()
         })
     }
 
-    fn hide_embedder_controls_given<Callback>(&self, callback: Callback)
+    fn hide_embedder_controls_given<Callback>(&self, no_gc: &NoGC, callback: Callback)
     where
         Callback: Fn(&ControlElement) -> bool,
     {
@@ -198,6 +198,9 @@ impl DocumentEmbedderControls {
             .retain(|index, control_element| {
                 if callback(control_element) {
                     return true;
+                }
+                if let ControlElement::Select(select_element) = control_element {
+                    select_element.cancel_embedder_response(no_gc);
                 }
                 let id = EmbedderControlId {
                     webview_id: self.window.webview_id(),
