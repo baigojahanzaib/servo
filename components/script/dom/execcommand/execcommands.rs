@@ -38,6 +38,39 @@ fn is_command_listed_in_miscellaneous_section(command_name: CommandName) -> bool
     )
 }
 
+/// <https://w3c.github.io/input-events/#dom-inputevent-data>
+fn command_input_data(command: CommandName, value: &DOMString) -> Option<DOMString> {
+    match command {
+        CommandName::InsertText | CommandName::FontName | CommandName::CreateLink => {
+            Some(value.clone())
+        },
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod command_data_tests {
+    use super::{CommandName, DOMString, command_input_data};
+
+    #[test]
+    fn data_holds_the_proposed_font_name_and_link() {
+        for (command, text) in [
+            (CommandName::FontName, "  monospace  "),
+            (CommandName::CreateLink, "about.html"),
+            (CommandName::InsertText, "example"),
+        ] {
+            let value = DOMString::from(text);
+            assert_eq!(command_input_data(command, &value).unwrap().str(), text);
+        }
+    }
+
+    #[test]
+    fn formatting_without_text_data_still_uses_null() {
+        let value = DOMString::from("unused");
+        assert!(command_input_data(CommandName::Bold, &value).is_none());
+    }
+}
+
 fn bump_selection_out_of_invalid_node(cx: &mut JSContext, selection: &Selection) -> Result<(), ()> {
     // Note: Here we make sure that if the selection range starts or ends inside of an HTML
     //       comment or PI, we get it out of there before trying to edit things. Trying to
@@ -313,8 +346,8 @@ impl DocumentExecCommandSupport for Document {
 
             // Step 4.2. Fire an event named "beforeinput" at affected editing host using InputEvent,
             // with its bubbles and cancelable attributes initialized to true, and its data attribute
-            // populated for text insertion commands per Input Events Level 2.
-            let input_data = (command == CommandName::InsertText).then(|| value.clone());
+            // populated per Input Events Level 2.
+            let input_data = command_input_data(command, &value);
             let event = InputEvent::new(
                 cx,
                 window,
@@ -358,7 +391,7 @@ impl DocumentExecCommandSupport for Document {
         }
 
         // Step 5. Take the action for command, passing value to the instructions as an argument.
-        let input_data = (command == CommandName::InsertText).then(|| value.clone());
+        let input_data = command_input_data(command, &value);
         let result = command.execute(cx, self, &selection, value);
         // Step 6. If the previous step returned false, return false.
         if !result {
