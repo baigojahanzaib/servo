@@ -6400,7 +6400,7 @@ fn test_accessibility_select_listbox_active_descendant() {
         "data:text/html,<!DOCTYPE html>",
         "<select id='select' multiple size='3' aria-label='Choices'>",
         "<optgroup label='Group'>",
-        "<option selected>One</option><option>Two</option><option>Three</option>",
+        "<option selected>One</option><option>Two</option><option selected>Three</option>",
         "</optgroup>",
         "</select>"
     );
@@ -6419,8 +6419,12 @@ fn test_accessibility_select_listbox_active_descendant() {
             listbox.active_descendant().map(|node| node.id()),
             option("One"),
             option("Two"),
+            option("Three"),
         )
     };
+
+    let (active, _, _, three) = active_state(&tree);
+    assert_eq!(active, three);
 
     let _ = evaluate_javascript(
         &servo_test,
@@ -6432,8 +6436,8 @@ fn test_accessibility_select_listbox_active_descendant() {
         find_first_matching_node(root, |node| node.role() == Role::ListBox)
             .is_some_and(|listbox| listbox.active_descendant().is_some())
     });
-    let (active, one, two) = active_state(&tree);
-    assert_eq!(active, one);
+    let (active, _, two, three) = active_state(&tree);
+    assert_eq!(active, three);
     assert_eq!(
         Ok(JSValue::Null),
         evaluate_javascript(
@@ -6442,14 +6446,14 @@ fn test_accessibility_select_listbox_active_descendant() {
             "document.getElementById('select').getAttribute('aria-activedescendant')",
         )
     );
-    press_named_key_with_modifiers(&webview, NamedKey::ArrowDown, Modifiers::CONTROL);
+    press_named_key_with_modifiers(&webview, NamedKey::ArrowUp, Modifiers::CONTROL);
     update_tree_until(&servo_test, &delegate, &mut tree, |tree| {
         let root = assert_tree_structure_and_get_root_web_area(tree);
         find_first_matching_node(root, |node| node.role() == Role::ListBox)
             .and_then(|listbox| listbox.active_descendant())
             .map(|node| node.id()) == two
     });
-    let (active, _, _) = active_state(&tree);
+    let (active, _, _, _) = active_state(&tree);
     assert_eq!(active, two);
 
     let _ = evaluate_javascript(

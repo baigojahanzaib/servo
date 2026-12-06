@@ -560,16 +560,10 @@ impl HTMLSelectElement {
     fn listbox_visual_rows(&self, cx: &mut JSContext) -> Vec<SelectListboxVisualRow> {
         let mut rows = Vec::new();
         let mut option_index = 0;
-        let focused_option = self.keyboard_focused_option.get();
+        let active_index = self.active_option_index(cx);
         let control_focused = self.upcast::<Element>().focus_state();
-        let is_focused = |option: &HTMLOptionElement| {
-            focused_option
-                .as_ref()
-                .is_some_and(|focused| **focused == *option)
-        };
-        let show_focus_ring = |option: &HTMLOptionElement| {
-            control_focused && is_focused(option)
-        };
+        let is_focused = |index: usize| active_index == Some(index);
+        let show_focus_ring = |index: usize| control_focused && is_focused(index);
         for node in self.upcast::<Node>().children() {
             if let Some(option) = node.downcast::<HTMLOptionElement>() {
                 rows.push(select_listbox_option_row(
@@ -577,8 +571,8 @@ impl HTMLSelectElement {
                     option_index,
                     &option,
                     false,
-                    is_focused(&option),
-                    show_focus_ring(&option),
+                    is_focused(option_index),
+                    show_focus_ring(option_index),
                 ));
                 option_index += 1;
             } else if node.is::<HTMLHRElement>() {
@@ -592,8 +586,8 @@ impl HTMLSelectElement {
                             option_index,
                             &option,
                             true,
-                            is_focused(&option),
-                            show_focus_ring(&option),
+                            is_focused(option_index),
+                            show_focus_ring(option_index),
                         ));
                         option_index += 1;
                     } else if child.is::<HTMLHRElement>() {
@@ -893,7 +887,7 @@ impl HTMLSelectElement {
             .collect()
     }
 
-    fn keyboard_focused_index(&self, cx: &mut JSContext) -> Option<usize> {
+    fn stored_keyboard_focused_index(&self, cx: &mut JSContext) -> Option<usize> {
         let options = self.rooted_options(cx.no_gc());
         if let Some(focused) = self.keyboard_focused_option.get() {
             if let Some(index) = options
@@ -904,14 +898,23 @@ impl HTMLSelectElement {
             }
             self.keyboard_focused_option.clear();
         }
-        options
-            .iter()
-            .position(|option| option.Selected())
-            .or_else(|| {
-                options
-                    .iter()
-                    .position(|option| !option.is_option_disabled(cx.no_gc()))
-            })
+        None
+    }
+
+    fn active_option_index(&self, cx: &mut JSContext) -> Option<usize> {
+        self.stored_keyboard_focused_index(cx).or_else(|| {
+            self.rooted_options(cx.no_gc())
+                .iter()
+                .rposition(|option| option.Selected())
+        })
+    }
+
+    fn keyboard_focused_index(&self, cx: &mut JSContext) -> Option<usize> {
+        self.active_option_index(cx).or_else(|| {
+            self.rooted_options(cx.no_gc())
+                .iter()
+                .position(|option| !option.is_option_disabled(cx.no_gc()))
+        })
     }
 
     fn move_keyboard_focus(&self, cx: &mut JSContext, index: usize, update_anchor: bool) {
