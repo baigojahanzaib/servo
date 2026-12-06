@@ -224,6 +224,75 @@ impl PointerEvent {
     }
 }
 
+/// Resolve the constructor's two optional orientation representations. Only
+/// derive one representation when the caller did not supply any of its fields.
+fn pointer_orientation(
+    tilt_x: Option<i32>,
+    tilt_y: Option<i32>,
+    altitude: Option<f64>,
+    azimuth: Option<f64>,
+) -> (i32, i32, f64, f64) {
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
+    let tilts_given = tilt_x.is_some() || tilt_y.is_some();
+    let angles_given = altitude.is_some() || azimuth.is_some();
+    let mut x = tilt_x.unwrap_or(0);
+    let mut y = tilt_y.unwrap_or(0);
+    let mut alt = altitude.unwrap_or(FRAC_PI_2);
+    let mut azi = azimuth.unwrap_or(0.0);
+
+    if tilts_given && !angles_given && (-90..=90).contains(&x) && (-90..=90).contains(&y) {
+        (alt, azi) = match (x, y) {
+            (0, 0) => (FRAC_PI_2, 0.0),
+            (0, y) => (
+                f64::from(90 - y.abs()).to_radians(),
+                if y > 0 { FRAC_PI_2 } else { 3.0 * FRAC_PI_2 },
+            ),
+            (x, 0) => (
+                f64::from(90 - x.abs()).to_radians(),
+                if x > 0 { 0.0 } else { PI },
+            ),
+            (x, y) if x.abs() == 90 || y.abs() == 90 => (0.0, 0.0),
+            (x, y) => {
+                let tx = f64::from(x).to_radians().tan();
+                let ty = f64::from(y).to_radians().tan();
+                let angle = ty.atan2(tx);
+                (
+                    tx.hypot(ty).recip().atan(),
+                    if angle < 0.0 { angle + TAU } else { angle },
+                )
+            },
+        };
+    } else if !tilts_given && angles_given && (0.0..=FRAC_PI_2).contains(&alt) && (0.0..=TAU).contains(&azi) {
+        (x, y) = if alt == 0.0 {
+            if azi == 0.0 || azi == TAU {
+                (90, 0)
+            } else if azi == FRAC_PI_2 {
+                (0, 90)
+            } else if azi == PI {
+                (-90, 0)
+            } else if azi == 3.0 * FRAC_PI_2 {
+                (0, -90)
+            } else if azi < FRAC_PI_2 {
+                (90, 90)
+            } else if azi < PI {
+                (-90, 90)
+            } else if azi < 3.0 * FRAC_PI_2 {
+                (-90, -90)
+            } else {
+                (90, -90)
+            }
+        } else {
+            let tan_alt = alt.tan();
+            let round_tilt = |component: f64| {
+                ((component / tan_alt).atan().to_degrees() + 0.5).floor() as i32
+            };
+            (round_tilt(azi.cos()), round_tilt(azi.sin()))
+        };
+    }
+    (x, y, alt, azi)
+}
+
 impl PointerEventMethods<crate::DomTypeHolder> for PointerEvent {
     /// <https://w3c.github.io/pointerevents/#dom-pointerevent-constructor>
     fn Constructor(
@@ -239,6 +308,12 @@ impl PointerEventMethods<crate::DomTypeHolder> for PointerEvent {
         let page_point = Point2D::new(
             scroll_offset.x as i32 + init.parent.clientX,
             scroll_offset.y as i32 + init.parent.clientY,
+        );
+        let (tilt_x, tilt_y, altitude, azimuth) = pointer_orientation(
+            init.tiltX,
+            init.tiltY,
+            init.altitudeAngle.map(|value| *value),
+            init.azimuthAngle.map(|value| *value),
         );
         PointerEvent::new_with_proto(
             cx,
@@ -262,11 +337,11 @@ impl PointerEventMethods<crate::DomTypeHolder> for PointerEvent {
             init.height,
             *init.pressure,
             *init.tangentialPressure,
-            init.tiltX.unwrap_or_default(),
-            init.tiltY.unwrap_or_default(),
+            tilt_x,
+            tilt_y,
             init.twist,
-            *init.altitudeAngle.unwrap_or_default(),
-            *init.azimuthAngle.unwrap_or_default(),
+            altitude,
+            azimuth,
             init.pointerType.clone(),
             init.isPrimary,
             init.coalescedEvents.as_ref_slice(),
@@ -355,5 +430,42 @@ impl PointerEventMethods<crate::DomTypeHolder> for PointerEvent {
     /// <https://dom.spec.whatwg.org/#dom-event-istrusted>
     fn IsTrusted(&self) -> bool {
         self.mouseevent.IsTrusted()
+    }
+}
+
+#[cfg(test)]
+mod orientation_tests {
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+
+    use super::pointer_orientation;
+
+    #[test]
+    fn omitted_orientation_is_upright() {
+        assert_eq!(pointer_orientation(None, None, None, None), (0, 0, FRAC_PI_2, 0.0));
+    }
+
+    #[test]
+    fn tilt_only_uses_axis_or_quadrant() {
+        assert_eq!(pointer_orientation(Some(-45), None, None, None), (-45, 0, FRAC_PI_4, PI));
+        assert_eq!(pointer_orientation(None, Some(-90), None, None), (0, -90, 0.0, 3.0 * FRAC_PI_2));
+        assert_eq!(pointer_orientation(Some(90), Some(-90), None, None), (90, -90, 0.0, 0.0));
+        let (_, _, altitude, azimuth) = pointer_orientation(Some(45), Some(-45), None, None);
+        assert!((altitude - 1.0_f64.hypot(1.0).recip().atan()).abs() < 1e-12);
+        assert!((azimuth - (TAU - FRAC_PI_4)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn spherical_orientation_derives_tilt_only_if_no_tilt_was_supplied() {
+        assert_eq!(pointer_orientation(None, None, Some(0.0), Some(3.0 * FRAC_PI_2)), (0, -90, 0.0, 3.0 * FRAC_PI_2));
+        assert_eq!(pointer_orientation(None, None, Some(0.0), Some(5.0 * FRAC_PI_4)), (-90, -90, 0.0, 5.0 * FRAC_PI_4));
+        assert_eq!(pointer_orientation(None, None, Some(FRAC_PI_4), None), (45, 0, FRAC_PI_4, 0.0));
+        assert_eq!(pointer_orientation(None, None, None, Some(FRAC_PI_4)), (0, 0, FRAC_PI_2, FRAC_PI_4));
+        assert_eq!(pointer_orientation(Some(45), None, None, Some(FRAC_PI_4)), (45, 0, FRAC_PI_2, FRAC_PI_4));
+    }
+
+    #[test]
+    fn out_of_range_supplied_values_are_retained_without_derivation() {
+        assert_eq!(pointer_orientation(Some(i32::MIN), None, None, None), (i32::MIN, 0, FRAC_PI_2, 0.0));
+        assert_eq!(pointer_orientation(None, None, Some(-1.0), None), (0, 0, -1.0, 0.0));
     }
 }
