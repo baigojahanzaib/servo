@@ -347,6 +347,42 @@ fn test_select_multiple_keyboard_focus_and_toggle() {
     );
 }
 
+
+#[test]
+fn test_select_multiple_shift_range_selection() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(
+            Url::parse(
+                "data:text/html,<!DOCTYPE html><select id=select multiple size=4><option selected>one</option><option>two</option><option>three</option><option>four</option></select>",
+            )
+            .unwrap(),
+        )
+        .build();
+
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+    evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('select').focus()",
+    );
+
+    for (key, expected) in [
+        (NamedKey::ArrowDown, "0,1"),
+        (NamedKey::ArrowDown, "0,1,2"),
+        (NamedKey::ArrowUp, "0,1"),
+    ] {
+        press_named_key_with_modifiers(&webview, key, Modifiers::SHIFT);
+        spin_input_events(&servo_test);
+        assert_eq!(
+            JSValue::String(expected.into()),
+            selected_option_indices(&servo_test, &webview)
+        );
+    }
+}
+
 #[test]
 fn test_select_listbox_page_key_navigation() {
     let servo_test = ServoTest::new();

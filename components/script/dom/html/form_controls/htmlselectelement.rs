@@ -191,6 +191,7 @@ pub(crate) struct HTMLSelectElement {
     typeahead_buffer: DomRefCell<String>,
     typeahead_last_key_time: Cell<Option<std::time::Instant>>,
     keyboard_focused_option: MutNullableDom<HTMLOptionElement>,
+    selection_anchor_option: MutNullableDom<HTMLOptionElement>,
 }
 
 enum SelectListboxVisualRow {
@@ -321,6 +322,7 @@ impl HTMLSelectElement {
             typeahead_buffer: Default::default(),
             typeahead_last_key_time: Cell::new(None),
             keyboard_focused_option: Default::default(),
+            selection_anchor_option: Default::default(),
         }
     }
 
@@ -896,7 +898,7 @@ impl HTMLSelectElement {
             })
     }
 
-    fn move_keyboard_focus(&self, cx: &mut JSContext, index: usize) {
+    fn move_keyboard_focus(&self, cx: &mut JSContext, index: usize, update_anchor: bool) {
         let options = self.rooted_options(cx.no_gc());
         let Some(option) = options.get(index) else {
             return;
@@ -911,6 +913,60 @@ impl HTMLSelectElement {
         if changed {
             self.keyboard_focused_option.set(Some(option));
             self.update_shadow_tree(cx);
+        }
+        if update_anchor {
+            self.selection_anchor_option.set(Some(option));
+        }
+    }
+
+    fn selection_anchor_index(&self, cx: &mut JSContext) -> Option<usize> {
+        let options = self.rooted_options(cx.no_gc());
+        if let Some(anchor) = self.selection_anchor_option.get() {
+            if let Some(index) = options.iter().position(|option| **option == *anchor) {
+                return Some(index);
+            }
+            self.selection_anchor_option.clear();
+        }
+        self.keyboard_focused_index(cx)
+    }
+
+    fn select_range_to_focus(&self, cx: &mut JSContext, index: usize) {
+        let options = self.rooted_options(cx.no_gc());
+        let Some(focused) = options.get(index) else {
+            return;
+        };
+        if focused.is_option_disabled(cx.no_gc()) {
+            return;
+        }
+        let Some(anchor_index) = self.selection_anchor_index(cx) else {
+            return;
+        };
+        let start = anchor_index.min(index);
+        let end = anchor_index.max(index);
+        let mut selection_did_change = false;
+        for (option_index, option) in options.iter().enumerate() {
+            let selected = (start..=end).contains(&option_index) &&
+                !option.is_option_disabled(cx.no_gc());
+            let option_did_change = option.Selected() != selected;
+            selection_did_change |= option_did_change;
+            option.set_selectedness(cx.no_gc(), selected);
+            if option_did_change {
+                option.set_dirtiness(true);
+            }
+        }
+
+        let focus_changed = self
+            .keyboard_focused_option
+            .get()
+            .is_none_or(|focused_option| *focused_option != **focused);
+        if focus_changed {
+            self.keyboard_focused_option.set(Some(focused));
+        }
+        if selection_did_change || focus_changed {
+            self.update_shadow_tree(cx);
+        }
+        if selection_did_change {
+            self.send_update_notifications();
         }
     }
 
@@ -1091,6 +1147,7 @@ impl HTMLSelectElement {
         if focus_changed {
             self.keyboard_focused_option.set(Some(option));
         }
+        self.selection_anchor_option.set(Some(option));
         if selection_did_change || focus_changed {
             self.update_shadow_tree(cx);
         }
@@ -1664,7 +1721,7 @@ impl VirtualMethods for HTMLSelectElement {
                     .embedder_controls()
                     .hide_embedder_control_for_element(cx.no_gc(), self.upcast());
                 if let Some(index) = self.keyboard_focused_index(cx) {
-                    self.move_keyboard_focus(cx, index);
+                    self.move_keyboard_focus(cx, index, true);
                 }
                 self.update_shadow_tree(cx);
             }
@@ -1687,13 +1744,14 @@ impl VirtualMethods for HTMLSelectElement {
                 )
             );
             let focus_only_modifier = keyboard_event.CtrlKey() || keyboard_event.MetaKey();
-            let has_disallowed_modifiers = keyboard_event.AltKey() || keyboard_event.ShiftKey();
-            if is_navigation_key && !has_disallowed_modifiers {
+            if is_navigation_key && !keyboard_event.AltKey() {
                 self.clear_typeahead();
                 if let Some(index) = self.keyboard_option_index(cx, &key) {
-                    if self.Multiple() && focus_only_modifier {
-                        self.move_keyboard_focus(cx, index);
-                    } else if !focus_only_modifier {
+                    if self.Multiple() && keyboard_event.ShiftKey() && !focus_only_modifier {
+                        self.select_range_to_focus(cx, index);
+                    } else if self.Multiple() && focus_only_modifier && !keyboard_event.ShiftKey() {
+                        self.move_keyboard_focus(cx, index, false);
+                    } else if !focus_only_modifier && !keyboard_event.ShiftKey() {
                         self.activate_shadow_option(cx, index, false);
                     }
                     self.scroll_shadow_option_into_view(cx, index);
