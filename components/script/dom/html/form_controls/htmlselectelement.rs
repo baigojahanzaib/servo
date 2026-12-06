@@ -168,6 +168,8 @@ pub(crate) struct HTMLSelectElement {
     user_validity: Cell<bool>,
     validity_state: MutNullableDom<ValidityState>,
     shadow_tree: DomRefCell<Option<ShadowTree>>,
+    typeahead_buffer: DomRefCell<String>,
+    typeahead_last_key_time: Cell<Option<std::time::Instant>>,
 }
 
 /// Holds handles to all elements in the UA shadow tree
@@ -260,6 +262,8 @@ impl HTMLSelectElement {
             user_validity: Cell::new(false),
             validity_state: Default::default(),
             shadow_tree: Default::default(),
+            typeahead_buffer: Default::default(),
+            typeahead_last_key_time: Cell::new(None),
         }
     }
 
@@ -753,6 +757,69 @@ impl HTMLSelectElement {
             Some(&shadow_tree.listbox_container),
             None,
         );
+    }
+
+    fn typeahead_option_index(&self, cx: &mut JSContext, character: &str) -> Option<usize> {
+        let options: Vec<_> = self
+            .list_of_options(cx.no_gc())
+            .map(|option| option.as_rooted())
+            .collect();
+        if options.is_empty() {
+            return None;
+        }
+
+        let now = std::time::Instant::now();
+        let character = character.to_lowercase();
+        let mut typeahead_buffer = self.typeahead_buffer.borrow_mut();
+        if self
+            .typeahead_last_key_time
+            .get()
+            .is_none_or(|last| now.duration_since(last) > std::time::Duration::from_secs(1))
+        {
+            typeahead_buffer.clear();
+        }
+        self.typeahead_last_key_time.set(Some(now));
+
+        let repeated_single_character = !typeahead_buffer.is_empty() &&
+            character.chars().count() == 1 &&
+            typeahead_buffer
+                .chars()
+                .all(|existing| Some(existing) == character.chars().next());
+        if repeated_single_character {
+            typeahead_buffer.clear();
+            typeahead_buffer.push_str(&character);
+        } else {
+            typeahead_buffer.push_str(&character);
+        }
+        let needle = typeahead_buffer.clone();
+        drop(typeahead_buffer);
+
+        let selected = options.iter().position(|option| option.Selected());
+        let start = match (selected, repeated_single_character) {
+            (Some(selected), true) => selected + 1,
+            (Some(selected), false) => selected,
+            (None, _) => 0,
+        };
+        for offset in 0..options.len() {
+            let index = (start + offset) % options.len();
+            let option = &options[index];
+            if option.is_option_disabled(cx.no_gc()) {
+                continue;
+            }
+            let label = option.displayed_label();
+            let label = itertools::join(label.str().split_whitespace(), " ")
+                .trim()
+                .to_lowercase();
+            if label.starts_with(&needle) {
+                return Some(index);
+            }
+        }
+        None
+    }
+
+    fn clear_typeahead(&self) {
+        self.typeahead_buffer.borrow_mut().clear();
+        self.typeahead_last_key_time.set(None);
     }
 
     fn activate_shadow_option(&self, cx: &mut JSContext, index: usize, additive: bool) {
@@ -1378,11 +1445,25 @@ impl VirtualMethods for HTMLSelectElement {
                 keyboard_event.AltKey() ||
                 keyboard_event.ShiftKey();
             if is_navigation_key && !has_modifiers {
+                self.clear_typeahead();
                 if let Some(index) = self.keyboard_option_index(cx, &key) {
                     self.activate_shadow_option(cx, index, false);
                     self.scroll_shadow_option_into_view(cx, index);
                 }
                 event.mark_as_handled();
+            } else if let Key::Character(character) = &key {
+                let has_non_shift_modifiers = keyboard_event.CtrlKey() ||
+                    keyboard_event.MetaKey() ||
+                    keyboard_event.AltKey();
+                let is_typeahead_character = character.chars().count() == 1 &&
+                    character.chars().all(|character| !character.is_whitespace());
+                if !has_non_shift_modifiers && is_typeahead_character {
+                    if let Some(index) = self.typeahead_option_index(cx, character) {
+                        self.activate_shadow_option(cx, index, false);
+                        self.scroll_shadow_option_into_view(cx, index);
+                    }
+                    event.mark_as_handled();
+                }
             }
         }
 

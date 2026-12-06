@@ -68,6 +68,15 @@ fn press_named_key(webview: &WebView, key: NamedKey) {
     }
 }
 
+fn press_character_key(webview: &WebView, character: &str) {
+    for state in [KeyState::Down, KeyState::Up] {
+        webview.notify_input_event(InputEvent::Keyboard(KeyboardEvent::from_state_and_key(
+            state,
+            Key::Character(character.to_owned()),
+        )));
+    }
+}
+
 #[test]
 fn test_select_listbox_row_activation() {
     let servo_test = ServoTest::new();
@@ -292,6 +301,49 @@ fn test_select_listbox_page_key_navigation() {
         (NamedKey::PageUp, 0.0),
     ] {
         press_named_key(&webview, key);
+        for _ in 0..10 {
+            servo_test.servo().spin_event_loop();
+        }
+        assert_eq!(
+            Ok(JSValue::Number(expected)),
+            evaluate_javascript(
+                &servo_test,
+                webview.clone(),
+                "document.getElementById('select').selectedIndex"
+            )
+        );
+    }
+}
+
+#[test]
+fn test_select_listbox_typeahead_navigation() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(
+            Url::parse(
+                "data:text/html,<!DOCTYPE html><select id=select size=3><option selected>alpha</option><option>amber</option><option>beta</option></select>",
+            )
+            .unwrap(),
+        )
+        .build();
+
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+    evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('select').focus()",
+    );
+
+    for (key, expected) in [("a", 0.0), ("a", 1.0), ("m", 1.0), ("b", 2.0)] {
+        if key == "b" {
+            press_named_key(&webview, NamedKey::Home);
+            for _ in 0..10 {
+                servo_test.servo().spin_event_loop();
+            }
+        }
+        press_character_key(&webview, key);
         for _ in 0..10 {
             servo_test.servo().spin_event_loop();
         }
