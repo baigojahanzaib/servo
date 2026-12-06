@@ -6070,7 +6070,7 @@ fn test_accessibility_select_expanded_state() {
 
 #[test]
 fn test_accessibility_select_listbox_activation_does_not_open_picker() {
-    let url = "data:text/html,<!DOCTYPE html><select aria-label='Choices' size='2'><option selected>One</option><option>Two</option></select>";
+    let url = "data:text/html,<!DOCTYPE html><select aria-label='Choices' multiple size='1'><option selected>One</option><option>Two</option></select>";
     let (servo_test, delegate, _webview, tree) = build_webview_and_tree(url);
     let root = assert_tree_structure_and_get_root_web_area(&tree);
     let select = find_first_matching_node(root, |node| node.role() == Role::ListBox)
