@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use euclid::Point2D;
 use servo::{
     DeviceIntPoint, EmbedderControl, InputEvent, InputMethodType, JSValue, Key, KeyState,
-    KeyboardEvent, MouseButton, NamedKey, Scroll, WebView, WebViewBuilder, WebViewPoint,
+    KeyboardEvent, Modifiers, MouseButton, NamedKey, Scroll, WebView, WebViewBuilder, WebViewPoint,
     WebViewVector,
 };
 use url::Url;
@@ -60,11 +60,14 @@ fn test_control_show_and_hide() {
 
 
 fn press_named_key(webview: &WebView, key: NamedKey) {
+    press_named_key_with_modifiers(webview, key, Modifiers::empty());
+}
+
+fn press_named_key_with_modifiers(webview: &WebView, key: NamedKey, modifiers: Modifiers) {
     for state in [KeyState::Down, KeyState::Up] {
-        webview.notify_input_event(InputEvent::Keyboard(KeyboardEvent::from_state_and_key(
-            state,
-            Key::Named(key),
-        )));
+        let mut event = KeyboardEvent::from_state_and_key(state, Key::Named(key));
+        event.event.modifiers = modifiers;
+        webview.notify_input_event(InputEvent::Keyboard(event));
     }
 }
 
@@ -199,6 +202,21 @@ fn test_select_listbox_keyboard_navigation() {
     }
 }
 
+fn spin_input_events(servo_test: &ServoTest) {
+    for _ in 0..10 {
+        servo_test.servo().spin_event_loop();
+    }
+}
+
+fn selected_option_indices(servo_test: &ServoTest, webview: &WebView) -> JSValue {
+    evaluate_javascript(
+        servo_test,
+        webview.clone(),
+        "Array.from(document.getElementById('select').selectedOptions).map(option => option.index).join(',')",
+    )
+    .unwrap()
+}
+
 #[test]
 fn test_select_listbox_keyboard_scrolls_selection_into_view() {
     let servo_test = ServoTest::new();
@@ -270,6 +288,99 @@ fn test_select_listbox_keyboard_scrolls_selection_into_view() {
         selection_is_visible,
         "selected end option did not scroll into view"
     );
+}
+
+
+#[test]
+fn test_select_multiple_keyboard_focus_and_toggle() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(
+            Url::parse(
+                "data:text/html,<!DOCTYPE html><select id=select multiple size=4><option selected>one</option><option>two</option><option>three</option><option>four</option></select>",
+            )
+            .unwrap(),
+        )
+        .build();
+
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+    evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('select').focus()",
+    );
+    assert_eq!(
+        JSValue::String("0".into()),
+        selected_option_indices(&servo_test, &webview)
+    );
+
+    press_named_key_with_modifiers(&webview, NamedKey::ArrowDown, Modifiers::CONTROL);
+    spin_input_events(&servo_test);
+    assert_eq!(
+        JSValue::String("0".into()),
+        selected_option_indices(&servo_test, &webview)
+    );
+
+    press_character_key(&webview, " ");
+    spin_input_events(&servo_test);
+    assert_eq!(
+        JSValue::String("0,1".into()),
+        selected_option_indices(&servo_test, &webview)
+    );
+
+    press_named_key_with_modifiers(&webview, NamedKey::ArrowDown, Modifiers::CONTROL);
+    press_character_key(&webview, " ");
+    spin_input_events(&servo_test);
+    assert_eq!(
+        JSValue::String("0,1,2".into()),
+        selected_option_indices(&servo_test, &webview)
+    );
+
+    press_named_key_with_modifiers(&webview, NamedKey::ArrowUp, Modifiers::CONTROL);
+    press_character_key(&webview, " ");
+    spin_input_events(&servo_test);
+    assert_eq!(
+        JSValue::String("0,2".into()),
+        selected_option_indices(&servo_test, &webview)
+    );
+}
+
+
+#[test]
+fn test_select_multiple_shift_range_selection() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(
+            Url::parse(
+                "data:text/html,<!DOCTYPE html><select id=select multiple size=4><option selected>one</option><option>two</option><option>three</option><option>four</option></select>",
+            )
+            .unwrap(),
+        )
+        .build();
+
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+    evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('select').focus()",
+    );
+
+    for (key, expected) in [
+        (NamedKey::ArrowDown, "0,1"),
+        (NamedKey::ArrowDown, "0,1,2"),
+        (NamedKey::ArrowUp, "0,1"),
+    ] {
+        press_named_key_with_modifiers(&webview, key, Modifiers::SHIFT);
+        spin_input_events(&servo_test);
+        assert_eq!(
+            JSValue::String(expected.into()),
+            selected_option_indices(&servo_test, &webview)
+        );
+    }
 }
 
 #[test]
