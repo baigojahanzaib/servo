@@ -24,7 +24,7 @@ use stylo_dom::ElementState;
 use crate::dom::element::attributes::storage::AttrRef;
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
-use crate::dom::bindings::codegen::Bindings::ElementBinding::ElementMethods;
+use crate::dom::bindings::codegen::Bindings::ElementBinding::{ElementMethods, ScrollLogicalPosition};
 use crate::dom::bindings::codegen::Bindings::HTMLCollectionBinding::HTMLCollectionMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLOptionElementBinding::HTMLOptionElementMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLOptionsCollectionBinding::HTMLOptionsCollectionMethods;
@@ -32,6 +32,7 @@ use crate::dom::bindings::codegen::Bindings::HTMLSelectElementBinding::HTMLSelec
 use crate::dom::bindings::codegen::Bindings::KeyboardEventBinding::KeyboardEventMethods;
 use crate::dom::bindings::codegen::Bindings::MouseEventBinding::MouseEventMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
+use crate::dom::bindings::codegen::Bindings::WindowBinding::ScrollBehavior;
 use crate::dom::bindings::codegen::GenericBindings::CharacterDataBinding::CharacterData_Binding::CharacterDataMethods;
 use crate::dom::bindings::codegen::GenericBindings::HTMLOptGroupElementBinding::HTMLOptGroupElement_Binding::HTMLOptGroupElementMethods;
 use crate::dom::bindings::codegen::UnionTypes::{
@@ -67,6 +68,7 @@ use crate::dom::text::Text;
 use crate::dom::types::{FocusEvent, HTMLDataListElement};
 use crate::dom::validation::{is_barred_by_datalist_ancestor, Validatable};
 use crate::dom::validitystate::{ValidationFlags, ValidityState};
+use crate::dom::window::scrolling_box::ScrollAxisState;
 use crate::dom::node::virtualmethods::VirtualMethods;
 
 const DEFAULT_SELECT_SIZE: u32 = 0;
@@ -704,6 +706,33 @@ impl HTMLSelectElement {
         }
     }
 
+    fn scroll_shadow_option_into_view(&self, cx: &mut JSContext, index: usize) {
+        let shadow_tree = self.shadow_tree(cx);
+        let index_name = LocalName::from("data-select-option-index");
+        let Some(row) = shadow_tree
+            .listbox_container
+            .upcast::<Node>()
+            .children()
+            .filter_map(|node| node.downcast::<Element>().map(DomRoot::from_ref))
+            .find(|element| {
+                element
+                    .get_string_attribute(&index_name)
+                    .parse::<usize>()
+                    .is_ok_and(|row_index| row_index == index)
+            })
+        else {
+            return;
+        };
+        row.scroll_into_view_with_options(
+            cx,
+            ScrollBehavior::Auto,
+            ScrollAxisState::new_always_scroll_position(ScrollLogicalPosition::Nearest),
+            ScrollAxisState::new_always_scroll_position(ScrollLogicalPosition::Nearest),
+            Some(&shadow_tree.listbox_container),
+            None,
+        );
+    }
+
     fn activate_shadow_option(&self, cx: &mut JSContext, index: usize, additive: bool) {
         let options: Vec<_> = self
             .list_of_options(cx.no_gc())
@@ -1324,6 +1353,7 @@ impl VirtualMethods for HTMLSelectElement {
             if is_navigation_key && !has_modifiers {
                 if let Some(index) = self.keyboard_option_index(cx, &key) {
                     self.activate_shadow_option(cx, index, false);
+                    self.scroll_shadow_option_into_view(cx, index);
                 }
                 event.mark_as_handled();
             }

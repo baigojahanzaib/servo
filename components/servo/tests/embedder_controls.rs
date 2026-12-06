@@ -191,6 +191,79 @@ fn test_select_listbox_keyboard_navigation() {
 }
 
 #[test]
+fn test_select_listbox_keyboard_scrolls_selection_into_view() {
+    let servo_test = ServoTest::new();
+    let delegate = Rc::new(WebViewDelegateImpl::default());
+    let options = (0..8)
+        .map(|index| format!("<option>option {index}</option>"))
+        .collect::<String>();
+    let url = format!(
+        "data:text/html,<!DOCTYPE html><select id=select size=3 style=\"position:absolute;left:0;top:0;width:200px;border:0;padding:0;font-size:20px\"><option selected>first</option>{options}</select>"
+    );
+    let webview = WebViewBuilder::new(servo_test.servo(), servo_test.rendering_context.clone())
+        .delegate(delegate.clone())
+        .url(Url::parse(&url).unwrap())
+        .build();
+
+    show_webview_and_wait_for_rendering_to_be_ready(&servo_test, &webview, &delegate);
+    let screenshot = Rc::new(RefCell::new(None));
+    let callback_screenshot = screenshot.clone();
+    webview.take_screenshot(None, move |result| {
+        *callback_screenshot.borrow_mut() = Some(result.unwrap());
+    });
+    servo_test.spin(|| screenshot.borrow().is_none());
+    let selected_row_color = screenshot
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .get_pixel(100, 12)
+        .clone();
+
+    evaluate_javascript(
+        &servo_test,
+        webview.clone(),
+        "document.getElementById('select').focus()",
+    );
+    press_named_key(&webview, NamedKey::End);
+    assert_eq!(
+        Ok(JSValue::Number(8.0)),
+        evaluate_javascript(
+            &servo_test,
+            webview.clone(),
+            "document.getElementById('select').selectedIndex"
+        )
+    );
+
+    // The final option starts outside the three-row scrollport. Keyboard selection must
+    // scroll it into view, making its selection highlight visible near the bottom row.
+    let screenshot_deadline = Instant::now() + Duration::from_millis(1000);
+    let mut selection_is_visible = false;
+    while Instant::now() < screenshot_deadline {
+        let updated_screenshot = Rc::new(RefCell::new(None));
+        let callback_screenshot = updated_screenshot.clone();
+        webview.take_screenshot(None, move |result| {
+            *callback_screenshot.borrow_mut() = Some(result.unwrap());
+        });
+        servo_test.spin(|| updated_screenshot.borrow().is_none());
+        if *updated_screenshot
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .get_pixel(100, 60)
+            == selected_row_color
+        {
+            selection_is_visible = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        selection_is_visible,
+        "selected end option did not scroll into view"
+    );
+}
+
+#[test]
 fn test_control_rect_with_pinch_zoom() {
     let servo_test = ServoTest::new();
     let delegate = Rc::new(WebViewDelegateImpl::default());
