@@ -2201,8 +2201,9 @@ impl AccessibilityNode {
     }
 
     /// Update orientation from explicit ARIA state and role-specific defaults.
-    /// ARIA defines a horizontal default for sliders and vertical defaults for
-    /// scrollbars and listboxes; other roles remain undefined unless the attribute is explicit.
+    /// ARIA defines horizontal defaults for sliders, menu bars, tab lists, and
+    /// toolbars, and vertical defaults for scrollbars, listboxes, menus, and trees;
+    /// other roles remain undefined unless the attribute is explicit.
     fn update_orientation_from_dom_element(
         &mut self,
         dom_element: &ServoLayoutElement<'_>,
@@ -2217,8 +2218,12 @@ impl AccessibilityNode {
             _ => None,
         };
         let orientation = explicit.or(match self.role() {
-            Role::Slider => Some(Orientation::Horizontal),
-            Role::ScrollBar | Role::ListBox => Some(Orientation::Vertical),
+            Role::Slider | Role::MenuBar | Role::TabList | Role::Toolbar => {
+                Some(Orientation::Horizontal)
+            },
+            Role::ScrollBar | Role::ListBox | Role::Menu | Role::Tree => {
+                Some(Orientation::Vertical)
+            },
             _ => None,
         });
         self.set_or_clear_orientation(orientation)

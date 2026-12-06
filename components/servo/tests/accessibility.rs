@@ -4131,6 +4131,40 @@ fn test_accessibility_slider_orientation() {
 }
 
 #[test]
+fn test_accessibility_widget_orientation_defaults() {
+    let url = concat!(
+        "data:text/html,<!DOCTYPE html>",
+        "<div role='menu' aria-label='Menu'></div>",
+        "<div role='menubar' aria-label='Menu bar'></div>",
+        "<div role='tablist' aria-label='Tabs'></div>",
+        "<div role='toolbar' aria-label='Toolbar'></div>",
+        "<div role='tree' aria-label='Tree'></div>",
+        "<div role='treegrid' aria-label='Tree grid'></div>"
+    );
+    let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
+    let root = assert_tree_structure_and_get_root_web_area(&tree);
+    let node_by_label = |label: &str| {
+        find_first_matching_node(root.clone(), |node| node.label().as_deref() == Some(label))
+            .unwrap_or_else(move || panic!("{label} should be exposed"))
+    };
+    assert_eq!(node_by_label("Menu").orientation(), Some(Orientation::Vertical));
+    assert_eq!(
+        node_by_label("Menu bar").orientation(),
+        Some(Orientation::Horizontal)
+    );
+    assert_eq!(
+        node_by_label("Tabs").orientation(),
+        Some(Orientation::Horizontal)
+    );
+    assert_eq!(
+        node_by_label("Toolbar").orientation(),
+        Some(Orientation::Horizontal)
+    );
+    assert_eq!(node_by_label("Tree").orientation(), Some(Orientation::Vertical));
+    assert_eq!(node_by_label("Tree grid").orientation(), None);
+}
+
+#[test]
 fn test_accessibility_numeric_and_nontext_input_values() {
     let url = "data:text/html,<!DOCTYPE html>               <input id='range' type='range' aria-label='Volume' min='10' max='90' step='5' value='25'>               <input type='number' aria-label='Count' min='1' max='9' value='7'>               <input type='date' aria-label='Day' value='2024-01-02'>";
     let (servo_test, delegate, webview, mut tree) = build_webview_and_tree(url);
