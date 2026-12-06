@@ -2218,7 +2218,7 @@ impl AccessibilityNode {
             _ => None,
         };
         let orientation = explicit.or(match self.role() {
-            Role::Slider | Role::MenuBar | Role::TabList | Role::Toolbar => {
+            Role::Slider | Role::MenuBar | Role::Splitter | Role::TabList | Role::Toolbar => {
                 Some(Orientation::Horizontal)
             },
             Role::ScrollBar | Role::ListBox | Role::Menu | Role::Tree => {

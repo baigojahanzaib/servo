@@ -4140,7 +4140,8 @@ fn test_accessibility_widget_orientation_defaults() {
         "<div role='tablist' aria-label='Tabs'></div>",
         "<div role='toolbar' aria-label='Toolbar'></div>",
         "<div role='tree' aria-label='Tree'></div>",
-        "<div role='treegrid' aria-label='Tree grid'></div>"
+        "<div role='treegrid' aria-label='Tree grid'></div>",
+        "<div role='separator' aria-label='Separator'></div>"
     );
     let (_servo_test, _delegate, _webview, tree) = build_webview_and_tree(url);
     let root = assert_tree_structure_and_get_root_web_area(&tree);
@@ -4163,6 +4164,10 @@ fn test_accessibility_widget_orientation_defaults() {
     );
     assert_eq!(node_by_label("Tree").orientation(), Some(Orientation::Vertical));
     assert_eq!(node_by_label("Tree grid").orientation(), None);
+    assert_eq!(
+        node_by_label("Separator").orientation(),
+        Some(Orientation::Horizontal)
+    );
 }
 
 #[test]
