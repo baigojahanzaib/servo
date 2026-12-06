@@ -103,7 +103,7 @@ pub(crate) struct AnimationManager {
 
     /// Script `Animation` objects whose stylo entries finished since the last
     /// event flush; drained in `send_pending_events` where a JSContext exists.
-    pending_script_finishes: DomRefCell<Vec<(Dom<crate::dom::types::Animation>, bool)>>,
+    pending_script_finishes: DomRefCell<Vec<(Dom<crate::dom::types::Animation>, bool, f64)>>,
     /// Script `Animation` objects whose ready promises are waiting for the next
     /// animation-event flush, where a JSContext is available.
     pending_script_ready: DomRefCell<Vec<Dom<crate::dom::types::Animation>>>,
@@ -114,6 +114,7 @@ pub(crate) struct AnimationManager {
         Vec<(
             Dom<crate::dom::types::Animation>,
             Dom<crate::dom::types::AnimationEffect>,
+            f64,
         )>,
     >,
 
@@ -227,6 +228,7 @@ impl AnimationManager {
         cx: &mut js::context::JSContext,
         animation: &crate::dom::types::Animation,
         type_: Atom,
+        timeline_time_ms: f64,
     ) {
         let init = AnimationPlaybackEventInit {
             parent: EventInit {
@@ -235,7 +237,7 @@ impl AnimationManager {
                 composed: false,
             },
             currentTime: animation.current_time_ms().and_then(Finite::new),
-            timelineTime: Finite::new(window.Document().current_animation_timeline_value() * 1000.0),
+            timelineTime: Finite::new(timeline_time_ms),
         };
         AnimationPlaybackEvent::new(cx, window, type_, &init)
             .upcast::<Event>()
@@ -338,7 +340,13 @@ impl AnimationManager {
                 |input| input.replaced_removed = true,
                 |entry| entry.replaced_removed = true,
             );
-            Self::fire_script_playback_event(window, cx, &animation, stylo_atoms::atom!("remove"));
+            Self::fire_script_playback_event(
+                window,
+                cx,
+                &animation,
+                stylo_atoms::atom!("remove"),
+                window.Document().current_animation_timeline_value() * 1000.0,
+            );
         }
     }
 
@@ -905,12 +913,14 @@ impl AnimationManager {
             return;
         };
         let animations = self.script_animations.borrow();
-        for (animation, _effect) in animations.iter() {
+        for (animation, effect) in animations.iter() {
             if animation.script_animation_id() == id {
                 animation.latch_finished_state();
                 let mut pending = self.pending_script_finishes.borrow_mut();
-                if !pending.iter().any(|(a, _)| std::ptr::eq(&**a, &**animation)) {
-                    pending.push((Dom::from_ref(&**animation), false));
+                if !pending.iter().any(|(a, _, _)| std::ptr::eq(&**a, &**animation)) {
+                    let timeline_time_ms =
+                    effect.window().Document().current_animation_timeline_value() * 1000.0;
+                    pending.push((Dom::from_ref(&**animation), false, timeline_time_ms));
                 }
             }
         }
@@ -1471,7 +1481,7 @@ impl AnimationManager {
         }
 
         let script_finishes = std::mem::take(&mut *self.pending_script_finishes.safe_borrow_mut(cx.no_gc()));
-        for (animation, synchronously_notified) in script_finishes {
+        for (animation, synchronously_notified, timeline_time_ms) in script_finishes {
             use crate::dom::bindings::inheritance::Castable;
             // Asynchronous finish notification is canceled if the animation
             // leaves the finished state before the notification flush. A
@@ -1484,14 +1494,26 @@ impl AnimationManager {
             }
             animation.latch_finished_state();
             animation.resolve_finished_promise(cx);
-            Self::fire_script_playback_event(window, cx, &animation, stylo_atoms::atom!("finish"));
+            Self::fire_script_playback_event(
+                window,
+                cx,
+                &animation,
+                stylo_atoms::atom!("finish"),
+                timeline_time_ms,
+            );
         }
         self.remove_replaced_script_animations(window, cx);
 
         let script_cancels = std::mem::take(&mut *self.pending_script_cancels.safe_borrow_mut(cx.no_gc()));
-        for (animation, effect) in script_cancels {
+        for (animation, effect, timeline_time_ms) in script_cancels {
             use crate::dom::bindings::inheritance::Castable;
-            Self::fire_script_playback_event(window, cx, &animation, stylo_atoms::atom!("cancel"));
+            Self::fire_script_playback_event(
+                window,
+                cx,
+                &animation,
+                stylo_atoms::atom!("cancel"),
+                timeline_time_ms,
+            );
             // Script may have reused the animation after cancel() but before
             // this event flush. That reuse creates a fresh representation, so
             // unregistering here would cancel the reuse rather than the old
@@ -2029,14 +2051,18 @@ pub(crate) fn queue_script_finish(
     let window = effect.window();
     let document = window.Document();
     let manager = document.animation_manager();
+    let timeline_time_ms = window.Document().current_animation_timeline_value() * 1000.0;
     let mut pending = manager.pending_script_finishes.borrow_mut();
-    if let Some((_, synchronous)) = pending
+    if let Some((_, synchronous, scheduled_time_ms)) = pending
         .iter_mut()
-        .find(|(a, _)| std::ptr::eq(&**a, animation))
+        .find(|(a, _, _)| std::ptr::eq(&**a, animation))
     {
         *synchronous |= synchronously_notified;
+        if synchronously_notified {
+            *scheduled_time_ms = timeline_time_ms;
+        }
     } else {
-        pending.push((Dom::from_ref(animation), synchronously_notified));
+        pending.push((Dom::from_ref(animation), synchronously_notified, timeline_time_ms));
     }
     drop(pending);
     manager.update_running_animations_presence(window, true);
@@ -2053,8 +2079,9 @@ pub(crate) fn queue_script_cancel(
     let document = window.Document();
     let manager = document.animation_manager();
     let mut pending = manager.pending_script_cancels.borrow_mut();
-    if !pending.iter().any(|(a, _)| std::ptr::eq(&**a, animation)) {
-        pending.push((Dom::from_ref(animation), Dom::from_ref(effect)));
+    if !pending.iter().any(|(a, _, _)| std::ptr::eq(&**a, animation)) {
+        let timeline_time_ms = window.Document().current_animation_timeline_value() * 1000.0;
+        pending.push((Dom::from_ref(animation), Dom::from_ref(effect), timeline_time_ms));
     }
 }
 
