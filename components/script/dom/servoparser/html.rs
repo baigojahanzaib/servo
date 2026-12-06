@@ -170,8 +170,21 @@ enum SerializationCommand {
     SerializeShadowRoot(DomRoot<ShadowRoot>),
 }
 
+#[derive(Clone, Copy)]
+enum FragmentSyntax {
+    Html,
+    Xml,
+}
+
+impl FragmentSyntax {
+    fn omit_void_children(self, is_void: bool) -> bool {
+        matches!(self, Self::Html) && is_void
+    }
+}
+
 struct SerializationIterator {
     stack: Vec<SerializationCommand>,
+    syntax: FragmentSyntax,
 
     /// Whether or not shadow roots should be serialized
     serialize_shadow_roots: bool,
@@ -185,11 +198,13 @@ impl SerializationIterator {
         cx: &mut js::context::JSContext,
         node: &Node,
         skip_first: bool,
+        syntax: FragmentSyntax,
         serialize_shadow_roots: bool,
         shadow_roots: Vec<DomRoot<ShadowRoot>>,
     ) -> SerializationIterator {
         let mut ret = SerializationIterator {
             stack: vec![],
+            syntax,
             serialize_shadow_roots,
             shadow_roots,
         };
@@ -202,7 +217,7 @@ impl SerializationIterator {
     }
 
     fn handle_node_contents(&mut self, cx: &mut js::context::JSContext, node: &Node) {
-        if node.downcast::<Element>().is_some_and(Element::is_void) {
+        if self.syntax.omit_void_children(node.downcast::<Element>().is_some_and(Element::is_void)) {
             return;
         }
 
@@ -286,10 +301,26 @@ pub(crate) fn serialize_html_fragment<S: Serializer>(
     serialize_shadow_roots: bool,
     shadow_roots: Vec<DomRoot<ShadowRoot>>,
 ) -> io::Result<()> {
+    serialize_fragment(
+        cx, node, serializer, traversal_scope, FragmentSyntax::Html, serialize_shadow_roots,
+        shadow_roots,
+    )
+}
+
+fn serialize_fragment<S: Serializer>(
+    cx: &mut js::context::JSContext,
+    node: &Node,
+    serializer: &mut S,
+    traversal_scope: TraversalScope,
+    syntax: FragmentSyntax,
+    serialize_shadow_roots: bool,
+    shadow_roots: Vec<DomRoot<ShadowRoot>>,
+) -> io::Result<()> {
     let iter = SerializationIterator::new(
         cx,
         node,
         traversal_scope != IncludeNode,
+        syntax,
         serialize_shadow_roots,
         shadow_roots,
     );
@@ -386,6 +417,8 @@ impl Serialize for HtmlSerialize<'_> {
         // TODO: https://github.com/servo/servo/issues/42839
         let mut cx = unsafe { temp_cx() };
         let cx = &mut cx;
-        serialize_html_fragment(cx, self.node, serializer, traversal_scope, false, vec![])
+        serialize_fragment(
+            cx, self.node, serializer, traversal_scope, FragmentSyntax::Xml, false, vec![],
+        )
     }
 }
