@@ -5,6 +5,7 @@
 use js::context::JSContext;
 use script_traits::ConstellationInputEvent;
 
+use crate::dom::html::htmlselectelement::SelectListboxDragHandler;
 use crate::dom::inputevent::HitTestResult;
 use crate::dom::text_input::TextInputSelectionDragHandler;
 use crate::drag::document_selection_drag::DocumentSelectionDragHandler;
@@ -30,6 +31,7 @@ impl DragGesture {
                     match &self.handler {
                         DragHandler::TextInputSelection(handler) => handler.still_connected(),
                         DragHandler::DocumentSelection(handler) => handler.still_connected(),
+                        DragHandler::SelectListbox(handler) => handler.still_connected(),
                         DragHandler::Html(_) => unreachable!(),
                     }
             },
@@ -72,6 +74,7 @@ impl DragGesture {
         match &mut self.handler {
             DragHandler::TextInputSelection(handler) => handler.moved(cx, hit_test_result),
             DragHandler::DocumentSelection(handler) => handler.moved(cx, hit_test_result),
+            DragHandler::SelectListbox(handler) => handler.moved(cx, hit_test_result),
             DragHandler::Html(handler) => handler.moved(cx, hit_test_result, event),
         }
     }
@@ -86,5 +89,6 @@ impl DragGesture {
 pub(crate) enum DragHandler {
     TextInputSelection(TextInputSelectionDragHandler),
     DocumentSelection(DocumentSelectionDragHandler),
+    SelectListbox(SelectListboxDragHandler),
     Html(HtmlDragHandler),
 }
