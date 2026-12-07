@@ -324,11 +324,8 @@ impl Performance {
     /// Also this algorithm has been extented according to :
     /// <https://w3c.github.io/resource-timing/#sec-extensions-performance-interface>
     pub(crate) fn queue_entry(&self, entry: &PerformanceEntry) {
-        // https://w3c.github.io/performance-timeline/#dfn-determine-eligibility-for-adding-a-performance-entry
-        if entry.entry_type() == EntryType::Resource && !self.should_queue_resource_entry(entry) {
-            return;
-        }
-
+        // Observer delivery is independent of the resource timing timeline's
+        // capacity. A full timeline buffer must not suppress live observers.
         // Steps 1-3.
         // Add the performance entry to the list of performance entries that have not
         // been notified to each performance observer owner, filtering the ones it's
@@ -342,12 +339,16 @@ impl Performance {
             observer.observer.queue_entry(entry);
         }
 
-        // Step 4.
-        // add the new entry to the buffer.
-        self.buffer.borrow_mut().entries.push(Dom::from_ref(entry));
-
-        // Steps 5-6.
+        // Queue observer delivery independently of timeline admission, including
+        // entries subsequently put in the secondary resource timing buffer.
         self.queue_observer_notification_task();
+
+        // Resource Timing has its own timeline-buffer admission algorithm.
+        // Moving a secondary entry into the primary buffer later must not
+        // notify the observers a second time.
+        if entry.entry_type() != EntryType::Resource || self.should_queue_resource_entry(entry) {
+            self.buffer.borrow_mut().entries.push(Dom::from_ref(entry));
+        }
     }
 
     /// Add the current document's navigation timing entry to the performance
