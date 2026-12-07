@@ -1,0 +1,35 @@
+<!doctype html>
+<html class="reftest-wait">
+<meta charset="utf-8">
+<title>Polygon masks survive display-list replacement and removal</title>
+<link rel="help" href="https://drafts.fxtf.org/css-masking-1/#the-clip-path">
+<link rel="match" href="feather-polygon-mask-lifetime-ref.html">
+<style>
+body { margin: 0 }
+div { position: absolute; width: 80px; height: 80px; background: green }
+#clipped { left: 0; top: 0 }
+#unclipped { left: 100px; top: 0 }
+</style>
+<div id="clipped"></div><div id="unclipped"></div>
+<script>
+const clipped = document.getElementById("clipped");
+const unclipped = document.getElementById("unclipped");
+let frame = 0;
+function mutate() {
+  const edge = frame % 2 ? 30 : 75;
+  clipped.style.clipPath = "polygon(0 0, " + edge + "% 0, " + edge + "% 100%, 0 100%)";
+  unclipped.style.clipPath = clipped.style.clipPath;
+  if (++frame < 24) {
+    requestAnimationFrame(mutate);
+    return;
+  }
+  // Final update must survive any compositor rate limiting.
+  clipped.style.clipPath = "polygon(0 0, 50% 0, 50% 100%, 0 100%)";
+  unclipped.style.clipPath = "none";
+  setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(() => {
+    document.documentElement.classList.remove("reftest-wait");
+  })), 200);
+}
+requestAnimationFrame(mutate);
+</script>
+</html>

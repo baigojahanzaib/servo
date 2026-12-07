@@ -13,11 +13,12 @@ use euclid::{Box2D, Point2D, Rect, Scale, SideOffsets2D, Size2D, UnknownUnit, Ve
 use fonts::{FontContext, FontMetrics, FontMetricsType, ShapedTextSlice};
 use gradient::WebRenderGradient;
 use layout_api::ReflowStatistics;
-use paint_api::HIT_TEST_FLAG_NON_PASSIVE_WHEEL;
+use paint_api::{DisplayListClipMask, HIT_TEST_FLAG_NON_PASSIVE_WHEEL};
 use paint_api::display_list::{PaintDisplayListInfo, SpatialTreeNodeInfo};
 use rustc_hash::FxHashSet;
 use servo_arc::Arc as ServoArc;
 use servo_base::cross_process_instant::CrossProcessInstant;
+use servo_base::generic_channel::GenericSharedMemory;
 use servo_base::id::{PipelineId, ScrollTreeNodeId};
 use servo_config::opts::{DiagnosticsLogging, DiagnosticsLoggingOption};
 use servo_config::{pref, prefs};
@@ -144,6 +145,9 @@ pub(crate) struct DisplayListBuilder<'a> {
     /// display list.
     clip_map: Vec<ClipChainId>,
 
+    /// Exclusive masks for this list, not yet uploaded to the renderer.
+    clip_masks: Vec<DisplayListClipMask>,
+
     /// An [`ImageResolver`] to use during display list construction.
     image_resolver: Arc<ImageResolver>,
 
@@ -237,6 +241,7 @@ impl DisplayListBuilder<'_> {
     ) -> (
         BuiltDisplayList,
         Option<(Vec<(ScrollTreeNodeId, LayoutVector2D)>, f32, f32)>,
+        Vec<DisplayListClipMask>,
     ) {
         // Build the rest of the display list which inclues all of the WebRender primitives.
         let paint_info = &mut stacking_context_tree.paint_info;
@@ -274,6 +279,7 @@ impl DisplayListBuilder<'_> {
             inspector_highlight: highlighted_dom_node.map(InspectorHighlight::for_node),
             paint_body_background: true,
             clip_map: Default::default(),
+            clip_masks: Vec::new(),
             image_resolver,
             device_pixel_ratio,
             paint_timing_handler,
@@ -397,7 +403,8 @@ impl DisplayListBuilder<'_> {
             }
         });
 
-        (webrender_display_list_builder.end().1, culled_origins)
+        let clip_masks = std::mem::take(&mut builder.clip_masks);
+        (webrender_display_list_builder.end().1, culled_origins, clip_masks)
     }
 
     /// Sum of scroll offsets along the ancestor chain from `node_id` up to the root
@@ -534,13 +541,22 @@ impl DisplayListBuilder<'_> {
         let new_clip_id = if let Some((ref points, evenodd)) = clip.polygon {
             // Polygon clip-path. Webrender consumes image masks but does not
             // rasterize polygons itself (inc-103 correction), so layout rasterizes
-            // the polygon coverage into an alpha mask and uploads it as the mask
-            // image. Coverage outside the polygon is transparent; inside opaque.
+            // the polygon coverage into an alpha mask and attaches it to this
+            // display list. Coverage outside the polygon is transparent; inside opaque.
             match rasterize_polygon_clip_mask(points, clip.rect, evenodd).and_then(
                 |(width, height, rgba)| {
-                    self.image_resolver
-                        .image_cache
-                        .upload_clip_mask_image(width, height, rgba)
+                    let key = self.image_resolver.image_cache.get_image_key()?;
+                    self.clip_masks.push(DisplayListClipMask {
+                        key,
+                        descriptor: wr::ImageDescriptor::new(
+                            width,
+                            height,
+                            wr::ImageFormat::RGBA8,
+                            wr::ImageDescriptorFlags::empty(),
+                        ),
+                        pixels: GenericSharedMemory::from_vec(rgba),
+                    });
+                    Some(key)
                 },
             ) {
                 Some(image) => {

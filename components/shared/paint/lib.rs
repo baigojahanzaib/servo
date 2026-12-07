@@ -485,6 +485,15 @@ pub struct CompositionPipeline {
     pub webview_id: WebViewId,
 }
 
+/// A polygon clip mask owned exclusively by one display list.
+/// Pixel data is uploaded only when Paint submits that list to WebRender.
+#[derive(Serialize, Deserialize)]
+pub struct DisplayListClipMask {
+    pub key: ImageKey,
+    pub descriptor: ImageDescriptor,
+    pub pixels: GenericSharedMemory,
+}
+
 /// A serializable version of `DisplayListPayload`.
 #[derive(Serialize, Deserialize)]
 pub struct SerializableDisplayListPayload {
@@ -494,6 +503,8 @@ pub struct SerializableDisplayListPayload {
 
     #[serde(with = "serde_bytes")]
     pub spatial_tree: Vec<u8>,
+
+    pub clip_masks: Vec<DisplayListClipMask>,
 }
 
 /// A mechanism to send messages from ScriptThread to the parent process' WebRender instance.
@@ -647,6 +658,18 @@ impl CrossProcessPaintApi {
         display_list_info: &PaintDisplayListInfo,
         list: BuiltDisplayList,
     ) {
+        self.send_display_list_with_clip_masks(webview_id, display_list_info, list, Vec::new());
+    }
+
+    /// Send a display list and its exclusive clip-mask allocations together.
+    #[servo_tracing::instrument(skip_all)]
+    pub fn send_display_list_with_clip_masks(
+        &self,
+        webview_id: WebViewId,
+        display_list_info: &PaintDisplayListInfo,
+        list: BuiltDisplayList,
+        clip_masks: Vec<DisplayListClipMask>,
+    ) {
         let (display_list_data, display_list_descriptor) = list.into_data();
 
         // Identity dedup: heavy-site JS continuously invalidates rendering without
@@ -701,6 +724,7 @@ impl CrossProcessPaintApi {
         let display_list_data = SerializableDisplayListPayload {
             items_data: display_list_data.items_data,
             spatial_tree: display_list_data.spatial_tree,
+            clip_masks,
         };
 
         if let Err(error) = display_list_data_sender.send(display_list_data) {

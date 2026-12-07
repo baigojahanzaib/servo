@@ -1492,10 +1492,10 @@ impl Painter {
         pipeline_exit_source: PipelineExitSource,
     ) {
         debug!("Paint got pipeline exited: {webview_id:?} {pipeline_id:?}",);
-        let fully_exited =
+        let retired_clip_masks =
             self.webview_renderers
                 .get_mut(&webview_id)
-                .is_some_and(|webview_renderer| {
+                .and_then(|webview_renderer| {
                     webview_renderer.pipeline_exited(pipeline_id, pipeline_exit_source)
                 });
 
@@ -1503,9 +1503,12 @@ impl Painter {
         // retained scene state (built display list, spatial/clip data) from
         // WebRender as well. Without this, `Scene.pipelines` accumulates one
         // entry per navigation for the lifetime of the process.
-        if fully_exited {
+        if let Some(clip_masks) = retired_clip_masks {
             let mut transaction = Transaction::new();
             transaction.remove_pipeline(pipeline_id.into());
+            for key in clip_masks {
+                transaction.delete_image(key);
+            }
             self.send_transaction(transaction);
         }
     }
@@ -1524,6 +1527,7 @@ impl Painter {
         details.display_list_epoch = Some(starting_epoch);
 
         let mut txn = Transaction::new();
+        details.replace_clip_masks(&mut txn, Vec::new());
         txn.set_display_list(starting_epoch.into(), (pipeline_id, Default::default()));
 
         self.generate_frame(&mut txn, RenderReasons::SCENE);
@@ -1656,6 +1660,7 @@ impl Painter {
 
         let items_data = display_list_data.items_data;
         let spatial_tree = display_list_data.spatial_tree;
+        let clip_masks = display_list_data.clip_masks;
 
         let built_display_list = BuiltDisplayList::from_data(
             DisplayListPayload {
@@ -1745,7 +1750,10 @@ impl Painter {
                 // Stash it and arm a one-shot flush timer; newer lists for this
                 // pipeline replace the stash, preserving the rate limit under
                 // continuous churn while guaranteeing the last list always lands.
-                details.deferred_display_list = Some((epoch, pipeline_id, built_display_list));
+                // The replaced stash never uploaded its masks, so dropping
+                // it releases the payload without creating orphan GPU keys.
+                details.deferred_display_list =
+                    Some((epoch, pipeline_id, built_display_list, clip_masks));
                 if !self.deferred_flush_pending.replace(true) {
                     let paint_proxy = self.paint_proxy.clone();
                     let delay = std::time::Duration::from_millis(*MIN_INTERVAL_MS) - elapsed;
@@ -1765,6 +1773,7 @@ impl Painter {
         details.last_display_list_sent = Some(std::time::Instant::now());
 
         let mut transaction = Transaction::new();
+        details.replace_clip_masks(&mut transaction, clip_masks);
         let is_root_pipeline = Some(pipeline_id.into()) == webview_renderer.root_pipeline_id;
         if is_root_pipeline && old_scale != webview_renderer.device_pixels_per_page_pixel() {
             self.send_root_pipeline_display_list_in_transaction(&mut transaction);
@@ -1788,20 +1797,20 @@ impl Painter {
             return;
         };
 
-        let mut stashed = Vec::new();
+        let mut transaction = Transaction::new();
+        let mut submitted_any = false;
         for details in webview_renderer.pipelines.values_mut() {
-            if let Some(deferred) = details.deferred_display_list.take() {
+            if let Some((epoch, pipeline_id, built_display_list, clip_masks)) =
+                details.deferred_display_list.take()
+            {
                 details.last_display_list_sent = Some(std::time::Instant::now());
-                stashed.push(deferred);
+                details.replace_clip_masks(&mut transaction, clip_masks);
+                transaction.set_display_list(epoch, (pipeline_id, built_display_list));
+                submitted_any = true;
             }
         }
-        if stashed.is_empty() {
+        if !submitted_any {
             return;
-        }
-
-        let mut transaction = Transaction::new();
-        for (epoch, pipeline_id, built_display_list) in stashed {
-            transaction.set_display_list(epoch, (pipeline_id, built_display_list));
         }
         self.update_transaction_with_all_scroll_offsets(&mut transaction);
         self.generate_frame(&mut transaction, RenderReasons::SCENE);
@@ -2163,8 +2172,11 @@ impl Painter {
         };
 
         let mut transaction = Transaction::new();
-        for pipeline_id in webview_renderer.pipelines.keys() {
+        for (pipeline_id, details) in &webview_renderer.pipelines {
             transaction.remove_pipeline(pipeline_id.into());
+            for key in &details.submitted_clip_mask_keys {
+                transaction.delete_image(*key);
+            }
         }
         self.send_transaction(transaction);
 
