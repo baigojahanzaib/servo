@@ -864,6 +864,15 @@ impl ImageCacheStore {
                 .completed_loads_bytes
                 .saturating_sub(previous.image_bytes);
             GLOBAL_COMPLETED_LOADS_BYTES.fetch_sub(previous.image_bytes, Ordering::Relaxed);
+            // Once replaced, the old raster is no longer reachable through
+            // the cache's re-upload paths. Retire its eviction marker.
+            if let ImageResponse::Loaded(Image::Raster(previous), _) = &previous.image_response &&
+                let Some(previous_id) = previous.id &&
+                !matches!(&image_response, ImageResponse::Loaded(Image::Raster(current), _)
+                    if current.id == Some(previous_id))
+            {
+                self.evicted_upload_keys.remove(&previous_id);
+            }
             self.remove_from_lru(&completed_key);
         }
         self.completed_loads_bytes += image_bytes;
@@ -1117,6 +1126,7 @@ impl ImageCacheStore {
             if let ImageResponse::Loaded(Image::Raster(image), _) = loaded_image.image_response &&
                 let Some(id) = image.id
             {
+                self.evicted_upload_keys.remove(&id);
                 self.paint_api.update_images(
                     self.webview_id.into(),
                     vec![ImageUpdate::DeleteImage(id)].into(),
@@ -1419,6 +1429,11 @@ impl ImageCache for ImageCacheImpl {
         self.store.lock().key_cache.images_pending_keys.iter()
             .filter(|pending| matches!(pending, PendingKey::Svg(_)))
             .count()
+    }
+
+    #[cfg(feature = "test-util")]
+    fn number_of_evicted_upload_keys(&self) -> usize {
+        self.store.lock().evicted_upload_keys.len()
     }
 
     fn upload_clip_mask_image(
@@ -2090,6 +2105,9 @@ impl ImageCacheStore {
             &mut self.completed_loads_bytes,
         );
         self.completed_loads_lru = Default::default();
+        // Both re-upload paths look up completed loads; there is no source
+        // remaining for these old upload keys after clearing the cache.
+        self.evicted_upload_keys = Default::default();
         self.vector_images = Default::default();
         self.rasterized_vector_images = Default::default();
         self.svg_rasterization_task_store.clear();
@@ -2139,6 +2157,9 @@ impl ImageCacheStore {
             &mut self.completed_loads_bytes,
         );
         self.completed_loads_lru = Default::default();
+        // Both re-upload paths look up completed loads; there is no source
+        // remaining for these old upload keys after clearing the cache.
+        self.evicted_upload_keys = Default::default();
         // Completed surfaces are reclaimable. Pending jobs and their
         // listeners must survive a temporary hide, along with their tickets.
         self.rasterized_vector_images.retain(|_, task| task.result.is_none());
