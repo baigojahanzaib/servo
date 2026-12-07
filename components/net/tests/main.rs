@@ -9,6 +9,8 @@ mod cookie;
 mod cookie_http_state;
 mod data_loader;
 mod decoder;
+#[path = "../disk_cache_buffer.rs"]
+mod disk_cache_buffer;
 mod fetch;
 
 fn fetch(request: Request, dc: Option<Sender<DevtoolsControlMsg>>) -> Response {
