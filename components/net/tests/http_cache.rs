@@ -349,3 +349,31 @@ async fn http_cache_do_not_evict_unfinished_requests() {
     println!("cache {:?}", cache);
     assert!(result.is_some());
 }
+
+#[tokio::test]
+async fn completed_http_admission_charges_decoded_allocation() {
+    let url = ServoUrl::parse("https://example.test/decoded-admission").unwrap();
+    let request = RequestBuilder::new(
+        None,
+        UrlWithBlobClaim::new(url.clone(), None),
+        Referrer::NoReferrer,
+    )
+    .pipeline_id(Some(TEST_PIPELINE_ID))
+    .origin(url.origin())
+    .build();
+    let timing = ResourceFetchTiming::new(ResourceTimingType::Navigation);
+    let mut response = Response::new(url, timing);
+    response
+        .headers
+        .insert(CACHE_CONTROL, HeaderValue::from_static("max-age=36000"));
+    // Model a response whose decoded allocation exceeds its wire length.
+    response.headers.insert(CONTENT_LENGTH, HeaderValue::from_static("128"));
+    let decoded = vec![0u8; 8192];
+    let expected = decoded.capacity() as u64 + 2048;
+    *response.body.lock() = ResponseBody::Done(decoded);
+    let cache = HttpCache::new(HttpCacheAssignment::Private);
+    cache.store(&request, &response).await;
+    assert_eq!(cache.len(), 1);
+    assert_eq!(cache.memory_cache_weight_for_test(), expected);
+    assert!(cache.construct_response(&request, &mut None).await.is_some());
+}
