@@ -182,10 +182,15 @@ impl AbsolutelyPositionedBox {
 /// Positioning data is copied into the independent-formatting-context
 /// cache and copied out on a hit. Share the vector until a caller actually
 /// mutates its entries; the empty case has no allocation.
-#[derive(Clone, MallocSizeOf)]
+#[derive(Clone)]
 struct SharedPositioningList<T> {
-    #[conditional_malloc_size_of]
     entries: Option<Arc<Vec<T>>>,
+}
+
+impl<T: malloc_size_of::MallocSizeOf> malloc_size_of::MallocSizeOf for SharedPositioningList<T> {
+    fn size_of(&self, ops: &mut malloc_size_of::MallocSizeOfOps) -> usize {
+        malloc_size_of::MallocConditionalSizeOf::conditional_size_of(&self.entries, ops)
+    }
 }
 
 impl<T> Default for SharedPositioningList<T> {
@@ -227,7 +232,13 @@ impl<T: Clone> SharedPositioningList<T> {
             *self = other;
             return;
         }
-        Arc::make_mut(self.entries.as_mut().unwrap()).append(&mut other.into_vec());
+        let destination = Arc::make_mut(self.entries.as_mut().unwrap());
+        // Move a uniquely owned source; clone a shared source directly
+        // into the destination, without an intermediate cloned vector.
+        match Arc::try_unwrap(other.entries.unwrap()) {
+            Ok(mut entries) => destination.append(&mut entries),
+            Err(shared) => destination.extend_from_slice(&shared),
+        }
     }
 
     fn range_mut(&mut self, range: Range<usize>) -> &mut [T] {
