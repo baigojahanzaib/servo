@@ -9,4 +9,4 @@ BoxFragment previously embedded a Vec-sized BackgroundMode payload even for ordi
 - In visible Feather, scroll/resize/zoom tables; dynamically switch table backgrounds and remove rows/columns. Test spans, separate/collapsed borders, vertical writing modes and transparency. Confirm identical pixels and no stale styles. Compare in both single and multiprocess configurations.
 
 ## Evidence boundary
-Source edits, two Rust regression tests and a static WPT reftest pair authored. Native build, test execution, screenshots and memory benefit not measured in this environment.
+Source edits, two Rust regression tests and a static WPT reftest pair authored. A local Chromium 144.0.7559.96 reference-control run rendered equivalent inline fixture/reference HTML via Playwright set_content at 320x240, device scale factor 1; the RGB screenshots matched pixel-for-pixel, including all 12 cell-center colors. This is a reference-expectation check, not a Feather run, and did not execute the WPT harness. Native Feather build, Rust test execution, WPT, rendering and memory benefit remain unmeasured.
