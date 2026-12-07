@@ -29,6 +29,7 @@ function compareReports(beforeReports, afterReports) {
         return files;
     }
     const before = index(beforeReports), after = index(afterReports);
+    if (!before.size || !after.size) throw new Error("Both profiles must contain at least one file result");
     const out = {
         before: {files:before.size, subtests:0, passing_subtests:0, fully_passing_files:0},
         after: {files:after.size, subtests:0, passing_subtests:0, fully_passing_files:0},
@@ -110,7 +111,9 @@ function selfTest() {
     check(failed,"reject ambiguous duplicate subtest names");
     r=compareReports([report(row("/a","ERROR",[["x","FAIL"]]))],[report(row("/a","TIMEOUT",[["x","ERROR"]]))]);
     check(!r.strict_acceptance_candidate,"non-pass status changes require review");
-    return "10 synthetic regression checks passed";
+    failed=false;try{compareReports([report()],[report()]);}catch(e){failed=/at least one file result/.test(e.message);}
+    check(failed,"reject empty report pairs");
+    return "11 synthetic regression checks passed";
 }
 
 const fs = require("node:fs");
