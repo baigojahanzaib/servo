@@ -94,17 +94,16 @@ impl SVGElement {
 
 
 impl SVGElement {
-    /// Inline svg content is rasterized from a serialization cached on the
-    /// outermost `<svg>` element, so ANY mutation inside the subtree — not
-    /// just on the root — must invalidate that cache, otherwise dynamic svg
-    /// (fill changes, script-driven icons) never repaints.
+    /// Invalidate the nearest SVG root and every enclosing SVG root in the
+    /// same DOM tree. An enclosing root serializes its entire subtree, including
+    /// nested SVGs, so invalidating only the nearest root can leave its pixels stale.
     pub(crate) fn invalidate_nearest_svg_serialization_cache(&self, no_gc: &js::context::NoGC) {
         let node = self.as_element().upcast::<Node>();
-        if let Some(svg) = node
+        let svg_ancestors: Vec<DomRoot<SVGSVGElement>> = node
             .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::No)
             .filter_map(|ancestor| ancestor.downcast::<SVGSVGElement>().map(DomRoot::from_ref))
-            .next()
-        {
+            .collect();
+        for svg in svg_ancestors {
             svg.invalidate_cached_serialized_subtree_and_rasterization_result(no_gc);
         }
     }
