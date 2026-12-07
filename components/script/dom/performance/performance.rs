@@ -133,6 +133,9 @@ pub(crate) struct Performance {
     /// The max-size of the buffer, set to 0 once the pipeline exits.
     /// TODO: have one max-size per entry type.
     resource_timing_buffer_size_limit: Cell<usize>,
+    /// Permanent pipeline teardown is distinct from a live document choosing
+    /// a zero-capacity Resource Timing buffer through the public API.
+    resource_timing_buffer_disabled: Cell<bool>,
     /// <https://w3c.github.io/resource-timing/#performance-resource-timing-buffer-current-size>
     resource_timing_buffer_current_size: Cell<usize>,
     /// <https://w3c.github.io/resource-timing/#performance-resource-timing-buffer-full-event-pending-flag>
@@ -161,6 +164,7 @@ impl Performance {
             pending_notification_observers_task: Cell::new(false),
             time_origin,
             resource_timing_buffer_size_limit: Cell::new(250),
+            resource_timing_buffer_disabled: Cell::new(false),
             resource_timing_buffer_current_size: Cell::new(0),
             resource_timing_buffer_pending_full_event: Cell::new(false),
             resource_timing_secondary_entries: DomRefCell::new(VecDeque::new()),
@@ -211,11 +215,16 @@ impl Performance {
     /// Called as part of the window's "clear_js_runtime" workflow,
     /// performed when exiting a pipeline.
     pub(crate) fn clear_and_disable_performance_entry_buffer(&self) {
-        let mut buffer = self.buffer.borrow_mut();
-        buffer.entries.clear();
+        self.resource_timing_buffer_disabled.set(true);
+        // This pipeline cannot deliver its pending timeline tasks anymore.
+        // Drop both backing allocations and the traced entry references.
+        self.buffer.borrow_mut().entries = Vec::new();
+        *self.resource_timing_secondary_entries.borrow_mut() = VecDeque::new();
         self.navigation_entry_index.set(None);
         self.navigation_entry_queued.set(false);
         self.resource_timing_buffer_size_limit.set(0);
+        self.resource_timing_buffer_current_size.set(0);
+        self.resource_timing_buffer_pending_full_event.set(false);
     }
 
     // Add a PerformanceObserver to the list of observers with a set of
@@ -324,11 +333,15 @@ impl Performance {
     /// Also this algorithm has been extented according to :
     /// <https://w3c.github.io/resource-timing/#sec-extensions-performance-interface>
     pub(crate) fn queue_entry(&self, entry: &PerformanceEntry) {
-        // https://w3c.github.io/performance-timeline/#dfn-determine-eligibility-for-adding-a-performance-entry
-        if entry.entry_type() == EntryType::Resource && !self.should_queue_resource_entry(entry) {
+        // Late resource completions must not repopulate a destroyed
+        // pipeline's timeline or observer queues. Live size-zero buffers
+        // do not take this branch.
+        if entry.entry_type() == EntryType::Resource && self.resource_timing_buffer_disabled.get() {
             return;
         }
 
+        // Observer delivery is independent of the resource timing timeline's
+        // capacity. A full timeline buffer must not suppress live observers.
         // Steps 1-3.
         // Add the performance entry to the list of performance entries that have not
         // been notified to each performance observer owner, filtering the ones it's
@@ -342,12 +355,16 @@ impl Performance {
             observer.observer.queue_entry(entry);
         }
 
-        // Step 4.
-        // add the new entry to the buffer.
-        self.buffer.borrow_mut().entries.push(Dom::from_ref(entry));
-
-        // Steps 5-6.
+        // Queue observer delivery independently of timeline admission, including
+        // entries subsequently put in the secondary resource timing buffer.
         self.queue_observer_notification_task();
+
+        // Resource Timing has its own timeline-buffer admission algorithm.
+        // Moving a secondary entry into the primary buffer later must not
+        // notify the observers a second time.
+        if entry.entry_type() != EntryType::Resource || self.should_queue_resource_entry(entry) {
+            self.buffer.borrow_mut().entries.push(Dom::from_ref(entry));
+        }
     }
 
     /// Add the current document's navigation timing entry to the performance
@@ -872,8 +889,9 @@ impl PerformanceMethods<crate::DomTypeHolder> for Performance {
 
     /// <https://w3c.github.io/resource-timing/#performance-setresourcetimingbuffersize>
     fn SetResourceTimingBufferSize(&self, max_size: u32) {
-        self.resource_timing_buffer_size_limit
-            .set(max_size as usize);
+        if !self.resource_timing_buffer_disabled.get() {
+            self.resource_timing_buffer_size_limit.set(max_size as usize);
+        }
     }
 
     // https://w3c.github.io/resource-timing/#dom-performance-onresourcetimingbufferfull
