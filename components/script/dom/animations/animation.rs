@@ -31,6 +31,13 @@ use crate::dom::window::Window;
 use crate::realms::enter_auto_realm;
 use crate::runtime::job_queue::MicrotaskRunnable;
 
+#[derive(Clone, Copy, Debug, Eq, JSTraceable, MallocSizeOf, PartialEq)]
+enum PendingAnimationTask {
+    None,
+    Play,
+    Pause,
+}
+
 /// <https://drafts.csswg.org/web-animations-1/#animation>
 #[dom_struct]
 pub(crate) struct Animation {
@@ -61,8 +68,11 @@ pub(crate) struct Animation {
     /// than paused, so it must be distinguished from an explicit pause.
     zero_rate_frozen: Cell<bool>,
 
-    /// Whether a play or pause task is pending resolution at the next animation tick.
-    pending: Cell<bool>,
+    /// Whether a play or pause task is pending resolution, and which kind it is.
+    pending_task: Cell<PendingAnimationTask>,
+
+    /// Generation used to ignore ready-task microtasks superseded before they ran.
+    ready_task_generation: Cell<u64>,
 
     /// Whether the finished state has been reached and latched.
     finished: Cell<bool>,
@@ -124,14 +134,15 @@ impl MicrotaskRunnable for FinishNotificationMicrotask {
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 struct ReadyNotificationMicrotask {
     animation: Dom<Animation>,
+    generation: u64,
 }
 
 impl MicrotaskRunnable for ReadyNotificationMicrotask {
     fn handler(&self, cx: &mut JSContext) {
         let mut realm = enter_auto_realm(cx, &*self.animation);
         let cx = &mut realm;
-        self.animation.ready_task_pending.set(false);
-        self.animation.resolve_ready_promise(cx);
+        self.animation
+            .complete_ready_task(cx, self.generation);
     }
 }
 
@@ -146,7 +157,8 @@ impl Animation {
             hold_time: Cell::new(None),
             playback_rate: Cell::new(1.0),
             zero_rate_frozen: Cell::new(false),
-            pending: Cell::new(false),
+            pending_task: Cell::new(PendingAnimationTask::None),
+            ready_task_generation: Cell::new(0),
             finished: Cell::new(false),
             replace_state: Cell::new(AnimationReplaceState::Active),
             script_animation_id: Cell::new(0),
@@ -259,20 +271,18 @@ impl Animation {
 
     /// <https://drafts.csswg.org/web-animations-1/#play-state>
     fn compute_play_state(&self) -> AnimationPlayState {
-        // 1. If the animation does not have a pending task and its current time is
-        //    unresolved, the play state is idle.
         let current_time = self.compute_current_time();
-        if !self.pending.get() && current_time.is_none() {
+        if self.pending_task.get() == PendingAnimationTask::Pause {
+            return AnimationPlayState::Paused;
+        }
+        if self.pending_task.get() == PendingAnimationTask::None &&
+            self.start_time.get().is_none() &&
+            self.hold_time.get().is_none()
+        {
             return AnimationPlayState::Idle;
         }
-        // 2. running if there's a pending play task or the current time is before the end time.
-        // 3. paused if there's a pending pause task or a hold time.
-        // 4. finished if the current time has reached the end time in the direction of playback.
         if self.finished.get() {
             return AnimationPlayState::Finished;
-        }
-        if self.hold_time.get().is_some() && !self.pending.get() && !self.zero_rate_frozen.get() {
-            return AnimationPlayState::Paused;
         }
         if let Some(current_time) = current_time {
             let playback_rate = self.playback_rate.get();
@@ -281,6 +291,12 @@ impl Animation {
             {
                 return AnimationPlayState::Finished;
             }
+        }
+        if self.pending_task.get() == PendingAnimationTask::Play {
+            return AnimationPlayState::Running;
+        }
+        if self.hold_time.get().is_some() && !self.zero_rate_frozen.get() {
+            return AnimationPlayState::Paused;
         }
         AnimationPlayState::Running
     }
@@ -301,7 +317,7 @@ impl Animation {
         self.start_time.set(None);
         self.zero_rate_frozen.set(false);
         self.finished.set(true);
-        self.pending.set(false);
+        self.cancel_pending_ready_task();
     }
 
     pub(crate) fn script_animation_id(&self) -> u64 {
@@ -423,25 +439,108 @@ impl Animation {
             .set_script_animation_paused_progress(self.script_animation_id.get(), progress);
     }
 
-    fn replace_ready_promise_if_settled(&self, cx: &mut js::context::JSContext) {
-        let settled = self
-            .ready_promise
-            .borrow()
-            .as_ref()
-            .is_some_and(|promise| !promise.is_pending());
-        if settled {
-            *self.ready_promise.borrow_mut() =
-                Some(crate::dom::promise::Promise::new(cx, &self.global()));
-        }
+    fn replace_ready_promise(&self, cx: &mut js::context::JSContext) {
+        *self.ready_promise.borrow_mut() =
+            Some(crate::dom::promise::Promise::new(cx, &self.global()));
     }
 
-    fn queue_ready_notification_microtask(&self, cx: &mut js::context::JSContext) {
+    fn queue_ready_notification_microtask(&self, cx: &mut js::context::JSContext, generation: u64) {
         self.global().enqueue_microtask(
             cx,
             Box::new(ReadyNotificationMicrotask {
                 animation: Dom::from_ref(self),
+                generation,
             }),
         );
+    }
+
+    fn cancel_pending_ready_task(&self) -> bool {
+        let was_pending = self.pending_task.get() != PendingAnimationTask::None;
+        if was_pending {
+            self.ready_task_generation
+                .set(self.ready_task_generation.get().wrapping_add(1));
+        }
+        self.pending_task.set(PendingAnimationTask::None);
+        self.ready_task_pending.set(false);
+        was_pending
+    }
+
+    fn schedule_ready_task(
+        &self,
+        cx: &mut js::context::JSContext,
+        task: PendingAnimationTask,
+        had_pending_task: bool,
+    ) {
+        if !had_pending_task {
+            self.replace_ready_promise(cx);
+        }
+        self.pending_task.set(task);
+        self.ready_task_pending.set(true);
+        let generation = self.ready_task_generation.get().wrapping_add(1);
+        self.ready_task_generation.set(generation);
+        // A pending play or pause task only runs once the animation is associated
+        // with an active timeline. Servo's document timeline is always active; a
+        // null timeline therefore leaves the task pending indefinitely.
+        if self.timeline_current_time_ms().is_some() {
+            self.queue_ready_notification_microtask(cx, generation);
+        }
+    }
+
+    fn complete_ready_task(&self, cx: &mut js::context::JSContext, generation: u64) {
+        if generation != self.ready_task_generation.get() ||
+            self.pending_task.get() == PendingAnimationTask::None
+        {
+            return;
+        }
+        let Some(ready_time) = self.timeline_current_time_ms() else {
+            return;
+        };
+        let task = self.pending_task.get();
+        match task {
+            PendingAnimationTask::Play => {
+                if let Some(hold_time) = self.hold_time.get() {
+                    let playback_rate = self.playback_rate.get();
+                    let new_start_time = if playback_rate == 0.0 {
+                        ready_time
+                    } else {
+                        ready_time - hold_time / playback_rate
+                    };
+                    self.start_time.set(Some(new_start_time));
+                    if playback_rate != 0.0 {
+                        self.hold_time.set(None);
+                    }
+                }
+                self.zero_rate_frozen
+                    .set(self.playback_rate.get() == 0.0 && self.hold_time.get().is_some());
+                if self.hold_time.get().is_none() {
+                    if let (Some(current_time), Some(timeline_time)) =
+                        (self.compute_current_time(), self.timeline_current_time_ms())
+                    {
+                        self.set_compiled_started_at(current_time, timeline_time);
+                    }
+                } else if let Some(hold_time) = self.hold_time.get() {
+                    self.set_compiled_paused_progress(hold_time);
+                }
+            },
+            PendingAnimationTask::Pause => {
+                if self.hold_time.get().is_none() {
+                    if let Some(start_time) = self.start_time.get() {
+                        self.hold_time
+                            .set(Some((ready_time - start_time) * self.playback_rate.get()));
+                    }
+                }
+                self.start_time.set(None);
+                self.zero_rate_frozen.set(false);
+                if let Some(hold_time) = self.hold_time.get() {
+                    self.set_compiled_paused_progress(hold_time);
+                }
+            },
+            PendingAnimationTask::None => unreachable!(),
+        }
+        self.pending_task.set(PendingAnimationTask::None);
+        self.ready_task_pending.set(false);
+        self.resolve_ready_promise(cx);
+        self.queue_async_finish_if_at_boundary(Some(cx));
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#playing-an-animation>
@@ -450,90 +549,103 @@ impl Animation {
         &self,
         cx: &mut js::context::JSContext,
         auto_rewind: bool,
-    ) {
-        let starts_pending_task = self.compute_play_state() != AnimationPlayState::Running;
-        if starts_pending_task {
-            self.replace_ready_promise_if_settled(cx);
-        }
+    ) -> script_bindings::error::Fallible<()> {
         let end_time = self.effect_end_time_ms();
-        // Step (auto-rewind): if the current time is unresolved or past the end in the
-        // direction of playback, seek to the start of that playback direction.
         let current_time = self.compute_current_time();
         let playback_rate = self.playback_rate.get();
-        let needs_rewind = match current_time {
-            None => true,
-            Some(time) => {
-                auto_rewind && ((playback_rate >= 0.0 && time >= end_time) ||
-                    (playback_rate < 0.0 && time <= 0.0))
-            },
-        };
-        if needs_rewind {
-            self.hold_time.set(Some(if playback_rate < 0.0 {
-                end_time
-            } else {
-                0.0
-            }));
+        let mut seek_time = None;
+        if auto_rewind {
+            let needs_rewind = match current_time {
+                None => true,
+                Some(time) if playback_rate >= 0.0 => time < 0.0 || time >= end_time,
+                Some(time) => time <= 0.0 || time > end_time,
+            };
+            if needs_rewind {
+                if playback_rate < 0.0 {
+                    if end_time.is_infinite() {
+                        return Err(script_bindings::error::Error::InvalidState(None));
+                    }
+                    seek_time = Some(end_time);
+                } else {
+                    seek_time = Some(0.0);
+                }
+            }
         }
-        // Resolve the start time from the hold time against the timeline clock.
-        // A zero-rate animation has no advancing start-time relationship; keep
-        // it frozen but running until a nonzero rate is assigned.
-        if self.playback_rate.get() == 0.0 {
-            self.zero_rate_frozen.set(self.hold_time.get().is_some());
-        } else if let (Some(hold_time), Some(timeline_time)) =
-            (self.hold_time.get(), self.timeline_current_time_ms())
-        {
-            self.zero_rate_frozen.set(false);
-            self.start_time
-                .set(Some(timeline_time - hold_time / self.playback_rate.get()));
-            self.hold_time.set(None);
+        if seek_time.is_none() && self.start_time.get().is_none() && current_time.is_none() {
+            seek_time = Some(0.0);
         }
-        self.finished.set(false);
-        self.pending.set(false);
 
-        // Register with the document's animation machinery so that ticks advance the
-        // timeline, the effect is sampled, and restyle is scheduled.
+        // A redundant play leaves both the animation state and the current ready
+        // promise untouched. Playing while a pause is pending is not redundant:
+        // it aborts that pause and reuses the same pending ready promise.
+        let aborted_pause = self.pending_task.get() == PendingAnimationTask::Pause;
+        if self.hold_time.get().is_none() && seek_time.is_none() && !aborted_pause {
+            return Ok(());
+        }
+
+        if let Some(seek_time) = seek_time {
+            self.hold_time.set(Some(seek_time));
+            self.start_time.set(None);
+        }
+        let had_pending_task = self.pending_task.get() != PendingAnimationTask::None;
+        self.finished.set(false);
+        self.schedule_ready_task(cx, PendingAnimationTask::Play, had_pending_task);
+
+        // Register with the document's animation machinery so that ticks advance
+        // once the pending play task resolves. Until then the held starting time
+        // is mirrored as a static compiled progress snapshot.
         if let Some(effect) = self.associated_effect.get() {
             effect.register_with_animation_manager(&self);
-            if let (Some(current_time), Some(timeline_time)) =
-                (self.compute_current_time(), self.timeline_current_time_ms())
-            {
-                self.set_compiled_started_at(current_time, timeline_time);
-            }
-            crate::dom::document::animation_manager::queue_script_ready(&effect, self);
         }
-        if starts_pending_task {
-            self.ready_task_pending.set(true);
-            self.queue_ready_notification_microtask(cx);
-        }
-    }
-
-    /// <https://drafts.csswg.org/web-animations-1/#pausing-an-animation>
-    fn pause_animation(&self, cx: &mut js::context::JSContext) {
-        let starts_pending_task = self.compute_play_state() != AnimationPlayState::Paused;
-        if starts_pending_task {
-            self.replace_ready_promise_if_settled(cx);
-        }
-        // Pause: snapshot the current time into the hold time.
-        if self.hold_time.get().is_none() {
-            self.hold_time.set(self.compute_current_time());
-        }
-        self.zero_rate_frozen.set(false);
-        self.start_time.set(None);
-        self.pending.set(false);
-        // Freeze the compiled stylo entry at its current progress. This must
-        // also update a still-pending script input because pause() commonly runs
-        // before the first restyle has compiled that input.
         if let Some(hold_time) = self.hold_time.get() {
             self.set_compiled_paused_progress(hold_time);
         }
+        Ok(())
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#pausing-an-animation>
+    fn pause_animation(
+        &self,
+        cx: &mut js::context::JSContext,
+    ) -> script_bindings::error::Fallible<()> {
+        if self.pending_task.get() == PendingAnimationTask::Pause ||
+            self.compute_play_state() == AnimationPlayState::Paused
+        {
+            return Ok(());
+        }
+
+        let mut seek_time = None;
+        if self.compute_current_time().is_none() {
+            if self.playback_rate.get() >= 0.0 {
+                seek_time = Some(0.0);
+            } else {
+                let end_time = self.effect_end_time_ms();
+                if end_time.is_infinite() {
+                    return Err(script_bindings::error::Error::InvalidState(None));
+                }
+                seek_time = Some(end_time);
+            }
+        }
+        if let Some(seek_time) = seek_time {
+            self.hold_time.set(Some(seek_time));
+            self.start_time.set(None);
+        }
+
+        let had_pending_task = self.pending_task.get() != PendingAnimationTask::None;
+        self.finished.set(false);
+        self.zero_rate_frozen.set(false);
+        self.schedule_ready_task(cx, PendingAnimationTask::Pause, had_pending_task);
         if let Some(effect) = self.associated_effect.get() {
-            effect.update_animation_manager_registration(&self);
-            crate::dom::document::animation_manager::queue_script_ready(&effect, self);
+            if self.script_animation_id.get() == 0 {
+                effect.register_with_animation_manager(&self);
+            } else {
+                effect.update_animation_manager_registration(&self);
+            }
         }
-        if starts_pending_task {
-            self.ready_task_pending.set(true);
-            self.queue_ready_notification_microtask(cx);
+        if let Some(hold_time) = self.hold_time.get() {
+            self.set_compiled_paused_progress(hold_time);
         }
+        Ok(())
     }
 
     fn replace_finished_promise(&self, cx: &mut js::context::JSContext) {
@@ -545,11 +657,10 @@ impl Animation {
     /// Reset a pending play or pause task during cancellation. Promise
     /// settlement cannot be used as the task state: resolving with a thenable
     /// can leave the promise pending after the task conceptually completed.
-    fn reset_pending_ready_promise(&self, cx: &mut js::context::JSContext) {
-        if !self.ready_task_pending.get() {
+    fn reset_pending_ready_promise(&self, cx: &mut js::context::JSContext, had_pending_task: bool) {
+        if !had_pending_task {
             return;
         }
-        self.ready_task_pending.set(false);
         if let Some(promise) = self.ready_promise.borrow().as_ref() {
             promise.reject_error(cx, crate::dom::bindings::error::Error::Abort(None));
             promise.set_promise_is_handled(cx);
@@ -595,6 +706,7 @@ impl Animation {
         cx: Option<&mut js::context::JSContext>,
     ) {
         if self.finished.get() ||
+            self.pending_task.get() == PendingAnimationTask::Pause ||
             self.playback_rate.get() == 0.0 ||
             self.start_time.get().is_none() ||
             self.hold_time.get().is_some()
@@ -635,9 +747,9 @@ impl Animation {
         self.hold_time.set(None);
         self.zero_rate_frozen.set(false);
         self.finished.set(false);
-        self.pending.set(false);
+        let had_pending_ready_task = self.cancel_pending_ready_task();
         if was_active {
-            self.reset_pending_ready_promise(cx);
+            self.reset_pending_ready_promise(cx, had_pending_ready_task);
             if !self.finished_promise_resolution_initiated.get() {
                 self.reject_finished_promise(cx);
             }
@@ -652,8 +764,10 @@ impl Animation {
                 |entry| entry.state = style::animation::AnimationState::Canceled,
             );
             if was_active {
-                // Queue the cancel event; the unregistration is deferred to the
-                // event flush so the tick machinery stays armed until delivery.
+                // Queue the cancel event; the representation cleanup is deferred
+                // to the event flush, but untrack the script objects now so a
+                // reuse before that flush creates a fresh animation input.
+                crate::dom::document::animation_manager::untrack_script_animation(&effect, self);
                 crate::dom::document::animation_manager::queue_script_cancel(&effect, self);
             } else {
                 effect.unregister_from_animation_manager(&self);
@@ -700,7 +814,7 @@ impl Animation {
         self.start_time.set(None);
         self.zero_rate_frozen.set(false);
         self.finished.set(true);
-        self.pending.set(false);
+        self.cancel_pending_ready_task();
         if let Some(hold_time) = self.hold_time.get().filter(|time| time.is_finite()) {
             self.set_compiled_paused_progress(hold_time);
         }
@@ -736,12 +850,13 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
         // Step 2. Run the procedure to set the timeline of an animation on animation passing timeline
         // as the new timeline; or, if the timeline argument is missing, passing the default document
         // timeline of the Document associated with the Window that is the current global object.
-        if let Some(timeline) = timeline.flatten() {
-            animation.set_the_timeline(Some(timeline));
-        } else {
-            let document = window.document_unrooted(cx.no_gc());
-            let timeline = document.Timeline();
-            animation.set_the_timeline(Some(timeline.upcast()));
+        match timeline {
+            Some(timeline) => animation.set_the_timeline(timeline),
+            None => {
+                let document = window.document_unrooted(cx.no_gc());
+                let timeline = document.Timeline();
+                animation.set_the_timeline(Some(timeline.upcast()));
+            },
         }
 
         // Step 3. Run the procedure to set the associated effect of an animation on animation passing
@@ -798,7 +913,7 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
                 self.start_time.set(Some(*time));
                 self.hold_time.set(None);
                 self.finished.set(false);
-                self.pending.set(false);
+                self.cancel_pending_ready_task();
                 if let Some(effect) = self.associated_effect.get() {
                     effect.register_with_animation_manager(&self);
                 }
@@ -811,7 +926,7 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
             None => {
                 let current_time = self.compute_current_time();
                 self.start_time.set(None);
-                self.pending.set(false);
+                self.cancel_pending_ready_task();
                 if let Some(current_time) = current_time {
                     self.hold_time.set(Some(current_time));
                     self.set_compiled_paused_progress(current_time);
@@ -987,7 +1102,7 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
 
         if let Some(reversed_rate) = Finite::new(reversed_rate) {
             self.SetPlaybackRate(cx, reversed_rate);
-            self.play_animation(cx, true);
+            self.play_animation(cx, true)?;
         }
         Ok(())
     }
@@ -1113,18 +1228,18 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
     }
 
     fn Pending(&self) -> bool {
-        self.pending.get()
+        self.pending_task.get() != PendingAnimationTask::None
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-play>
-    fn Play(&self, cx: &mut js::context::JSContext) {
+    fn Play(&self, cx: &mut js::context::JSContext) -> script_bindings::error::Fallible<()> {
         // > Run the procedure to play an animation with the auto-rewind flag set to true.
-        self.play_animation(cx, true);
+        self.play_animation(cx, true)
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-pause>
-    fn Pause(&self, cx: &mut js::context::JSContext) {
-        self.pause_animation(cx);
+    fn Pause(&self, cx: &mut js::context::JSContext) -> script_bindings::error::Fallible<()> {
+        self.pause_animation(cx)
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-cancel>

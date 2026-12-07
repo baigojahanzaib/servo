@@ -24,8 +24,8 @@ interface Animation : EventTarget {
              attribute EventHandler             onremove;
   undefined cancel();
   undefined finish();
-  undefined play();
-  undefined pause();
+  [Throws] undefined play();
+  [Throws] undefined pause();
   undefined updatePlaybackRate(double playbackRate);
   [Throws] undefined reverse();
   undefined persist();

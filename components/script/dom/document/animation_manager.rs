@@ -429,6 +429,7 @@ impl AnimationManager {
                     let (iteration_state, local_progress) =
                         Self::split_total_paused_progress(&input.iteration_state, progress);
                     input.iteration_state = iteration_state;
+                    input.cancelled = false;
                     input.paused_progress = Some(local_progress);
                     set.dirty = true;
                     found = true;
@@ -1782,7 +1783,7 @@ pub(crate) fn register_script_animation(
     effect: &crate::dom::types::AnimationEffect,
     animation: &crate::dom::types::Animation,
 ) {
-    register_script_animation_with_timing_override(effect, animation, None);
+    register_script_animation_with_timing_override(effect, animation, None, false);
 }
 
 #[expect(unsafe_code)]
@@ -1790,6 +1791,7 @@ fn register_script_animation_with_timing_override(
     effect: &crate::dom::types::AnimationEffect,
     animation: &crate::dom::types::Animation,
     timing_override: Option<(f64, Option<f64>, KeyframesIterationState)>,
+    force_recompile: bool,
 ) {
     use crate::dom::bindings::inheritance::Castable;
 
@@ -1798,11 +1800,22 @@ fn register_script_animation_with_timing_override(
     let manager = document.animation_manager();
 
     // Track the script-side objects so they stay alive and can be controlled.
-    {
+    // Replaying an already-registered animation must reuse its pending input or
+    // compiled entry; adding a second entry would leave an uncontrolled copy of
+    // the same keyframes behind. Keyframe replacement is the exception: it has
+    // already removed the old representation and must compile the replacement.
+    let already_registered = {
         let mut animations = manager.script_animations.borrow_mut();
-        if !animations.iter().any(|(a, _)| std::ptr::eq(&**a, animation)) {
+        let already_registered = animations
+            .iter()
+            .any(|(a, _)| std::ptr::eq(&**a, animation));
+        if !already_registered {
             animations.push((Dom::from_ref(animation), Dom::from_ref(effect)));
         }
+        already_registered
+    };
+    if already_registered && timing_override.is_none() && !force_recompile {
+        return;
     }
 
     let Some(target) = crate::dom::keyframeeffect::script_effect_target(effect) else {
@@ -1970,7 +1983,7 @@ pub(crate) fn replace_script_animation_keyframes(effect: &crate::dom::types::Ani
     };
     let timing_override =
         manager.remove_script_animation_for_keyframe_replacement(script_animation_id);
-    register_script_animation_with_timing_override(effect, &animation, timing_override);
+    register_script_animation_with_timing_override(effect, &animation, timing_override, true);
 }
 
 /// Propagate dynamic timing updates from a script `AnimationEffect` into the
@@ -2109,6 +2122,23 @@ pub(crate) fn queue_script_cancel(
     drop(pending);
     manager.update_running_animations_presence(window, true);
     manager.schedule_script_event_flush(window);
+}
+
+/// Stop tracking a canceled script animation immediately while leaving its
+/// visual representation cancellation to the normal lifecycle. Reusing the
+/// animation before the cancel-event flush must register a fresh input rather
+/// than resurrecting a representation that may already have been dropped.
+pub(crate) fn untrack_script_animation(
+    effect: &crate::dom::types::AnimationEffect,
+    animation: &crate::dom::types::Animation,
+) {
+    let window = effect.window();
+    let document = window.Document();
+    let manager = document.animation_manager();
+    manager
+        .script_animations
+        .borrow_mut()
+        .retain(|(a, _)| !std::ptr::eq(&**a, animation));
 }
 
 pub(crate) fn unregister_script_animation(
