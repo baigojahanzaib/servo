@@ -951,7 +951,6 @@ fn load_animated_image_for_upload_retirement(
         std::thread::sleep(Duration::from_millis(10));
     }
 }
-}
 
 
 fn finish_failed_image(cache: &Arc<dyn ImageCache>, url: &ServoUrl) {
