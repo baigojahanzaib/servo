@@ -274,17 +274,15 @@ impl SVGSVGElement {
         use_element: &Element,
         root_node: &Node,
     ) {
-        let mut href = use_element.get_string_attribute(&local_name!("href"));
-        if href.str().is_empty() {
-            // Legacy sprite sheets use the namespaced `xlink:href` — it carries
-            // the same reference per SVG2 and must be honoured when `href` is
-            // absent, otherwise those `<use>` elements render nothing at all.
-            if let Some(attr) =
+        // Keep rasterization consistent with SVGUseElement::resolve_instance:
+        // a present href (including the empty string) overrides xlink:href.
+        let href = use_element
+            .get_attribute_with_namespace(cx, &ns!(), &local_name!("href"))
+            .or_else(|| {
                 use_element.get_attribute_with_namespace(cx, &ns!(xlink), &local_name!("href"))
-            {
-                href = attr.Value();
-            }
-        }
+            })
+            .map(|attr| attr.Value())
+            .unwrap_or_default();
         let Some(id_string) = href.str().strip_prefix("#").map(DOMString::from) else {
             return;
         };
