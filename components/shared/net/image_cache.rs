@@ -226,6 +226,12 @@ pub trait ImageCache: Sync + Send {
         0
     }
 
+    /// Returns the number of cached GPU eviction markers.
+    #[cfg(feature = "test-util")]
+    fn number_of_evicted_upload_keys(&self) -> usize {
+        0
+    }
+
     /// Get an [`ImageKey`] to be used for external WebRender image management for
     /// things like canvas rendering. Returns `None` when an [`ImageKey`] cannot
     /// be generated properly.
