@@ -8,8 +8,10 @@ use js::rust::HandleObject;
 use script_bindings::reflector::{Reflector, reflect_dom_object_with_proto};
 use xml5ever::serialize::{SerializeOpts, TraversalScope, serialize};
 
+use crate::dom::attr::Attr;
 use crate::dom::bindings::codegen::Bindings::XMLSerializerBinding::XMLSerializerMethods;
 use crate::dom::bindings::error::{Error, Fallible};
+use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::root::{Dom, DomRoot};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::node::Node;
@@ -56,6 +58,27 @@ impl XMLSerializerMethods<crate::DomTypeHolder> for XMLSerializer {
 
     /// <https://w3c.github.io/DOM-Parsing/#the-xmlserializer-interface>
     fn SerializeToString(&self, root: &Node) -> Fallible<DOMString> {
+        // Attr nodes are not part of the element traversal. Serialize their
+        // standalone value directly, with XML attribute escaping (no quotes
+        // or name). Keep this separate from text-node escaping.
+        if let Some(attr) = root.downcast::<Attr>() {
+            let value = attr.value();
+            let mut serialized = String::with_capacity(value.len());
+            for ch in value.chars() {
+                match ch {
+                    '&' => serialized.push_str("&amp;"),
+                    '<' => serialized.push_str("&lt;"),
+                    '>' => serialized.push_str("&gt;"),
+                    '"' => serialized.push_str("&quot;"),
+                    '\t' => serialized.push_str("&#9;"),
+                    '\n' => serialized.push_str("&#10;"),
+                    '\r' => serialized.push_str("&#13;"),
+                    _ => serialized.push(ch),
+                }
+            }
+            return Ok(DOMString::from(serialized));
+        }
+
         let mut writer = vec![];
         match serialize(
             &mut writer,
