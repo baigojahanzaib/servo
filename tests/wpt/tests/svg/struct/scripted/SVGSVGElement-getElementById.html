@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>SVGSVGElement.getElementById</title>
+<link rel="help" href="https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__getElementById">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<div id="target"></div>
+<svg id="root">
+  <g id="group">
+    <rect id="target"/>
+  </g>
+  <circle id="target"/>
+</svg>
+<script>
+"use strict";
+const root = document.querySelector("svg");
+const rect = root.querySelector("rect");
+const circle = root.querySelector("circle");
+
+test(() => {
+  assert_equals(root.getElementById("target"), rect);
+  assert_equals(root.getElementById("missing"), null);
+  assert_equals(root.getElementById("root"), null);
+}, "Search the SVG descendants in tree order, not the document or the root itself");
+
+test(() => {
+  const detached = root.cloneNode(true);
+  const group = detached.querySelector("g");
+  group.id = "";
+  assert_equals(detached.getElementById("target"), detached.querySelector("rect"));
+  assert_equals(detached.getElementById(""), null);
+}, "Detached SVGs are searchable; an empty ID never matches");
+
+test(() => {
+  rect.id = "updated";
+  try {
+    assert_equals(root.getElementById("target"), circle);
+    assert_equals(root.getElementById("updated"), rect);
+  } finally {
+    rect.id = "target";
+  }
+}, "ID mutations are reflected immediately");
+
+test(() => {
+  const host = document.createElement("div");
+  host.attachShadow({mode: "open"}).innerHTML = '<span id="shadow-only"></span>';
+  const container = document.createElementNS(root.namespaceURI, "foreignObject");
+  container.append(host);
+  root.append(container);
+  try {
+    assert_equals(root.getElementById("shadow-only"), null);
+  } finally {
+    container.remove();
+  }
+}, "The lookup does not descend into a shadow root");
+</script>
