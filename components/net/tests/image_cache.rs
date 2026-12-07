@@ -22,7 +22,7 @@ use net_traits::{
 use paint_api::{CrossProcessPaintApi, PaintMessage};
 // For dummy Font Resolver
 use resvg::usvg::{Font, fontdb};
-use servo_base::id::{PipelineId, TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
+use servo_base::id::{Index, PipelineId, TEST_NAMESPACE, TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 use servo_url::ServoUrl;
 use uuid::Uuid;
 use webrender_api::ImageKey;
@@ -476,11 +476,11 @@ fn test_multiple_listeners_same_image() {
     // second listener must live in a different pipeline to observe its own
     // net-level response.
     let (sender2, receiver2) = unbounded();
-    let listener2 = create_test_listener_in_pipeline(
-        id,
-        PipelineId::new(),
-        sender2,
-    );
+    let second_pipeline_id = PipelineId {
+        namespace_id: TEST_NAMESPACE,
+        index: Index::new(5679).unwrap(),
+    };
+    let listener2 = create_test_listener_in_pipeline(id, second_pipeline_id, sender2);
 
     cache.add_listener(listener1);
     cache.add_listener(listener2);
