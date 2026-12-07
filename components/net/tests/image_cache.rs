@@ -22,7 +22,7 @@ use net_traits::{
 use paint_api::{CrossProcessPaintApi, PaintMessage};
 // For dummy Font Resolver
 use resvg::usvg::{Font, fontdb};
-use servo_base::id::{PipelineId, TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
+use servo_base::id::{Index, PipelineId, TEST_NAMESPACE, TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 use servo_url::ServoUrl;
 use uuid::Uuid;
 use webrender_api::ImageKey;
@@ -76,6 +76,14 @@ fn handle_pending_key_requests(cache: &Arc<dyn ImageCache>, receiver: &Receiver<
 }
 
 fn create_test_listener(id: PendingImageId, sender: Sender<ImageResponse>) -> ImageLoadListener {
+    create_test_listener_in_pipeline(id, TEST_PIPELINE_ID, sender)
+}
+
+fn create_test_listener_in_pipeline(
+    id: PendingImageId,
+    pipeline_id: PipelineId,
+    sender: Sender<ImageResponse>,
+) -> ImageLoadListener {
     let callback = Box::new(move |msg: ImageCacheResponseMessage| {
         if let ImageCacheResponseMessage::NotifyPendingImageLoadStatus(PendingImageResponse {
             response,
@@ -85,7 +93,7 @@ fn create_test_listener(id: PendingImageId, sender: Sender<ImageResponse>) -> Im
             let _ = sender.send(response);
         }
     });
-    ImageLoadListener::new(callback, TEST_PIPELINE_ID, id)
+    ImageLoadListener::new(callback, pipeline_id, id)
 }
 
 fn jpeg_image_bytes() -> Vec<u8> {
@@ -463,8 +471,16 @@ fn test_multiple_listeners_same_image() {
     let (sender1, receiver1) = unbounded();
     let listener1 = create_test_listener(id, sender1);
 
+    // The net image cache dedupes completion fanout by pipeline — script
+    // re-broadcasts to every callback registered under the image id — so the
+    // second listener must live in a different pipeline to observe its own
+    // net-level response.
     let (sender2, receiver2) = unbounded();
-    let listener2 = create_test_listener(id, sender2);
+    let second_pipeline_id = PipelineId {
+        namespace_id: TEST_NAMESPACE,
+        index: Index::new(5679).unwrap(),
+    };
+    let listener2 = create_test_listener_in_pipeline(id, second_pipeline_id, sender2);
 
     cache.add_listener(listener1);
     cache.add_listener(listener2);

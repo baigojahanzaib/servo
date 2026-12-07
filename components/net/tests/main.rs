@@ -125,6 +125,7 @@ fn create_http_state(fc: Option<GenericEmbedderProxy<NetToEmbedderMsg>>) -> Http
         cors_cache: RwLock::new(net::fetch::cors_cache::CorsCache::default()),
         history_states: RwLock::new(FxHashMap::default()),
         http_cache: net::http_cache::HttpCache::new(net::http_cache::HttpCacheAssignment::Private),
+        resource_scheduler: std::sync::Arc::new(net::http_loader::ResourceScheduler::default()),
         client: create_http_client(create_tls_config(
             net::connector::CACertificates::Default,
             false, /* ignore_certificate_errors */
@@ -153,6 +154,7 @@ fn new_fetch_context(
         backpressure_listener,
         protocols: Arc::new(ProtocolRegistry::with_internal_protocols()),
         websocket_chan: None,
+        sw_managers: std::sync::Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new())),
         ca_certificates: CACertificates::Default,
         ignore_certificate_errors: false,
         preloaded_resources: Default::default(),
