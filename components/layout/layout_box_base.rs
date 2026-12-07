@@ -11,6 +11,7 @@ use euclid::Point2D;
 use atomic_refcell::{AtomicRef, AtomicRefCell};
 use layout_api::LayoutDamage;
 use malloc_size_of_derive::MallocSizeOf;
+use once_cell::race::OnceBox;
 use servo_arc::Arc as ServoArc;
 use style::computed_values::position::T as Position;
 use style::logical_geometry::WritingMode;
@@ -33,6 +34,16 @@ use crate::geom::{LogicalRect, LogicalSides1D};
 use crate::positioned::{PositioningContext, relative_adjustement};
 use crate::sizing::{ComputeInlineContentSizes, InlineContentSizesResult, SizeConstraint};
 use crate::traversal::ElementDamageSet;
+
+/// Editing-only and generated-content metadata. Most layout boxes need
+/// neither, so store these fields behind a single lazy allocation.
+#[derive(Default, MallocSizeOf)]
+struct LayoutBoxRareData {
+    // The Arc is assigned at construction and never replaced. Its atomic
+    // boolean remains shared with all fragments of the empty editing host.
+    empty_editable_caret_state: Option<ServoArc<AtomicBool>>,
+    generated_content_alternative_text: AtomicRefCell<Option<String>>,
+}
 
 /// A box tree node that handles containing information about style and the original DOM
 /// node or pseudo-element that it is based on. This also handles caching of layout values
@@ -65,15 +76,9 @@ pub(crate) struct LayoutBoxBase {
     pub fragments: AtomicRefCell<Vec<Fragment>>,
     pub parent_box: Option<WeakLayoutBox>,
 
-    /// Caret paint state for an editing host with no children. Unlike ordinary text carets,
-    /// this state cannot live in a text run because such hosts have no DOM text node.
-    empty_editable_caret_state: AtomicRefCell<Option<ServoArc<AtomicBool>>>,
-
-    /// Pre-resolved alternative text for generated content. Counter resolution requires
-    /// layout-time document-order state and counter-style lookup, so accessibility consumes
-    /// this immutable result instead of reparsing the `content` property after layout.
-    #[ignore_malloc_size_of = "generated alternative text is small accessibility metadata"]
-    generated_content_alternative_text: AtomicRefCell<Option<String>>,
+    /// Rare editing and generated-content accessibility state. Once
+    /// initialized the allocation stays stable for parallel layout readers.
+    rare_data: OnceBox<LayoutBoxRareData>,
 }
 
 impl LayoutBoxBase {
@@ -91,30 +96,40 @@ impl LayoutBoxBase {
             subtree_size: AtomicUsize::default(),
             fragments: AtomicRefCell::default(),
             parent_box: None,
-            empty_editable_caret_state: AtomicRefCell::new(
-                base_fragment_info
-                    .flags
-                    .contains(crate::fragment_tree::FragmentFlags::IS_EMPTY_EDITING_HOST)
-                    .then(|| {
-                        ServoArc::new(AtomicBool::new(base_fragment_info.flags.contains(
+            rare_data: if base_fragment_info.flags.contains(
+                crate::fragment_tree::FragmentFlags::IS_EMPTY_EDITING_HOST,
+            ) {
+                OnceBox::with_value(Box::new(LayoutBoxRareData {
+                    empty_editable_caret_state: Some(ServoArc::new(AtomicBool::new(
+                        base_fragment_info.flags.contains(
                             crate::fragment_tree::FragmentFlags::EMPTY_EDITING_HOST_INITIALLY_PAINTS_CARET,
-                        )))
-                    }),
-            ),
-            generated_content_alternative_text: AtomicRefCell::default(),
+                        ),
+                    ))),
+                    generated_content_alternative_text: AtomicRefCell::default(),
+                }))
+            } else {
+                OnceBox::new()
+            },
         }
     }
 
+    /// The alternative text is resolved in layout document order. Keep
+    /// the existing value semantics while allocating storage only on use.
     pub(crate) fn set_generated_content_alternative_text(&self, text: Option<String>) {
-        *self.generated_content_alternative_text.borrow_mut() = text;
+        if let Some(data) = self.rare_data.get() {
+            *data.generated_content_alternative_text.borrow_mut() = text;
+        } else if text.is_some() {
+            let data = self.rare_data.get_or_init(Default::default);
+            *data.generated_content_alternative_text.borrow_mut() = text;
+        }
     }
 
     pub(crate) fn generated_content_alternative_text(&self) -> Option<String> {
-        self.generated_content_alternative_text.borrow().clone()
+        self.rare_data.get()?.generated_content_alternative_text.borrow().clone()
     }
 
     pub(crate) fn empty_editable_caret_state(&self) -> Option<ServoArc<AtomicBool>> {
-        self.empty_editable_caret_state.borrow().clone()
+        self.rare_data.get()?.empty_editable_caret_state.clone()
     }
 
     pub(crate) fn set_empty_editable_caret(&self, paints_caret: bool) -> bool {
@@ -578,4 +593,72 @@ pub(crate) struct SameFormattingContextBlockLayoutResultAndInputs {
     ignore_block_margins_for_stretch: LogicalSides1D<bool>,
     /// Whether or not this block had an inline parent.
     has_inline_parent: bool,
+}
+
+
+#[cfg(test)]
+mod compact_layout_box_tests {
+    use super::*;
+    use crate::fragment_tree::FragmentFlags;
+    use crate::fragment_tree::PhysicalBoxSides;
+    use crate::geom::PhysicalSize;
+    use style::properties::style_structs::Font;
+
+    fn style() -> ServoArc<ComputedValues> {
+        ComputedValues::initial_values_with_font_override(Font::initial_values()).to_arc()
+    }
+
+    #[test]
+    fn compact_layout_box_rare_state_reduces_inline_storage() {
+        use std::mem::size_of;
+        let old = size_of::<(AtomicRefCell<Option<ServoArc<AtomicBool>>>, AtomicRefCell<Option<String>>)>();
+        let new = size_of::<OnceBox<LayoutBoxRareData>>();
+        assert_eq!(new, size_of::<usize>());
+        assert!(new < old, "rare layout fields should shrink: {old} -> {new}");
+        let layout_box = LayoutBoxBase::new(BaseFragmentInfo::anonymous(), style());
+        assert!(layout_box.rare_data.get().is_none());
+        assert!(layout_box.empty_editable_caret_state().is_none());
+        assert!(layout_box.generated_content_alternative_text().is_none());
+        layout_box.set_generated_content_alternative_text(None);
+        assert!(layout_box.rare_data.get().is_none(), "clearing an absent value must not allocate");
+        eprintln!("LayoutBoxBase rare fields: {old} -> {new} bytes; LayoutBoxBase={} bytes",
+                  size_of::<LayoutBoxBase>());
+    }
+
+    #[test]
+    fn compact_layout_box_preserves_generated_text_updates() {
+        let layout_box = LayoutBoxBase::new(BaseFragmentInfo::anonymous(), style());
+        layout_box.set_generated_content_alternative_text(Some("First label".into()));
+        assert_eq!(layout_box.generated_content_alternative_text().as_deref(), Some("First label"));
+        assert!(layout_box.rare_data.get().is_some());
+        assert!(layout_box.empty_editable_caret_state().is_none());
+        layout_box.set_generated_content_alternative_text(Some("Updated label".into()));
+        assert_eq!(layout_box.generated_content_alternative_text().as_deref(), Some("Updated label"));
+        layout_box.set_generated_content_alternative_text(None);
+        assert!(layout_box.generated_content_alternative_text().is_none());
+        layout_box.set_generated_content_alternative_text(Some(String::new()));
+        assert_eq!(layout_box.generated_content_alternative_text().as_deref(), Some(""));
+    }
+
+    #[test]
+    fn compact_layout_box_preserves_shared_editing_caret() {
+        let mut info = BaseFragmentInfo::new_for_testing(1);
+        info.flags.insert(FragmentFlags::IS_EMPTY_EDITING_HOST |
+                          FragmentFlags::EMPTY_EDITING_HOST_INITIALLY_PAINTS_CARET);
+        let layout_box = LayoutBoxBase::new(info, style());
+        let fragment = Arc::new(BoxFragment::new(
+            info, style(), FragmentChildren::default(),
+            PhysicalSize::new(Au(600), Au(600)), PhysicalBoxSides::zero(), None,
+        ));
+        layout_box.set_fragment(Fragment::Box(fragment.clone()));
+        let caret = fragment.empty_editable_caret_state().unwrap();
+        assert!(caret.load(Ordering::Relaxed));
+        assert!(layout_box.set_empty_editable_caret(false));
+        assert!(!caret.load(Ordering::Relaxed));
+        layout_box.set_generated_content_alternative_text(Some("Label".into()));
+        layout_box.set_generated_content_alternative_text(None);
+        assert!(layout_box.set_empty_editable_caret(true));
+        assert!(caret.load(Ordering::Relaxed));
+        assert!(!layout_box.set_empty_editable_caret(true));
+    }
 }
