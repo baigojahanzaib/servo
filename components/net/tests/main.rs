@@ -24,6 +24,8 @@ mod http_cache;
 mod http_cache_budget;
 mod http_loader;
 mod image_cache;
+#[path = "../image_cache_accounting.rs"]
+mod image_cache_accounting;
 mod resource_thread;
 mod subresource_integrity;
 #[path = "../svg_rasterization_jobs.rs"]
