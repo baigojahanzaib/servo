@@ -1,0 +1,24 @@
+<!doctype html><html><body><script>
+// regexp-heavy: compilation + execution churn across many pattern shapes,
+// alternation/backtracking pressure, unicode+flag variants — mirrors
+// app-class input validation / parsing / syntax-highlighting workloads
+const pats = [
+  /^(?:a|b|c){2,8}x+$/, /\b\w+([-+.]\w+)*@\w+([-.]\w+)*\.\w+([-.]\w+)*\b/,
+  /(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})/u, /(\s*\S+){10,40}/,
+  /<(\w+)([^>]*)>(.*?)<\/\1>/s, /(?:foo|bar|baz|qux){1,5}(?:\d|x)*end/,
+  /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}$/,
+];
+const corpus = [];
+for (let i = 0; i < 200; i++) corpus.push('x'.repeat(i%37) + 'aaabbbcccxyzzy' + i + '@ex-ample.com test 2026-12-07 <div class="a">body</div> foo1bar2bazend');
+let hits = 0;
+(function loop(){
+  for (let r = 0; r < 4000; r++) {
+    const re = new RegExp('(?:a|b|c){2,' + (2 + (r % 8)) + '}x+(' + (r % 5) + ')?');
+    for (const s of corpus.slice(0, 30)) {
+      if (re.test(s)) hits++;
+      for (const p of pats) { const m = s.match(p); if (m) hits += m.length; }
+    }
+  }
+  document.title = 'regexpdone' + hits;
+})();
+</script></body></html>

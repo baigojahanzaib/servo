@@ -56,6 +56,7 @@ variants = [
     ("shadow", {}, r"file:///C:/Users/Administrator/work/probe-shadow.html"),
     ("script", {}, r"file:///C:/Users/Administrator/work/probe-script.html"),
     ("workers", {}, r"file:///C:/Users/Administrator/work/probe-workers.html"),
+    ("regexp", {}, r"file:///C:/Users/Administrator/work/probe-regexp.html"),
     ("noinject", {"FEATHER_NO_INJECT": "1"}, "https://github.com"),
 ]
 
