@@ -25,6 +25,7 @@ use crate::dom::iterators::ShadowIncluding;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{BindContext, CloneChildrenFlag, Node, SuppressObserver};
 use crate::dom::shadowroot::shadowroot::IsUserAgentWidget;
+use crate::dom::svg::svgelement::SVGElement;
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
 use crate::dom::svg::svgsvgelement::SVGSVGElement;
 
@@ -215,21 +216,10 @@ impl SVGUseElement {
         }
         if Node::pre_insert(cx, &cloned, shadow_node, None).is_ok() {
             node.dirty(cx.no_gc(), crate::dom::node::NodeDamage::Other);
-            // The use renders through the nearest light-dom svg ancestor's
-            // cached serialization raster — a (re)resolution long after that
-            // serialization happened (late-injected sprites, href retargets)
-            // must invalidate the cache or the new instance never repaints.
-            if let Some(svg) = node
-                .inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::No)
-                .filter_map(|ancestor| {
-                    ancestor
-                        .downcast::<crate::dom::svg::svgsvgelement::SVGSVGElement>()
-                        .map(DomRoot::from_ref)
-                })
-                .next()
-            {
-                svg.invalidate_cached_serialized_subtree_and_rasterization_result(cx.no_gc());
-            }
+            // A late-resolved instance changes the serialized contents of every
+            // enclosing SVG root, not just the nearest one.
+            self.upcast::<SVGElement>()
+                .invalidate_nearest_svg_serialization_cache(cx.no_gc());
         }
     }
 }
