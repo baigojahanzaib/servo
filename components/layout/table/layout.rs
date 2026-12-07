@@ -1931,7 +1931,7 @@ impl<'a> TableLayout<'a> {
                     border_line.reverse();
                 }
             }
-            SpecificLayoutInfo::TableGridWithCollapsedBorders(Box::new(SpecificTableGridInfo {
+            SpecificLayoutInfo::TableGridWithCollapsedBorders(std::sync::Arc::new(SpecificTableGridInfo {
                 collapsed_borders: if writing_mode.is_horizontal() {
                     PhysicalVec::new(collapsed_borders.inline, collapsed_borders.block)
                 } else {
