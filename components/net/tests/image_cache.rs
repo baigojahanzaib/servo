@@ -952,3 +952,61 @@ fn load_animated_image_for_upload_retirement(
     }
 }
 }
+
+
+fn finish_failed_image(cache: &Arc<dyn ImageCache>, url: &ServoUrl) {
+    let id = match cache.get_cached_image_status(url.clone(), &mock_origin(), None) {
+        ImageCacheResult::ReadyForRequest(id) => id,
+        _ => panic!("Expected a fresh failed-image request"),
+    };
+    cache.notify_pending_response(
+        id,
+        FetchResponseMsg::ProcessResponse(create_request_id(), Err(NetworkError::InvalidMethod)),
+    );
+    cache.notify_pending_response(
+        id,
+        FetchResponseMsg::ProcessResponseEOF(
+            create_request_id(),
+            Err(NetworkError::InvalidMethod),
+            create_timing(),
+        ),
+    );
+    assert!(matches!(
+        cache.get_cached_image_status(url.clone(), &mock_origin(), None),
+        ImageCacheResult::FailedToLoadOrDecode
+    ));
+}
+
+#[test]
+fn failed_image_cache_bounds_old_failures_without_evicting_successes() {
+    let (cache, receiver) = create_test_image_cache();
+    let successful = ServoUrl::parse("https://example.com/negative-cache-control.gif").unwrap();
+    let _ = load_animated_image_for_upload_retirement(&cache, &receiver, &successful);
+    let url = |i| ServoUrl::parse(&format!("https://example.com/failed-image-{i}.png")).unwrap();
+    for i in 0..=2048 {
+        finish_failed_image(&cache, &url(i));
+    }
+    assert!(matches!(
+        cache.get_cached_image_status(url(0), &mock_origin(), None),
+        ImageCacheResult::ReadyForRequest(_)
+    ));
+    for i in [1, 1024, 2048] {
+        assert!(matches!(
+            cache.get_cached_image_status(url(i), &mock_origin(), None),
+            ImageCacheResult::FailedToLoadOrDecode
+        ));
+    }
+    assert!(cache.get_image(successful, mock_origin(), None).is_some());
+}
+
+#[test]
+fn failed_image_cache_explicit_eviction_and_discard_allow_retry() {
+    let (cache, _receiver) = create_test_image_cache();
+    let url = ServoUrl::parse("https://example.com/retry-failed.png").unwrap();
+    finish_failed_image(&cache, &url);
+    cache.evict_completed_image(&url, &mock_origin(), &None);
+    finish_failed_image(&cache, &url);
+    cache.discard_completed_loads();
+    finish_failed_image(&cache, &url);
+    cache.clear();
+}
