@@ -104,6 +104,9 @@ pub(crate) struct AnimationManager {
     /// Script `Animation` objects whose stylo entries finished since the last
     /// event flush; drained in `send_pending_events` where a JSContext exists.
     pending_script_finishes: DomRefCell<Vec<(Dom<crate::dom::types::Animation>, bool, f64)>>,
+    /// Finish events whose promises were resolved in an earlier task. Promise
+    /// reactions must observe the finished state before the event is dispatched.
+    pending_script_finish_events: DomRefCell<Vec<(Dom<crate::dom::types::Animation>, f64)>>,
     /// Script `Animation` objects whose ready promises are waiting for the next
     /// animation-event flush, where a JSContext is available.
     pending_script_ready: DomRefCell<Vec<Dom<crate::dom::types::Animation>>>,
@@ -143,6 +146,7 @@ impl AnimationManager {
             pending_events: Default::default(),
             script_animations: Default::default(),
             pending_script_finishes: Default::default(),
+            pending_script_finish_events: Default::default(),
             pending_script_ready: Default::default(),
             pending_script_cancels: Default::default(),
             script_event_flush_task_pending: Cell::new(false),
@@ -1185,6 +1189,7 @@ impl AnimationManager {
         let new_value = new_value ||
             !self.pending_script_cancels.borrow().is_empty() ||
             !self.pending_script_finishes.borrow().is_empty() ||
+            !self.pending_script_finish_events.borrow().is_empty() ||
             !self.pending_script_ready.borrow().is_empty();
         let had_running_animations = self.has_running_animations.get();
         if new_value == had_running_animations {
@@ -1200,6 +1205,7 @@ impl AnimationManager {
         let has_pending_events = !self.pending_events.borrow().is_empty() ||
             !self.pending_script_cancels.borrow().is_empty() ||
             !self.pending_script_finishes.borrow().is_empty() ||
+            !self.pending_script_finish_events.borrow().is_empty() ||
             !self.pending_script_ready.borrow().is_empty();
 
         // Do not send the AnimationCallbacksAbsent state until all pending
@@ -1502,9 +1508,25 @@ impl AnimationManager {
             animation.resolve_ready_promise(cx);
         }
 
+        // Dispatch finish events whose promises were resolved in an earlier
+        // task. Splitting promise resolution from event dispatch gives promise
+        // reactions a microtask checkpoint in which they can install listeners.
+        let script_finish_events =
+            std::mem::take(&mut *self.pending_script_finish_events.safe_borrow_mut(cx.no_gc()));
+        for (animation, timeline_time_ms) in script_finish_events {
+            if animation.play_state_for_replacement() == AnimationPlayState::Finished {
+                Self::fire_script_playback_event(
+                    window,
+                    cx,
+                    &animation,
+                    stylo_atoms::atom!("finish"),
+                    timeline_time_ms,
+                );
+            }
+        }
+
         let script_finishes = std::mem::take(&mut *self.pending_script_finishes.safe_borrow_mut(cx.no_gc()));
         for (animation, synchronously_notified, timeline_time_ms) in script_finishes {
-            use crate::dom::bindings::inheritance::Castable;
             // Asynchronous finish notification is canceled if the animation
             // leaves the finished state before the notification flush. A
             // synchronously notified finish() remains queued even across such
@@ -1516,13 +1538,22 @@ impl AnimationManager {
             }
             animation.latch_finished_state();
             animation.resolve_finished_promise(cx);
-            Self::fire_script_playback_event(
-                window,
-                cx,
-                &animation,
-                stylo_atoms::atom!("finish"),
-                timeline_time_ms,
-            );
+            if synchronously_notified {
+                Self::fire_script_playback_event(
+                    window,
+                    cx,
+                    &animation,
+                    stylo_atoms::atom!("finish"),
+                    timeline_time_ms,
+                );
+            } else {
+                self.pending_script_finish_events
+                    .safe_borrow_mut(cx.no_gc())
+                    .push((animation, timeline_time_ms));
+            }
+        }
+        if !self.pending_script_finish_events.borrow().is_empty() {
+            self.schedule_script_event_flush(window);
         }
         self.remove_replaced_script_animations(window, cx);
 
