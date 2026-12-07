@@ -308,6 +308,9 @@ impl LayoutFactory for LayoutFactoryImpl {
 
 impl Drop for LayoutThread {
     fn drop(&mut self) {
+        // Scroll-time eviction scans the process-wide geometry registry.
+        // Retire this pipeline's records now that it cannot publish again.
+        pixels::remove_pipeline_image_geometry(self.id.into());
         let (keys, instance_keys) = self
             .font_context
             .collect_unused_webrender_resources(true /* all */);
