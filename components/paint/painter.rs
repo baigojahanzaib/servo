@@ -659,7 +659,9 @@ impl Painter {
             }
         } else {
             if let Err(error) = self.rendering_context.make_current() {
-                error!("Failed to make the rendering context current: {error:?}");
+                error!("Cannot render with a non-current context: {error:?}");
+                self.set_needs_repaint(RepaintReason::FrameStart);
+                return;
             }
             self.assert_no_gl_error();
 
@@ -2237,7 +2239,8 @@ impl Painter {
         }
 
         if let Err(error) = self.rendering_context.make_current() {
-            error!("Failed to make the rendering context current: {error:?}");
+            error!("Cannot resize rendering context: {error:?}; skipping GL operations");
+            return;
         }
         self.rendering_context.resize(new_size);
         if let Some(paint_thread) = self.paint_thread.borrow().as_ref() {
