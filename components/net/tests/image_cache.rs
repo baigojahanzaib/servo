@@ -871,3 +871,84 @@ fn test_svg_last_rasterized_fallback_shared_id() {
     assert!(cache.last_rasterized_svg_image(&svg_a).is_none());
     assert_eq!(cache.last_rasterized_svg_image(&svg_b).and_then(|i| i.id), Some(red_key));
 }
+
+fn load_animated_image_for_upload_retirement(
+    cache: &Arc<dyn ImageCache>,
+    key_receiver: &Receiver<PipelineId>,
+    url: &ServoUrl,
+) -> ImageKey {
+    // Two 2x2 frames, red then blue. Keep the fixture inline and deterministic.
+    const GIF: &[u8] = &[
+        71, 73, 70, 56, 57, 97, 2, 0, 2, 0, 129, 0, 0, 255, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 33, 255, 11, 78, 69, 84, 83, 67, 65, 80, 69, 50, 46,
+        48, 3, 1, 0, 0, 0, 33, 249, 4, 0, 10, 0, 0, 0, 44, 0, 0, 0, 0,
+        2, 0, 2, 0, 0, 8, 6, 0, 1, 8, 4, 16, 16, 0, 33, 249, 4, 1, 10,
+        0, 1, 0, 44, 0, 0, 0, 0, 2, 0, 2, 0, 129, 0, 0, 255, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 8, 6, 0, 1, 8, 4, 16, 16, 0, 59,
+    ];
+    let origin = mock_origin();
+    let id = match cache.get_cached_image_status(url.clone(), &origin, None) {
+        ImageCacheResult::ReadyForRequest(id) => id,
+        _ => panic!("Expected a new image request"),
+    };
+    cache.notify_pending_response(
+        id,
+        FetchResponseMsg::ProcessResponse(create_request_id(), Ok(create_test_metadata(None))),
+    );
+    cache.notify_pending_response(
+        id,
+        FetchResponseMsg::ProcessResponseChunk(create_request_id(), GIF.to_vec().into()),
+    );
+    cache.notify_pending_response(
+        id,
+        FetchResponseMsg::ProcessResponseEOF(create_request_id(), Ok(()), create_timing()),
+    );
+
+    let start = std::time::Instant::now();
+    loop {
+        handle_pending_key_requests(cache, key_receiver);
+        if let Some(image) = cache.get_image(url.clone(), origin.clone(), None) {
+            let raster = image.as_raster_image().expect("animated raster");
+            assert_eq!(raster.frames.len(), 2);
+            return raster.id.expect("uploaded image key");
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "image load timed out");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn evicted_upload_key_retirement_on_removal_and_discard() {
+    let (cache, receiver) = create_test_image_cache();
+    let first = ServoUrl::parse("https://example.com/retire-first.gif").unwrap();
+    let second = ServoUrl::parse("https://example.com/retire-second.gif").unwrap();
+    let first_key = load_animated_image_for_upload_retirement(&cache, &receiver, &first);
+    let second_key = load_animated_image_for_upload_retirement(&cache, &receiver, &second);
+    assert_ne!(first_key, second_key);
+    cache.release_unreferenced_animated_image(first_key);
+    cache.release_unreferenced_animated_image(second_key);
+    assert_eq!(cache.number_of_evicted_upload_keys(), 2);
+    cache.evict_completed_image(&first, &mock_origin(), &None);
+    assert_eq!(cache.number_of_evicted_upload_keys(), 1);
+    cache.discard_completed_loads();
+    assert_eq!(cache.number_of_evicted_upload_keys(), 0);
+    cache.discard_completed_loads();
+    assert_eq!(cache.number_of_evicted_upload_keys(), 0);
+}
+
+#[test]
+fn evicted_upload_key_retirement_preserves_live_reupload_and_clears_on_exit() {
+    let (cache, receiver) = create_test_image_cache();
+    let url = ServoUrl::parse("https://example.com/reupload.gif").unwrap();
+    let key = load_animated_image_for_upload_retirement(&cache, &receiver, &url);
+    cache.release_unreferenced_animated_image(key);
+    assert_eq!(cache.number_of_evicted_upload_keys(), 1);
+    cache.reupload_evicted_images(vec![key]);
+    assert_eq!(cache.number_of_evicted_upload_keys(), 0);
+    cache.release_unreferenced_animated_image(key);
+    assert_eq!(cache.number_of_evicted_upload_keys(), 1);
+    cache.clear();
+    assert_eq!(cache.number_of_evicted_upload_keys(), 0);
+    cache.clear();
+    assert_eq!(cache.number_of_evicted_upload_keys(), 0);
+}
