@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>MathML displaystyle maps to math-style and follows attribute mutations</title>
+<link rel=help href="https://w3c.github.io/mathml-core/#the-displaystyle-and-scriptlevel-attributes">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<math style="math-style: compact"><mrow id="row" displaystyle="true"><mi>x</mi></mrow></math>
+<script>
+const row = document.getElementById("row");
+const mathStyle = element => getComputedStyle(element).getPropertyValue("math-style");
+
+test(t => {
+  t.add_cleanup(() => row.setAttribute("displaystyle", "true"));
+  assert_equals(mathStyle(row), "normal", "parser-created true");
+  assert_equals(mathStyle(row.firstElementChild), "normal", "descendants inherit the hint");
+  row.setAttribute("displaystyle", "FaLsE");
+  assert_equals(mathStyle(row), "compact", "case-insensitive false");
+  row.setAttribute("displaystyle", "TrUe");
+  assert_equals(mathStyle(row), "normal", "case-insensitive true");
+  row.removeAttribute("displaystyle");
+  assert_equals(mathStyle(row), "compact", "removal restores inheritance");
+}, "displaystyle updates the target and its inherited math style");
+
+test(t => {
+  t.add_cleanup(() => row.setAttribute("displaystyle", "true"));
+  for (const value of ["", "normal", "compact", " true ", "1"]) {
+    row.setAttribute("displaystyle", value);
+    assert_equals(mathStyle(row), "compact", JSON.stringify(value));
+  }
+}, "Only ASCII-case-insensitive true and false produce a displaystyle hint");
+
+test(t => {
+  const authorStyle = document.createElement("style");
+  authorStyle.textContent = "#row { math-style: compact }";
+  document.head.append(authorStyle);
+  t.add_cleanup(() => authorStyle.remove());
+  assert_equals(mathStyle(row), "compact", "author CSS overrides the hint");
+  authorStyle.remove();
+  assert_equals(mathStyle(row), "normal", "removing author CSS exposes the hint");
+}, "Author declarations take precedence over the displaystyle presentational hint");
+</script>

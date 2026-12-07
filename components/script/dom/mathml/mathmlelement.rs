@@ -14,7 +14,7 @@ use script_bindings::str::DOMString;
 use style::parser::ParserContext;
 use style::properties::{PropertyDeclaration, longhands};
 use style::stylesheets::{CssRuleType, Origin, UrlExtraData};
-use style::values::specified::FontSize;
+use style::values::specified::{FontSize, MathStyle};
 use style_traits::ParsingMode;
 use stylo_dom::ElementState;
 
@@ -36,6 +36,18 @@ use crate::dom::window::scrolling_box::{ScrollAxisState, ScrollRequirement};
 pub(crate) struct MathMLElement {
     element: Element,
     dataset: MutNullableDom<DOMStringMap>,
+}
+
+/// <https://w3c.github.io/mathml-core/#the-displaystyle-and-scriptlevel-attributes>
+fn displaystyle_hint(value: &str) -> Option<PropertyDeclaration> {
+    let math_style = if value.eq_ignore_ascii_case("true") {
+        MathStyle::Normal
+    } else if value.eq_ignore_ascii_case("false") {
+        MathStyle::Compact
+    } else {
+        return None;
+    };
+    Some(PropertyDeclaration::MathStyle(math_style))
 }
 
 /// <https://w3c.github.io/mathml-core/#dom-mathmlelement>
@@ -107,8 +119,9 @@ impl VirtualMethods for MathMLElement {
     }
 
     fn attribute_affects_presentational_hints(&self, attr: AttrRef<'_>) -> bool {
-        // TODO(tannal) Add `displaystyle` and `scriptlevel`.
+        // TODO(tannal) Add `scriptlevel`.
         match attr.local_name() {
+            &local_name!("displaystyle") |
             &local_name!("mathcolor") |
             &local_name!("mathbackground") |
             &local_name!("mathsize") |
@@ -146,8 +159,16 @@ impl<'dom> LayoutDom<'dom, MathMLElement> {
             Default::default(),
         );
 
+        if let Some(hint) = self
+            .upcast::<Element>()
+            .get_attr_val_for_layout(&ns!(), &local_name!("displaystyle"))
+            .and_then(displaystyle_hint)
+        {
+            push(hint);
+        }
+
         // Standard MathML Core presentational hints
-        // TODO(tannal) Add `displaystyle` and `scriptlevel`.
+        // TODO(tannal) Add `scriptlevel`.
         // https://w3c.github.io/mathml-core/#dfn-mathcolor
         // https://w3c.github.io/mathml-core/#dfn-mathbackground
         // > In that case, the user agent is expected to treat
