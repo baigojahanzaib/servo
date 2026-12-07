@@ -20,6 +20,8 @@ mod file_loader;
 mod filemanager_thread;
 mod hsts;
 mod http_cache;
+#[path = "../http_cache_budget.rs"]
+mod http_cache_budget;
 mod http_loader;
 mod image_cache;
 mod resource_thread;
