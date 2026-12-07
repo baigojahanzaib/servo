@@ -109,10 +109,13 @@ mod tests {
     async fn closed_gate_does_not_start_worker() {
         let gate = Arc::new(Semaphore::new(1));
         gate.close();
-        let result = run_serialized_disk_write(&gate, || {
-            panic!("closed gate must not start a write")
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_ran = ran.clone();
+        let result = run_serialized_disk_write(&gate, move || {
+            worker_ran.store(true, std::sync::atomic::Ordering::SeqCst);
         }).await;
         assert_eq!(result, None::<()>);
+        assert!(!ran.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[test]
