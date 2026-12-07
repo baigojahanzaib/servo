@@ -423,6 +423,12 @@ impl HttpCache {
         self.entries.len()
     }
 
+    /// Current charged weight of the in-memory cache, exposed for integration tests.
+    #[cfg(feature = "test-util")]
+    pub fn memory_cache_weight_for_test(&self) -> u64 {
+        self.entries.weight()
+    }
+
     /// Saves removes all elements from the memory cache and stores them in the disk cache.
     pub async fn drain_to_disk(&self) {
         if let Some(disk_cache) = &self.disk_cache {
