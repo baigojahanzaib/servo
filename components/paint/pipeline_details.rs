@@ -187,3 +187,74 @@ impl PipelineDetails {
         self.iframes = iframes;
     }
 }
+
+
+#[cfg(test)]
+mod clip_mask_lifetime_tests {
+    use super::*;
+    use servo_base::generic_channel::GenericSharedMemory;
+    use webrender::ResourceUpdate;
+    use webrender_api::{IdNamespace, ImageDescriptor, ImageDescriptorFlags, ImageFormat};
+
+    fn mask(key: ImageKey) -> DisplayListClipMask {
+        DisplayListClipMask {
+            key,
+            descriptor: ImageDescriptor::new(
+                1, 1, ImageFormat::RGBA8, ImageDescriptorFlags::empty(),
+            ),
+            pixels: GenericSharedMemory::from_vec(vec![255; 4]),
+        }
+    }
+
+    #[test]
+    fn replacement_retires_previous_masks_and_registers_current_ones() {
+        let old = ImageKey::new(IdNamespace(42), 1);
+        let new = ImageKey::new(IdNamespace(42), 2);
+        let mut details = PipelineDetails::new();
+        let mut initial = Transaction::new();
+        details.replace_clip_masks(&mut initial, vec![mask(old)]);
+        assert_eq!(details.submitted_clip_mask_keys, vec![old]);
+        assert_eq!(initial.resource_updates.len(), 1);
+        assert!(matches!(&initial.resource_updates[0], ResourceUpdate::AddImage(_)));
+
+        let mut replacement = Transaction::new();
+        details.replace_clip_masks(&mut replacement, vec![mask(new)]);
+        assert_eq!(details.submitted_clip_mask_keys, vec![new]);
+        assert_eq!(replacement.resource_updates.len(), 2);
+        assert!(matches!(&replacement.resource_updates[0], ResourceUpdate::DeleteImage(key) if *key == old));
+        assert!(matches!(&replacement.resource_updates[1], ResourceUpdate::AddImage(_)));
+
+        let mut empty = Transaction::new();
+        details.replace_clip_masks(&mut empty, Vec::new());
+        assert!(details.submitted_clip_mask_keys.is_empty());
+        assert_eq!(empty.resource_updates.len(), 1);
+        assert!(matches!(&empty.resource_updates[0], ResourceUpdate::DeleteImage(key) if *key == new));
+    }
+
+    #[test]
+    fn replacing_deferred_list_preserves_submitted_mask_until_actual_submission() {
+        let active = ImageKey::new(IdNamespace(42), 10);
+        let abandoned = ImageKey::new(IdNamespace(42), 11);
+        let latest = ImageKey::new(IdNamespace(42), 12);
+        let pipeline = WebRenderPipelineId(1, 1);
+        let mut details = PipelineDetails::new();
+        let mut initial = Transaction::new();
+        details.replace_clip_masks(&mut initial, vec![mask(active)]);
+
+        details.deferred_display_list = Some((
+            WebRenderEpoch(1), pipeline, Default::default(), vec![mask(abandoned)],
+        ));
+        details.deferred_display_list = Some((
+            WebRenderEpoch(2), pipeline, Default::default(), vec![mask(latest)],
+        ));
+        assert_eq!(details.submitted_clip_mask_keys, vec![active]);
+
+        let (_, _, _, masks) = details.deferred_display_list.take().unwrap();
+        let mut replacement = Transaction::new();
+        details.replace_clip_masks(&mut replacement, masks);
+        assert_eq!(details.submitted_clip_mask_keys, vec![latest]);
+        assert_eq!(replacement.resource_updates.len(), 2);
+        assert!(matches!(&replacement.resource_updates[0], ResourceUpdate::DeleteImage(key) if *key == active));
+        assert!(matches!(&replacement.resource_updates[1], ResourceUpdate::AddImage(_)));
+    }
+}
