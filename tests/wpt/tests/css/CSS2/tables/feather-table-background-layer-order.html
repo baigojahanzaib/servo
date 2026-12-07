@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Table cell backgrounds preserve column and row layer order</title>
+<link rel="help" href="https://www.w3.org/TR/CSS22/tables.html#table-layers">
+<link rel="match" href="feather-table-background-layer-order-ref.html">
+<style>
+body { margin: 0 }
+table { border-collapse: separate; border-spacing: 0; table-layout: fixed; width: 160px; background: navy }
+td { width: 40px; height: 40px; padding: 0; border: 0 }
+</style>
+<table>
+  <colgroup style="background: yellow"><col style="background: green"><col></colgroup>
+  <colgroup><col><col></colgroup>
+  <tbody>
+    <tr><td></td><td></td><td></td><td style="background: red"></td></tr>
+  </tbody>
+  <tbody style="background: orange">
+    <tr><td></td><td></td><td></td><td style="background: red"></td></tr>
+    <tr style="background: blue"><td></td><td></td><td></td><td style="background: red"></td></tr>
+  </tbody>
+</table>
