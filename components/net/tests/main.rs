@@ -146,6 +146,7 @@ fn new_fetch_context(
         backpressure_listener,
         protocols: Arc::new(ProtocolRegistry::with_internal_protocols()),
         websocket_chan: None,
+        sw_managers: std::sync::Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new())),
         ca_certificates: CACertificates::Default,
         ignore_certificate_errors: false,
         preloaded_resources: Default::default(),
