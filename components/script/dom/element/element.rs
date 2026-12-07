@@ -7,7 +7,7 @@
 #![cfg_attr(crown, allow(crown::jscontext_first_arg))]
 
 use std::borrow::Cow;
-use std::cell::{Cell, LazyCell, RefCell};
+use std::cell::{Cell, LazyCell, OnceCell, RefCell};
 use std::default::Default;
 use std::rc::Rc;
 use std::str::FromStr;
@@ -210,6 +210,17 @@ use crate::realms::enter_auto_realm;
 // and when the element enters or leaves a browsing context container.
 // https://html.spec.whatwg.org/multipage/#selector-focus
 
+/// Cache the three SameObject/live collection wrappers only on elements
+/// which have actually exposed a collection to script. The OnceCell is
+/// traced by the existing bindings implementation, including its Box.
+#[derive(Default, JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+struct ElementCollectionCache {
+    attr_list: MutNullableDom<NamedNodeMap>,
+    class_list: MutNullableDom<DOMTokenList>,
+    children: MutNullableDom<HTMLCollection>,
+}
+
 /// <https://dom.spec.whatwg.org/#element>
 #[dom_struct]
 pub struct Element {
@@ -226,9 +237,7 @@ pub struct Element {
     #[conditional_malloc_size_of]
     #[no_trace]
     style_attribute: DomRefCell<Option<ServoArc<Locked<PropertyDeclarationBlock>>>>,
-    attr_list: MutNullableDom<NamedNodeMap>,
-    class_list: MutNullableDom<DOMTokenList>,
-    children: MutNullableDom<HTMLCollection>,
+    collections: OnceCell<Box<ElementCollectionCache>>,
     #[no_trace]
     state: Cell<ElementState>,
     /// Cached resolution of the element's own `dir` attribute directionality,
@@ -352,9 +361,7 @@ impl Element {
             attrs: Default::default(),
             id_attribute: Default::default(),
             style_attribute: DomRefCell::new(None),
-            attr_list: Default::default(),
-            class_list: Default::default(),
-            children: Default::default(),
+            collections: Default::default(),
             state: Cell::new(state),
             directionality_cache: AtomicUsize::new(0),
             selector_flags: Default::default(),
@@ -3412,7 +3419,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
 
     /// <https://dom.spec.whatwg.org/#dom-element-classlist>
     fn ClassList(&self, cx: &mut js::context::JSContext) -> DomRoot<DOMTokenList> {
-        self.class_list
+        self.collections.get_or_init(Default::default).class_list
             .or_init(|| DOMTokenList::new(cx, self, &local_name!("class"), None))
     }
 
@@ -3424,7 +3431,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
 
     /// <https://dom.spec.whatwg.org/#dom-element-attributes>
     fn Attributes(&self, cx: &mut JSContext) -> DomRoot<NamedNodeMap> {
-        self.attr_list
+        self.collections.get_or_init(Default::default).attr_list
             .or_init(|| NamedNodeMap::new(cx, &self.owner_window(), self))
     }
 
@@ -4373,7 +4380,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
 
     /// <https://dom.spec.whatwg.org/#dom-parentnode-children>
     fn Children(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
-        self.children.or_init(|| {
+        self.collections.get_or_init(Default::default).children.or_init(|| {
             let window = self.owner_window();
             HTMLCollection::children(cx, &window, self.upcast())
         })
@@ -6591,5 +6598,21 @@ pub(crate) fn is_element_affected_by_legacy_background_presentational_hint(
 impl script_bindings::callback::OwnerWindow<crate::DomTypeHolder> for Element {
     fn owner_window(&self) -> Option<DomRoot<Window>> {
         Some(NodeTraits::owner_window(self))
+    }
+}
+
+
+#[cfg(test)]
+mod compact_element_collection_tests {
+    use super::*;
+
+    #[test]
+    fn lazy_collection_slots_reduce_inline_element_storage() {
+        use std::mem::size_of;
+        let old = size_of::<ElementCollectionCache>();
+        let new = size_of::<OnceCell<Box<ElementCollectionCache>>>();
+        assert_eq!(new, size_of::<usize>());
+        assert!(new < old, "collection slots should shrink: {old} -> {new}");
+        eprintln!("Element collection slots: {old} -> {new} bytes; Element={} bytes", size_of::<Element>());
     }
 }
