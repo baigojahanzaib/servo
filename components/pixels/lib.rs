@@ -412,6 +412,68 @@ pub static IMAGE_GEOMETRY: std::sync::LazyLock<
     std::sync::RwLock<std::collections::HashMap<ImageKey, ImageGeometryRecord>>,
 > = std::sync::LazyLock::new(|| std::sync::RwLock::new(std::collections::HashMap::new()));
 
+/// Retire visibility records belonging to a destroyed layout pipeline.
+pub fn remove_pipeline_image_geometry(pipeline: webrender_api::PipelineId) {
+    // Avoid initializing the global registry if image eviction is disabled.
+    if *IMGMEM_ENABLED {
+        retain_other_pipeline_geometry(&mut IMAGE_GEOMETRY.write().unwrap(), pipeline);
+    }
+}
+
+fn retain_other_pipeline_geometry(
+    registry: &mut std::collections::HashMap<ImageKey, ImageGeometryRecord>,
+    pipeline: webrender_api::PipelineId,
+) {
+    registry.retain(|_, record| record.pipeline_id != pipeline);
+}
+
+#[cfg(test)]
+mod image_geometry_retirement_tests {
+    use super::*;
+
+    fn record(pipeline_id: webrender_api::PipelineId, protected: bool) -> ImageGeometryRecord {
+        ImageGeometryRecord {
+            pipeline_id,
+            content_rect: [0.0, 0.0, 100.0, 100.0],
+            near_viewport: protected,
+            eviction_protected: protected,
+        }
+    }
+
+    #[test]
+    fn retired_pipeline_does_not_remove_live_pipeline_geometry() {
+        let retired = webrender_api::PipelineId(1, 1);
+        let live = webrender_api::PipelineId(1, 2);
+        let a = ImageKey::new(webrender_api::IdNamespace(42), 1);
+        let b = ImageKey::new(webrender_api::IdNamespace(42), 2);
+        let c = ImageKey::new(webrender_api::IdNamespace(42), 3);
+        let mut registry = std::collections::HashMap::from([
+            (a, record(retired, true)),
+            (b, record(retired, false)),
+            (c, record(live, true)),
+        ]);
+        retain_other_pipeline_geometry(&mut registry, retired);
+        assert_eq!(registry.len(), 1);
+        assert!(registry[&c].eviction_protected);
+        assert!(registry[&c].near_viewport);
+        assert_eq!(registry[&c].pipeline_id, live);
+        retain_other_pipeline_geometry(&mut registry, retired);
+        assert_eq!(registry.len(), 1);
+    }
+
+    #[test]
+    fn repeated_pipeline_churn_leaves_no_geometry_entries() {
+        let mut registry = std::collections::HashMap::new();
+        let namespace = webrender_api::IdNamespace(42);
+        for i in 1..=1000 {
+            let pipeline = webrender_api::PipelineId(1, i);
+            registry.insert(ImageKey::new(namespace, i), record(pipeline, true));
+            retain_other_pipeline_geometry(&mut registry, pipeline);
+            assert!(registry.is_empty());
+        }
+    }
+}
+
 /// True when FEATHER_IMGMEM eviction machinery is active — read once.
 pub static IMGMEM_ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
     std::env::var("FEATHER_IMGMEM")
