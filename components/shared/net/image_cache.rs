@@ -220,6 +220,12 @@ pub trait ImageCache: Sync + Send {
     /// Returns the number of rasterization tasks
     fn number_of_rasterize_tasks(&self) -> usize;
 
+    /// Returns the count of decoded SVGs awaiting a WebRender key.
+    #[cfg(feature = "test-util")]
+    fn number_of_pending_svg_key_assignments(&self) -> usize {
+        0
+    }
+
     /// Get an [`ImageKey`] to be used for external WebRender image management for
     /// things like canvas rendering. Returns `None` when an [`ImageKey`] cannot
     /// be generated properly.
