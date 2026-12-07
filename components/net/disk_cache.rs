@@ -15,9 +15,9 @@ use sea_query::{ColumnDef, Expr, ExprTrait, Iden, OnConflict, Query, SqliteQuery
 use sea_query_rusqlite::RusqliteBinder;
 use servo_config::pref;
 use servo_url::ServoUrl;
-use tokio::sync::RwLock as TokioRwLock;
+use tokio::sync::{RwLock as TokioRwLock, Semaphore};
 
-use crate::disk_cache_buffer::serialize_bounded;
+use crate::disk_cache_buffer::{run_serialized_disk_write, serialize_bounded};
 use crate::http_cache::{
     CacheEntry, CacheKey, CachedResource, HttpCacheAssignment, MemoryCacheLifecycle,
 };
@@ -56,6 +56,9 @@ struct DiskCacheInner {
 pub(crate) struct DiskCache {
     path: PathBuf,
     max_size: usize,
+    /// Limit overlapping HTTP serialization and database-write allocations.
+    #[ignore_malloc_size_of = "Small synchronization primitive"]
+    http_write_gate: Arc<Semaphore>,
     // the non constant data. std::sync::Mutex (not tokio): all sqlite work
     // runs inside spawn_blocking so tokio network threads never stall on
     // disk I/O (sec-spec-eff-4 bug 1).
@@ -202,6 +205,7 @@ impl DiskCache {
                 inner: std::sync::Arc::new(std::sync::Mutex::new(inner)),
                 path: disk_cache_path,
                 max_size: max_disk_cache_size,
+                http_write_gate: Arc::new(Semaphore::new(1)),
             });
 
             (
@@ -263,50 +267,41 @@ impl DiskCache {
         let key_string = key.as_ref().to_string();
         tokio::task::spawn_blocking(move || {
             let mut inner = inner.lock().unwrap();
-            if let Err(error) = inner.db.execute(
-                "DELETE FROM disk_cache WHERE key = ?",
-                rusqlite::params![key_string],
-            ) {
-                error!("Could not delete disk cache entry: {error}");
-                return;
-            }
-            if let Some(pos) = inner.entries.iter().position(|m| m.key.as_ref() == key_string) &&
-                let Some(old) = inner.entries.remove(pos)
-            {
-                inner.size = inner.size.saturating_sub(old.size);
-            }
+            delete_http_entry(&mut inner, &key_string);
         })
         .await
         .ok();
     }
 
     pub(crate) async fn store(&self, key: CacheKey, entry: CacheEntry) {
-        let entry = entry.lock.read().await;
-        let data_to_serialize: Vec<&CachedResource> = entry
-            .iter()
-            .filter(|cached_resource| cached_resource.is_done())
-            .collect();
-        // Enforce the existing admission ceiling while serializing, rather
-        // than constructing a potentially huge temporary blob first.
-        let serialized = serialize_bounded(&*data_to_serialize, self.max_size / 4);
-        drop(entry);
-        let data = match serialized {
-            Ok(Some(data)) => data,
-            Ok(None) => {
-                // Delete the superseded row AND its in-memory LRU metadata
-                // through the existing blocking-worker deletion path.
-                self.delete(&key).await;
-                return;
-            },
-            Err(error) => {
-                error!("Could not serialize cache entry: {error}");
-                return;
-            },
-        };
-
         let inner = self.inner.clone();
         let max_size = self.max_size;
-        tokio::task::spawn_blocking(move || {
+        // Acquire before constructing the encoded blob. The worker owns the
+        // permit through SQLite completion, including when its caller is canceled.
+        let _ = run_serialized_disk_write(&self.http_write_gate, move || {
+            let serialized = {
+                // Never hold the SQLite mutex while waiting for a resource.
+                let resources = entry.lock.blocking_read();
+                let data_to_serialize: Vec<&CachedResource> = resources
+                    .iter()
+                    .filter(|cached_resource| cached_resource.is_done())
+                    .collect();
+                serialize_bounded(&*data_to_serialize, max_size / 4)
+            };
+            // Release the original shared response before entering SQLite.
+            drop(entry);
+            let data = match serialized {
+                Ok(Some(data)) => data,
+                Ok(None) => {
+                    delete_http_entry(&mut inner.lock().unwrap(), key.as_ref());
+                    return;
+                },
+                Err(error) => {
+                    error!("Could not serialize cache entry: {error}");
+                    return;
+                },
+            };
+
             let mut inner = inner.lock().unwrap();
             let data_size = data.len();
             let timestamp = SystemTime::now()
@@ -356,8 +351,7 @@ impl DiskCache {
             inner.size += data_size;
             evict_to_budget(&mut inner, max_size);
         })
-        .await
-        .ok();
+        .await;
     }
 
     /// Deletes data from the cache until the size is <= max_size
@@ -563,6 +557,23 @@ impl DiskCache {
         let _ = inner.db.execute("DELETE FROM code_cache", ());
         inner.entries.clear();
         inner.size = 0;
+    }
+}
+
+/// Remove the row and matching in-memory metadata under the same SQLite
+/// mutex. Called only from a blocking worker.
+fn delete_http_entry(inner: &mut DiskCacheInner, key: &str) {
+    if let Err(error) = inner.db.execute(
+        "DELETE FROM disk_cache WHERE key = ?",
+        rusqlite::params![key],
+    ) {
+        error!("Could not delete disk cache entry: {error}");
+        return;
+    }
+    if let Some(pos) = inner.entries.iter().position(|m| m.key.as_ref() == key) &&
+        let Some(old) = inner.entries.remove(pos)
+    {
+        inner.size = inner.size.saturating_sub(old.size);
     }
 }
 

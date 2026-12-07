@@ -3,8 +3,27 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::io::{self, Write};
+use std::sync::Arc;
+
+use tokio::sync::Semaphore;
 
 use serde::Serialize;
+
+/// Admit only one HTTP cache write job per cache before scheduling the
+/// blocking worker. The owned permit lives in the worker, not the awaiting
+/// future: cancellation cannot release it while serialization/SQL is active.
+pub(crate) async fn run_serialized_disk_write<R: Send + 'static>(
+    gate: &Arc<Semaphore>,
+    job: impl FnOnce() -> R + Send + 'static,
+) -> Option<R> {
+    let permit = gate.clone().acquire_owned().await.ok()?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        job()
+    })
+    .await
+    .ok()
+}
 
 /// Serialize a disk-cache value without first allocating its entire encoded
 /// representation. An oversized value is an ordinary cache-admission miss.
@@ -58,6 +77,46 @@ impl Write for BoundedBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn canceled_waiter_does_not_release_running_write_permit() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let gate = Arc::new(Semaphore::new(1));
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let first_gate = gate.clone();
+        let first = tokio::spawn(async move {
+            run_serialized_disk_write(&first_gate, move || {
+                started_tx.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            }).await
+        });
+        started_rx.await.unwrap();
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        assert_eq!(gate.available_permits(), 0);
+        assert!(gate.clone().try_acquire_owned().is_err());
+
+        release_tx.send(()).unwrap();
+        // The second job can run only after the canceled task's worker exits.
+        assert_eq!(run_serialized_disk_write(&gate, || 42).await, Some(42));
+        assert_eq!(gate.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn closed_gate_does_not_start_worker() {
+        let gate = Arc::new(Semaphore::new(1));
+        gate.close();
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_ran = ran.clone();
+        let result = run_serialized_disk_write(&gate, move || {
+            worker_ran.store(true, std::sync::atomic::Ordering::SeqCst);
+        }).await;
+        assert_eq!(result, None::<()>);
+        assert!(!ran.load(std::sync::atomic::Ordering::SeqCst));
+    }
 
     #[test]
     fn exact_limit_matches_existing_disk_format() {
