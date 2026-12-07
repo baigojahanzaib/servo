@@ -1,0 +1,48 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Invalid SVG viewBox values do not supply an intrinsic aspect ratio</title>
+<link rel="help" href="https://svgwg.org/svg2-draft/coords.html#ViewBoxAttribute">
+<link rel="help" href="https://svgwg.org/svg2-draft/coords.html#IntrinsicSizing">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<div id="container" style="width: 500px"></div>
+<script>
+"use strict";
+const container = document.getElementById("container");
+function makeSVG(t, value) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.style.cssText = "display: block; height: 100px";
+  if (value !== undefined) svg.setAttribute("viewBox", value);
+  container.append(svg);
+  t.add_cleanup(() => svg.remove());
+  return svg;
+}
+const width = svg => svg.getBoundingClientRect().width;
+
+for (const value of [",0 0 2 1", "0,,0,2,1", "0, ,0,2,1",
+                     "0 0 2 1,", "0 0 2 1, "]) {
+  test(t => {
+    const svg = makeSVG(t, "0 0 2 1");
+    const fallback = makeSVG(t);
+    assert_equals(width(svg), 200, "valid initial aspect ratio");
+    svg.setAttribute("viewBox", value);
+    assert_equals(width(svg), width(fallback), "malformed viewBox has no intrinsic ratio");
+    svg.setAttribute("viewBox", "0 0 1 1");
+    assert_equals(width(svg), 100, "a subsequent valid value restores the ratio");
+  }, "Reject malformed viewBox separators: " + JSON.stringify(value));
+}
+
+for (const value of ["0 0 1e40 1e40", "1e40 0 2 1", "0 0 1e-50 1e-50"]) {
+  test(t => {
+    const svg = makeSVG(t, value);
+    const fallback = makeSVG(t);
+    assert_equals(width(svg), width(fallback), "unrepresentable coordinates or zero dimensions");
+  }, "Reject an unusable intrinsic ratio: " + value);
+}
+
+for (const value of ["0,0,2,1", " 0 , 0 2, 1 ", "0 0 2e1 1e1"]) {
+  test(t => {
+    assert_equals(width(makeSVG(t, value)), 200);
+  }, "Accept valid viewBox separators and numbers: " + JSON.stringify(value));
+}
+</script>
