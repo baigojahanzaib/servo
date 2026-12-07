@@ -126,9 +126,9 @@ impl PointerEvent {
             cancelable,
             view,
             detail,
-            screen_point,
-            client_point,
-            page_point,
+            screen_point.to_f64(),
+            client_point.to_f64(),
+            page_point.to_f64(),
             modifiers,
             button,
             buttons,
@@ -161,9 +161,9 @@ impl PointerEvent {
         cancelable: EventCancelable,
         view: Option<&Window>,
         detail: i32,
-        screen_point: Point2D<i32, CSSPixel>,
-        client_point: Point2D<i32, CSSPixel>,
-        page_point: Point2D<i32, CSSPixel>,
+        screen_point: Point2D<f64, CSSPixel>,
+        client_point: Point2D<f64, CSSPixel>,
+        page_point: Point2D<f64, CSSPixel>,
         modifiers: Modifiers,
         button: MouseButton,
         buttons: MouseButtons,
@@ -306,8 +306,8 @@ impl PointerEventMethods<crate::DomTypeHolder> for PointerEvent {
         let cancelable = EventCancelable::from(init.parent.parent.parent.parent.cancelable);
         let scroll_offset = window.scroll_offset(cx);
         let page_point = Point2D::new(
-            scroll_offset.x as i32 + init.parent.clientX,
-            scroll_offset.y as i32 + init.parent.clientY,
+            f64::from(scroll_offset.x) + *init.parent.clientX,
+            f64::from(scroll_offset.y) + *init.parent.clientY,
         );
         let (tilt_x, tilt_y, altitude, azimuth) = pointer_orientation(
             init.tiltX,
@@ -324,8 +324,8 @@ impl PointerEventMethods<crate::DomTypeHolder> for PointerEvent {
             cancelable,
             init.parent.parent.parent.view.as_deref(),
             init.parent.parent.parent.detail,
-            Point2D::new(init.parent.screenX, init.parent.screenY),
-            Point2D::new(init.parent.clientX, init.parent.clientY),
+            Point2D::new(*init.parent.screenX, *init.parent.screenY),
+            Point2D::new(*init.parent.clientX, *init.parent.clientY),
             page_point,
             init.parent.parent.modifiers(),
             init.parent.button.into(),
