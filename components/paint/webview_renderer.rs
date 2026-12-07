@@ -33,7 +33,7 @@ use webrender_api::units::{
     Au, DevicePixel, DevicePoint, DeviceRect, DeviceVector2D, LayoutTransform, LayoutVector2D,
     RectExt,
 };
-use webrender_api::{DocumentId, ExternalScrollId, PropertyBindingKey, ScrollLocation};
+use webrender_api::{DocumentId, ExternalScrollId, ImageKey, PropertyBindingKey, ScrollLocation};
 
 use crate::paint::RepaintReason;
 use crate::painter::Painter;
@@ -231,16 +231,16 @@ impl WebViewRenderer {
     }
 
     /// Record that `source` has reported `pipeline_id` as exited. Returns `true`
-    /// once every source has done so and the pipeline details have been discarded,
-    /// so that the caller can also drop the pipeline's scene state in WebRender.
+    /// once every source has done so, return the submitted clip masks while
+    /// discarding the details, so the caller can drop them with the scene.
     pub(crate) fn pipeline_exited(
         &mut self,
         pipeline_id: PipelineId,
         source: PipelineExitSource,
-    ) -> bool {
+    ) -> Option<Vec<ImageKey>> {
         let pipeline = self.pipelines.entry(pipeline_id);
         let Entry::Occupied(mut pipeline) = pipeline else {
-            return false;
+            return None;
         };
 
         pipeline.get_mut().exited.insert(source);
@@ -249,14 +249,14 @@ impl WebViewRenderer {
         // finished processing the pipeline shutdown. This prevents any followup messges
         // from re-adding the pipeline details and creating a zombie.
         if !pipeline.get().exited.is_all() {
-            return false;
+            return None;
         }
 
         // Flush the LCP candidates when exiting pipeline.
         pipeline.get_mut().lcp_candidates.clear();
 
-        pipeline.remove_entry();
-        true
+        let (_, details) = pipeline.remove_entry();
+        Some(details.submitted_clip_mask_keys)
     }
 
     pub(crate) fn set_frame_tree(&mut self, frame_tree: &SendableFrameTree) {
