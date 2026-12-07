@@ -5375,7 +5375,9 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         }
 
         // Step 6. Run the procedure to play an animation for animation with the auto-rewind flag set to true.
-        animation.play_animation(cx, true);
+        animation
+            .play_animation(cx, true)
+            .expect("Element.animate uses the default positive playback rate");
 
         // Step 7. Return animation.
         Ok(animation)
