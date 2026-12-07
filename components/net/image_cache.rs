@@ -41,6 +41,7 @@ use webrender_api::ImageKey as WebRenderImageKey;
 use webrender_api::units::DeviceIntSize;
 
 use crate::image_cache::KeyCacheState::PipelineClosed;
+use crate::svg_rasterization_jobs::SvgRasterizationTaskStore;
 
 const MAX_SVG_DEPTH: u32 = 500;
 
@@ -526,42 +527,6 @@ impl KeyCache {
     }
 }
 
-/// Ticketed SVG rasterization jobs. A late worker or queued key assignment
-/// must match the exact current job, not merely its image ID and size.
-#[derive(Debug, Default, MallocSizeOf)]
-struct SvgRasterizationTaskStore {
-    in_flight: FxHashMap<(PendingImageId, DeviceIntSize), u64>,
-    next_ticket: u64,
-}
-
-impl SvgRasterizationTaskStore {
-    fn start(&mut self, id: PendingImageId, size: DeviceIntSize) -> Option<u64> {
-        if self.in_flight.contains_key(&(id, size)) {
-            return None;
-        }
-        self.next_ticket = self.next_ticket.checked_add(1).expect("SVG rasterization ticket exhausted");
-        self.in_flight.insert((id, size), self.next_ticket);
-        Some(self.next_ticket)
-    }
-
-    fn is_current(&self, id: PendingImageId, size: DeviceIntSize, ticket: u64) -> bool {
-        self.in_flight.get(&(id, size)) == Some(&ticket)
-    }
-
-    fn cancel(&mut self, id: PendingImageId, size: DeviceIntSize) {
-        self.in_flight.remove(&(id, size));
-    }
-
-    fn remove_all_for_id(&mut self, id: PendingImageId) {
-        self.in_flight.retain(|(candidate, _), _| *candidate != id);
-    }
-
-    fn clear(&mut self) {
-        // Do not reuse tickets after cache reset.
-        self.in_flight = Default::default();
-    }
-}
-
 /// ## Image cache implementation.
 #[derive(MallocSizeOf)]
 struct ImageCacheStore {
@@ -644,7 +609,7 @@ static IMGMEM_DEBUG: std::sync::LazyLock<bool> =
 impl ImageCacheStore {
     #[cfg(feature = "test-util")]
     fn number_of_rasterize_tasks(&self) -> usize {
-        self.svg_rasterization_task_store.in_flight.len()
+        self.svg_rasterization_task_store.len()
     }
 
     /// Finishes loading the image by setting the WebRenderImageKey and calling `compete_load` or `complete_load_svg`.
