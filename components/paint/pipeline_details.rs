@@ -6,13 +6,14 @@ use std::collections::VecDeque;
 
 use euclid::Scale;
 use paint_api::display_list::{PaintTimingInfo, ScrollTree};
-use paint_api::{CompositionPipeline, PipelineExitSource};
+use paint_api::{CompositionPipeline, DisplayListClipMask, PipelineExitSource};
 use rustc_hash::FxHashMap;
 use servo_base::Epoch;
 use servo_base::id::{ContainerTimingID, LCPCandidateID, PipelineId, ScrollTreeNodeId};
 use style_traits::CSSPixel;
 use webrender_api::units::{DevicePixel, LayoutRect};
-use webrender_api::{Epoch as WebRenderEpoch, PipelineId as WebRenderPipelineId};
+use webrender::Transaction;
+use webrender_api::{Epoch as WebRenderEpoch, ImageData, ImageKey, PipelineId as WebRenderPipelineId};
 
 use crate::painter::PaintMetricState;
 use crate::web_content_animation::PipelineAnimations;
@@ -61,7 +62,12 @@ pub(crate) struct PipelineDetails {
         WebRenderEpoch,
         WebRenderPipelineId,
         webrender_api::BuiltDisplayList,
+        Vec<DisplayListClipMask>,
     )>,
+
+    /// Exclusive masks referenced by the last list actually submitted to WebRender.
+    /// Deferred masks are not registered until that list is submitted.
+    pub submitted_clip_mask_keys: Vec<ImageKey>,
 
     /// The `Paint`-side [ScrollTree]. This is used to allow finding and scrolling
     /// nodes in `Paint` before forwarding new offsets to WebRender.
@@ -126,6 +132,7 @@ impl PipelineDetails {
         PipelineDetails {
             last_display_list_sent: None,
             deferred_display_list: None,
+            submitted_clip_mask_keys: Vec::new(),
             pipeline: None,
             parent_pipeline_id: None,
             children: Default::default(),
@@ -145,6 +152,27 @@ impl PipelineDetails {
             has_document_non_passive_wheel: false,
             expected_wheel_generation: 0,
             applied_wheel_generation: 0,
+        }
+    }
+
+    /// Change the exclusive mask resources in the same transaction as the
+    /// replacement scene, so the old scene never loses its masks prematurely.
+    pub(crate) fn replace_clip_masks(
+        &mut self,
+        transaction: &mut Transaction,
+        masks: Vec<DisplayListClipMask>,
+    ) {
+        for key in self.submitted_clip_mask_keys.drain(..) {
+            transaction.delete_image(key);
+        }
+        for mask in masks {
+            transaction.add_image(
+                mask.key,
+                mask.descriptor,
+                ImageData::Raw(mask.pixels.into_arc_vec()),
+                None,
+            );
+            self.submitted_clip_mask_keys.push(mask.key);
         }
     }
 
