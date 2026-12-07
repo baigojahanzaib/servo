@@ -40,6 +40,7 @@ use uuid::Uuid;
 use webrender_api::ImageKey as WebRenderImageKey;
 use webrender_api::units::DeviceIntSize;
 
+use crate::image_cache_accounting::release_completed_load_accounting;
 use crate::image_cache::KeyCacheState::PipelineClosed;
 use crate::svg_rasterization_jobs::SvgRasterizationTaskStore;
 
@@ -78,6 +79,10 @@ const MAX_SVG_PIXMAP_DIMENSION: u32 = 5000;
 /// the least-recently-used entries are evicted; an evicted image is fetched
 /// and decoded again if the page asks for it later.
 const MAX_COMPLETED_LOAD_BYTES: usize = 128 * 1024 * 1024;
+
+/// Failed image loads hold URL/origin metadata but no decoded pixels. Bound
+/// their separate negative-cache working set even when the byte budget is idle.
+const MAX_FAILED_IMAGE_LOADS: usize = 2048;
 
 /// Process-wide decoded byte total across ALL pipeline image caches.
 /// Per-pipeline caps let every iframe retain a private 128 MiB with zero
@@ -541,9 +546,12 @@ struct ImageCacheStore {
     /// [`MAX_COMPLETED_LOAD_BYTES`].
     completed_loads_bytes: usize,
 
-    /// `completed_loads` keys in least-recently-used order (front is oldest).
-    /// Keys of failed loads are tracked too; they contribute no bytes.
+    /// Successful completed loads in least-recently-used order (front is oldest).
     completed_loads_lru: VecDeque<ImageKey>,
+
+    /// Failed loads in completion order. A FIFO avoids refreshing the lifetime
+    /// of a permanently broken resource on every layout query.
+    failed_loads_fifo: VecDeque<ImageKey>,
 
     /// Vector (e.g. SVG) images that have been sucessfully loaded and parsed
     /// but are yet to be rasterized. Since the same SVG data can be used for
@@ -855,6 +863,7 @@ impl ImageCacheStore {
             pending_load.cors_setting,
         );
         let image_bytes = completed_load.image_bytes;
+        let failed = matches!(&completed_load.image_response, ImageResponse::FailedToLoadOrDecode);
         if let Some(previous) = self
             .completed_loads
             .insert(completed_key.clone(), completed_load)
@@ -863,11 +872,29 @@ impl ImageCacheStore {
                 .completed_loads_bytes
                 .saturating_sub(previous.image_bytes);
             GLOBAL_COMPLETED_LOADS_BYTES.fetch_sub(previous.image_bytes, Ordering::Relaxed);
-            self.remove_from_lru(&completed_key);
+            // Once replaced, the old raster is no longer reachable through
+            // the cache's re-upload paths. Retire its eviction marker.
+            if let ImageResponse::Loaded(Image::Raster(previous), _) = &previous.image_response &&
+                let Some(previous_id) = previous.id &&
+                !matches!(&image_response, ImageResponse::Loaded(Image::Raster(current), _)
+                    if current.id == Some(previous_id))
+            {
+                self.evicted_upload_keys.remove(&previous_id);
+            }
+            if matches!(&previous.image_response, ImageResponse::FailedToLoadOrDecode) {
+                self.remove_from_failed_fifo(&completed_key);
+            } else {
+                self.remove_from_lru(&completed_key);
+            }
         }
         self.completed_loads_bytes += image_bytes;
         GLOBAL_COMPLETED_LOADS_BYTES.fetch_add(image_bytes, Ordering::Relaxed);
-        self.completed_loads_lru.push_back(completed_key);
+        if failed {
+            self.failed_loads_fifo.push_back(completed_key);
+            self.enforce_failed_load_budget();
+        } else {
+            self.completed_loads_lru.push_back(completed_key);
+        }
         self.enforce_completed_load_budget();
         self.enforce_resident_byte_budget();
 
@@ -1100,6 +1127,28 @@ impl ImageCacheStore {
         }
     }
 
+    fn remove_from_failed_fifo(&mut self, key: &ImageKey) {
+        if let Some(position) = self.failed_loads_fifo.iter().position(|candidate| candidate == key) {
+            self.failed_loads_fifo.remove(position);
+        }
+    }
+
+    fn enforce_failed_load_budget(&mut self) {
+        while self.failed_loads_fifo.len() > MAX_FAILED_IMAGE_LOADS {
+            let Some(key) = self.failed_loads_fifo.pop_front() else {
+                break;
+            };
+            // A failed entry owns no decoded pixels or WebRender resources.
+            // Do not evict a successful entry if this key has since changed.
+            if self.completed_loads.get(&key).is_some_and(|load| {
+                matches!(&load.image_response, ImageResponse::FailedToLoadOrDecode)
+            }) {
+                let removed = self.completed_loads.remove(&key).unwrap();
+                debug_assert_eq!(removed.image_bytes, 0);
+            }
+        }
+    }
+
     fn remove_loaded_image(
         &mut self,
         url: &ServoUrl,
@@ -1112,10 +1161,15 @@ impl ImageCacheStore {
                 .completed_loads_bytes
                 .saturating_sub(loaded_image.image_bytes);
             GLOBAL_COMPLETED_LOADS_BYTES.fetch_sub(loaded_image.image_bytes, Ordering::Relaxed);
-            self.remove_from_lru(&key);
+            if matches!(&loaded_image.image_response, ImageResponse::FailedToLoadOrDecode) {
+                self.remove_from_failed_fifo(&key);
+            } else {
+                self.remove_from_lru(&key);
+            }
             if let ImageResponse::Loaded(Image::Raster(image), _) = loaded_image.image_response &&
                 let Some(id) = image.id
             {
+                self.evicted_upload_keys.remove(&id);
                 self.paint_api.update_images(
                     self.webview_id.into(),
                     vec![ImageUpdate::DeleteImage(id)].into(),
@@ -1266,6 +1320,7 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
                 completed_loads: HashMap::new(),
                 completed_loads_bytes: 0,
                 completed_loads_lru: VecDeque::new(),
+                failed_loads_fifo: VecDeque::new(),
                 vector_images: FxHashMap::default(),
                 rasterized_vector_images: FxHashMap::default(),
                 broken_image_icon_image: OnceCell::new(),
@@ -1418,6 +1473,11 @@ impl ImageCache for ImageCacheImpl {
         self.store.lock().key_cache.images_pending_keys.iter()
             .filter(|pending| matches!(pending, PendingKey::Svg(_)))
             .count()
+    }
+
+    #[cfg(feature = "test-util")]
+    fn number_of_evicted_upload_keys(&self) -> usize {
+        self.store.lock().evicted_upload_keys.len()
     }
 
     fn upload_clip_mask_image(
@@ -2084,8 +2144,15 @@ impl ImageCacheStore {
         // explicitly on pipeline close, and again on Drop (as a safeguard,
         // since we could forget to explicitly clear).
         self.completed_loads = Default::default();
-        self.completed_loads_bytes = 0;
+        release_completed_load_accounting(
+            &GLOBAL_COMPLETED_LOADS_BYTES,
+            &mut self.completed_loads_bytes,
+        );
         self.completed_loads_lru = Default::default();
+        self.failed_loads_fifo = Default::default();
+        // Both re-upload paths look up completed loads; there is no source
+        // remaining for these old upload keys after clearing the cache.
+        self.evicted_upload_keys = Default::default();
         self.vector_images = Default::default();
         self.rasterized_vector_images = Default::default();
         self.svg_rasterization_task_store.clear();
@@ -2130,8 +2197,15 @@ impl ImageCacheStore {
             self.completed_loads_bytes
         );
         self.completed_loads = Default::default();
-        self.completed_loads_bytes = 0;
+        release_completed_load_accounting(
+            &GLOBAL_COMPLETED_LOADS_BYTES,
+            &mut self.completed_loads_bytes,
+        );
         self.completed_loads_lru = Default::default();
+        self.failed_loads_fifo = Default::default();
+        // Both re-upload paths look up completed loads; there is no source
+        // remaining for these old upload keys after clearing the cache.
+        self.evicted_upload_keys = Default::default();
         // Completed surfaces are reclaimable. Pending jobs and their
         // listeners must survive a temporary hide, along with their tickets.
         self.rasterized_vector_images.retain(|_, task| task.result.is_none());

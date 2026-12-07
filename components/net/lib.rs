@@ -20,6 +20,7 @@ pub mod http_cache;
 mod http_cache_budget;
 pub mod http_loader;
 pub mod image_cache;
+mod image_cache_accounting;
 pub mod local_directory_listing;
 pub mod protocols;
 pub mod request_interceptor;
