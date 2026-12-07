@@ -1,0 +1,106 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>SVG color and text presentation attributes participate in the cascade</title>
+<link rel="help" href="https://svgwg.org/svg2-draft/styling.html#PresentationAttributes">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+  .rule-override { color: green; }
+</style>
+<svg width="240" height="120">
+  <g id="parent"><text id="target" x="20" y="40">SVG text</text></g>
+  <g id="reference-parent"><text id="reference" x="20" y="80">SVG text</text></g>
+  <rect id="rect" width="10" height="10" fill="currentColor"/>
+</svg>
+<script>
+"use strict";
+const parent = document.getElementById("parent");
+const target = document.getElementById("target");
+const referenceParent = document.getElementById("reference-parent");
+const reference = document.getElementById("reference");
+const rect = document.getElementById("rect");
+const computed = (node, name) => getComputedStyle(node).getPropertyValue(name);
+const cases = [
+  ["color", "red", "blue", "lime"],
+  ["font-family", "monospace", "serif", "sans-serif"],
+  ["font-size", "24px", "32px", "18px"],
+  ["font-style", "italic", "normal", "normal"],
+  ["font-weight", "700", "900", "400"],
+  ["font-stretch", "condensed", "expanded", "normal"],
+  ["text-anchor", "middle", "end", "start"],
+  ["letter-spacing", "2px", "4px", "1px"],
+  ["dominant-baseline", "middle", "hanging", "alphabetic"],
+  ["alignment-baseline", "middle", "hanging", "baseline"],
+];
+for (const [name, initial, changed, override] of cases) {
+  function setup(t) {
+    const cleanup = () => {
+      for (const node of [parent, target]) {
+        node.removeAttribute(name);
+        node.removeAttributeNS("urn:test", name);
+        node.style.removeProperty(name);
+      }
+      reference.style.removeProperty(name);
+      referenceParent.style.removeProperty(name);
+    };
+    cleanup();
+    t.add_cleanup(cleanup);
+  }
+  function expected(value) {
+    reference.style.setProperty(name, value);
+    assert_not_equals(reference.style.getPropertyValue(name), "", "CSS value must parse");
+    return computed(reference, name);
+  }
+  test(t => {
+    setup(t);
+    target.setAttribute(name, initial);
+    assert_equals(computed(target, name), expected(initial));
+  }, name + ": attribute matches inline CSS");
+  test(t => {
+    setup(t);
+    target.setAttribute(name, initial);
+    const old = expected(initial);
+    assert_equals(computed(target, name), old);
+    target.setAttribute(name, changed);
+    const next = expected(changed);
+    assert_not_equals(next, old, "mutation must change the reference value");
+    assert_equals(computed(target, name), next);
+  }, name + ": attribute mutation invalidates style");
+  test(t => {
+    setup(t);
+    target.setAttribute(name, initial);
+    target.style.setProperty(name, override);
+    assert_equals(computed(target, name), expected(override));
+    target.style.removeProperty(name);
+    assert_equals(computed(target, name), expected(initial));
+  }, name + ": inline CSS takes precedence");
+  test(t => {
+    setup(t);
+    const fallback = computed(target, name);
+    target.setAttribute(name, initial);
+    assert_equals(computed(target, name), expected(initial));
+    target.removeAttribute(name);
+    assert_equals(computed(target, name), fallback);
+    target.setAttributeNS("urn:test", "test:" + name, changed);
+    assert_equals(computed(target, name), fallback);
+  }, name + ": removal restores fallback and foreign namespace is ignored");
+  test(t => {
+    setup(t);
+    parent.setAttribute(name, initial);
+    referenceParent.style.setProperty(name, initial);
+    assert_equals(computed(target, name), computed(reference, name));
+    parent.setAttribute(name, changed);
+    referenceParent.style.setProperty(name, changed);
+    assert_equals(computed(target, name), computed(reference, name));
+  }, name + ": parent attribute follows the same inheritance rules as CSS");
+}
+test(t => {
+  t.add_cleanup(() => { rect.removeAttribute("color"); rect.removeAttribute("class"); });
+  rect.setAttribute("color", "red");
+  assert_equals(computed(rect, "fill"), "rgb(255, 0, 0)");
+  rect.setAttribute("class", "rule-override");
+  assert_equals(computed(rect, "fill"), "rgb(0, 128, 0)");
+  rect.removeAttribute("class");
+  assert_equals(computed(rect, "fill"), "rgb(255, 0, 0)");
+}, "currentColor resolves the presentation attribute and author CSS overrides it");
+</script>
