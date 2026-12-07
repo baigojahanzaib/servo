@@ -57,7 +57,7 @@ use crate::display_list::{ClosestFragmentSearch, StackingContextTree, au_rect_to
 use crate::dom::NodeExt;
 use crate::flow::inline::text_transform::TextTransformationIterator;
 use crate::fragment_tree::{
-    BoxFragment, Fragment, FragmentFlags, FragmentTree, SpecificLayoutInfo, Tag, TextFragment,
+    BoxFragment, Fragment, FragmentFlags, FragmentTree, Tag, TextFragment,
 };
 use crate::geom::{AuOrAuto, LengthPercentageOrAuto, PhysicalRect, PhysicalSides};
 use crate::layout_impl::LayoutThread;
@@ -821,11 +821,12 @@ pub fn process_resolved_style_request(
         // > resolved value special case properties.
         //
         // > When an element generates a grid container box...
-        let specific_layout_info = fragment
-            .retrieve_box_fragment()
-            .and_then(|box_fragment| box_fragment.specific_layout_info().as_deref().cloned());
+        // Grid track metadata is read-only here. In particular, do not
+        // clone a table's potentially large collapsed-border metadata for
+        // an unrelated computed-style property.
         if display.inside() == DisplayInside::Grid &&
-            let Some(SpecificLayoutInfo::Grid(info)) = specific_layout_info &&
+            let Some(box_fragment) = fragment.retrieve_box_fragment() &&
+            let Some(info) = box_fragment.grid_info() &&
             let Some(value) = resolve_grid_template(&info, style, longhand_id)
         {
             return value;
