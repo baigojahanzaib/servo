@@ -1448,6 +1448,13 @@ impl ImageCache for ImageCacheImpl {
         self.store.lock().number_of_rasterize_tasks()
     }
 
+    #[cfg(feature = "test-util")]
+    fn number_of_pending_svg_key_assignments(&self) -> usize {
+        self.store.lock().key_cache.images_pending_keys.iter()
+            .filter(|pending| matches!(pending, PendingKey::Svg(_)))
+            .count()
+    }
+
     fn upload_clip_mask_image(
         &self,
         width: i32,
