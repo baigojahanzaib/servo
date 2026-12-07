@@ -171,7 +171,17 @@ impl VirtualMethods for SVGElement {
                 &local_name!("y") |
                 &local_name!("width") |
                 &local_name!("height") |
-                &local_name!("d")
+                &local_name!("d") |
+                &local_name!("color") |
+                &local_name!("font-family") |
+                &local_name!("font-size") |
+                &local_name!("font-style") |
+                &local_name!("font-weight") |
+                &local_name!("font-stretch") |
+                &local_name!("text-anchor") |
+                &local_name!("letter-spacing") |
+                &local_name!("dominant-baseline") |
+                &local_name!("alignment-baseline")
         ) || self
             .super_type()
             .unwrap()
@@ -489,6 +499,70 @@ impl<'dom> LayoutDom<'dom, SVGElement> {
                 push,
             );
         }
+        // Resolve text and color presentation attributes before copying
+        // computed styles to the isolated SVG rasterization subtree. Use
+        // the ordinary cascade so inheritance and author CSS still apply.
+        self.parse_svg_attribute(
+            &parser_context,
+            "color",
+            longhands::color::parse_declared,
+            push,
+        );
+        self.parse_svg_attribute(
+            &parser_context,
+            "font-family",
+            longhands::font_family::parse_declared,
+            push,
+        );
+        self.parse_svg_attribute(
+            &parser_context,
+            "font-size",
+            longhands::font_size::parse_declared,
+            push,
+        );
+        self.parse_svg_attribute(
+            &parser_context,
+            "font-style",
+            longhands::font_style::parse_declared,
+            push,
+        );
+        self.parse_svg_attribute(
+            &parser_context,
+            "font-weight",
+            longhands::font_weight::parse_declared,
+            push,
+        );
+        self.parse_svg_attribute(
+            &parser_context,
+            "font-stretch",
+            longhands::font_stretch::parse_declared,
+            push,
+        );
+        self.parse_svg_attribute(
+            &parser_context,
+            "text-anchor",
+            longhands::text_anchor::parse_declared,
+            push,
+        );
+        self.parse_svg_attribute(
+            &parser_context,
+            "letter-spacing",
+            longhands::letter_spacing::parse_declared,
+            push,
+        );
+        self.parse_svg_attribute(
+            &parser_context,
+            "dominant-baseline",
+            longhands::dominant_baseline::parse_declared,
+            push,
+        );
+        self.parse_svg_attribute(
+            &parser_context,
+            "alignment-baseline",
+            longhands::alignment_baseline::parse_declared,
+            push,
+        );
+
         // <path>: https://svgwg.org/svg2-draft/paths.html#PathElement
         if element.downcast::<SVGPathElement>().is_some() {
             // The d CSS property only accepts `none` or `path(<string>)`,
