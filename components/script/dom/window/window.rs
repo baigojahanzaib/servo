@@ -507,21 +507,21 @@ pub(crate) struct Window {
     /// needlessly invalidate — those cannot change resolved style answers.
     layout_epoch: Cell<u64>,
 
-    /// Memoized getComputedStyle answers keyed by (node pointer, pseudo,
+    /// Memoized getComputedStyle answers keyed by (node pointer,
     /// property) with the (layout_epoch, animation_timeline_value) they are
     /// valid at. The youtube-class measurement storm fires thousands of
     /// identical queries per second; a hit skips the entire layout round
     /// trip. Correctness: identical inputs produce identical outputs — style
     /// data only changes through restyle+layout (bumping the epoch) and
     /// animated values only through the timeline clock. Entries never
-    /// survive either changing. Size-capped; cleared wholesale on overflow.
+    /// remain valid across either change. Entry count and retained string bytes
+    /// are capped; cleared wholesale on overflow.
     /// Cache coverage is deliberately limited to pseudo-less, non-custom
     /// property queries — the youtube-class storm shape. Neither
     /// `PseudoElement` nor custom-property names are hashable keys without
     /// allocation; uncacheable queries take the original path verbatim.
-    #[no_trace = "Safe because keys are usize and values are u64/f64/DOMString, none of which are JS-managed"]
-    resolved_style_cache:
-        DomRefCell<FxHashMap<(usize, usize), (u64, f64, DOMString)>>,
+    #[no_trace = "Only Rust-owned strings, numeric keys and validity stamps are stored"]
+    resolved_style_cache: DomRefCell<ResolvedStyleCache>,
 
     /// <https://dom.spec.whatwg.org/#window-current-event>
     current_event: MutNullableDom<Event>,
@@ -576,6 +576,89 @@ pub(crate) struct Window {
 
     /// <https://html.spec.whatwg.org/multipage/#close-watcher-manager>
     close_watcher_manager: CloseWatcherManager,
+}
+
+// This memo is an optimization, not a web-visible cache. A CSSOM answer
+// can contain a large data URL or serialized list; a count-only bound does
+// not constrain its retained string bytes.
+const RESOLVED_STYLE_CACHE_MAX_ENTRIES: usize = 8192;
+const RESOLVED_STYLE_CACHE_MAX_BYTES: usize = 1024 * 1024;
+const RESOLVED_STYLE_CACHE_MAX_VALUE_BYTES: usize = 4096;
+
+#[derive(Default, MallocSizeOf)]
+struct ResolvedStyleCache {
+    entries: FxHashMap<(usize, usize), (u64, f64, String)>,
+    value_bytes: usize,
+}
+
+impl ResolvedStyleCache {
+    fn insert(&mut self, key: (usize, usize), epoch: u64, timeline: f64, answer: &str) {
+        // Retire the old value even when the new value is too large to cache.
+        if let Some((_, _, previous)) = self.entries.remove(&key) {
+            self.value_bytes -= previous.len();
+        }
+        if answer.len() > RESOLVED_STYLE_CACHE_MAX_VALUE_BYTES {
+            return;
+        }
+        if self.entries.len() >= RESOLVED_STYLE_CACHE_MAX_ENTRIES ||
+            self.value_bytes + answer.len() > RESOLVED_STYLE_CACHE_MAX_BYTES
+        {
+            self.entries.clear();
+            self.value_bytes = 0;
+        }
+        self.value_bytes += answer.len();
+        self.entries.insert(key, (epoch, timeline, answer.to_owned()));
+    }
+}
+
+#[cfg(test)]
+mod resolved_style_cache_memory_tests {
+    use super::*;
+
+    #[test]
+    fn oversized_values_are_not_retained_and_replace_old_entries() {
+        let mut cache = ResolvedStyleCache::default();
+        cache.insert((1, 1), 1, 0.0, "red");
+        let oversized = "x".repeat(RESOLVED_STYLE_CACHE_MAX_VALUE_BYTES + 1);
+        cache.insert((1, 1), 2, 0.0, &oversized);
+        assert!(cache.entries.is_empty());
+        assert_eq!(cache.value_bytes, 0);
+    }
+
+    #[test]
+    fn replacements_account_only_for_the_current_string() {
+        let mut cache = ResolvedStyleCache::default();
+        cache.insert((1, 1), 1, 0.0, "abc");
+        cache.insert((2, 1), 1, 0.0, "xyz");
+        cache.insert((1, 1), 2, 3.0, "é");
+        assert_eq!(cache.value_bytes, 5);
+        assert_eq!(cache.entries[&(1, 1)], (2, 3.0, "é".to_owned()));
+    }
+
+    #[test]
+    fn cache_respects_byte_limit_under_distinct_large_values() {
+        let mut cache = ResolvedStyleCache::default();
+        let value = "x".repeat(RESOLVED_STYLE_CACHE_MAX_VALUE_BYTES);
+        let capacity = RESOLVED_STYLE_CACHE_MAX_BYTES / value.len();
+        for i in 0..capacity {
+            cache.insert((i, 1), 0, 0.0, &value);
+        }
+        assert_eq!(cache.value_bytes, RESOLVED_STYLE_CACHE_MAX_BYTES);
+        cache.insert((capacity, 1), 0, 0.0, &value);
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.value_bytes, value.len());
+        assert_eq!(cache.entries[&(capacity, 1)].2, value);
+    }
+
+    #[test]
+    fn count_limit_still_applies_to_empty_values() {
+        let mut cache = ResolvedStyleCache::default();
+        for i in 0..=RESOLVED_STYLE_CACHE_MAX_ENTRIES {
+            cache.insert((i, 1), 0, 0.0, "");
+        }
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.value_bytes, 0);
+    }
 }
 
 thread_local! {
@@ -3580,7 +3663,7 @@ impl Window {
             None
         };
         if let Some(key) = cache_key {
-            if let Some((ce, ct, cached)) = self.resolved_style_cache.borrow().get(&key) {
+            if let Some((ce, ct, cached)) = self.resolved_style_cache.borrow().entries.get(&key) {
                 // The epoch alone cannot see mutations that have happened
                 // since the last flush — the bump only fires when a reflow
                 // RUNS. A hit is only valid if nothing is pending that the
@@ -3588,7 +3671,7 @@ impl Window {
                 let invalidation_pending = document.has_pending_style_invalidation();
                 if *ce == epoch && *ct == timeline && !invalidation_pending {
                     STYLE_CACHE_PROF.with(|c| c.borrow_mut().0 += 1);
-                    return cached.clone();
+                    return DOMString::from(cached.clone());
                 }
                 STYLE_CACHE_PROF.with(|c| {
                     let mut cnt = c.borrow_mut();
@@ -3623,21 +3706,19 @@ impl Window {
         let post_epoch = self.layout_epoch.get();
         let post_timeline = document.current_animation_timeline_value();
         let animations = document.animation_manager().sets();
-        let answer = DOMString::from(self.layout.borrow().query_resolved_style(
+        let answer = self.layout.borrow().query_resolved_style(
             element,
             pseudo,
             property,
             animations,
             post_timeline,
-        ));
+        );
         if let Some(key) = cache_key {
-            let mut cache = self.resolved_style_cache.borrow_mut();
-            if cache.len() >= 8192 {
-                cache.clear();
-            }
-            cache.insert(key, (post_epoch, post_timeline, answer.clone()));
+            self.resolved_style_cache
+                .borrow_mut()
+                .insert(key, post_epoch, post_timeline, &answer);
         }
-        answer
+        DOMString::from(answer)
     }
 
     pub(crate) fn accesskit_node_query(
@@ -4781,7 +4862,7 @@ impl Window {
             throttled: Cell::new(false),
             layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
             layout_epoch: Cell::new(0),
-            resolved_style_cache: DomRefCell::new(FxHashMap::default()),
+            resolved_style_cache: DomRefCell::new(ResolvedStyleCache::default()),
             current_event: MutNullableDom::new(None),
             trusted_types: Default::default(),
             reporting_observer_list: Default::default(),
