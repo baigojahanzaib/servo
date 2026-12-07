@@ -1,0 +1,35 @@
+<!doctype html>
+<html class="reftest-wait">
+<meta charset="utf-8">
+<title>External same-document SVG sprite mutations update each consuming SVG</title>
+<link rel="help" href="https://svgwg.org/svg2-draft/struct.html#UseShadowTree">
+<link rel="match" href="feather-svg-sprite-source-mutation-ref.html">
+<style>body { margin: 0; background: white; } .icon { display: inline-block; vertical-align: top; }</style>
+<svg width="0" height="0" style="position:absolute" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="sprite" viewBox="0 0 40 40">
+    <rect id="sprite-rect" width="40" height="40" fill="red"/>
+  </symbol>
+</svg>
+<svg width="0" height="0" style="position:absolute" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="other-sprite" viewBox="0 0 40 40"><rect width="40" height="40" fill="blue"/></symbol>
+</svg>
+<div style="font-size:0"><svg class="icon" width="40" height="40"><use href="#sprite" width="40" height="40"/></svg><svg class="icon" width="40" height="40"><use href="#sprite" width="40" height="40"/></svg><svg class="icon" width="40" height="40"><use href="#other-sprite" width="40" height="40"/></svg></div>
+<script>
+"use strict";
+window.updateSprite = () => {
+  document.getElementById("sprite-rect").setAttribute("fill", "green");
+  const corner = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+  corner.setAttribute("width", "10");
+  corner.setAttribute("height", "10");
+  corner.setAttribute("fill", "yellow");
+  document.getElementById("sprite").appendChild(corner);
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    document.documentElement.classList.remove("reftest-wait");
+  }));
+};
+requestAnimationFrame(() => requestAnimationFrame(() => {
+  // Allow the old icon to paint before changing its source.
+  setTimeout(window.updateSprite, 100);
+}));
+</script>
+</html>
