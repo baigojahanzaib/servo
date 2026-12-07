@@ -151,6 +151,7 @@ impl VirtualMethods for SVGElement {
             &local_name!("fill") |
                 &local_name!("fill-opacity") |
                 &local_name!("fill-rule") |
+                &local_name!("clip-rule") |
                 &local_name!("stroke") |
                 &local_name!("stroke-width") |
                 &local_name!("stroke-linecap") |
@@ -159,6 +160,8 @@ impl VirtualMethods for SVGElement {
                 &local_name!("stroke-dashoffset") |
                 &local_name!("stroke-miterlimit") |
                 &local_name!("stroke-opacity") |
+                &local_name!("stop-color") |
+                &local_name!("stop-opacity") |
                 &local_name!("display") |
                 &local_name!("visibility") |
                 &local_name!("opacity") |
@@ -436,6 +439,28 @@ impl<'dom> LayoutDom<'dom, SVGElement> {
             &parser_context,
             "opacity",
             longhands::opacity::parse_declared,
+            push,
+        );
+
+        // The isolated SVG rasterizer copies these computed values into the
+        // serialized subtree. Resolve their presentation attributes in the
+        // cascade, rather than accidentally baking in the initial values.
+        self.parse_svg_attribute(
+            &parser_context,
+            "stop-color",
+            longhands::stop_color::parse_declared,
+            push,
+        );
+        self.parse_svg_attribute(
+            &parser_context,
+            "stop-opacity",
+            longhands::stop_opacity::parse_declared,
+            push,
+        );
+        self.parse_svg_attribute(
+            &parser_context,
+            "clip-rule",
+            longhands::clip_rule::parse_declared,
             push,
         );
 
