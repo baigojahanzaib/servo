@@ -36,7 +36,9 @@ use tokio::sync::mpsc::{UnboundedSender as TokioSender, unbounded_channel as unb
 use tokio::sync::{OwnedRwLockWriteGuard, RwLock as TokioRwLock};
 
 use crate::disk_cache::DiskCache;
-use crate::http_cache_budget::{HTTP_CACHE_ENTRY_OVERHEAD, estimated_http_cache_items};
+use crate::http_cache_budget::{
+    HTTP_CACHE_ENTRY_OVERHEAD, estimated_http_cache_items, response_admission_weight,
+};
 use crate::fetch::methods::{Data, DoneChannel};
 
 /// A duration in seconds.
@@ -295,53 +297,45 @@ impl CacheEntryInner {
 
 pub(crate) type CacheEntry = std::sync::Arc<CacheEntryInner>;
 
-/// Byte-weighted cache accounting (sec-spec-eff-4): entries count their
-/// buffered body bytes plus per-entry overhead instead of 1-per-URL, so
-/// multi-MB responses cannot accumulate unboundedly in memory. In-flight
-/// entries weight small at insert time; completed entries weight their
-/// full body. Weight drift for in-flight entries is bounded because
-/// sec1zt606 already skips memory-caching bodies over 1MB entirely.
+/// Byte-weighted initial admission accounting. Count decoded allocation
+/// capacity for already completed responses, and an estimate for unfinished
+/// responses. Charge overhead per variant. The charged weight remains frozen
+/// until the entry is removed; growing bodies and later variants still need
+/// an atomic reweighting path.
 #[derive(Clone)]
 pub(crate) struct ByteWeighter;
 
 impl quick_cache::Weighter<CacheKey, CacheEntry> for ByteWeighter {
     fn weight(&self, _key: &CacheKey, val: &CacheEntry) -> u64 {
-        // Fallback for responses without Content-Length (chunked streams):
-        // a fixed median-web-resource estimate. Weight MUST be stable for
-        // the entry's lifetime in the cache — quick_cache subtracts the
-        // weight at removal time and a drifting weight underflows the
-        // shard accounting (panic in checked builds, budget corruption
-        // in release). The body itself grows after insertion, so body
-        // length is unusable; Content-Length in the immutable cached
-        // metadata headers is the stable source.
-        const UNKNOWN_LENGTH_ESTIMATE: u64 = 256 * 1024;
+        // Quick Cache subtracts the old charge on removal. Never change
+        // the frozen charge from an ordinary body-completion callback.
         let frozen = val
             .frozen_weight
             .load(std::sync::atomic::Ordering::Relaxed);
         if frozen != 0 {
             return frozen;
         }
-        let body_bytes = val
+        let weight = val
             .lock
             .try_read()
             .map(|resources| {
-                resources
-                    .iter()
-                    .map(|resource| {
-                        resource
-                            .metadata
-                            .headers
-                            .read()
-                            .0
-                            .get(header::CONTENT_LENGTH)
-                            .and_then(|v| v.to_str().ok())
-                            .and_then(|v| v.parse::<u64>().ok())
-                            .unwrap_or(UNKNOWN_LENGTH_ESTIMATE)
-                    })
-                    .sum::<u64>()
+                resources.iter().fold(0u64, |total, resource| {
+                    // These nonblocking reads run under the cache shard
+                    // lock; never wait on a response or header owner here.
+                    let declared_length = resource.metadata.headers.try_read()
+                        .and_then(|headers| {
+                            headers.0.get(header::CONTENT_LENGTH)
+                                .and_then(|v| v.to_str().ok())
+                                .and_then(|v| v.parse::<u64>().ok())
+                        });
+                    let body = resource.body.try_lock();
+                    total.saturating_add(response_admission_weight(
+                        declared_length, body.as_deref(),
+                    ))
+                })
             })
-            .unwrap_or(0);
-        let weight = (HTTP_CACHE_ENTRY_OVERHEAD + body_bytes).max(1);
+            .unwrap_or_else(|| response_admission_weight(None, None))
+            .max(HTTP_CACHE_ENTRY_OVERHEAD);
         // Shard operations are serialized, so this store cannot race another
         // freeze of the same entry.
         val.frozen_weight
