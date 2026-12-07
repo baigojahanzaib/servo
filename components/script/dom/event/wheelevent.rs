@@ -209,7 +209,7 @@ impl WheelEventMethods<crate::DomTypeHolder> for WheelEvent {
         let cancelable = EventCancelable::from(init.parent.parent.parent.parent.cancelable);
         let scroll_offset = window.scroll_offset(cx);
 
-        let page_point = Point2D::<i32, CSSPixel>::new(
+        let page_point = Point2D::<f64, CSSPixel>::new(
             f64::from(scroll_offset.x) + *init.parent.clientX,
             f64::from(scroll_offset.y) + *init.parent.clientY,
         );
