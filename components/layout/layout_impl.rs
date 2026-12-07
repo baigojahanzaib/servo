@@ -390,7 +390,15 @@ impl Layout for LayoutThread {
         self.box_tree.borrow_mut().take();
         self.fragment_tree.borrow_mut().take();
         self.stacking_context_tree.borrow_mut().take();
-        self.resolved_images_cache.write().clear();
+        // Discard the map allocation as well as its entries. Keep the
+        // shared lock/Arc so existing resolver owners see the same reset.
+        *self.resolved_images_cache.write() = HashMap::new();
+        // These measurements refer to the layout data being discarded.
+        // Starting the next reflow with the previous sizes could make the
+        // convergence check stop even though style was resolved without
+        // usable boxes. Keep has_size_containers so the first real layout
+        // can measure sizes and re-evaluate size-dependent styles.
+        *self.previous_container_sizes.borrow_mut() = Vec::new();
     }
 
     fn node_rendering_type(
