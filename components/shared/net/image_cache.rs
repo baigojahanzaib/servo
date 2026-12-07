@@ -220,6 +220,12 @@ pub trait ImageCache: Sync + Send {
     /// Returns the number of rasterization tasks
     fn number_of_rasterize_tasks(&self) -> usize;
 
+    #[cfg(feature = "test-util")]
+    /// Returns the number of cached GPU eviction markers.
+    fn number_of_evicted_upload_keys(&self) -> usize {
+        0
+    }
+
     /// Get an [`ImageKey`] to be used for external WebRender image management for
     /// things like canvas rendering. Returns `None` when an [`ImageKey`] cannot
     /// be generated properly.
