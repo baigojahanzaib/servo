@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>execCommand selectAll in a focused text control</title>
+<link rel="help" href="https://w3c.github.io/editing/docs/execCommand/#the-selectall-command">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<p>Outside the control</p>
+<script>
+"use strict";
+for (const tag of ["input", "textarea"]) {
+  test(t => {
+    const control = document.createElement(tag);
+    control.value = "editable value";
+    document.body.append(control);
+    t.add_cleanup(() => control.remove());
+    control.focus();
+    control.setSelectionRange(2, 2);
+    assert_true(document.queryCommandSupported("SeLeCtAlL"));
+    assert_true(document.queryCommandEnabled("selectAll"));
+    assert_true(document.execCommand("selectAll"));
+    assert_equals(control.selectionStart, 0);
+    assert_equals(control.selectionEnd, control.value.length);
+    assert_equals(control.value, "editable value");
+  }, `selectAll selects the focused ${tag} without changing its value`);
+}
+</script>
