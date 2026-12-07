@@ -36,6 +36,7 @@ use tokio::sync::mpsc::{UnboundedSender as TokioSender, unbounded_channel as unb
 use tokio::sync::{OwnedRwLockWriteGuard, RwLock as TokioRwLock};
 
 use crate::disk_cache::DiskCache;
+use crate::http_cache_budget::{HTTP_CACHE_ENTRY_OVERHEAD, estimated_http_cache_items};
 use crate::fetch::methods::{Data, DoneChannel};
 
 /// A duration in seconds.
@@ -305,7 +306,6 @@ pub(crate) struct ByteWeighter;
 
 impl quick_cache::Weighter<CacheKey, CacheEntry> for ByteWeighter {
     fn weight(&self, _key: &CacheKey, val: &CacheEntry) -> u64 {
-        const PER_ENTRY_OVERHEAD: u64 = 2048;
         // Fallback for responses without Content-Length (chunked streams):
         // a fixed median-web-resource estimate. Weight MUST be stable for
         // the entry's lifetime in the cache — quick_cache subtracts the
@@ -341,7 +341,7 @@ impl quick_cache::Weighter<CacheKey, CacheEntry> for ByteWeighter {
                     .sum::<u64>()
             })
             .unwrap_or(0);
-        let weight = (PER_ENTRY_OVERHEAD + body_bytes).max(1);
+        let weight = (HTTP_CACHE_ENTRY_OVERHEAD + body_bytes).max(1);
         // Shard operations are serialized, so this store cannot race another
         // freeze of the same entry.
         val.frozen_weight
@@ -407,7 +407,10 @@ impl HttpCache {
         let byte_budget: u64 = pref!(network_http_cache_memory_max_bytes);
         let (disk_cache, lifecycle) = DiskCache::new(assignment);
         let memory_cache = Cache::with(
-            byte_budget as usize,
+            // The first argument estimates resident ITEM count, not bytes.
+            // It also sizes eviction-history metadata; passing the raw byte
+            // budget permits vastly more ghost entries than can fit.
+            estimated_http_cache_items(byte_budget),
             byte_budget,
             ByteWeighter,
             DefaultHashBuilder::default(),
