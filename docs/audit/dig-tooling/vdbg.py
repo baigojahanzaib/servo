@@ -137,13 +137,20 @@ def main():
                                 else:
                                     out.write("BLOCKMEM-READFAIL at %x\n" % blk)
                                     out.flush()
+                                premem = read_mem(hproc, blk - 0x200, 0x200)
+                                if premem:
+                                    out.write("PREMEM at %x len %d: %s\n" % (blk - 0x200, len(premem), premem.hex()))
+                                    out.flush()
+                                else:
+                                    out.write("PREMEM-READFAIL at %x\n" % (blk - 0x200))
+                                    out.flush()
                             except Exception as ex:
                                 out.write("BLOCKMEM-PARSEFAIL %s\n" % ex)
                                 out.flush()
                         elif lowtxt.endswith(": corruption address"):
                             try:
                                 ca = int(lowtxt.split()[0], 16)
-                                mem = read_mem(hproc, ca, 64)
+                                mem = read_mem(hproc, ca, 8)
                                 if mem:
                                     out.write("CORRUPT-BYTES at %x len %d: %s\n" % (ca, len(mem), mem.hex()))
                                     out.flush()
