@@ -46,6 +46,38 @@ const DEFAULT_TIME_RANGES: Vec<Range<f64>> = vec![];
 
 const MAX_BUFFER_SIZE: i32 = 500 * 1024 * 1024;
 
+/// Opt-in experiment for progressive/seekable streams only. Keep the existing
+/// default unless a native memory and playback comparison establishes a win.
+/// Reject zero, negative, malformed and out-of-range settings instead of
+/// silently configuring an invalid or overflowing GStreamer property.
+fn progressive_buffer_size(value: Option<&str>) -> i32 {
+    value
+        .and_then(|v| v.parse::<i32>().ok())
+        .filter(|mib| (8..=500).contains(mib))
+        .map_or(MAX_BUFFER_SIZE, |mib| mib * 1024 * 1024)
+}
+
+#[cfg(test)]
+mod progressive_buffer_experiment_tests {
+    use super::{MAX_BUFFER_SIZE, progressive_buffer_size};
+
+    #[test]
+    fn valid_experiment_sizes_are_exact_mib() {
+        for mib in [8, 32, 64, 128, 500] {
+            assert_eq!(progressive_buffer_size(Some(&mib.to_string())), mib * 1024 * 1024);
+        }
+    }
+
+    #[test]
+    fn invalid_or_absent_values_keep_the_existing_default() {
+        for input in [None, Some(""), Some("0"), Some("-1"), Some("7"), Some("501"),
+                      Some("1.5"), Some("invalid"), Some("2147483647")] {
+            assert_eq!(progressive_buffer_size(input), MAX_BUFFER_SIZE);
+        }
+    }
+}
+
+
 /// Run a gstreamer signal-callback body catching any panic before it can
 /// unwind into the calling C thread. Gstreamer invokes these callbacks from
 /// its own internal (C) threads; an unwind crossing those foreign frames is
@@ -1836,8 +1868,14 @@ impl GStreamerPlayer {
             pipeline.set_property_from_value("flags", &flags);
         }
 
-        // Set max size for the player buffer.
-        pipeline.set_property("buffer-size", MAX_BUFFER_SIZE);
+        // Native A/B experiment only: never change MSE or live-stream policy.
+        let buffer_size = if self.stream_type == StreamType::Seekable {
+            let configured = std::env::var("FEATHER_PROGRESSIVE_BUFFER_MIB").ok();
+            progressive_buffer_size(configured.as_deref())
+        } else {
+            MAX_BUFFER_SIZE
+        };
+        pipeline.set_property("buffer-size", buffer_size);
 
         // Set player position interval update to 0.5 seconds.
         let mut config = player.config();
