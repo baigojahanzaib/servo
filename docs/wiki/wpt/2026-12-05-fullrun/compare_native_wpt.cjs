@@ -110,7 +110,7 @@ function selfTest() {
     check(failed,"reject ambiguous duplicate subtest names");
     r=compareReports([report(row("/a","ERROR",[["x","FAIL"]]))],[report(row("/a","TIMEOUT",[["x","ERROR"]]))]);
     check(!r.strict_acceptance_candidate,"non-pass status changes require review");
-    return "9 synthetic regression checks passed";
+    return "10 synthetic regression checks passed";
 }
 
 const fs = require("node:fs");
