@@ -8,6 +8,8 @@ use std::cell::{Cell, RefCell, RefMut};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread::ThreadId;
 
 use dpi::PhysicalSize;
 use embedder_traits::RefreshDriver;
@@ -25,6 +27,55 @@ use surfman::{
     GLVersion, NativeWidget, Surface, SurfaceAccess, SurfaceInfo, SurfaceTexture, SurfaceType,
 };
 use webrender_api::units::{DeviceIntRect, DevicePixel};
+
+/// A callback can outlive the GL framebuffer name that it captured. Keep
+/// its validity separate from the actual context (which is thread confined).
+/// The owner thread is the only thread allowed to execute a blit or change
+/// the framebuffer, so an accepted ticket cannot race a resize or drop.
+struct FramebufferCallbackEpoch {
+    generation: Arc<AtomicU64>,
+    owner: ThreadId,
+}
+
+impl FramebufferCallbackEpoch {
+    fn new() -> Self {
+        Self {
+            generation: Arc::new(AtomicU64::new(0)),
+            owner: std::thread::current().id(),
+        }
+    }
+
+    fn ticket(&self) -> FramebufferCallbackTicket {
+        FramebufferCallbackTicket {
+            generation: self.generation.clone(),
+            captured: self.generation.load(Ordering::Acquire),
+            owner: self.owner,
+        }
+    }
+
+    fn invalidate(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+impl Drop for FramebufferCallbackEpoch {
+    fn drop(&mut self) {
+        self.invalidate();
+    }
+}
+
+struct FramebufferCallbackTicket {
+    generation: Arc<AtomicU64>,
+    captured: u64,
+    owner: ThreadId,
+}
+
+impl FramebufferCallbackTicket {
+    fn is_current(&self) -> bool {
+        std::thread::current().id() == self.owner &&
+            self.generation.load(Ordering::Acquire) == self.captured
+    }
+}
 
 /// The `RenderingContext` trait defines a set of methods for managing
 /// an OpenGL or GLES rendering context.
@@ -699,6 +750,8 @@ impl RenderingContext for SoftwareRenderingContext {
 /// If you would like to paint to only a portion of the window, consider using
 /// [`OffscreenRenderingContext`] by calling [`WindowRenderingContext::offscreen_context`].
 pub struct WindowRenderingContext {
+    // First field: invalidate deferred callbacks before dropping GL resources.
+    callback_epoch: FramebufferCallbackEpoch,
     /// The inner size of the window in physical pixels which excludes OS decorations.
     size: Cell<PhysicalSize<u32>>,
     surfman_context: SurfmanRenderingContext,
@@ -773,6 +826,7 @@ impl WindowRenderingContext {
         surfman_context.make_current()?;
 
         Ok(Self {
+            callback_epoch: FramebufferCallbackEpoch::new(),
             size: Cell::new(size),
             surfman_context,
         })
@@ -853,6 +907,9 @@ impl RenderingContext for WindowRenderingContext {
     }
 
     fn resize(&self, size: PhysicalSize<u32>) {
+        // A native resize can replace the destination framebuffer even when
+        // the numeric GL name is later reused.
+        self.callback_epoch.invalidate();
         match self.surfman_context.resize_bound_surface(size) {
             Ok(..) => self.size.set(size),
             Err(error) => warn!("Error resizing surface: {error:?}"),
@@ -861,6 +918,9 @@ impl RenderingContext for WindowRenderingContext {
 
     #[servo_tracing::instrument(skip_all, name = "WindowRenderingContext::present")]
     fn present(&self) {
+        // A surface swap can change the destination framebuffer. Callbacks
+        // are frame-local; reacquire them for the next presentation.
+        self.callback_epoch.invalidate();
         if let Err(error) = self.surfman_context.present_bound_surface() {
             warn!("Error presenting surface: {error:?}");
         }
@@ -1057,6 +1117,8 @@ impl Framebuffer {
 }
 
 pub struct OffscreenRenderingContext {
+    // First field: invalidate deferred callbacks before dropping GL resources.
+    callback_epoch: FramebufferCallbackEpoch,
     parent_context: Rc<WindowRenderingContext>,
     size: Cell<PhysicalSize<u32>>,
     framebuffer: RefCell<Framebuffer>,
@@ -1073,6 +1135,7 @@ impl OffscreenRenderingContext {
 
         let framebuffer = RefCell::new(Framebuffer::new(parent_context.gleam_gl_api(), size));
         Self {
+            callback_epoch: FramebufferCallbackEpoch::new(),
             parent_context,
             size: Cell::new(size),
             framebuffer,
@@ -1083,6 +1146,10 @@ impl OffscreenRenderingContext {
         &self.parent_context
     }
 
+    /// Capture a frame-local blit. If either framebuffer is resized,
+    /// presented/replaced, or destroyed before the callback is invoked,
+    /// skip the obsolete callback rather than issuing GL commands using
+    /// retired names. The caller must acquire a fresh callback next frame.
     pub fn render_to_parent_callback(&self) -> Option<RenderToParentCallback> {
         // Don't accept a `None` context for the source framebuffer.
         let front_framebuffer_id =
@@ -1090,7 +1157,15 @@ impl OffscreenRenderingContext {
         let parent_context_framebuffer_id = self.parent_context.surfman_context.framebuffer();
         let size = self.size.get();
         let size = Size2D::new(size.width as i32, size.height as i32);
+        let source_ticket = self.callback_epoch.ticket();
+        let target_ticket = self.parent_context.callback_epoch.ticket();
         Some(Box::new(move |gl, target_rect| {
+            if !source_ticket.is_current() || !target_ticket.is_current() {
+                if std::env::var_os("FEATHER_FB_LIFETIME_LOG").is_some() {
+                    eprintln!("[framebuffer-lifetime] rejected stale or wrong-thread blit");
+                }
+                return;
+            }
             Self::blit_framebuffer(
                 gl,
                 Rect::new(Point2D::origin(), size.to_i32()),
@@ -1158,6 +1233,9 @@ impl RenderingContext for OffscreenRenderingContext {
             return;
         }
 
+        // Invalidate the captured ID before its backing framebuffer can
+        // be replaced/deleted, including if GL reuses the same numeric ID.
+        self.callback_epoch.invalidate();
         let gl = self.parent_context.gleam_gl_api();
         let new_framebuffer = Framebuffer::new(gl.clone(), new_size);
 
@@ -1501,3 +1579,51 @@ impl RenderingContext for SwglRenderingContext {
     }
 }
 
+
+
+#[cfg(test)]
+mod framebuffer_callback_epoch_tests {
+    use super::*;
+
+    #[test]
+    fn framebuffer_callback_epoch_rejects_old_source_after_replacement() {
+        let source = FramebufferCallbackEpoch::new();
+        let old = source.ticket();
+        assert!(old.is_current());
+        source.invalidate();
+        assert!(!old.is_current());
+        assert!(source.ticket().is_current());
+    }
+
+    #[test]
+    fn framebuffer_callback_epoch_rejects_old_destination_after_swap() {
+        let source = FramebufferCallbackEpoch::new();
+        let destination = FramebufferCallbackEpoch::new();
+        let source_ticket = source.ticket();
+        let destination_ticket = destination.ticket();
+        destination.invalidate();
+        assert!(source_ticket.is_current());
+        assert!(!destination_ticket.is_current());
+        assert!(destination.ticket().is_current());
+    }
+
+    #[test]
+    fn framebuffer_callback_epoch_rejects_callback_after_resource_drop() {
+        let ticket = {
+            let owner = FramebufferCallbackEpoch::new();
+            owner.ticket()
+        };
+        assert!(!ticket.is_current());
+    }
+
+    #[test]
+    fn framebuffer_callback_epoch_rejects_other_thread() {
+        let source = FramebufferCallbackEpoch::new();
+        let ticket = source.ticket();
+        let ticket = std::thread::spawn(move || {
+            assert!(!ticket.is_current());
+            ticket
+        }).join().unwrap();
+        assert!(ticket.is_current());
+    }
+}
