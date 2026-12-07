@@ -1,0 +1,55 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Shared grid and table layout metadata snapshots</title>
+<link rel="help" href="https://drafts.csswg.org/css-grid/#resolved-track-list">
+<link rel="help" href="https://www.w3.org/TR/CSS22/tables.html#collapsing-borders">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<body>
+<script>
+test(t => {
+  const grid = document.createElement("div");
+  grid.style.cssText = "display:grid;position:relative;width:512px;grid-template-columns:repeat(512,1px);grid-template-rows:10px 15px";
+  const item = document.createElement("div");
+  item.style.cssText = "grid-column:2;grid-row:2;position:absolute;inset:0";
+  grid.append(item);
+  document.body.append(grid);
+  t.add_cleanup(() => grid.remove());
+  const columns = getComputedStyle(grid).gridTemplateColumns.split(" ");
+  assert_equals(columns.length, 512);
+  assert_true(columns.every(track => track === "1px"));
+  assert_equals(getComputedStyle(grid).gridTemplateRows, "10px 15px");
+  assert_equals(item.getBoundingClientRect().left - grid.getBoundingClientRect().left, 1);
+  assert_equals(item.getBoundingClientRect().top - grid.getBoundingClientRect().top, 10);
+  grid.style.gridTemplateColumns = "repeat(256,2px)";
+  grid.style.gridTemplateRows = "20px 25px";
+  const after = getComputedStyle(grid).gridTemplateColumns.split(" ");
+  assert_equals(after.length, 256);
+  assert_true(after.every(track => track === "2px"));
+  assert_equals(getComputedStyle(grid).gridTemplateRows, "20px 25px");
+  assert_equals(item.getBoundingClientRect().left - grid.getBoundingClientRect().left, 2);
+  assert_equals(item.getBoundingClientRect().top - grid.getBoundingClientRect().top, 20);
+}, "Grid track metadata is replaced on relayout and used by absolute positioning");
+
+test(t => {
+  const table = document.createElement("table");
+  table.style.cssText = "border-collapse:collapse;border:2px solid black;background:rgb(0,128,0)";
+  for (let row = 0; row < 16; row++) {
+    const tr = table.insertRow();
+    for (let col = 0; col < 16; col++) {
+      const td = tr.insertCell();
+      td.style.cssText = "width:20px;height:10px;border:2px solid black;padding:0";
+    }
+  }
+  document.body.append(table);
+  t.add_cleanup(() => table.remove());
+  assert_equals(getComputedStyle(table).backgroundColor, "rgb(0, 128, 0)");
+  assert_equals(getComputedStyle(table).borderCollapse, "collapse");
+  const before = table.getBoundingClientRect().width;
+  table.rows[0].cells[0].style.width = "80px";
+  assert_greater_than(table.getBoundingClientRect().width, before);
+  assert_equals(getComputedStyle(table).backgroundColor, "rgb(0, 128, 0)");
+  table.style.backgroundColor = "blue";
+  assert_equals(getComputedStyle(table).backgroundColor, "rgb(0, 0, 255)");
+}, "Unrelated CSSOM queries preserve collapsed table layout and current styles");
+</script>
