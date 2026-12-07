@@ -11,6 +11,7 @@ pub mod cookie_storage;
 mod decoder;
 mod devtools;
 mod disk_cache;
+mod disk_cache_buffer;
 pub mod embedder;
 pub mod filemanager_thread;
 mod hosts;
