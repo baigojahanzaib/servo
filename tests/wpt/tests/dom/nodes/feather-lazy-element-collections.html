@@ -1,0 +1,60 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Lazy Element collection slots retain live wrapper identity</title>
+<link rel="help" href="https://dom.spec.whatwg.org/#interface-element">
+<link rel="help" href="https://dom.spec.whatwg.org/#interface-parentnode">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<script src="/common/gc.js"></script>
+<script>
+test(() => {
+  const el = document.createElement("div");
+  el.className = "first";
+  const classes = el.classList;
+  const attributes = el.attributes;
+  const children = el.children;
+  assert_equals(el.classList, classes, "classList SameObject");
+  assert_equals(el.attributes, attributes, "attributes SameObject");
+  assert_equals(el.children, children, "children SameObject");
+  el.setAttribute("data-added", "yes");
+  classes.add("second");
+  const child = document.createElement("span");
+  el.append(child);
+  assert_equals(attributes.getNamedItem("data-added").value, "yes");
+  assert_true(classes.contains("second"));
+  assert_equals(children.item(0), child);
+  el.removeAttribute("data-added");
+  child.remove();
+  assert_equals(attributes.getNamedItem("data-added"), null);
+  assert_equals(children.length, 0);
+}, "Lazily allocated element collections preserve identity and live updates");
+
+promise_test(async () => {
+  const el = document.createElement("div");
+  el.className = "kept";
+  el.setAttribute("data-test", "value");
+  el.append(document.createElement("i"));
+  // Initialize the wrappers, but retain only WeakRefs to them. The
+  // element's traced SameObject slots must keep them reachable.
+  const refs = [new WeakRef(el.classList), new WeakRef(el.attributes),
+                new WeakRef(el.children)];
+  await new Promise(resolve => step_timeout(resolve, 0));
+  await garbageCollect();
+  assert_equals(refs[0].deref(), el.classList);
+  assert_equals(refs[1].deref(), el.attributes);
+  assert_equals(refs[2].deref(), el.children);
+  assert_true(el.classList.contains("kept"));
+  assert_equals(el.attributes.getNamedItem("data-test").value, "value");
+  assert_equals(el.children.length, 1);
+
+  const otherDocument = document.implementation.createHTMLDocument("");
+  otherDocument.adoptNode(el);
+  assert_equals(refs[0].deref(), el.classList);
+  assert_equals(refs[1].deref(), el.attributes);
+  assert_equals(refs[2].deref(), el.children);
+  const clone = el.cloneNode(true);
+  assert_not_equals(clone.classList, el.classList);
+  assert_not_equals(clone.attributes, el.attributes);
+  assert_not_equals(clone.children, el.children);
+}, "Element collection wrappers remain traced across GC, adoption and cloning");
+</script>
