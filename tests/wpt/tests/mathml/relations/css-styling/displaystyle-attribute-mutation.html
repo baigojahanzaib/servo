@@ -30,10 +30,12 @@ test(t => {
 }, "Only ASCII-case-insensitive true and false produce a displaystyle hint");
 
 test(t => {
-  t.add_cleanup(() => row.style.removeProperty("math-style"));
-  row.style.setProperty("math-style", "compact");
+  const authorStyle = document.createElement("style");
+  authorStyle.textContent = "#row { math-style: compact }";
+  document.head.append(authorStyle);
+  t.add_cleanup(() => authorStyle.remove());
   assert_equals(mathStyle(row), "compact", "author CSS overrides the hint");
-  row.style.removeProperty("math-style");
+  authorStyle.remove();
   assert_equals(mathStyle(row), "normal", "removing author CSS exposes the hint");
 }, "Author declarations take precedence over the displaystyle presentational hint");
 </script>
