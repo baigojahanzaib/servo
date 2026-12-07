@@ -17,6 +17,7 @@ use servo_config::pref;
 use servo_url::ServoUrl;
 use tokio::sync::RwLock as TokioRwLock;
 
+use crate::disk_cache_buffer::serialize_bounded;
 use crate::http_cache::{
     CacheEntry, CacheKey, CachedResource, HttpCacheAssignment, MemoryCacheLifecycle,
 };
@@ -262,10 +263,13 @@ impl DiskCache {
         let key_string = key.as_ref().to_string();
         tokio::task::spawn_blocking(move || {
             let mut inner = inner.lock().unwrap();
-            let _ = inner.db.execute(
+            if let Err(error) = inner.db.execute(
                 "DELETE FROM disk_cache WHERE key = ?",
                 rusqlite::params![key_string],
-            );
+            ) {
+                error!("Could not delete disk cache entry: {error}");
+                return;
+            }
             if let Some(pos) = inner.entries.iter().position(|m| m.key.as_ref() == key_string) &&
                 let Some(old) = inner.entries.remove(pos)
             {
@@ -282,28 +286,23 @@ impl DiskCache {
             .iter()
             .filter(|cached_resource| cached_resource.is_done())
             .collect();
-        let Ok(data) = postcard::to_stdvec(&*data_to_serialize) else {
-            error!("Could not deserialize value");
-            return;
-        };
+        // Enforce the existing admission ceiling while serializing, rather
+        // than constructing a potentially huge temporary blob first.
+        let serialized = serialize_bounded(&*data_to_serialize, self.max_size / 4);
         drop(entry);
-
-        // Oversized entries bypass the disk cache entirely — a single huge
-        // blob must never flush the whole cache or spin the evictor
-        // (sec-spec-eff-4 bug 3, chrome's max single-entry ratio).
-        if data.len() > self.max_size / 4 {
-            // Oversized entries bypass the cache — but a bypassed overwrite
-            // must not leave a superseded row behind: after a restart the
-            // stale entry would still be fresh enough to serve. Delete any
-            // existing row for this key so the next load re-fetches.
-            if let Ok(inner) = self.inner.lock() {
-                let _ = inner.db.execute(
-                    "DELETE FROM disk_cache WHERE key = ?",
-                    rusqlite::params![key.as_ref() as &str],
-                );
-            }
-            return;
-        }
+        let data = match serialized {
+            Ok(Some(data)) => data,
+            Ok(None) => {
+                // Delete the superseded row AND its in-memory LRU metadata
+                // through the existing blocking-worker deletion path.
+                self.delete(&key).await;
+                return;
+            },
+            Err(error) => {
+                error!("Could not serialize cache entry: {error}");
+                return;
+            },
+        };
 
         let inner = self.inner.clone();
         let max_size = self.max_size;
