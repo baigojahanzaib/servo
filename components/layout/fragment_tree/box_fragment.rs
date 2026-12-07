@@ -14,6 +14,7 @@ use once_cell::race::OnceBox;
 use servo_arc::Arc as ServoArc;
 use servo_base::id::{AtomicOptionScrollTreeNodeId, ScrollTreeNodeId};
 use servo_base::print_tree::PrintTree;
+use smallvec::SmallVec;
 use servo_geometry::f32_rect_to_au_rect;
 use style::Zero;
 use style::computed_values::border_collapse::T as BorderCollapse;
@@ -41,7 +42,11 @@ use crate::taffy::SpecificTaffyGridInfo;
 pub(crate) enum BackgroundMode {
     /// Draw the normal [`BoxFragment`] background as well as the extra backgrounds
     /// based on the style and positioning rectangles in this data structure.
-    Extra(Vec<ExtraBackground>),
+    // Table-cell backgrounds are uncommon in the full fragment population.
+    // Keep their collection out of the common Normal/None representation;
+    // two inline entries cover the ordinary row-group + row case without
+    // a second allocation for the collection's buffer.
+    Extra(Box<SmallVec<[ExtraBackground; 2]>>),
     /// Do not draw a background for this Fragment. This is used for elements like
     /// table tracks and table track groups, which rely on cells to paint their
     /// backgrounds.
@@ -337,7 +342,10 @@ impl BoxFragment {
     pub(crate) fn add_extra_background(&mut self, extra_background: ExtraBackground) {
         match self.background_mode {
             BackgroundMode::Extra(ref mut backgrounds) => backgrounds.push(extra_background),
-            _ => self.background_mode = BackgroundMode::Extra(vec![extra_background]),
+            _ => {
+                self.background_mode =
+                    BackgroundMode::Extra(Box::new(smallvec::smallvec![extra_background]));
+            },
         }
     }
 
@@ -869,6 +877,8 @@ impl<'a> BoxFragmentWithStyle<'a> {
 }
 
 
+
+
 #[cfg(test)]
 mod shared_layout_metadata_tests {
     use super::*;
@@ -898,5 +908,78 @@ mod shared_layout_metadata_tests {
         };
         assert_eq!(retained.track_sizes.x.len(), 1024);
         assert_eq!(retained.track_sizes.y[1023], Au(120));
+    }
+}
+
+
+#[cfg(test)]
+mod compact_fragment_background_tests {
+    use super::*;
+    use style::properties::style_structs::Font;
+
+    #[test]
+    fn compact_background_mode_is_smaller_than_previous_vec_representation() {
+        use std::mem::size_of;
+        #[allow(dead_code)]
+        enum PreviousBackgroundMode {
+            Extra(Vec<ExtraBackground>),
+            None,
+            Normal,
+        }
+        let old = size_of::<PreviousBackgroundMode>();
+        let new = size_of::<BackgroundMode>();
+        assert!(new < old, "background mode should shrink: {old} -> {new}");
+        eprintln!("BackgroundMode: {old} -> {new} bytes; BoxFragment={} bytes", size_of::<BoxFragment>());
+    }
+
+    #[test]
+    fn compact_background_mode_preserves_table_layers_and_releases_payload() {
+        let style = ComputedValues::initial_values_with_font_override(Font::initial_values()).to_arc();
+        let mut fragment = BoxFragment::new(
+            BaseFragmentInfo::anonymous(),
+            style.clone(),
+            FragmentChildren::default(),
+            PhysicalSize::new(Au(600), Au(600)),
+            PhysicalBoxSides::zero(),
+            None,
+        );
+        assert!(matches!(fragment.background_mode, BackgroundMode::Normal));
+        let make_layer = |offset| ExtraBackground {
+            style: style.clone().into(),
+            rect: PhysicalRect::new(
+                PhysicalPoint::new(Au(offset), Au(0)),
+                PhysicalSize::new(Au(600), Au(600)),
+            ),
+        };
+        for offset in [10, 20] {
+            fragment.add_extra_background(make_layer(offset));
+        }
+        if let BackgroundMode::Extra(layers) = &fragment.background_mode {
+            assert_eq!(layers.len(), 2);
+            assert!(!layers.spilled());
+        } else {
+            panic!("expected table backgrounds");
+        }
+        for offset in [30, 40] {
+            fragment.add_extra_background(make_layer(offset));
+        }
+        if let BackgroundMode::Extra(layers) = &fragment.background_mode {
+            assert_eq!(
+                layers.iter().map(|layer| layer.rect.origin.x).collect::<Vec<_>>(),
+                vec![Au(10), Au(20), Au(30), Au(40)]
+            );
+        } else {
+            panic!("expected table backgrounds");
+        }
+        fragment.set_does_not_paint_background();
+        assert!(matches!(fragment.background_mode, BackgroundMode::None));
+        fragment.add_extra_background(make_layer(50));
+        if let BackgroundMode::Extra(layers) = &fragment.background_mode {
+            assert_eq!(layers.len(), 1);
+            assert_eq!(layers[0].rect.origin.x, Au(50));
+            assert!(!layers.spilled());
+        } else {
+            panic!("expected newly added background");
+        }
     }
 }
