@@ -179,9 +179,88 @@ impl AbsolutelyPositionedBox {
     }
 }
 
+/// Positioning data is copied into the independent-formatting-context
+/// cache and copied out on a hit. Share the vector until a caller actually
+/// mutates its entries; the empty case has no allocation.
+#[derive(Clone, MallocSizeOf)]
+struct SharedPositioningList<T> {
+    #[conditional_malloc_size_of]
+    entries: Option<Arc<Vec<T>>>,
+}
+
+impl<T> Default for SharedPositioningList<T> {
+    fn default() -> Self {
+        Self { entries: None }
+    }
+}
+
+impl<T: Clone> SharedPositioningList<T> {
+    fn from_vec(entries: Vec<T>) -> Self {
+        Self { entries: if entries.is_empty() { None } else { Some(Arc::new(entries)) } }
+    }
+
+    fn len(&self) -> usize {
+        self.entries.as_ref().map_or(0, |entries| entries.len())
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn into_vec(self) -> Vec<T> {
+        self.entries.map(Arc::unwrap_or_clone).unwrap_or_default()
+    }
+
+    fn take_vec(&mut self) -> Vec<T> {
+        mem::take(self).into_vec()
+    }
+
+    fn push(&mut self, item: T) {
+        Arc::make_mut(self.entries.get_or_insert_with(Default::default)).push(item);
+    }
+
+    fn append(&mut self, other: Self) {
+        if other.is_empty() {
+            return;
+        }
+        if self.is_empty() {
+            *self = other;
+            return;
+        }
+        Arc::make_mut(self.entries.as_mut().unwrap()).append(&mut other.into_vec());
+    }
+
+    fn range_mut(&mut self, range: Range<usize>) -> &mut [T] {
+        // Empty ranges are common on cache hits; don't clone an otherwise
+        // shared allocation just to iterate over no boxes.
+        assert!(range.start <= range.end && range.end <= self.len());
+        if range.is_empty() {
+            return &mut [];
+        }
+        &mut Arc::make_mut(self.entries.as_mut().unwrap())[range]
+    }
+
+    fn retain(&mut self, predicate: impl FnMut(&T) -> bool) {
+        if let Some(entries) = self.entries.as_mut() {
+            Arc::make_mut(entries).retain(predicate);
+            if entries.is_empty() {
+                self.entries = None;
+            }
+        }
+    }
+
+    fn truncate(&mut self, len: usize) {
+        if len == 0 {
+            self.entries = None;
+        } else if len < self.len() {
+            Arc::make_mut(self.entries.as_mut().unwrap()).truncate(len);
+        }
+    }
+}
+
 #[derive(Clone, Default, MallocSizeOf)]
 pub(crate) struct PositioningContext {
-    absolutes: Vec<HoistedAbsolutelyPositionedBox>,
+    absolutes: SharedPositioningList<HoistedAbsolutelyPositionedBox>,
 }
 
 impl PositioningContext {
@@ -244,7 +323,7 @@ impl PositioningContext {
         parent_writing_mode: WritingMode,
         range: &Range<PositioningContextLength>,
     ) {
-        for hoisted_box in &mut self.absolutes[range.start.0..range.end.0] {
+        for hoisted_box in self.absolutes.range_mut(range.start.0..range.end.0) {
             hoisted_box.adjust_static_position_rect(child_rect, parent_writing_mode);
         }
     }
@@ -320,7 +399,8 @@ impl PositioningContext {
         // Hoist top layer boxes, so they do not get laid out right here.
         let (mut boxes_to_continue_hoisting, mut absolutes) = self
             .absolutes
-            .drain(..)
+            .take_vec()
+            .into_iter()
             .partition(|hoisted_box| hoisted_box.in_top_layer());
         boxes_to_continue_hoisting_out.append(&mut boxes_to_continue_hoisting);
 
@@ -379,13 +459,15 @@ impl PositioningContext {
         // out or putting them into `fixed_position_boxes_to_hoist`. We know there aren't any more
         // when `self.absolutes` is empty.
         while !boxes_to_layout.is_empty() {
+            let mut newly_hoisted = Vec::new();
             HoistedAbsolutelyPositionedBox::layout_many(
                 layout_context,
                 std::mem::take(&mut boxes_to_layout),
                 &mut children,
-                &mut self.absolutes,
+                &mut newly_hoisted,
                 &AbsoluteContainingBlock::Fragment(new_fragment),
             );
+            self.absolutes = SharedPositioningList::from_vec(newly_hoisted);
 
             self.take_boxes_for_fragment(
                 new_fragment,
@@ -400,7 +482,7 @@ impl PositioningContext {
         // We replace here instead of simply preserving these in `take_boxes_for_fragment`
         // so that we don't have to continually re-iterate over them when laying out in the
         // loop above.
-        self.absolutes = fixed_position_boxes_to_hoist;
+        self.absolutes = SharedPositioningList::from_vec(fixed_position_boxes_to_hoist);
     }
 
     pub(crate) fn push(&mut self, hoisted_box: HoistedAbsolutelyPositionedBox) {
@@ -408,15 +490,8 @@ impl PositioningContext {
         self.absolutes.push(hoisted_box);
     }
 
-    pub(crate) fn append(&mut self, mut other: Self) {
-        if other.absolutes.is_empty() {
-            return;
-        }
-        if self.absolutes.is_empty() {
-            self.absolutes = other.absolutes;
-        } else {
-            self.absolutes.append(&mut other.absolutes)
-        }
+    pub(crate) fn append(&mut self, other: Self) {
+        self.absolutes.append(other.absolutes);
     }
 
     pub(crate) fn layout_initial_containing_block_children(
@@ -430,18 +505,20 @@ impl PositioningContext {
         // collecting in `self.absolutes`. We need to loop here in order to keep laying them out. We
         // know there aren't any more when `self.absolutes` is empty.
         while !self.absolutes.is_empty() {
+            let mut newly_hoisted = Vec::new();
             HoistedAbsolutelyPositionedBox::layout_many(
                 layout_context,
-                mem::take(&mut self.absolutes),
+                self.absolutes.take_vec(),
                 fragments,
-                &mut self.absolutes,
+                &mut newly_hoisted,
                 &AbsoluteContainingBlock::InitialContainingBlock(
                     initial_containing_block
                         .size
                         .to_physical_size(initial_containing_block.style.writing_mode),
                     initial_containing_block.style,
                 ),
-            )
+            );
+            self.absolutes = SharedPositioningList::from_vec(newly_hoisted);
         }
     }
 
@@ -615,7 +692,7 @@ impl HoistedAbsolutelyPositionedBox {
             containing_block.style.writing_mode,
             PositioningContextLength::zero(),
         );
-        hoisted_absolutes_from_children.extend(positioning_context.absolutes);
+        hoisted_absolutes_from_children.extend(positioning_context.absolutes.into_vec());
 
         box_fragment.base.set_rect(
             adjusted_content_rect.to_physical(containing_block_writing_mode, containing_block_size),
@@ -1298,5 +1375,64 @@ impl<'a> AbsoluteContainingBlock<'a> {
                 RefOrAtomicRef::Ref(*style)
             },
         }
+    }
+}
+
+
+#[cfg(test)]
+mod shared_positioning_list_tests {
+    use super::*;
+
+    #[test]
+    fn shared_positioning_list_empty_context_has_no_allocation() {
+        let mut list = SharedPositioningList::<u32>::default();
+        assert!(list.entries.is_none());
+        assert!(list.range_mut(0..0).is_empty());
+        list.retain(|_| true);
+        list.truncate(0);
+        assert!(list.entries.is_none());
+        assert!(std::mem::size_of::<SharedPositioningList<u32>>() <
+                std::mem::size_of::<Vec<u32>>());
+    }
+
+    #[test]
+    fn shared_positioning_list_preserves_cached_offsets_when_mutated() {
+        let cached = SharedPositioningList::from_vec(vec![10u32, 20, 30]);
+        let mut live = cached.clone();
+        assert!(Arc::ptr_eq(cached.entries.as_ref().unwrap(), live.entries.as_ref().unwrap()));
+        assert!(live.range_mut(2..2).is_empty());
+        assert!(Arc::ptr_eq(cached.entries.as_ref().unwrap(), live.entries.as_ref().unwrap()));
+        live.range_mut(1..3).copy_from_slice(&[21, 31]);
+        assert!(!Arc::ptr_eq(cached.entries.as_ref().unwrap(), live.entries.as_ref().unwrap()));
+        assert_eq!(cached.into_vec(), vec![10, 20, 30]);
+        assert_eq!(live.into_vec(), vec![10, 21, 31]);
+    }
+
+    #[test]
+    fn shared_positioning_list_append_and_take_preserve_order_and_owners() {
+        let cached = SharedPositioningList::from_vec(vec![1u32, 2, 3]);
+        let mut parent = SharedPositioningList::default();
+        parent.append(cached.clone());
+        assert!(Arc::ptr_eq(parent.entries.as_ref().unwrap(), cached.entries.as_ref().unwrap()));
+        parent.append(SharedPositioningList::from_vec(vec![4, 5]));
+        parent.push(6);
+        assert_eq!(parent.take_vec(), vec![1, 2, 3, 4, 5, 6]);
+        assert!(parent.entries.is_none());
+        assert_eq!(cached.into_vec(), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn shared_positioning_list_filter_and_truncate_are_isolated() {
+        let cached = SharedPositioningList::from_vec(vec![1u32, 2, 3, 4]);
+        let mut live = cached.clone();
+        live.truncate(100);
+        assert!(Arc::ptr_eq(live.entries.as_ref().unwrap(), cached.entries.as_ref().unwrap()));
+        live.retain(|item| *item % 2 == 0);
+        live.truncate(1);
+        assert_eq!(live.take_vec(), vec![2]);
+        live.append(cached.clone());
+        live.truncate(0);
+        assert!(live.entries.is_none());
+        assert_eq!(cached.into_vec(), vec![1, 2, 3, 4]);
     }
 }
