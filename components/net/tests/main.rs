@@ -26,6 +26,8 @@ mod http_loader;
 mod image_cache;
 mod resource_thread;
 mod subresource_integrity;
+#[path = "../svg_rasterization_jobs.rs"]
+mod svg_rasterization_jobs;
 use std::sync::Arc;
 
 use content_security_policy as csp;

@@ -25,6 +25,7 @@ pub mod protocols;
 pub mod request_interceptor;
 pub mod resource_thread;
 pub mod subresource_integrity;
+mod svg_rasterization_jobs;
 #[cfg(feature = "test-util")]
 pub mod test_util;
 mod websocket_loader;

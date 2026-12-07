@@ -871,3 +871,106 @@ fn test_svg_last_rasterized_fallback_shared_id() {
     assert!(cache.last_rasterized_svg_image(&svg_a).is_none());
     assert_eq!(cache.last_rasterized_svg_image(&svg_b).and_then(|i| i.id), Some(red_key));
 }
+
+
+fn load_svg_for_job_lifetime_test(cache: &Arc<dyn ImageCache>) -> PendingImageId {
+    let url = ServoUrl::parse("https://example.com/job-lifetime.svg").unwrap();
+    let origin = mock_origin();
+    let id = match cache.get_cached_image_status(url.clone(), &origin, None) {
+        ImageCacheResult::ReadyForRequest(id) => id,
+        _ => panic!("Expected new SVG request"),
+    };
+    cache.notify_pending_response(
+        id,
+        FetchResponseMsg::ProcessResponse(
+            create_request_id(),
+            Ok(create_test_metadata(Some(mime::IMAGE_SVG))),
+        ),
+    );
+    cache.notify_pending_response(
+        id,
+        FetchResponseMsg::ProcessResponseChunk(create_request_id(), svg_image_bytes().into()),
+    );
+    cache.notify_pending_response(
+        id,
+        FetchResponseMsg::ProcessResponseEOF(create_request_id(), Ok(()), create_timing()),
+    );
+
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(net_traits::image_cache::Image::Vector(vector)) =
+            cache.get_image(url.clone(), origin.clone(), None)
+        {
+            return vector.id;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "SVG decode timed out");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn provide_svg_job_lifetime_key(cache: &Arc<dyn ImageCache>) {
+    cache.dispatch_fill_key_cache_with_batch_of_keys(vec![
+        ImageKey::new(webrender_api::IdNamespace(42), 123),
+    ]);
+}
+
+#[test]
+fn svg_job_lifetime_hidden_discard_preserves_pending_listener() {
+    let (cache, receiver) = create_test_image_cache();
+    let id = load_svg_for_job_lifetime_test(&cache);
+    let size = webrender_api::units::DeviceIntSize::new(100, 100);
+    assert!(matches!(cache.rasterize_vector_image(id, size, None),
+        RasterizationResult::PendingRasterization));
+    // The key request proves rasterization has reached the deterministic
+    // decoded-but-not-yet-uploaded stage. Do not supply keys until after hide.
+    receiver.recv_timeout(Duration::from_secs(10)).expect("SVG key request");
+    assert_eq!(cache.number_of_pending_svg_key_assignments(), 1);
+    let (sender, notified) = unbounded();
+    cache.add_rasterization_complete_listener(TEST_PIPELINE_ID, id, size, Box::new(move |msg| {
+        let _ = sender.send(msg);
+    }));
+    cache.discard_completed_loads();
+    assert_eq!(cache.number_of_rasterize_tasks(), 1);
+    assert_eq!(cache.number_of_pending_svg_key_assignments(), 1);
+    provide_svg_job_lifetime_key(&cache);
+    assert!(matches!(notified.recv_timeout(Duration::from_secs(10)).unwrap(),
+        ImageCacheResponseMessage::VectorImageRasterizationComplete(_)));
+    assert_eq!(cache.number_of_rasterize_tasks(), 0);
+    assert_eq!(cache.number_of_pending_svg_key_assignments(), 0);
+    assert!(matches!(cache.rasterize_vector_image(id, size, None),
+        RasterizationResult::Image(_)));
+}
+
+#[test]
+fn svg_job_lifetime_explicit_retirement_drops_queued_pixels() {
+    let (cache, receiver) = create_test_image_cache();
+    let id = load_svg_for_job_lifetime_test(&cache);
+    let svg_id = Uuid::new_v4();
+    let size = webrender_api::units::DeviceIntSize::new(100, 100);
+    assert!(matches!(cache.rasterize_vector_image(id, size, Some(svg_id)),
+        RasterizationResult::PendingRasterization));
+    receiver.recv_timeout(Duration::from_secs(10)).expect("SVG key request");
+    assert_eq!(cache.number_of_pending_svg_key_assignments(), 1);
+    cache.evict_rasterized_image(&svg_id);
+    assert_eq!(cache.number_of_pending_svg_key_assignments(), 0);
+    assert_eq!(cache.number_of_rasterize_tasks(), 0);
+    provide_svg_job_lifetime_key(&cache);
+    assert!(matches!(cache.rasterize_vector_image(id, size, None),
+        RasterizationResult::InvalidSvgParameters));
+}
+
+#[test]
+fn svg_job_lifetime_permanent_clear_rejects_late_key_batch() {
+    let (cache, receiver) = create_test_image_cache();
+    let id = load_svg_for_job_lifetime_test(&cache);
+    let size = webrender_api::units::DeviceIntSize::new(100, 100);
+    assert!(matches!(cache.rasterize_vector_image(id, size, None),
+        RasterizationResult::PendingRasterization));
+    receiver.recv_timeout(Duration::from_secs(10)).expect("SVG key request");
+    cache.clear();
+    assert_eq!(cache.number_of_pending_svg_key_assignments(), 0);
+    provide_svg_job_lifetime_key(&cache);
+    assert_eq!(cache.number_of_rasterize_tasks(), 0);
+    assert!(matches!(cache.rasterize_vector_image(id, size, None),
+        RasterizationResult::InvalidSvgParameters));
+}
