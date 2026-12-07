@@ -334,7 +334,7 @@ impl quick_cache::Weighter<CacheKey, CacheEntry> for ByteWeighter {
                     ))
                 })
             })
-            .unwrap_or_else(|| response_admission_weight(None, None))
+            .unwrap_or_else(|_| response_admission_weight(None, None))
             .max(HTTP_CACHE_ENTRY_OVERHEAD);
         // Shard operations are serialized, so this store cannot race another
         // freeze of the same entry.
