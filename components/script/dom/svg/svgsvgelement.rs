@@ -25,7 +25,6 @@ use stylo_atoms::Atom;
 use uuid::Uuid;
 use xml5ever::serialize::TraversalScope;
 
-use crate::dom::bindings::codegen::Bindings::AttrBinding::AttrMethods;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 use crate::dom::bindings::codegen::Bindings::SVGSVGElementBinding::SVGSVGElementMethods;
@@ -47,6 +46,7 @@ use crate::dom::node::{
     ChildrenMutation, CloneChildrenFlag, Node, NodeDamage, NodeTraits, UnbindContext,
 };
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
+use crate::dom::svg::svguseelement::SVGUseElement;
 
 thread_local! {
     /// Reentrancy guard for the cross-document use re-resolution pass in
@@ -263,36 +263,35 @@ impl SVGSVGElement {
     }
 
     fn process_use_elements(&self, cx: &mut JSContext, root_node: &Node) {
-        for node in root_node.traverse_preorder(ShadowIncluding::No) {
-            if let Some(element) = node.downcast::<Element>() &&
-                element.local_name() == &local_name!("use")
-            {
-                self.process_single_use_element(cx, element, root_node)
-            }
+        // The detached clone no longer belongs to the original tree scope.
+        // Pair uses with their original nodes before appending any referenced
+        // definitions; modifying the clone during traversal would invalidate
+        // the pairing and could revisit newly appended uses.
+        let uses: Vec<(DomRoot<SVGUseElement>, DomRoot<SVGUseElement>)> = self
+            .upcast::<Node>()
+            .traverse_preorder(ShadowIncluding::No)
+            .zip(root_node.traverse_preorder(ShadowIncluding::No))
+            .filter_map(|(original, cloned)| {
+                Some((
+                    DomRoot::downcast::<SVGUseElement>(original)?,
+                    DomRoot::downcast::<SVGUseElement>(cloned)?,
+                ))
+            })
+            .collect();
+
+        for (original, cloned) in uses {
+            self.process_single_use_element(cx, &original, cloned.upcast::<Element>(), root_node);
         }
     }
 
     fn process_single_use_element(
         &self,
         cx: &mut JSContext,
+        original_use: &SVGUseElement,
         use_element: &Element,
         root_node: &Node,
     ) {
-        // Keep rasterization consistent with SVGUseElement::resolve_instance:
-        // a present href (including the empty string) overrides xlink:href.
-        let href = use_element
-            .get_attribute_with_namespace(cx, &ns!(), &local_name!("href"))
-            .or_else(|| {
-                use_element.get_attribute_with_namespace(cx, &ns!(xlink), &local_name!("href"))
-            })
-            .map(|attr| attr.Value())
-            .unwrap_or_default();
-        let Some(id_string) = href.str().strip_prefix("#").map(DOMString::from) else {
-            return;
-        };
-
-        let document = self.upcast::<Node>().owner_doc();
-        let Some(referenced_element) = document.GetElementById(cx, id_string) else {
+        let Some(referenced_element) = original_use.fragment_reference_target(cx) else {
             return;
         };
         let referenced_node = referenced_element.upcast::<Node>();
