@@ -1119,9 +1119,11 @@ impl Framebuffer {
 pub struct OffscreenRenderingContext {
     // First field: invalidate deferred callbacks before dropping GL resources.
     callback_epoch: FramebufferCallbackEpoch,
-    parent_context: Rc<WindowRenderingContext>,
     size: Cell<PhysicalSize<u32>>,
     framebuffer: RefCell<Framebuffer>,
+    // Last field: retain the context until the framebuffer destructor has
+    // finished deleting its GL objects, even if this was the final Rc owner.
+    parent_context: Rc<WindowRenderingContext>,
 }
 
 type RenderToParentCallback = Box<dyn Fn(&glow::Context, Rect<i32>) + Send + Sync>;
