@@ -68,14 +68,13 @@ impl SVGUseElement {
     /// use-in-use resolution beyond the direct containment guard.
     pub(crate) fn resolve_instance(&self, cx: &mut js::context::JSContext) {
         let element = self.upcast::<Element>();
-        let mut href = element.get_string_attribute(&local_name!("href"));
-        if href.str().is_empty() {
-            if let Some(attr) =
-                element.get_attribute_with_namespace(cx, &ns!(xlink), &local_name!("href"))
-            {
-                href = attr.Value();
-            }
-        }
+        // SVG 2 gives an unnamespaced href precedence even when its value is
+        // empty. Fall back to the legacy attribute only when href is absent.
+        let href = element
+            .get_attribute_with_namespace(cx, &ns!(), &local_name!("href"))
+            .or_else(|| element.get_attribute_with_namespace(cx, &ns!(xlink), &local_name!("href")))
+            .map(|attr| attr.Value())
+            .unwrap_or_default();
         let Some(id) = href.str().strip_prefix("#").map(str::to_owned) else {
             return;
         };
