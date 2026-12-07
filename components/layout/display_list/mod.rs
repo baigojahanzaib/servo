@@ -2353,7 +2353,7 @@ impl<'a> BuilderForBoxFragment<'a> {
         // the order that they are expected to be painted for table cells (where this feature
         // is used).
         if let BackgroundMode::Extra(ref extra_backgrounds) = self.fragment.background_mode {
-            for extra_background in extra_backgrounds {
+            for extra_background in extra_backgrounds.iter() {
                 let positioning_area = extra_background.rect;
                 let painter = BackgroundPainter {
                     style: &extra_background.style.borrow_mut(),
