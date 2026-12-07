@@ -16,12 +16,16 @@ function compareReports(beforeReports, afterReports) {
                 const subtests = new Map();
                 if (row.subtests != null && !Array.isArray(row.subtests))
                     throw new Error("Invalid subtest list: " + key);
+                // Real harness reports repeat subtest names for data-driven
+                // variants. Keep every row by keying repeats on occurrence order,
+                // which is stable across matched before/after runs of one corpus.
+                const occurrences = new Map();
                 for (const sub of row.subtests ?? []) {
                     if (typeof sub.name !== "string" || typeof sub.status !== "string")
                         throw new Error("Invalid subtest identity: " + key);
-                    if (subtests.has(sub.name))
-                        throw new Error("Duplicate subtest identity: " + key + " " + sub.name);
-                    subtests.set(sub.name, sub.status);
+                    const seen = occurrences.get(sub.name) ?? 0;
+                    occurrences.set(sub.name, seen + 1);
+                    subtests.set(seen === 0 ? sub.name : sub.name + "#" + (seen + 1), sub.status);
                 }
                 files.set(key, {status: row.status, subtests});
             }
@@ -107,8 +111,9 @@ function selfTest() {
     check(r.matched_files===2,"subsuite identity");
     let failed=false;try{compareReports([base,base],[next]);}catch(e){failed=/Duplicate file identity/.test(e.message);}
     check(failed,"reject duplicate file IDs");
-    failed=false;try{compareReports([report(row("/a","OK",[["x","PASS"],["x","FAIL"]]))],[next]);}catch(e){failed=/Duplicate subtest identity/.test(e.message);}
-    check(failed,"reject ambiguous duplicate subtest names");
+    r=compareReports([report(row("/a","OK",[["x","PASS"],["x","FAIL"]]))],[report(row("/a","OK",[["x","PASS"],["x","PASS"]]))]);
+    check(r.matched_subtests===2,"duplicate subtest names stay distinct by occurrence");
+    check(r.matched_pass_delta===1,"occurrence-keyed duplicate comparison sees the gain");
     r=compareReports([report(row("/a","ERROR",[["x","FAIL"]]))],[report(row("/a","TIMEOUT",[["x","ERROR"]]))]);
     check(!r.strict_acceptance_candidate,"non-pass status changes require review");
     failed=false;try{compareReports([report()],[report()]);}catch(e){failed=/at least one file result/.test(e.message);}
