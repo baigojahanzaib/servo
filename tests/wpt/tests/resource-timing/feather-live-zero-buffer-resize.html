@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Re-enable a live zero-sized resource timing buffer</title>
+<link rel="help" href="https://w3c.github.io/resource-timing/#sec-extensions-performance-interface">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<script>
+promise_test(async t => {
+  if (document.readyState !== "complete") {
+    await new Promise(resolve => addEventListener("load", resolve, { once: true }));
+  }
+  performance.clearResourceTimings();
+  performance.setResourceTimingBufferSize(0);
+
+  const first = new URL("/common/blank.html?feather-zero-before-resize", location.href).href;
+  const second = new URL("/common/blank.html?feather-positive-after-resize", location.href).href;
+  const waiters = new Map();
+  const observer = new PerformanceObserver(t.step_func(list => {
+    for (const entry of list.getEntries()) {
+      const resolve = waiters.get(entry.name);
+      if (resolve) {
+        waiters.delete(entry.name);
+        resolve(entry);
+      }
+    }
+  }));
+  observer.observe({ type: "resource" });
+
+  let resolveFull;
+  const full = new Promise(resolve => { resolveFull = resolve; });
+  const onFull = () => resolveFull();
+  performance.addEventListener("resourcetimingbufferfull", onFull, { once: true });
+
+  t.add_cleanup(() => {
+    observer.disconnect();
+    performance.removeEventListener("resourcetimingbufferfull", onFull);
+    performance.clearResourceTimings();
+    performance.setResourceTimingBufferSize(250);
+  });
+
+  async function loadAndObserve(url) {
+    const observed = new Promise(resolve => waiters.set(url, resolve));
+    const response = await fetch(url, { cache: "no-store" });
+    await response.text();
+    return observed;
+  }
+
+  await Promise.all([loadAndObserve(first), full]);
+  assert_equals(performance.getEntriesByName(first, "resource").length, 0);
+
+  performance.setResourceTimingBufferSize(100);
+  await loadAndObserve(second);
+  assert_equals(performance.getEntriesByName(second, "resource").length, 1,
+                "A live document can restore timeline capacity after setting it to zero");
+}, "Zero-sized Resource Timing buffers can be re-enabled while the document is live");
+</script>
