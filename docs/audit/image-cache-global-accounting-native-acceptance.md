@@ -4,7 +4,7 @@
 In `components/net/image_cache.rs`, completed-load insertions add bytes to the process-wide atomic `GLOBAL_COMPLETED_LOADS_BYTES`; individual removals subtract them. Both `ImageCacheStore::clear` and `discard_completed_loads` reset the per-cache byte count to zero without subtracting that cache's contribution. The global counter can therefore grow even when cached entries have been destroyed. This causes false global-budget pressure, not proof of a resident-memory leak. Existing eviction can then waste network, decode CPU, and latency. The fix does not alter budget sizes, visibility protection, image resolution or rendering quality.
 
 ## Code gate
-- `cargo test -p servo-net completed_load_accounting_tests --lib` (confirm package name against components/net/Cargo.toml; use its actual package name if different).
+- `cargo test -p servo-net --test main image_cache_accounting::completed_load_accounting_tests` (the production helper is included in the integration target; the net library disables its unit-test target).
 - Build release servoshell/Feather as documented by the checkout; run existing image-cache and SVG integration tests.
 - The two new tests cover per-cache isolation, repeated clear idempotence, and 1,000 refill/reset iterations.
 
