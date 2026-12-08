@@ -247,6 +247,7 @@ pub(crate) fn resolve_absolute_style(
         webrender_api::ExternalScrollId,
         webrender_api::units::LayoutVector2D,
     >,
+    scroll_dependent_visibility_observed: &std::sync::atomic::AtomicBool,
 ) -> Option<ResolvedAbsoluteStyle> {
     if !has_anchor_functions(style) && !force_engagement {
         return None;
@@ -308,6 +309,7 @@ pub(crate) fn resolve_absolute_style(
         resolved_style.get_inherited_box().visibility == VisibilityValue::Visible
     {
         if let Some((anchor_rect, Some((scrollport, fragment_id)))) = capture {
+            scroll_dependent_visibility_observed.store(true, std::sync::atomic::Ordering::Relaxed);
             let scroll_offset = scroll_offsets
                 .iter()
                 .find(|(id, _)| id.0 == fragment_id)
