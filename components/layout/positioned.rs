@@ -1422,6 +1422,24 @@ impl IndependentFormattingContext {
             return (old_box_fragment, content_rect, positioning_context);
         }
 
+        // `position-visibility` strong-hiding forces the whole subtree hidden,
+        // but visibility inheritance is a cascade concern that layout-private
+        // styles cannot replicate — children keep their author-computed
+        // (visible) styles, so paint and hit-testing would still reach them.
+        // Since an absolutely positioned box's children cannot affect anything
+        // outside it once layout is complete, drop them from the fragment: the
+        // hidden box paints nothing itself, and there is nothing left to hit.
+        // Detect the forced case (override style hidden while the author style
+        // is visible) so that ordinary `visibility: hidden` elements keep
+        // children that may re-show themselves with `visibility: visible`.
+        use style::properties::longhands::visibility::computed_value::T as VisibilityValue;
+        let strong_hidden = style.get_inherited_box().visibility != VisibilityValue::Visible &&
+            self.style().get_inherited_box().visibility == VisibilityValue::Visible;
+        let fragments = if strong_hidden {
+            crate::fragment_tree::FragmentChildren(Vec::new())
+        } else {
+            fragments
+        };
         let mut new_box_fragment = BoxFragment::new(
             self.base_fragment_info(),
             style,
