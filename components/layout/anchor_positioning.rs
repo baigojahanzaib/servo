@@ -317,21 +317,29 @@ fn scan_anchor_candidates(
     fragments: &[Fragment],
     name: &DashedIdent,
     scope: &style::rule_tree::CascadeLevel,
+    offset: crate::geom::PhysicalVec<Au>,
 ) -> AnchorScan {
+    // Nested fragments are positioned relative to their parent's content
+    // rect, so ancestor origins accumulate while descending.
     for fragment in fragments.iter().rev() {
         match fragment {
             Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => {
-                let nested = scan_anchor_candidates(&box_fragment.children, name, scope);
+                let child_offset = offset + box_fragment.content_rect().origin.to_vector();
+                let nested = scan_anchor_candidates(&box_fragment.children, name, scope, child_offset);
                 if !matches!(nested, AnchorScan::Skip) {
                     return nested;
                 }
                 let verdict = match_anchor_source(box_fragment, name, scope);
-                if !matches!(verdict, AnchorScan::Skip) {
+                if let AnchorScan::Found(rect) = verdict {
+                    return AnchorScan::Found(rect.translate(offset));
+                }
+                if matches!(verdict, AnchorScan::Blocked) {
                     return verdict;
                 }
             },
             Fragment::Positioning(positioning) => {
-                let nested = scan_anchor_candidates(&positioning.children, name, scope);
+                let child_offset = offset + positioning_fragment_content_origin(positioning);
+                let nested = scan_anchor_candidates(&positioning.children, name, scope, child_offset);
                 if !matches!(nested, AnchorScan::Skip) {
                     return nested;
                 }
@@ -339,7 +347,10 @@ fn scan_anchor_candidates(
             Fragment::LayoutRoot(layout_root) => {
                 let inner = layout_root.inner_box_fragment();
                 let verdict = match_anchor_source(&inner, name, scope);
-                if !matches!(verdict, AnchorScan::Skip) {
+                if let AnchorScan::Found(rect) = verdict {
+                    return AnchorScan::Found(rect.translate(offset));
+                }
+                if matches!(verdict, AnchorScan::Blocked) {
                     return verdict;
                 }
             },
@@ -347,6 +358,12 @@ fn scan_anchor_candidates(
         }
     }
     AnchorScan::Skip
+}
+
+fn positioning_fragment_content_origin(
+    positioning: &crate::fragment_tree::PositioningFragment,
+) -> crate::geom::PhysicalVec<Au> {
+    positioning.base.rect().origin.to_vector()
 }
 
 struct Resolver<'a> {
@@ -377,7 +394,7 @@ impl Resolver<'_> {
         // contexts are not direct children of the containing block, so the
         // scan descends through box children. Reverse document order keeps
         // the last matching name winning, as before.
-        match scan_anchor_candidates(self.candidates, name, scope) {
+        match scan_anchor_candidates(self.candidates, name, scope, crate::geom::PhysicalVec::zero()) {
             AnchorScan::Found(rect) => Some(rect),
             _ => None,
         }
