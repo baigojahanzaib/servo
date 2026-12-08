@@ -1032,6 +1032,113 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         }
     }
 
+    /// Anchor queries on non-absolutely-positioned boxes cannot resolve.
+    /// Substitute their fallbacks or the property's initial value after
+    /// position fixups, without destroying potentially valid queries on
+    /// absolutely positioned boxes.
+    #[cfg(feature = "servo")]
+    fn adjust_unavailable_anchor_fallbacks(&mut self) {
+        use crate::values::computed::{Inset, Margin, MaxSize, Size};
+        use crate::values::generics::NonNegative;
+        use crate::Zero;
+
+        if self.style.is_absolutely_positioned() {
+            return;
+        }
+
+        fn size(value: &Size) -> Option<Size> {
+            Some(match value {
+                Size::AnchorSizeFunction(function) => function
+                    .fallback
+                    .as_ref()
+                    .map_or(Size::Auto, |fb| size(fb).unwrap_or_else(|| fb.clone())),
+                Size::AnchorContainingCalcFunction(lp) => lp
+                    .0
+                    .resolve_unavailable_anchor_fallbacks()
+                    .map(|resolved| Size::LengthPercentage(NonNegative(resolved)))
+                    .unwrap_or(Size::Auto),
+                _ => return None,
+            })
+        }
+
+        fn max_size(value: &MaxSize) -> Option<MaxSize> {
+            Some(match value {
+                MaxSize::AnchorSizeFunction(function) => function
+                    .fallback
+                    .as_ref()
+                    .map_or(MaxSize::None, |fb| max_size(fb).unwrap_or_else(|| fb.clone())),
+                MaxSize::AnchorContainingCalcFunction(lp) => lp
+                    .0
+                    .resolve_unavailable_anchor_fallbacks()
+                    .map(|resolved| MaxSize::LengthPercentage(NonNegative(resolved)))
+                    .unwrap_or(MaxSize::None),
+                _ => return None,
+            })
+        }
+
+        fn inset(value: &Inset) -> Option<Inset> {
+            Some(match value {
+                Inset::AnchorFunction(function) => function
+                    .fallback
+                    .as_ref()
+                    .map_or(Inset::Auto, |fb| inset(fb).unwrap_or_else(|| fb.clone())),
+                Inset::AnchorSizeFunction(function) => function
+                    .fallback
+                    .as_ref()
+                    .map_or(Inset::Auto, |fb| inset(fb).unwrap_or_else(|| fb.clone())),
+                Inset::AnchorContainingCalcFunction(lp) => lp
+                    .resolve_unavailable_anchor_fallbacks()
+                    .map(Inset::LengthPercentage)
+                    .unwrap_or(Inset::Auto),
+                _ => return None,
+            })
+        }
+
+        fn margin(value: &Margin) -> Option<Margin> {
+            Some(match value {
+                Margin::AnchorSizeFunction(function) => function
+                    .fallback
+                    .as_ref()
+                    .map_or_else(Margin::zero, |fb| margin(fb).unwrap_or_else(|| fb.clone())),
+                Margin::AnchorContainingCalcFunction(lp) => lp
+                    .resolve_unavailable_anchor_fallbacks()
+                    .map(Margin::LengthPercentage)
+                    .unwrap_or_else(|_| Margin::zero()),
+                _ => return None,
+            })
+        }
+
+        // Leave shared style structs untouched when none of these properties
+        // contains an anchor function.
+        macro_rules! adjust_size {
+            ($get:ident, $set:ident, $resolve:ident) => {
+                if let Some(resolved) = $resolve(self.style.get_position().$get()) {
+                    self.style.mutate_position().$set(resolved);
+                }
+            };
+        }
+        adjust_size!(get_width, set_width, size);
+        adjust_size!(get_height, set_height, size);
+        adjust_size!(get_min_width, set_min_width, size);
+        adjust_size!(get_min_height, set_min_height, size);
+        adjust_size!(get_max_width, set_max_width, max_size);
+        adjust_size!(get_max_height, set_max_height, max_size);
+
+        for side in [
+            PhysicalSide::Top,
+            PhysicalSide::Right,
+            PhysicalSide::Bottom,
+            PhysicalSide::Left,
+        ] {
+            if let Some(resolved) = inset(self.style.get_position().get_inset(side)) {
+                self.style.mutate_position().set_inset(side, resolved);
+            }
+            if let Some(resolved) = margin(self.style.get_margin().get_margin(side)) {
+                self.style.mutate_margin().set_margin(side, resolved);
+            }
+        }
+    }
+
     /// Adjusts the style to account for various fixups that don't fit naturally into the cascade.
     #[allow(unused_variables)]
     pub fn adjust<E>(
@@ -1092,6 +1199,10 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         self.adjust_for_marker_pseudo(author_or_user_specified_properties);
         if !try_tactic.is_empty() {
             self.adjust_for_try_tactic(try_tactic);
+        }
+        #[cfg(feature = "servo")]
+        if element.is_some() {
+            self.adjust_unavailable_anchor_fallbacks();
         }
         self.set_bits();
     }
