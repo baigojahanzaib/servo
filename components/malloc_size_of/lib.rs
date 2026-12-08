@@ -1542,7 +1542,15 @@ impl<T> MallocSizeOf for style::shared_lock::Locked<T> {
 
 impl<T: MallocSizeOf> MallocSizeOf for atomic_refcell::AtomicRefCell<T> {
     fn size_of(&self, ops: &mut MallocSizeOfOps) -> usize {
-        self.borrow().size_of(ops)
+        // Measurement runs inside extern "C" SpiderMonkey callbacks where a
+        // panic cannot unwind, and the immutable borrow it takes here
+        // conflicts with any concurrent borrow_mut on the same cell — a
+        // process-fatal combination observed in the wild. Underreporting a
+        // cell that is busy is always preferable to crashing the browser.
+        match self.try_borrow() {
+            Ok(inner) => inner.size_of(ops),
+            Err(_) => 0,
+        }
     }
 }
 
