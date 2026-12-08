@@ -213,10 +213,27 @@ impl Animation {
         if same_effect {
             return;
         }
+        // Step 5 of <https://drafts.csswg.org/web-animations-1/#set-the-associated-effect>:
+        // an effect can only be associated with one animation at a time, so adopting
+        // an effect that belongs to another animation first resets that animation's
+        // associated effect. Observable in `web-animations/interfaces/Animation/constructor.html`:
+        // the first animation loses its effect and, with the effect end time now zero,
+        // immediately reports the finished play state.
+        if let Some(new_effect) = effect {
+            if let Some(previous_animation) = new_effect.associated_animation() {
+                if !std::ptr::eq(&*previous_animation, self) {
+                    previous_animation.set_the_associated_effect(None);
+                }
+            }
+        }
         if let Some(old_effect) = self.associated_effect.get() {
             old_effect.unregister_from_animation_manager(self);
+            old_effect.clear_associated_animation(self);
         }
         self.associated_effect.set(effect);
+        if let Some(new_effect) = effect {
+            new_effect.set_associated_animation(self);
+        }
 
         // A running, paused, or finished animation has a resolved current time and must
         // continue rendering that time through the replacement effect. Idle animations
