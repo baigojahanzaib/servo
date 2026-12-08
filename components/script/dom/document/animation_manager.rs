@@ -1957,10 +1957,71 @@ fn register_script_animation_with_timing_override(
                     merged.push(decl.clone(), importance);
                 }
             }
+            // Per web-animations keyframe processing, a keyframe may specify
+            // its own easing function. Stylo's keyframe model carries this as
+            // an animation-timing-function declaration inside the keyframe
+            // block, so inject one here. The initial "linear" value means no
+            // keyframe-specific easing was given; storing it explicitly would
+            // incorrectly shadow the effect-level easing.
+            let mut keyframe_timing_function = None;
+            if keyframe.easing_function.str() != "linear" {
+                use cssparser::Parser;
+                use style::parser::Parse;
+                use style::properties::generated::PropertyDeclaration;
+                use style::properties::PropertyId;
+                use style::properties::NonCustomPropertyId;
+                use style::stylesheets::CssRuleType;
+                use style::values::specified::TimingFunction as SpecifiedTimingFunction;
+                use style_traits::ParsingMode;
+
+                let easing = keyframe.easing_function.str();
+                let urlextradata = document.url().into_url().into();
+                let mut parser_context = crate::css::css::parser_context_for_document(
+                    &document,
+                    CssRuleType::Style,
+                    ParsingMode::DEFAULT,
+                    &urlextradata,
+                );
+                let property_id = PropertyId::NonCustom(
+                    NonCustomPropertyId::from(style::properties::LonghandId::AnimationTimingFunction),
+                );
+                let mut declaration = style::properties::SourcePropertyDeclaration::default();
+                keyframe_timing_function = {
+                    let mut function_parser = Parser::new(&easing);
+                    function_parser
+                        .parse_entirely(|input| {
+                            SpecifiedTimingFunction::parse(&parser_context, input)
+                        })
+                        .ok()
+                        .map(|timing_function| {
+                            timing_function.to_computed_value_without_context()
+                        })
+                };
+                let mut parser = Parser::new(&easing);
+                if parser
+                    .parse_entirely(|input| {
+                        PropertyDeclaration::parse_into(
+                            &mut declaration,
+                            property_id,
+                            &mut parser_context,
+                            input,
+                        )
+                    })
+                    .is_ok()
+                {
+                    let importance = style::properties::Importance::Normal;
+                    let mut easing_block = style::properties::PropertyDeclarationBlock::new();
+                    easing_block.extend(declaration.drain(), importance);
+                    for decl in easing_block.normal_declaration_iter() {
+                        merged.push(decl.clone(), importance);
+                    }
+                }
+                let _ = &mut parser_context;
+            }
             parsed_steps.push((
                 *computed_offset,
                 servo_arc::Arc::new(shared_lock.wrap(merged)),
-                None,
+                keyframe_timing_function,
                 compiled_keyframe_composition(keyframe.composite),
             ));
         }
