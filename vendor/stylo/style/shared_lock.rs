@@ -160,6 +160,27 @@ impl<T> Locked<T> {
         unsafe { &*ptr }
     }
 
+    /// Measure the owned heap payload while holding a nonblocking read guard.
+    ///
+    /// Read-only locks may protect data in shared memory rather than malloc
+    /// allocations. Exclude those, and return None when a writer is active.
+    /// The caller must treat None as missing coverage, not zero bytes.
+    #[cfg(feature = "servo")]
+    pub fn try_measure_heap(
+        &self,
+        ops: &mut malloc_size_of::MallocSizeOfOps,
+    ) -> Option<usize>
+    where
+        T: malloc_size_of::MallocSizeOf,
+    {
+        let cell = self.shared_lock.cell.as_ref()?;
+        let guard = SharedRwLockReadGuard(Some(cell.try_borrow().ok()?));
+        Some(malloc_size_of::MallocSizeOf::size_of(
+            self.read_with(&guard),
+            ops,
+        ))
+    }
+
     /// Access the data for reading without verifying the lock. Use with caution.
     pub unsafe fn read_unchecked(&self) -> &T {
         unsafe {
@@ -267,5 +288,29 @@ impl<'a> StylesheetGuards<'a> {
             author: guard,
             ua_or_user: guard,
         }
+    }
+}
+
+#[cfg(all(test, feature = "servo"))]
+mod memory_measurement_tests {
+    use super::*;
+
+    unsafe extern "C" fn one_allocation(_: *const std::ffi::c_void) -> usize {
+        1
+    }
+
+    #[test]
+    fn heap_measurement_skips_contended_and_read_only_locks() {
+        let lock = SharedRwLock::new();
+        let data = lock.wrap(vec![1u8, 2, 3]);
+        let mut ops = malloc_size_of::MallocSizeOfOps::new(one_allocation, None, None);
+        assert_eq!(data.try_measure_heap(&mut ops), Some(1));
+        {
+            let _writer = lock.write();
+            assert_eq!(data.try_measure_heap(&mut ops), None);
+        }
+        assert_eq!(data.try_measure_heap(&mut ops), Some(1));
+        let static_data = SharedRwLock::read_only().wrap(vec![1u8, 2, 3]);
+        assert_eq!(static_data.try_measure_heap(&mut ops), None);
     }
 }

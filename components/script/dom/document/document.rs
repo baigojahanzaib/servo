@@ -4694,6 +4694,20 @@ impl Document {
         let mut computed_objects = HashSet::new();
         let mut sizes = DocumentSizes::default();
 
+        // This independent traversal measures inline declaration payloads,
+        // which the generic Servo Locked<T> implementation omits. Use a
+        // separate seen-pointer set: this observation must not steal shared
+        // allocations from the existing explicit DOM/layout/style reports.
+        let mut inline_blocks = HashSet::new();
+        let mut inline_seen = HashSet::new();
+        let mut inline_ops = MallocSizeOfOps::new(
+            servo_allocator::usable_size,
+            servo_allocator::enclosing_size,
+            Some(Box::new(move |ptr| !inline_seen.insert(ptr))),
+        );
+        let mut inline_payload = 0usize;
+        let mut inline_complete = true;
+
         for node in self
             .upcast::<Node>()
             .traverse_preorder(ShadowIncluding::Yes)
@@ -4705,6 +4719,22 @@ impl Document {
                     sizes.element_nodes_size += size;
 
                     let element = node.downcast::<Element>().expect("node must be Element");
+                    // No JS calls or allocations while these guards are held.
+                    match element.style_attribute().try_borrow() {
+                        Ok(attribute) => {
+                            if let Some(block) = attribute.as_ref() {
+                                if inline_blocks.insert(block.heap_ptr()) {
+                                    match block.try_measure_heap(&mut inline_ops) {
+                                        Some(bytes) => {
+                                            inline_payload = inline_payload.saturating_add(bytes);
+                                        },
+                                        None => inline_complete = false,
+                                    }
+                                }
+                            }
+                        },
+                        Err(_) => inline_complete = false,
+                    }
                     for attr in element.attrs().borrow().iter() {
                         if let Some(attr) = attr.as_attr() {
                             let size = compute_size(
@@ -4726,6 +4756,17 @@ impl Document {
         }
 
         let prefix = format!("url({})", self.url());
+        if inline_complete {
+            // Cross-cutting observation: these payloads can share storage
+            // with Stylo and must not be summed into explicit totals yet.
+            reports.push(Report {
+                path: path![prefix, "stylo", "inline-declaration-payload"],
+                kind: ReportKind::NonExplicitSize,
+                size: inline_payload,
+            });
+        } else {
+            log::warn!("Inline style memory report incomplete for {prefix}");
+        }
         reports.push(Report {
             path: path![prefix, "js", "dom", "element-nodes"],
             kind: ReportKind::ExplicitJemallocHeapSize,
