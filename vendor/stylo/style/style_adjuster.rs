@@ -1201,7 +1201,7 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
             self.adjust_for_try_tactic(try_tactic);
         }
         #[cfg(feature = "servo")]
-        if element.is_some() {
+        if element.is_some() && crate::pref!("layout.css.anchor-positioning.enabled") {
             self.adjust_unavailable_anchor_fallbacks();
         }
         self.set_bits();
