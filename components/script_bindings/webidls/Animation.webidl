@@ -16,6 +16,8 @@ interface Animation : EventTarget {
              attribute double                   playbackRate;
   readonly attribute AnimationPlayState       playState;
   readonly attribute AnimationReplaceState    replaceState;
+  // https://drafts.csswg.org/web-animations-2/#the-overall-progress-of-an-animation
+  readonly attribute double?                  overallProgress;
   readonly attribute boolean                  pending;
   readonly attribute Promise<Animation>       ready;
   readonly attribute Promise<Animation>       finished;
