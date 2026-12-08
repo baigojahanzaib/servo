@@ -1824,6 +1824,12 @@ impl LayoutThread {
             saw_size_container: std::sync::atomic::AtomicBool::new(false),
             counter_states: Mutex::default(),
             quote_states: Mutex::default(),
+            scroll_offsets: self
+                .stacking_context_tree
+                .borrow()
+                .as_ref()
+                .map(|tree| tree.paint_info.scroll_tree.non_zero_scroll_offsets())
+                .unwrap_or_default(),
         };
 
         // Generated quote depth and counter values are document-order state, so restyle or
