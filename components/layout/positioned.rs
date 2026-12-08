@@ -155,7 +155,7 @@ pub(crate) struct HoistedAbsolutelyPositionedBox {
 /// DOM-agnostic. Options that fail to resolve are dropped, matching the
 /// spec's treatment of invalid fallback entries.
 #[allow(unsafe_code)]
-fn resolve_position_try_styles(
+pub(crate) fn resolve_position_try_styles(
     context: &LayoutContext,
     node_info: &NodeAndStyleInfo,
 ) -> Vec<ServoArc<ComputedValues>> {
