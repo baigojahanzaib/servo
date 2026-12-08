@@ -18,6 +18,8 @@ use style::logical_geometry::{LogicalAxis, PhysicalSide, WritingMode};
 use style::properties::ComputedValues;
 use style::values::specified::align::AlignFlags;
 use style::values::computed::{Inset, Length};
+use style::values::specified::box_::Visibility;
+use style::values::specified::position::PositionVisibility;
 use style::values::specified::position::{
     PositionArea, PositionTryFallbacksItem, PositionTryFallbacksTryTacticKeyword,
 };
@@ -783,6 +785,19 @@ impl HoistedAbsolutelyPositionedBox {
         // With a non-normal `position-try-order` the base position is just one
         // entry in the sorted options list, so it gets no first-try priority.
         if fallbacks.is_empty() || (base_contained && order == PositionTryOrder::Normal) {
+            // `position-visibility: no-overflow` hides the box when even its
+            // final position overflows the inset-modified containing block —
+            // including when there are no fallback options at all.
+            if !base_contained && self.position_visibility_no_overflow() {
+                return self.layout_once(
+                    layout_context,
+                    hoisted_absolutes_from_children,
+                    absolute_containing_block,
+                    preceding_fragments,
+                    Some(self.hidden_visibility_style()),
+                )
+                .0;
+            }
             return fragment;
         }
 
@@ -866,14 +881,43 @@ impl HoistedAbsolutelyPositionedBox {
             }
         }
 
+        // No option was fully contained. `position-visibility: no-overflow`
+        // forces the box strongly hidden in this case instead of keeping the
+        // overflowing base position.
+        let hidden_style = self
+            .position_visibility_no_overflow()
+            .then(|| self.hidden_visibility_style());
         self.layout_once(
             layout_context,
             hoisted_absolutes_from_children,
             absolute_containing_block,
             preceding_fragments,
-            None,
+            hidden_style,
         )
         .0
+    }
+
+    fn position_visibility_no_overflow(&self) -> bool {
+        self.absolutely_positioned_box
+            .borrow()
+            .context
+            .style()
+            .get_position()
+            .position_visibility
+            .contains(PositionVisibility::NO_OVERFLOW)
+    }
+
+    fn hidden_visibility_style(&self) -> ServoArc<ComputedValues> {
+        let mut style = self
+            .absolutely_positioned_box
+            .borrow()
+            .context
+            .style()
+            .clone();
+        ServoArc::make_mut(&mut style)
+            .mutate_inherited_box()
+            .set_visibility(Visibility::Hidden);
+        style
     }
 
     /// Compute the inset-modified containing block rect used by the
