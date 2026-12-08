@@ -8,13 +8,14 @@ use std::borrow::ToOwned;
 use std::collections::HashMap;
 use std::fs::File;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use log::{debug, warn};
 use profile_traits::mem::{
     MemoryReport, MemoryReportResult, ProfilerChan, ProfilerMsg, Report, Reporter, ReporterRequest,
-    ReportsChan,
+    ReporterOutcome, ReporterStatus, ReportsChan,
 };
-use servo_base::generic_channel::{self, GenericCallback, GenericReceiver};
+use servo_base::generic_channel::{self, GenericCallback, GenericReceiver, TryReceiveError};
 
 use crate::system_reporter;
 
@@ -110,7 +111,7 @@ impl Profiler {
             ProfilerMsg::Report(sender) => {
                 let main_pid = std::process::id();
 
-                let reports = self.collect_reports();
+                let (reports, reporter_statuses) = self.collect_reports(Duration::from_secs(20));
                 // Turn the pid -> reports map into a vector and add the
                 // hint to find the main process.
                 let results: Vec<MemoryReport> = reports
@@ -121,7 +122,10 @@ impl Profiler {
                         is_main_process: pid == main_pid,
                     })
                     .collect();
-                let _ = sender.send(MemoryReportResult { results });
+                let _ = sender.send(MemoryReportResult {
+                    results,
+                    reporter_statuses,
+                });
 
                 if let Ok(value) = std::env::var(LOG_FILE_VAR) {
                     match File::create(&value) {
@@ -139,35 +143,103 @@ impl Profiler {
         }
     }
 
-    /// Returns a map of pid -> reports
-    fn collect_reports(&self) -> HashMap<u32, Vec<Report>> {
+    /// Collect all replies against one shared deadline; preserve missing
+    /// reporter identities instead of silently treating absent data as zero.
+    fn collect_reports(
+        &self,
+        timeout: Duration,
+    ) -> (HashMap<u32, Vec<Report>>, Vec<ReporterStatus>) {
+        let deadline = Instant::now() + timeout;
         let mut result = HashMap::new();
-
-        // Fire every reporter before waiting on any, so they measure in
-        // parallel, then bound each reply wait: a wedged reporter (e.g. a
-        // script thread serialised behind heavy IPC load, or a layout
-        // measurement that hangs on some document shapes) must not take the
-        // whole report down with it. Parallel-fire + per-reporter timeout
-        // collector.
+        let mut statuses = Vec::new();
         let mut pending = Vec::new();
-        for (name, reporter) in self.reporters.iter() {
-            let (chan, port) = generic_channel::channel().unwrap();
-            reporter.collect_reports(ReportsChan(chan));
-            pending.push((name.clone(), port));
+        for (name, reporter) in &self.reporters {
+            let Ok((chan, port)) = generic_channel::channel() else {
+                statuses.push(failed_status(name, ReporterOutcome::ChannelFailed));
+                continue;
+            };
+            if reporter.collect_reports(ReportsChan(chan)).is_err() {
+                statuses.push(failed_status(name, ReporterOutcome::DispatchFailed));
+                continue;
+            }
+            pending.push((name, port));
         }
         for (name, port) in pending {
-            match port.try_recv_timeout(std::time::Duration::from_secs(20)) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            // Even after the deadline, harvest replies already queued by
+            // other reporters without waiting for any additional replies.
+            let reply = if remaining.is_zero() {
+                port.try_recv()
+            } else {
+                port.try_recv_timeout(remaining)
+            };
+            match reply {
                 Ok(mut reports) => {
+                    statuses.push(ReporterStatus {
+                        name: name.clone(),
+                        pid: Some(reports.pid),
+                        report_count: reports.reports.len(),
+                        outcome: ReporterOutcome::Received,
+                    });
                     result
                         .entry(reports.pid)
                         .or_insert(vec![])
                         .append(&mut reports.reports);
                 },
                 Err(error) => {
-                    eprintln!("[memreport] reporter '{name}' timed out or failed");
+                    let outcome = match error {
+                        TryReceiveError::Empty => ReporterOutcome::TimedOut,
+                        TryReceiveError::ReceiveError(_) => ReporterOutcome::ReplyFailed,
+                    };
+                    warn!("Memory reporter '{name}' failed: {outcome:?}");
+                    statuses.push(failed_status(name, outcome));
                 },
             }
         }
-        result
+        statuses.sort_by(|a, b| a.name.cmp(&b.name));
+        (result, statuses)
+    }
+}
+
+fn failed_status(name: &str, outcome: ReporterOutcome) -> ReporterStatus {
+    ReporterStatus {
+        name: name.to_owned(),
+        pid: None,
+        report_count: 0,
+        outcome,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use profile_traits::mem::ProcessReports;
+
+    #[test]
+    fn reports_distinguish_zero_leaves_from_missing_and_late_replies() {
+        let (_sender, receiver) = generic_channel::channel().unwrap();
+        let mut profiler = Profiler::new(receiver);
+        let (held_sender, held_receiver) = std::sync::mpsc::channel();
+        let responsive = GenericCallback::new(|request: Result<ReporterRequest, _>| {
+            request.unwrap().reports_channel.send(ProcessReports::new(vec![]));
+        }).unwrap();
+        let delayed = GenericCallback::new(move |request: Result<ReporterRequest, _>| {
+            held_sender.send(request.unwrap().reports_channel).unwrap();
+        }).unwrap();
+        profiler.reporters.insert("responsive".into(), Reporter(responsive));
+        profiler.reporters.insert("delayed".into(), Reporter(delayed));
+
+        let (reports, statuses) = profiler.collect_reports(Duration::from_millis(50));
+        assert_eq!(statuses.len(), 2);
+        assert_eq!(statuses[0].name, "delayed");
+        assert_eq!(statuses[0].outcome, ReporterOutcome::TimedOut);
+        assert_eq!(statuses[0].pid, None);
+        assert_eq!(statuses[1].name, "responsive");
+        assert_eq!(statuses[1].outcome, ReporterOutcome::Received);
+        assert_eq!(statuses[1].report_count, 0);
+        assert!(reports.contains_key(&std::process::id()));
+
+        // Receiver was dropped by the collector; sending this must not panic.
+        held_receiver.recv().unwrap().send(ProcessReports::new(vec![]));
     }
 }

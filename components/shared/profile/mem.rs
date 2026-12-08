@@ -17,7 +17,7 @@ use log::warn;
 use malloc_size_of::MallocSizeOfOps;
 use malloc_size_of_derive::MallocSizeOf;
 use serde::{Deserialize, Serialize};
-use servo_base::generic_channel::{GenericCallback, GenericSender};
+use servo_base::generic_channel::{GenericCallback, GenericSender, SendResult};
 
 /// A trait to abstract away the various kinds of message senders we use.
 pub trait OpaqueSender<T> {
@@ -217,9 +217,10 @@ pub struct ReportsChan(pub GenericSender<ProcessReports>);
 impl ReportsChan {
     /// Send `report` on this `IpcSender`.
     ///
-    /// Panics if the send fails.
+    /// A collector can time out and drop its receiver. A late reply is
+    /// diagnostic data loss, never a reason to panic the reporting thread.
     pub fn send(&self, reports: ProcessReports) {
-        self.0.send(reports).unwrap();
+        self.0.send_or_warn(reports);
     }
 }
 
@@ -241,9 +242,9 @@ pub struct ReporterRequest {
 pub struct Reporter(pub GenericCallback<ReporterRequest>);
 
 impl Reporter {
-    /// Collect one or more memory reports. Returns true on success, and false on failure.
-    pub fn collect_reports(&self, reports_channel: ReportsChan) {
-        self.0.send(ReporterRequest { reports_channel }).unwrap()
+    /// Request memory reports, returning an error if dispatch fails.
+    pub fn collect_reports(&self, reports_channel: ReportsChan) -> SendResult {
+        self.0.send(ReporterRequest { reports_channel })
     }
 }
 
@@ -261,6 +262,39 @@ macro_rules! path {
 pub struct MemoryReportResult {
     /// All the results from the MemoryReports
     pub results: Vec<MemoryReport>,
+    /// Dispatch/response status for each reporter registered at collection start.
+    /// A received response can still have incomplete internal coverage.
+    #[serde(default)]
+    pub reporter_statuses: Vec<ReporterStatus>,
+}
+
+/// Outcome of one reporter request, distinct from the reported byte sizes.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ReporterStatus {
+    /// Unique registration name.
+    pub name: String,
+    /// Process that responded, if any.
+    pub pid: Option<u32>,
+    /// Number of report leaves received, including zero-byte leaves.
+    pub report_count: usize,
+    /// Dispatch or reply outcome.
+    pub outcome: ReporterOutcome,
+}
+
+/// Result of contacting one registered memory reporter.
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReporterOutcome {
+    /// Response received; not a guarantee of complete internal coverage.
+    Received,
+    /// Could not allocate a reply channel.
+    ChannelFailed,
+    /// Could not send the request.
+    DispatchFailed,
+    /// No response by the collection deadline.
+    TimedOut,
+    /// Response channel failed or disconnected.
+    ReplyFailed,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
