@@ -275,6 +275,80 @@ pub(crate) fn resolve_absolute_style(
     })
 }
 
+enum AnchorScan {
+    Found(PhysicalRect<Au>),
+    /// A matching but unsupported or anonymous box blocks older same-name boxes.
+    Blocked,
+    Skip,
+}
+
+fn match_anchor_source(source: &crate::fragment_tree::BoxFragment, name: &DashedIdent, scope: &style::rule_tree::CascadeLevel) -> AnchorScan {
+    let style = source.style();
+    let names = &style.get_box().anchor_name;
+    if &names.scope != scope || !names.value.0.iter().any(|n| n == name) {
+        return AnchorScan::Skip;
+    }
+
+    // A private scope on the source hides matching names from siblings.
+    // Exact shadow-tree identity remains future work.
+    if scopes_anchor_name(&style.get_box().anchor_scope, name) {
+        return AnchorScan::Skip;
+    }
+
+    // A matching but unsupported source must not select an older
+    // same-name box instead. In-flow, non-pseudo, non-reordered,
+    // untransformed boxes are the supported geometry subset.
+    let Some(tag) = source.base.tag else {
+        return AnchorScan::Blocked;
+    };
+    if tag.pseudo_element_chain.primary.is_some() ||
+        tag.pseudo_element_chain.secondary.is_some() ||
+        source.base.flags.intersects(
+            FragmentFlags::IS_COLLAPSED | FragmentFlags::IS_FLEX_OR_GRID_ITEM
+        ) ||
+        style.has_effective_transform_or_perspective(source.base.flags)
+    {
+        return AnchorScan::Blocked;
+    }
+    AnchorScan::Found(source.border_rect())
+}
+
+fn scan_anchor_candidates(
+    fragments: &[Fragment],
+    name: &DashedIdent,
+    scope: &style::rule_tree::CascadeLevel,
+) -> AnchorScan {
+    for fragment in fragments.iter().rev() {
+        match fragment {
+            Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => {
+                let nested = scan_anchor_candidates(&box_fragment.children, name, scope);
+                if !matches!(nested, AnchorScan::Skip) {
+                    return nested;
+                }
+                let verdict = match_anchor_source(box_fragment, name, scope);
+                if !matches!(verdict, AnchorScan::Skip) {
+                    return verdict;
+                }
+            },
+            Fragment::Positioning(positioning) => {
+                let nested = scan_anchor_candidates(&positioning.children, name, scope);
+                if !matches!(nested, AnchorScan::Skip) {
+                    return nested;
+                }
+            },
+            Fragment::LayoutRoot(layout_root) => {
+                let inner = layout_root.inner_box_fragment();
+                let verdict = match_anchor_source(&inner, name, scope);
+                if !matches!(verdict, AnchorScan::Skip) {
+                    return verdict;
+                }
+            },
+            _ => {},
+        }
+    }
+    AnchorScan::Skip
+}
+
 struct Resolver<'a> {
     style: &'a ComputedValues,
     containing_mode: WritingMode,
@@ -299,38 +373,14 @@ impl Resolver<'_> {
             return None;
         }
 
-        for fragment in self.candidates.iter().rev() {
-            let Some(source) = fragment.retrieve_box_fragment() else {
-                continue;
-            };
-            let style = source.style();
-            let names = &style.get_box().anchor_name;
-            if &names.scope != scope || !names.value.0.iter().any(|n| n == name) {
-                continue;
-            }
-
-            // A private scope on the source hides matching names from siblings.
-            // Exact shadow-tree identity remains future work.
-            if scopes_anchor_name(&style.get_box().anchor_scope, name) {
-                continue;
-            }
-
-            // A matching but unsupported source must not select an older
-            // same-name box instead. In-flow, non-pseudo, non-reordered,
-            // untransformed boxes are the supported geometry subset.
-            let tag = source.base.tag?;
-            if tag.pseudo_element_chain.primary.is_some() ||
-                tag.pseudo_element_chain.secondary.is_some() ||
-                source.base.flags.intersects(
-                    FragmentFlags::IS_COLLAPSED | FragmentFlags::IS_FLEX_OR_GRID_ITEM
-                ) ||
-                style.has_effective_transform_or_perspective(source.base.flags)
-            {
-                return None;
-            }
-            return Some(source.border_rect());
+        // Anchor boxes nested inside anonymous wrappers or inline formatting
+        // contexts are not direct children of the containing block, so the
+        // scan descends through box children. Reverse document order keeps
+        // the last matching name winning, as before.
+        match scan_anchor_candidates(self.candidates, name, scope) {
+            AnchorScan::Found(rect) => Some(rect),
+            _ => None,
         }
-        None
     }
 
     fn size(&self, name: &TreeScoped<DashedIdent>, keyword: AnchorSizeKeyword, property_axis: PhysicalAxis) -> Option<Length> {
