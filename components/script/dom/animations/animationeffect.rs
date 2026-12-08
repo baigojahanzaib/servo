@@ -13,7 +13,8 @@ use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
 use script_bindings::error::{Error, Fallible};
 use script_bindings::num::Finite;
 use script_bindings::reflector::Reflector;
-use script_bindings::root::Dom;
+use script_bindings::dom::MutNullableDom;
+use script_bindings::root::{Dom, DomRoot};
 use script_bindings::str::DOMString;
 use style::parser::Parse;
 use style::stylesheets::CssRuleType;
@@ -34,6 +35,11 @@ pub(crate) struct AnimationEffect {
     window: Dom<Window>,
 
     specified_timing_properties: DomRefCell<SpecifiedTimingProperties>,
+
+    /// The animation this effect is currently associated with. An effect can
+    /// only be the associated effect of a single animation at a time
+    /// (<https://drafts.csswg.org/web-animations-1/#set-the-associated-effect>).
+    associated_animation: MutNullableDom<crate::dom::types::Animation>,
 }
 
 #[derive(Clone, JSTraceable, MallocSizeOf)]
@@ -83,6 +89,26 @@ impl AnimationEffect {
                 playback_direction: PlaybackDirection::Normal,
                 easing_function: TimingFunction::Keyword(TimingKeyword::Linear),
             }),
+            associated_animation: Default::default(),
+        }
+    }
+
+    /// The animation currently associated with this effect, if any.
+    pub(crate) fn associated_animation(&self) -> Option<DomRoot<crate::dom::types::Animation>> {
+        self.associated_animation.get()
+    }
+
+    /// Record that this effect is now associated with the given animation.
+    pub(crate) fn set_associated_animation(&self, animation: &crate::dom::types::Animation) {
+        self.associated_animation.set(Some(animation));
+    }
+
+    /// Clear this effect's association if it currently points to the given animation.
+    pub(crate) fn clear_associated_animation(&self, animation: &crate::dom::types::Animation) {
+        if let Some(current) = self.associated_animation.get() {
+            if std::ptr::eq(&*current, animation) {
+                self.associated_animation.set(None);
+            }
         }
     }
 
