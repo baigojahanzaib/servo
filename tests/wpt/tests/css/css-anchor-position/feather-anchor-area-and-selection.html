@@ -1,0 +1,89 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Anchor area geometry and already laid-out siblings</title>
+<link rel="help" href="https://drafts.csswg.org/css-anchor-position-1/#position-area">
+<link rel="help" href="https://drafts.csswg.org/css-anchor-position-1/#acceptable-anchor-element">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+body { margin:0 }
+.host { position:relative; display:flow-root; width:400px; height:300px; }
+.source { anchor-name:--a; width:100px; height:40px; margin:60px 0 0 80px; }
+.target { position:absolute; position-anchor:--a; width:30px; height:20px; }
+</style>
+<div id="fixtures"></div>
+<script>
+"use strict";
+function fixture(t, hostCSS="", sourceCSS="", targetCSS="", following=false) {
+  const host=document.createElement("div"), source=document.createElement("div"), target=document.createElement("div");
+  host.className="host"; source.className="source"; target.className="target";
+  host.style.cssText=hostCSS; source.style.cssText=sourceCSS; target.style.cssText=targetCSS;
+  if (following) host.append(target,source); else host.append(source,target);
+  fixtures.append(host); t.add_cleanup(()=>host.remove());
+  return {host,source,target};
+}
+const rect=e=>e.getBoundingClientRect();
+const center=(r,axis)=>axis==="x"?(r.left+r.right)/2:(r.top+r.bottom)/2;
+const near=(a,b,m)=>assert_approx_equals(a,b,.02,m);
+for (const [area,x,y] of [["top left","left","top"],["bottom right","right","bottom"],["top","center","top"],["bottom","center","bottom"],["left","left","center"],["right","right","center"],["center","center","center"],["span-all","center","center"]]) {
+  test(t=>{
+    const {source,target}=fixture(t,"","",`position-area:${area}`);
+    const a=rect(source), b=rect(target);
+    near(x==="left"?b.right:x==="right"?b.left:center(b,"x"),x==="left"?a.left:x==="right"?a.right:center(a,"x"),"horizontal alignment");
+    near(y==="top"?b.bottom:y==="bottom"?b.top:center(b,"y"),y==="top"?a.top:y==="bottom"?a.bottom:center(a,"y"),"vertical alignment");
+  },"position-area: "+area);
+}
+test(t=>{
+  const {host,source,target}=fixture(t,"","","position-area:bottom center;width:100%;height:50%");
+  const a=rect(source), b=rect(target), h=rect(host);
+  near(b.width,a.width,"percentage width uses the area");
+  near(b.height,(h.bottom-a.bottom)/2,"percentage height uses the area");
+},"percentage sizing resolves against the selected region");
+test(t=>{
+  const {source,target}=fixture(t,"","","position-area:bottom center;left:10%;top:5px;align-self:start;justify-self:start;margin:auto");
+  const a=rect(source), b=rect(target);
+  near(b.left,a.left+10,"percentage inset uses region width");
+  near(b.top,a.bottom+5,"inset measured from region start");
+},"explicit insets and auto margins within an area");
+test(t=>{
+  const {source,target}=fixture(t,"writing-mode:vertical-rl","","position-area:block-end center");
+  const a=rect(source), b=rect(target);
+  near(b.right,a.left,"vertical-rl block-end is left");
+  near(center(b,"y"),center(a,"y"),"inline center is vertical");
+},"logical area follows vertical containing-block writing mode");
+test(t=>{
+  const {source,target}=fixture(t,"direction:rtl","margin-right:80px","position-area:inline-start center");
+  const a=rect(source), b=rect(target);
+  near(b.left,a.right,"RTL inline-start is right");
+  near(center(b,"y"),center(a,"y"),"block center");
+},"logical area follows RTL direction");
+test(t=>{
+  const {host,target}=fixture(t,"","margin-left:0;width:40px","position-area:bottom center;width:200px");
+  near(rect(target).left,rect(host).left,"overflow shifts into original block");
+},"area overflow shifts to the original containing block");
+test(t=>{
+  const {source,target}=fixture(t,"","","position-area:bottom center");
+  near(rect(target).top,rect(source).bottom,"initial");
+  source.style.height="85px";
+  near(rect(target).top,rect(source).bottom,"resize");
+},"position-area responds to source size changes");
+test(t=>{
+  const {source,target}=fixture(t,"","","width:anchor-size(width,13px);left:anchor(right,7px);top:0",true);
+  near(rect(target).width,rect(source).width,"later in-flow source width");
+  near(rect(target).left,rect(source).right,"later in-flow source edge");
+},"a following in-flow sibling is already laid out");
+test(t=>{
+  const {host,source,target}=fixture(t,"","","width:anchor-size(width,13px);top:0;left:0");
+  const later=source.cloneNode(); later.style.width="150px"; host.append(later);
+  near(rect(target).width,150,"last acceptable in-flow anchor wins");
+  later.remove(); near(rect(target).width,100,"fallback to remaining source");
+},"last in-flow sibling is selected even after the target");
+test(t=>{
+  const {source,target}=fixture(t,"anchor-scope:all","","width:anchor-size(width,13px);top:0;left:0");
+  near(rect(target).width,rect(source).width,"same scoped subtree");
+},"a shared scope does not hide a sibling anchor");
+test(t=>{
+  const {target}=fixture(t,"","anchor-scope:all","width:anchor-size(width,13px);top:0;left:0");
+  near(rect(target).width,13,"source-private scope hides its name");
+},"a source scope hides its anchor from a sibling");
+</script>
