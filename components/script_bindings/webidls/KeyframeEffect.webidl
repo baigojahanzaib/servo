@@ -10,7 +10,7 @@ interface KeyframeEffect : AnimationEffect {
               optional (unrestricted double or KeyframeEffectOptions) options = {});
   [Throws] constructor(KeyframeEffect source);
              attribute Element?           target;
-//   attribute CSSOMString?       pseudoElement;
+  [Throws] attribute CSSOMString?       pseudoElement;
              attribute CompositeOperation composite;
              attribute IterationCompositeOperation iterationComposite;
    [Throws] sequence<object> getKeyframes();
