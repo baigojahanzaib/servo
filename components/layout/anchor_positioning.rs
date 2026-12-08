@@ -313,68 +313,81 @@ fn match_anchor_source(source: &crate::fragment_tree::BoxFragment, name: &Dashed
     AnchorScan::Found(source.border_rect())
 }
 
+struct AnchorUnion {
+    owner: Option<crate::fragment_tree::Tag>,
+    rect: Option<crate::geom::PhysicalRect<Au>>,
+}
+
 fn scan_anchor_candidates(
     fragments: &[Fragment],
     name: &DashedIdent,
     scope: &style::rule_tree::CascadeLevel,
     offset: crate::geom::PhysicalVec<Au>,
-) -> AnchorScan {
+    union: &mut AnchorUnion,
+) -> bool {
     // Nested fragments are positioned relative to their parent's content
-    // rect, so ancestor origins accumulate while descending. Fragmented
-    // anchors (e.g. an inline box wrapping across lines) produce one
-    // fragment per line; per spec the anchor rectangle is the union of
-    // all of them, so scanning continues past the first match.
-    let mut union_rect: Option<crate::geom::PhysicalRect<Au>> = None;
-    let mut merge = |scan: AnchorScan, union_rect: &mut Option<crate::geom::PhysicalRect<Au>>| {
-        if let AnchorScan::Found(rect) = scan {
-            *union_rect = Some(match *union_rect {
-                Some(existing) => existing.union(&rect),
-                None => rect,
-            });
+    // rect, so ancestor origins accumulate while descending. A fragmented
+    // anchor (e.g. an inline box wrapping across lines) produces one
+    // fragment per line; per spec the anchor rectangle is the union of all
+    // of them, so scanning continues past the first match. When several
+    // elements carry the same anchor name the last one in tree order wins
+    // (reverse iteration establishes it first) — only its own fragments
+    // union together.
+    //
+    // Returns true if a blocking (unsuitable) anchor source was found.
+    let mut merge = |tag: Option<crate::fragment_tree::Tag>, rect: crate::geom::PhysicalRect<Au>, union: &mut AnchorUnion| {
+        match union.owner {
+            None => {
+                union.owner = tag;
+                union.rect = Some(match union.rect {
+                    Some(existing) => existing.union(&rect),
+                    None => rect,
+                });
+            },
+            Some(owner) if Some(owner) == tag => {
+                union.rect = Some(match union.rect {
+                    Some(existing) => existing.union(&rect),
+                    None => rect,
+                });
+            },
+            _ => {},
         }
     };
     for fragment in fragments.iter().rev() {
         match fragment {
             Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => {
                 let child_offset = offset + box_fragment.content_rect().origin.to_vector();
-                match scan_anchor_candidates(&box_fragment.children, name, scope, child_offset) {
-                    scan @ AnchorScan::Found(_) => merge(scan, &mut union_rect),
-                    AnchorScan::Blocked => return AnchorScan::Blocked,
-                    AnchorScan::Skip => {},
+                if scan_anchor_candidates(&box_fragment.children, name, scope, child_offset, union) {
+                    return true;
                 }
                 match match_anchor_source(box_fragment, name, scope) {
                     AnchorScan::Found(rect) => {
-                        merge(AnchorScan::Found(rect.translate(offset)), &mut union_rect);
+                        merge(box_fragment.base.tag, rect.translate(offset), union);
                     },
-                    AnchorScan::Blocked => return AnchorScan::Blocked,
+                    AnchorScan::Blocked => return true,
                     AnchorScan::Skip => {},
                 }
             },
             Fragment::Positioning(positioning) => {
                 let child_offset = offset + positioning_fragment_content_origin(positioning);
-                match scan_anchor_candidates(&positioning.children, name, scope, child_offset) {
-                    scan @ AnchorScan::Found(_) => merge(scan, &mut union_rect),
-                    AnchorScan::Blocked => return AnchorScan::Blocked,
-                    AnchorScan::Skip => {},
+                if scan_anchor_candidates(&positioning.children, name, scope, child_offset, union) {
+                    return true;
                 }
             },
             Fragment::LayoutRoot(layout_root) => {
                 let inner = layout_root.inner_box_fragment();
                 match match_anchor_source(&inner, name, scope) {
                     AnchorScan::Found(rect) => {
-                        merge(AnchorScan::Found(rect.translate(offset)), &mut union_rect);
+                        merge(inner.base.tag, rect.translate(offset), union);
                     },
-                    AnchorScan::Blocked => return AnchorScan::Blocked,
+                    AnchorScan::Blocked => return true,
                     AnchorScan::Skip => {},
                 }
             },
             _ => {},
         }
     }
-    match union_rect {
-        Some(rect) => AnchorScan::Found(rect),
-        None => AnchorScan::Skip,
-    }
+    false
 }
 
 fn positioning_fragment_content_origin(
@@ -411,10 +424,9 @@ impl Resolver<'_> {
         // contexts are not direct children of the containing block, so the
         // scan descends through box children. Reverse document order keeps
         // the last matching name winning, as before.
-        match scan_anchor_candidates(self.candidates, name, scope, crate::geom::PhysicalVec::zero()) {
-            AnchorScan::Found(rect) => Some(rect),
-            _ => None,
-        }
+        let mut union = AnchorUnion { owner: None, rect: None };
+        scan_anchor_candidates(self.candidates, name, scope, crate::geom::PhysicalVec::zero(), &mut union);
+        union.rect
     }
 
     fn size(&self, name: &TreeScoped<DashedIdent>, keyword: AnchorSizeKeyword, property_axis: PhysicalAxis) -> Option<Length> {
