@@ -1154,30 +1154,68 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
         let was_finished = self.finished.get();
         match current_time {
             Some(time) => {
-                if was_idle {
-                    if let Some(effect) = self.associated_effect.get() {
-                        effect.register_with_animation_manager(&self);
-                    }
-                }
-                let was_paused = self.hold_time.get().is_some() && self.start_time.get().is_none();
-                if was_idle || was_paused || self.playback_rate.get() == 0.0 {
-                    // Idle and paused animations remain held at the seek position.
-                    // The compiled stylo entry is a static snapshot while held, so
-                    // update it too; otherwise computed style keeps reflecting the
-                    // pre-seek position.
+                if self.pending_task.get() == PendingAnimationTask::Pause {
+                    // <https://drafts.csswg.org/web-animations-2/#setting-the-current-time-of-an-animation>
+                    // Seeking with a pending pause task synchronously completes the
+                    // pause operation: hold at the seek time, apply any pending
+                    // playback rate, unresolved the start time, and cancel the
+                    // pending task.
                     self.hold_time.set(Some(*time));
+                    let applied_pending_playback_rate = self.apply_pending_playback_rate();
+                    self.start_time.set(None);
+                    self.zero_rate_frozen.set(false);
+                    self.pending_task.set(PendingAnimationTask::None);
+                    self.ready_task_pending.set(false);
                     self.set_compiled_paused_progress(*time);
+                    if applied_pending_playback_rate {
+                        if let Some(effect) = self.associated_effect.get() {
+                            crate::dom::document::animation_manager::update_script_animation_timing(
+                                &effect,
+                                Some(cx),
+                            );
+                        }
+                    }
+                    self.resolve_ready_promise(cx);
                 } else {
-                    self.hold_time.set(Some(*time));
-                    if let Some(timeline_time) = self.timeline_current_time_ms() {
-                        let start_time = timeline_time - *time / self.playback_rate.get();
-                        self.start_time.set(Some(start_time));
-                        self.hold_time.set(None);
-                        self.set_compiled_started_at(*time, timeline_time);
+                    // A seek commits any pending playback rate first: the recomputed
+                    // start time must use the rate playback will actually continue with
+                    // (<https://drafts.csswg.org/web-animations-1/#seeking>, and the
+                    // pausing-animation case in setting-the-current-time-of-an-animation.html).
+                    self.apply_pending_playback_rate();
+                    if was_idle {
+                        if let Some(effect) = self.associated_effect.get() {
+                            effect.register_with_animation_manager(&self);
+                        }
+                    }
+                    let was_paused = self.hold_time.get().is_some() && self.start_time.get().is_none();
+                    if was_idle || was_paused || self.playback_rate.get() == 0.0 {
+                        // Idle and paused animations remain held at the seek position.
+                        // The compiled stylo entry is a static snapshot while held, so
+                        // update it too; otherwise computed style keeps reflecting the
+                        // pre-seek position.
+                        self.hold_time.set(Some(*time));
+                        self.set_compiled_paused_progress(*time);
+                    } else {
+                        self.hold_time.set(Some(*time));
+                        if let Some(timeline_time) = self.timeline_current_time_ms() {
+                            let start_time = timeline_time - *time / self.playback_rate.get();
+                            self.start_time.set(Some(start_time));
+                            self.hold_time.set(None);
+                            self.set_compiled_started_at(*time, timeline_time);
+                        }
                     }
                 }
             },
             None => {
+                // <https://drafts.csswg.org/web-animations-2/#setting-the-current-time-of-an-animation>
+                // Setting the current time to an unresolved time value throws when the
+                // current time is resolved; when it is already unresolved the assignment
+                // is a no-op.
+                if self.compute_current_time().is_some() {
+                    return Err(script_bindings::error::Error::Type(
+                        c"Cannot set the current time of an animation with a resolved current time to null".to_owned(),
+                    ));
+                }
                 self.start_time.set(None);
                 self.hold_time.set(None);
             },
