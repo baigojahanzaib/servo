@@ -564,6 +564,17 @@ impl<'dom> style::dom::TElement for ServoDangerousStyleElement<'dom> {
                 return true;
             }
 
+            // `position-try-fallbacks` options are cascade-resolved into
+            // per-option styles when the layout box tree is built, so any
+            // change to them (or the order they are applied in) must rebuild
+            // the box tree rather than updating styles in place.
+            if old.get_position().position_try_fallbacks !=
+                new.get_position().position_try_fallbacks ||
+                old.get_position().position_try_order != new.get_position().position_try_order
+            {
+                return true;
+            }
+
             // Only consider changes to the `quotes` attribute if they actually apply to this
             // style (if it is a pseudo-element that supports it).
             if matches!(

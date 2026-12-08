@@ -17,7 +17,13 @@ use style::computed_values::position::T as Position;
 use style::logical_geometry::{LogicalAxis, PhysicalSide, WritingMode};
 use style::properties::ComputedValues;
 use style::values::specified::align::AlignFlags;
-use style::values::specified::position::{PositionArea, PositionTryFallbacksItem};
+use style::values::specified::position::{
+    PositionArea, PositionTryFallbacksItem, PositionTryFallbacksTryTacticKeyword,
+};
+
+use layout_api::{LayoutElement as _, LayoutNode as _};
+
+use script::layout_dom::ServoLayoutNode;
 
 use crate::PropagatedBoxTreeData;
 use crate::anchor_positioning;
@@ -141,6 +147,87 @@ pub(crate) struct HoistedAbsolutelyPositionedBox {
     pub original_parent_writing_mode: WritingMode,
 }
 
+
+/// Resolve the `position-try-fallbacks` options of this element into fully
+/// cascaded styles, one per applicable option in list order. This runs at
+/// construction time because stylo's `resolve_position_try` needs the DOM
+/// element (for tree-scoped `@position-try` rule lookup) and layout proper is
+/// DOM-agnostic. Options that fail to resolve are dropped, matching the
+/// spec's treatment of invalid fallback entries.
+#[allow(unsafe_code)]
+pub(crate) fn resolve_position_try_styles(
+    context: &LayoutContext,
+    node_info: &NodeAndStyleInfo,
+) -> Vec<ServoArc<ComputedValues>> {
+    if !pref!(layout_css_anchor_positioning_enabled) {
+        return Vec::new();
+    }
+    let style = &node_info.style;
+    let fallbacks = &style.get_position().position_try_fallbacks.value.0;
+    if fallbacks.is_empty() {
+        return Vec::new();
+    }
+
+
+    let Some(element) = node_info.node.as_element() else {
+        return Vec::new();
+    };
+    // SAFETY: box construction runs on the layout thread with exclusive DOM
+    // access, and the resolution below only reads style and cascade data.
+    let element = unsafe { element.dangerous_style_element() };
+    let stylist = context.style_context.stylist;
+    let guards = &context.style_context.guards;
+    fallbacks
+        .iter()
+        .filter_map(|item| {
+            stylist.resolve_position_try(
+                style,
+                guards,
+                style::rule_tree::CascadeLevel::same_tree_author_normal(),
+                element,
+                item,
+            )
+        })
+        .collect()
+}
+
+
+/// Re-resolution entry point for in-place style repair: mutations do not
+/// rebuild the box tree, so the pre-resolved fallback styles must be
+/// recomputed when the element's style is repaired in place.
+#[allow(unsafe_code)]
+pub(crate) fn resolve_position_try_styles_for_repair(
+    context: &style::context::SharedStyleContext,
+    node: &ServoLayoutNode,
+    style: &ServoArc<ComputedValues>,
+) -> Vec<ServoArc<ComputedValues>> {
+    if !pref!(layout_css_anchor_positioning_enabled) {
+        return Vec::new();
+    }
+    let fallbacks = &style.get_position().position_try_fallbacks.value.0;
+    if fallbacks.is_empty() {
+        return Vec::new();
+    }
+    let Some(element) = node.as_element() else {
+        return Vec::new();
+    };
+    // SAFETY: style repair runs on the layout thread with exclusive DOM
+    // access, and the resolution below only reads style and cascade data.
+    let element = unsafe { element.dangerous_style_element() };
+    fallbacks
+        .iter()
+        .filter_map(|item| {
+            context.stylist.resolve_position_try(
+                style,
+                &context.guards,
+                style::rule_tree::CascadeLevel::same_tree_author_normal(),
+                element,
+                item,
+            )
+        })
+        .collect()
+}
+
 impl AbsolutelyPositionedBox {
     pub fn new(context: IndependentFormattingContext) -> Self {
         Self { context }
@@ -152,17 +239,19 @@ impl AbsolutelyPositionedBox {
         display_inside: DisplayInside,
         contents: Contents,
     ) -> Self {
+        let mut context_ifc = IndependentFormattingContext::construct(
+            context,
+            node_info,
+            display_inside,
+            contents,
+            // Text decorations are not propagated to any out-of-flow descendants. In addition,
+            // absolutes don't affect the size of ancestors so it is fine to allow descendent
+            // tables to resolve percentage columns.
+            PropagatedBoxTreeData::default(),
+        );
+        context_ifc.position_try_styles = resolve_position_try_styles(context, node_info);
         Self {
-            context: IndependentFormattingContext::construct(
-                context,
-                node_info,
-                display_inside,
-                contents,
-                // Text decorations are not propagated to any out-of-flow descendants. In addition,
-                // absolutes don't affect the size of ancestors so it is fine to allow descendent
-                // tables to resolve percentage columns.
-                PropagatedBoxTreeData::default(),
-            ),
+            context: context_ifc,
         }
     }
 
@@ -658,25 +747,18 @@ impl HoistedAbsolutelyPositionedBox {
     ) -> Fragment {
         // Position-try fallback: lay out with the base style first, and if
         // the margin box overflows the inset-modified containing block, try
-        // each position-area fallback in order. The first fully contained
-        // option wins; if none fits, the base layout is kept, per the
-        // fallback algorithm's final step. Scroll-offset memory, try tactics,
-        // @position-try rules and position-try-order remain future work.
-        let fallbacks: Vec<PositionArea> = if pref!(layout_css_anchor_positioning_enabled) {
+        // each fallback option's pre-resolved style in order. The first fully
+        // contained option wins; if none fits, the base layout is kept, per
+        // the fallback algorithm's final step. The styles were cascade-resolved
+        // at box construction time (including `@position-try` rules and try
+        // tactics, which the cascade applies exactly). Scroll-offset memory
+        // and position-try-order remain future work.
+        let fallbacks: Vec<ServoArc<ComputedValues>> = if pref!(layout_css_anchor_positioning_enabled) {
             self.absolutely_positioned_box
                 .borrow()
                 .context
-                .style()
-                .get_position()
-                .position_try_fallbacks
-                .value
-                .0
-                .iter()
-                .filter_map(|item| match item {
-                    PositionTryFallbacksItem::PositionArea(area) => Some(*area),
-                    _ => None,
-                })
-                .collect()
+                .position_try_styles
+                .clone()
         } else {
             Vec::new()
         };
@@ -692,13 +774,13 @@ impl HoistedAbsolutelyPositionedBox {
             return fragment;
         }
 
-        for fallback in &fallbacks {
+        for try_style in &fallbacks {
             let (retry, contained) = self.layout_once(
                 layout_context,
                 hoisted_absolutes_from_children,
                 absolute_containing_block,
                 preceding_fragments,
-                Some(*fallback),
+                Some(try_style.clone()),
             );
             if contained {
                 return retry;
@@ -721,31 +803,34 @@ impl HoistedAbsolutelyPositionedBox {
         hoisted_absolutes_from_children: &mut Vec<HoistedAbsolutelyPositionedBox>,
         absolute_containing_block: &AbsoluteContainingBlock,
         preceding_fragments: &[Fragment],
-        position_area_override: Option<PositionArea>,
+        try_style_override: Option<ServoArc<ComputedValues>>,
     ) -> (Fragment, bool) {
         let absolutely_positioned_box = self.absolutely_positioned_box.borrow();
         let independent_formatting_context = &absolutely_positioned_box.context;
 
-        let original_containing_block_rect =
-            absolute_containing_block.rect_for_item(independent_formatting_context.style());
         let containing_block_style = absolute_containing_block.style();
         // Use a private used-value style for the anchor-dependent longhands.
         // Keep the author/computed style on the layout box and final fragment.
         // Resolution runs for both fragment and initial-containing-block
         // containing blocks: in either case `preceding_fragments` is the
         // containing block's own child list, so the scan set is correct.
+        let input_style = try_style_override
+            .as_deref()
+            .unwrap_or_else(|| independent_formatting_context.style());
+        let original_containing_block_rect =
+            absolute_containing_block.rect_for_item(input_style);
         let resolved_style = if pref!(layout_css_anchor_positioning_enabled) &&
-            !independent_formatting_context.style().in_top_layer() &&
+            !input_style.in_top_layer() &&
             !independent_formatting_context.layout_style().is_table() &&
-            independent_formatting_context.style().get_box().position == Position::Absolute
+            input_style.get_box().position == Position::Absolute
         {
             anchor_positioning::resolve_absolute_style(
-                independent_formatting_context.style(),
+                input_style,
                 &containing_block_style,
                 original_containing_block_rect,
                 preceding_fragments,
                 &self.fragment,
-                position_area_override,
+                try_style_override.is_some(),
             )
         } else {
             None
@@ -914,7 +999,10 @@ impl IndependentFormattingContext {
         let cbis = containing_block.size.inline;
         let cbbs = containing_block.size.block;
         let containing_block_writing_mode = containing_block.style.writing_mode;
-        let style = self.style().clone();
+        let style = match resolved_style {
+            Some(resolved) => ServoArc::new(resolved.style.clone()),
+            None => self.style().clone(),
+        };
         let layout_style = resolved_style
             .map(|resolved| LayoutStyle::Default(&resolved.style))
             .unwrap_or_else(|| self.layout_style());
@@ -1589,6 +1677,11 @@ impl LayoutRootLayoutInputs {
         Ok(())
     }
 }
+
+/// Swap resolved inset and margin values across each axis named by the try
+/// tactics, using the element's writing mode to map logical axes to physical
+/// sides. flip-start cross-axis swapping is approximated as no-op here; the
+/// dominant flip-block/flip-inline cases are exact.
 
 enum AbsoluteContainingBlock<'a> {
     Fragment(&'a BoxFragment),
