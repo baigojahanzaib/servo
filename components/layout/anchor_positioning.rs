@@ -5,7 +5,7 @@
 //! Experimental used-value resolution for CSS Anchor Positioning.
 //!
 //! This first geometry lane intentionally handles only already laid-out,
-//! preceding in-flow box fragments in the absolute's own containing block,
+//! direct in-flow box fragments in the absolute's own containing block,
 //! with an explicit fragment name or named position-anchor. It does not
 //! establish general tree-scoped anchor lookup, out-of-flow dependency
 //! ordering, fragmented anchors, position-area or position-try behavior.
@@ -182,16 +182,18 @@ pub(crate) fn resolve_absolute_style(
         return None;
     }
 
-    // The placeholder identifies the original tree position, unlike the
-    // hoisted fragments appended after layout. Only a direct preceding
-    // in-flow box is currently eligible. Never infer an order from pointer
-    // addresses, recurse through an unresolved absolute or use a later box.
-    let preceding = if style.get_box().anchor_scope.is_none() &&
-        containing_style.get_box().anchor_scope.is_none()
-    {
-        fragments.iter().position(|f| {
+    // The original placeholder must belong directly to this fragment list.
+    // Every in-flow sibling has already been laid out before this absolute
+    // batch, including siblings occurring later in tree order. A shared
+    // containing-block scope does not separate these direct siblings.
+    // Still reject a private scope on the target; nested target ancestry
+    // and complete CSS tree-scoping require additional DOM information.
+    let candidates = if style.get_box().anchor_scope.is_none() &&
+        fragments.iter().any(|f| {
             matches!(f, Fragment::AbsoluteOrFixedPositionedPlaceholder(p) if p.ptr_eq(placeholder))
-        }).map_or(&[][..], |i| &fragments[..i])
+        })
+    {
+        fragments
     } else {
         &[]
     };
@@ -199,7 +201,7 @@ pub(crate) fn resolve_absolute_style(
         style,
         containing_mode: containing_style.writing_mode,
         containing_rect,
-        preceding,
+        candidates,
     };
     Some(ResolvedAbsoluteStyle {
         style: resolver.resolve_style(),
@@ -211,7 +213,7 @@ struct Resolver<'a> {
     style: &'a ComputedValues,
     containing_mode: WritingMode,
     containing_rect: PhysicalRect<Au>,
-    preceding: &'a [Fragment],
+    candidates: &'a [Fragment],
 }
 
 impl Resolver<'_> {
@@ -227,14 +229,26 @@ impl Resolver<'_> {
             (name, &default.scope)
         };
 
-        for fragment in self.preceding.iter().rev() {
+        for fragment in self.candidates.iter().rev() {
             let source = match fragment {
                 Fragment::Box(source) | Fragment::Float(source) => source,
                 _ => continue,
             };
             let style = source.style();
+            // A previously laid-out absolute may be present in a later
+            // hoisted batch. Do not use it until dependency order is tracked.
+            if style.get_box().position.is_absolutely_positioned() {
+                continue;
+            }
             let names = &style.get_box().anchor_name;
             if &names.scope != scope || !names.value.0.iter().any(|n| n == name) {
+                continue;
+            }
+
+            // A private scope on the source hides its name from siblings.
+            // For now treat any non-none source scope as a boundary; matching
+            // a name-specific scope and exact tree roots remains future work.
+            if !style.get_box().anchor_scope.is_none() {
                 continue;
             }
 
@@ -244,11 +258,9 @@ impl Resolver<'_> {
             let tag = source.base.tag?;
             if tag.pseudo_element_chain.primary.is_some() ||
                 tag.pseudo_element_chain.secondary.is_some() ||
-                style.get_box().position.is_absolutely_positioned() ||
                 source.base.flags.intersects(
                     FragmentFlags::IS_COLLAPSED | FragmentFlags::IS_FLEX_OR_GRID_ITEM
                 ) ||
-                !style.get_box().anchor_scope.is_none() ||
                 style.has_effective_transform_or_perspective(source.base.flags)
             {
                 return None;
