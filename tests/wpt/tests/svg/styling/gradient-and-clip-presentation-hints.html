@@ -1,0 +1,68 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>SVG gradient stop and clip-rule presentation attributes participate in the cascade</title>
+<link rel="help" href="https://svgwg.org/svg2-draft/styling.html#PresentationAttributes">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+  <defs>
+    <linearGradient id="gradient"><stop id="stop" stop-color="red" stop-opacity="0.25"/></linearGradient>
+    <clipPath id="clip"><path id="path" d="M0 0H10V10Z" clip-rule="evenodd"/></clipPath>
+  </defs>
+  <rect width="10" height="10" fill="url(#gradient)"/>
+</svg>
+<script>
+"use strict";
+const stop = document.getElementById("stop");
+const path = document.getElementById("path");
+function computed(element, property) {
+  return getComputedStyle(element).getPropertyValue(property);
+}
+const cases = [
+  [stop, "stop-color", "red", "rgb(255, 0, 0)", "blue", "rgb(0, 0, 255)", "lime", "rgb(0, 255, 0)", "rgb(0, 0, 0)"],
+  [stop, "stop-opacity", "0.25", "0.25", "0.75", "0.75", "0.5", "0.5", "1"],
+  [path, "clip-rule", "evenodd", "evenodd", "nonzero", "nonzero", "evenodd", "evenodd", "nonzero"],
+];
+for (const [element, name, initial, initialComputed, changed, changedComputed, inline, inlineComputed, fallback] of cases) {
+  function reset(t) {
+    element.style.removeProperty(name);
+    element.removeAttributeNS("urn:test", name);
+    element.setAttribute(name, initial);
+    t.add_cleanup(() => {
+      element.style.removeProperty(name);
+      element.removeAttributeNS("urn:test", name);
+      element.setAttribute(name, initial);
+    });
+  }
+  test(t => {
+    reset(t);
+    assert_equals(computed(element, name), initialComputed);
+  }, name + ": presentation attribute supplies the computed value");
+  test(t => {
+    reset(t);
+    assert_equals(computed(element, name), initialComputed);
+    element.setAttribute(name, changed);
+    assert_equals(computed(element, name), changedComputed);
+  }, name + ": attribute mutation invalidates the computed value");
+  test(t => {
+    reset(t);
+    element.setAttribute(name, changed);
+    element.style.setProperty(name, inline);
+    assert_equals(computed(element, name), inlineComputed);
+    element.style.removeProperty(name);
+    assert_equals(computed(element, name), changedComputed);
+  }, name + ": inline CSS overrides the presentation attribute");
+  test(t => {
+    reset(t);
+    assert_equals(computed(element, name), initialComputed);
+    element.removeAttribute(name);
+    assert_equals(computed(element, name), fallback);
+  }, name + ": attribute removal restores the fallback");
+  test(t => {
+    reset(t);
+    element.removeAttribute(name);
+    element.setAttributeNS("urn:test", "test:" + name, initial);
+    assert_equals(computed(element, name), fallback);
+  }, name + ": foreign namespaced attributes do not participate");
+}
+</script>

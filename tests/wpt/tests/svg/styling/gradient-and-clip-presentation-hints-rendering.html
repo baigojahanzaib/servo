@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Gradient and clipping presentation attributes match inline CSS</title>
+<link rel="match" href="gradient-and-clip-presentation-hints-ref.html">
+<link rel="help" href="https://svgwg.org/svg2-draft/styling.html#PresentationAttributes">
+<style>body { margin: 0; background: white; }</style>
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80">
+  <defs>
+    <linearGradient id="gradient" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="red" stop-opacity="1"/>
+      <stop offset=".5" stop-color="red" stop-opacity="1"/>
+      <stop offset=".5" stop-color="blue" stop-opacity=".5"/>
+      <stop offset="1" stop-color="blue" stop-opacity=".5"/>
+    </linearGradient>
+    <clipPath id="clip">
+      <path d="M0 0H120V80H0Z M40 20H80V60H40Z" clip-rule="evenodd"/>
+    </clipPath>
+  </defs>
+  <rect width="120" height="80" fill="url(#gradient)" clip-path="url(#clip)"/>
+</svg>
