@@ -17,7 +17,9 @@ use style::computed_values::position::T as Position;
 use style::logical_geometry::{LogicalAxis, PhysicalSide, WritingMode};
 use style::properties::ComputedValues;
 use style::values::specified::align::AlignFlags;
-use style::values::specified::position::{PositionArea, PositionTryFallbacksItem};
+use style::values::specified::position::{
+    PositionArea, PositionTryFallbacksItem, PositionTryFallbacksTryTacticKeyword,
+};
 
 use crate::PropagatedBoxTreeData;
 use crate::anchor_positioning;
@@ -662,24 +664,53 @@ impl HoistedAbsolutelyPositionedBox {
         // option wins; if none fits, the base layout is kept, per the
         // fallback algorithm's final step. Scroll-offset memory, try tactics,
         // @position-try rules and position-try-order remain future work.
-        let fallbacks: Vec<PositionArea> = if pref!(layout_css_anchor_positioning_enabled) {
-            self.absolutely_positioned_box
-                .borrow()
-                .context
-                .style()
-                .get_position()
-                .position_try_fallbacks
-                .value
-                .0
-                .iter()
-                .filter_map(|item| match item {
-                    PositionTryFallbacksItem::PositionArea(area) => Some(*area),
-                    _ => None,
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let base_area = self
+            .absolutely_positioned_box
+            .borrow()
+            .context
+            .style()
+            .get_position()
+            .position_area;
+        let base_wm = self
+            .absolutely_positioned_box
+            .borrow()
+            .context
+            .style()
+            .writing_mode;
+        // Each try option reduces to a position-area override plus the list
+        // of try tactics to apply to the resolved insets and margins. A bare
+        // tactic keeps the base position-area (flipped); @position-try rule
+        // references are not yet resolved and reduce to their tactics only.
+        let fallbacks: Vec<(PositionArea, Vec<PositionTryFallbacksTryTacticKeyword>)> =
+            if pref!(layout_css_anchor_positioning_enabled) {
+                self.absolutely_positioned_box
+                    .borrow()
+                    .context
+                    .style()
+                    .get_position()
+                    .position_try_fallbacks
+                    .value
+                    .0
+                    .iter()
+                    .filter_map(|item| match item {
+                        PositionTryFallbacksItem::PositionArea(area) => Some((*area, Vec::new())),
+                        PositionTryFallbacksItem::IdentAndOrTactic(ident_and_tactic) => {
+                            if ident_and_tactic.try_tactic.is_empty() {
+                                return None;
+                            }
+                            let mut area = base_area;
+                            let mut tactics = Vec::new();
+                            for tactic in ident_and_tactic.try_tactic.iter() {
+                                area = area.with_tactic(base_wm, *tactic);
+                                tactics.push(*tactic);
+                            }
+                            Some((area, tactics))
+                        },
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
 
         let (fragment, base_contained) = self.layout_once(
             layout_context,
@@ -692,13 +723,13 @@ impl HoistedAbsolutelyPositionedBox {
             return fragment;
         }
 
-        for fallback in &fallbacks {
+        for (area, tactics) in &fallbacks {
             let (retry, contained) = self.layout_once(
                 layout_context,
                 hoisted_absolutes_from_children,
                 absolute_containing_block,
                 preceding_fragments,
-                Some(*fallback),
+                Some((*area, tactics.clone())),
             );
             if contained {
                 return retry;
@@ -721,7 +752,7 @@ impl HoistedAbsolutelyPositionedBox {
         hoisted_absolutes_from_children: &mut Vec<HoistedAbsolutelyPositionedBox>,
         absolute_containing_block: &AbsoluteContainingBlock,
         preceding_fragments: &[Fragment],
-        position_area_override: Option<PositionArea>,
+        position_area_override: Option<(PositionArea, Vec<PositionTryFallbacksTryTacticKeyword>)>,
     ) -> (Fragment, bool) {
         let absolutely_positioned_box = self.absolutely_positioned_box.borrow();
         let independent_formatting_context = &absolutely_positioned_box.context;
@@ -745,11 +776,24 @@ impl HoistedAbsolutelyPositionedBox {
                 original_containing_block_rect,
                 preceding_fragments,
                 &self.fragment,
-                position_area_override,
+                position_area_override.as_ref().map(|(area, _)| *area),
             )
         } else {
             None
         };
+
+        // Try tactics transform the resolved geometry: swap the resolved
+        // inset and margin pairs across each flipped axis. Because anchor
+        // functions are already resolved to lengths at this point, the
+        // spec's anchor-side rewriting is absorbed; inset percentages were
+        // resolved against the unflipped containing block, which is exact
+        // for the auto/anchor cases that dominate usage.
+        let mut resolved_style = resolved_style;
+        if let Some((_, ref tactics)) = position_area_override &&
+            let Some(resolved) = resolved_style.as_mut()
+        {
+            apply_try_tactics(&mut resolved.style, tactics);
+        }
 
         // Position-area changes the actual containing block, not just its
         // insets. Percentage sizes, offsets and the child constraints must
@@ -1587,6 +1631,92 @@ impl LayoutRootLayoutInputs {
 
         shared_fragment.borrow_mut().fragment = Some(Fragment::Box(box_fragment));
         Ok(())
+    }
+}
+
+/// Swap resolved inset and margin values across each axis named by the try
+/// tactics, using the element's writing mode to map logical axes to physical
+/// sides. flip-start cross-axis swapping is approximated as no-op here; the
+/// dominant flip-block/flip-inline cases are exact.
+fn apply_try_tactics(
+    style: &mut ComputedValues,
+    tactics: &[PositionTryFallbacksTryTacticKeyword],
+) {
+    use style::logical_geometry::LogicalAxis;
+    let writing_mode = style.writing_mode;
+    for tactic in tactics {
+        let axis = match tactic {
+            PositionTryFallbacksTryTacticKeyword::FlipBlock => Some(LogicalAxis::Block),
+            PositionTryFallbacksTryTacticKeyword::FlipInline => Some(LogicalAxis::Inline),
+            PositionTryFallbacksTryTacticKeyword::FlipX => {
+                Some(if writing_mode.is_horizontal() {
+                    LogicalAxis::Inline
+                } else {
+                    LogicalAxis::Block
+                })
+            },
+            PositionTryFallbacksTryTacticKeyword::FlipY => {
+                Some(if writing_mode.is_vertical() {
+                    LogicalAxis::Inline
+                } else {
+                    LogicalAxis::Block
+                })
+            },
+            PositionTryFallbacksTryTacticKeyword::FlipStart => None,
+        };
+        let Some(axis) = axis else {
+            continue;
+        };
+        let (start, end) = match (axis, writing_mode.is_vertical()) {
+            (LogicalAxis::Block, false) => (PhysicalSide::Top, PhysicalSide::Bottom),
+            (LogicalAxis::Inline, false) => (PhysicalSide::Left, PhysicalSide::Right),
+            (LogicalAxis::Block, true) => (PhysicalSide::Right, PhysicalSide::Left),
+            (LogicalAxis::Inline, true) => (PhysicalSide::Top, PhysicalSide::Bottom),
+        };
+        let get_inset = |style: &ComputedValues, side: PhysicalSide| match side {
+            PhysicalSide::Top => style.get_position().top.clone(),
+            PhysicalSide::Right => style.get_position().right.clone(),
+            PhysicalSide::Bottom => style.get_position().bottom.clone(),
+            PhysicalSide::Left => style.get_position().left.clone(),
+        };
+        let get_margin = |style: &ComputedValues, side: PhysicalSide| match side {
+            PhysicalSide::Top => style.get_margin().margin_top.clone(),
+            PhysicalSide::Right => style.get_margin().margin_right.clone(),
+            PhysicalSide::Bottom => style.get_margin().margin_bottom.clone(),
+            PhysicalSide::Left => style.get_margin().margin_left.clone(),
+        };
+        let start_inset = get_inset(style, start);
+        let end_inset = get_inset(style, end);
+        let start_margin = get_margin(style, start);
+        let end_margin = get_margin(style, end);
+        {
+            let position = style.mutate_position();
+            match (start, end) {
+                (PhysicalSide::Top, PhysicalSide::Bottom) => {
+                    position.set_top(end_inset.clone());
+                    position.set_bottom(start_inset.clone());
+                },
+                (PhysicalSide::Left, PhysicalSide::Right) |
+                (PhysicalSide::Right, PhysicalSide::Left) => {
+                    position.set_left(end_inset.clone());
+                    position.set_right(start_inset.clone());
+                },
+                _ => {},
+            }
+            let margin = style.mutate_margin();
+            match (start, end) {
+                (PhysicalSide::Top, PhysicalSide::Bottom) => {
+                    margin.set_margin_top(end_margin.clone());
+                    margin.set_margin_bottom(start_margin.clone());
+                },
+                (PhysicalSide::Left, PhysicalSide::Right) |
+                (PhysicalSide::Right, PhysicalSide::Left) => {
+                    margin.set_margin_left(end_margin.clone());
+                    margin.set_margin_right(start_margin.clone());
+                },
+                _ => {},
+            }
+        }
     }
 }
 
