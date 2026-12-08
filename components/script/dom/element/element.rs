@@ -41,6 +41,7 @@ use script_bindings::trace::CustomTraceable;
 use script_bindings::cell::{DomRefCell, Ref, RefMut};
 use script_bindings::codegen::GenericBindings::AnimationBinding::AnimationMethods;
 use script_bindings::codegen::GenericBindings::KeyframeEffectBinding::KeyframeEffectMethods;
+use crate::dom::bindings::codegen::Bindings::AnimatableBinding::GetAnimationsOptions;
 use script_bindings::dom::UnrootedDom;
 use script_bindings::domstring::TracedDOMString;
 use script_bindings::reflector::DomObject;
@@ -5402,6 +5403,41 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
 
         // Step 7. Return animation.
         Ok(animation)
+    }
+    /// <https://drafts.csswg.org/web-animations-2/#dom-animatable-getanimations>
+    fn GetAnimations(&self, options: &GetAnimationsOptions) -> Vec<DomRoot<Animation>> {
+        // pseudoElement filtering other than the default (no pseudo target) is
+        // unsupported: pseudo-element targets are not implemented for script
+        // animations yet, so a request for a specific pseudo element matches
+        // nothing and the default matches all element-targeting animations.
+        if let Some(pseudo) = options.pseudoElement.as_ref() {
+            if !pseudo.str().is_empty() {
+                return Vec::new();
+            }
+        }
+        let node = self.upcast::<Node>();
+        self.owner_document()
+            .animation_manager()
+            .script_animations
+            .borrow()
+            .iter()
+            .filter(|(_animation, effect)| {
+                let Some(keyframe_effect) = effect.downcast::<KeyframeEffect>() else {
+                    return false;
+                };
+                let Some(target) = keyframe_effect.target_element() else {
+                    return false;
+                };
+                if keyframe_effect.target_pseudo_element().is_some() {
+                    return false;
+                }
+                if &*target == self {
+                    return true;
+                }
+                options.subtree && node.is_inclusive_ancestor_of(target.upcast::<Node>())
+            })
+            .map(|(animation, _effect)| animation.as_rooted())
+            .collect()
     }
 }
 
