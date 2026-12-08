@@ -14,7 +14,7 @@
 
 use app_units::Au;
 use style::Zero;
-use style::logical_geometry::{PhysicalAxis, PhysicalSide, WritingMode};
+use style::logical_geometry::{LogicalAxis, PhysicalAxis, PhysicalSide, WritingMode};
 use style::properties::ComputedValues;
 use style::values::DashedIdent;
 use style::values::computed::{Inset, Length, LengthPercentage, Margin, MaxSize, Size};
@@ -24,11 +24,11 @@ use style::values::generics::NonNegative;
 use style::values::generics::length::AnchorSizeKeyword;
 use style::values::generics::position::{AnchorSideKeyword, GenericAnchorSide, TreeScoped};
 use style::values::specified::align::AlignFlags;
-use style::values::specified::position::PositionAnchorKeyword;
+use style::values::specified::position::{PositionAnchorKeyword, PositionArea, PositionAreaTrack};
 
 use crate::cell::ArcRefCell;
 use crate::fragment_tree::{Fragment, FragmentFlags, HoistedSharedFragment};
-use crate::geom::{LogicalVec2, PhysicalRect};
+use crate::geom::{LogicalVec2, PhysicalPoint, PhysicalRect, PhysicalSize};
 use crate::style_ext::ComputedValuesExt;
 
 fn axis(side: PhysicalSide) -> PhysicalAxis {
@@ -143,10 +143,60 @@ fn anchor_offset(
     Some(Length::new(distance))
 }
 
+/// The outer grid lines expand to include an anchor outside the original
+/// block. Keep track extents non-negative, including zero-width tracks.
+fn position_area_track(
+    block_start: Au, block_end: Au, anchor_start: Au, anchor_end: Au,
+    track: PositionAreaTrack,
+) -> (Au, Au) {
+    let outer_start = block_start.min(anchor_start);
+    let outer_end = block_end.max(anchor_end);
+    match track {
+        PositionAreaTrack::Start => (outer_start, anchor_start),
+        PositionAreaTrack::SpanStart => (outer_start, anchor_end),
+        PositionAreaTrack::End => (anchor_end, outer_end),
+        PositionAreaTrack::SpanEnd => (anchor_start, outer_end),
+        PositionAreaTrack::Center => (anchor_start, anchor_end),
+        PositionAreaTrack::SpanAll => (outer_start, outer_end),
+    }
+}
+
+fn position_area_rect(
+    block: PhysicalRect<Au>,
+    anchor: PhysicalRect<Au>,
+    area: PositionArea,
+    cb_mode: WritingMode,
+    self_mode: WritingMode,
+) -> Option<(PhysicalRect<Au>, LogicalVec2<AlignFlags>)> {
+    // Stylo canonicalizes the two tracks to horizontal and vertical,
+    // resolving physical, logical, and self-relative syntax.
+    let physical = area.to_physical(cb_mode, self_mode);
+    let x = position_area_track(
+        block.origin.x, block.max_x(), anchor.origin.x, anchor.max_x(), physical.first.track()?,
+    );
+    let y = position_area_track(
+        block.origin.y, block.max_y(), anchor.origin.y, anchor.max_y(), physical.second.track()?,
+    );
+    let (inline, block_track) = if cb_mode.is_horizontal() {
+        (physical.first, physical.second)
+    } else {
+        (physical.second, physical.first)
+    };
+    let alignment = LogicalVec2 {
+        inline: inline.to_self_alignment(LogicalAxis::Inline, &cb_mode)?,
+        block: block_track.to_self_alignment(LogicalAxis::Block, &cb_mode)?,
+    };
+    Some((
+        PhysicalRect::new(PhysicalPoint::new(x.0, y.0), PhysicalSize::new(x.1 - x.0, y.1 - y.0)),
+        alignment,
+    ))
+}
+
 fn has_anchor_functions(style: &ComputedValues) -> bool {
     let p = style.get_position();
     let m = style.get_margin();
-    style.get_justify_self().0.value() == AlignFlags::ANCHOR_CENTER ||
+    !p.position_area.is_none() ||
+        style.get_justify_self().0.value() == AlignFlags::ANCHOR_CENTER ||
         style.get_align_self().0.value() == AlignFlags::ANCHOR_CENTER ||
         [p.get_width(), p.get_height(), p.get_min_width(), p.get_min_height()]
         .iter()
@@ -164,6 +214,8 @@ fn has_anchor_functions(style: &ComputedValues) -> bool {
 
 pub(crate) struct ResolvedAbsoluteStyle {
     pub(crate) style: ComputedValues,
+    pub(crate) containing_rect: PhysicalRect<Au>,
+    pub(crate) area_alignment: Option<LogicalVec2<AlignFlags>>,
     /// Distance of the default anchor's center from the logical start of
     /// the containing block, for each explicitly anchor-centered axis.
     pub(crate) center: LogicalVec2<Option<Au>>,
@@ -197,15 +249,30 @@ pub(crate) fn resolve_absolute_style(
     } else {
         &[]
     };
-    let resolver = Resolver {
+    let mut resolver = Resolver {
         style,
         containing_mode: containing_style.writing_mode,
         containing_rect,
         candidates,
     };
+    let area_alignment = resolver.resolve_position_area().map(|defaults| {
+        let explicit = |value: AlignFlags, default: AlignFlags| {
+            if matches!(value.value(), AlignFlags::AUTO | AlignFlags::NORMAL) {
+                default
+            } else {
+                value
+            }
+        };
+        LogicalVec2 {
+            inline: explicit(style.get_justify_self().0, defaults.inline),
+            block: explicit(style.get_align_self().0, defaults.block),
+        }
+    });
     Some(ResolvedAbsoluteStyle {
         style: resolver.resolve_style(),
-        center: resolver.anchor_center(),
+        containing_rect: resolver.containing_rect,
+        area_alignment,
+        center: resolver.anchor_center(area_alignment),
     })
 }
 
@@ -370,9 +437,24 @@ impl Resolver<'_> {
         }
     }
 
-    fn anchor_center(&self) -> LogicalVec2<Option<Au>> {
-        let inline = self.style.get_justify_self().0.value() == AlignFlags::ANCHOR_CENTER;
-        let block = self.style.get_align_self().0.value() == AlignFlags::ANCHOR_CENTER;
+    fn resolve_position_area(&mut self) -> Option<LogicalVec2<AlignFlags>> {
+        let area = self.style.get_position().position_area;
+        if area.is_none() {
+            return None;
+        }
+        let anchor = self.lookup(None)?;
+        let (rect, alignment) = position_area_rect(
+            self.containing_rect, anchor, area, self.containing_mode, self.style.writing_mode,
+        )?;
+        self.containing_rect = rect;
+        Some(alignment)
+    }
+
+    fn anchor_center(&self, area_alignment: Option<LogicalVec2<AlignFlags>>) -> LogicalVec2<Option<Au>> {
+        let inline = area_alignment.map_or(self.style.get_justify_self().0, |a| a.inline)
+            .value() == AlignFlags::ANCHOR_CENTER;
+        let block = area_alignment.map_or(self.style.get_align_self().0, |a| a.block)
+            .value() == AlignFlags::ANCHOR_CENTER;
         if !inline && !block {
             return LogicalVec2::default();
         }
