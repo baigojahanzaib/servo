@@ -281,6 +281,37 @@ impl LengthPercentage {
         }
     }
 
+    /// Substitute only fallback values when no anchor can resolve.
+    ///
+    /// Callers must establish that every anchor query is invalid (for
+    /// example, on a non-absolutely-positioned box). This is not an
+    /// anchor geometry resolver. A missing fallback invalidates the
+    /// complete calculation, including nested fallback calculations.
+    #[cfg(feature = "servo")]
+    pub(crate) fn resolve_unavailable_anchor_fallbacks(&self) -> Result<Self, ()> {
+        fn substitute(node: &mut CalcNode) -> Result<(), ()> {
+            node.map_node(|node| {
+                let fallback = match node {
+                    CalcNode::Anchor(function) => function.fallback.as_ref(),
+                    CalcNode::AnchorSize(function) => function.fallback.as_ref(),
+                    _ => return Ok(None),
+                }
+                .ok_or(())?;
+                let mut replacement = fallback.node.clone();
+                // map_node does not visit a replacement's descendants.
+                substitute(&mut replacement)?;
+                Ok(Some(replacement))
+            })
+        }
+
+        let Unpacked::Calc(calc) = self.unpack() else {
+            return Ok(self.clone());
+        };
+        let mut node = calc.node.clone();
+        substitute(&mut node)?;
+        Ok(Self::new_calc(node, calc.clamping_mode))
+    }
+
     /// Unpack the tagged pointer representation of a length-percentage into an enum
     /// representation with separate tag and value.
     #[inline]
