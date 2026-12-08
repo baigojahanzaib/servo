@@ -17,6 +17,7 @@ use style::computed_values::position::T as Position;
 use style::logical_geometry::{LogicalAxis, PhysicalSide, WritingMode};
 use style::properties::ComputedValues;
 use style::values::specified::align::AlignFlags;
+use style::values::specified::position::{PositionArea, PositionTryFallbacksItem};
 
 use crate::PropagatedBoxTreeData;
 use crate::anchor_positioning;
@@ -655,6 +656,73 @@ impl HoistedAbsolutelyPositionedBox {
         absolute_containing_block: &AbsoluteContainingBlock,
         preceding_fragments: &[Fragment],
     ) -> Fragment {
+        // Position-try fallback: lay out with the base style first, and if
+        // the margin box overflows the inset-modified containing block, try
+        // each position-area fallback in order. The first fully contained
+        // option wins; if none fits, the base layout is kept, per the
+        // fallback algorithm's final step. Scroll-offset memory, try tactics,
+        // @position-try rules and position-try-order remain future work.
+        let fallbacks: Vec<PositionArea> = if pref!(layout_css_anchor_positioning_enabled) {
+            self.absolutely_positioned_box
+                .borrow()
+                .context
+                .style()
+                .get_position()
+                .position_try_fallbacks
+                .value
+                .0
+                .iter()
+                .filter_map(|item| match item {
+                    PositionTryFallbacksItem::PositionArea(area) => Some(*area),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let (fragment, base_contained) = self.layout_once(
+            layout_context,
+            hoisted_absolutes_from_children,
+            absolute_containing_block,
+            preceding_fragments,
+            None,
+        );
+        if fallbacks.is_empty() || base_contained {
+            return fragment;
+        }
+
+        for fallback in &fallbacks {
+            let (retry, contained) = self.layout_once(
+                layout_context,
+                hoisted_absolutes_from_children,
+                absolute_containing_block,
+                preceding_fragments,
+                Some(*fallback),
+            );
+            if contained {
+                return retry;
+            }
+        }
+
+        self.layout_once(
+            layout_context,
+            hoisted_absolutes_from_children,
+            absolute_containing_block,
+            preceding_fragments,
+            None,
+        )
+        .0
+    }
+
+    fn layout_once(
+        &mut self,
+        layout_context: &LayoutContext,
+        hoisted_absolutes_from_children: &mut Vec<HoistedAbsolutelyPositionedBox>,
+        absolute_containing_block: &AbsoluteContainingBlock,
+        preceding_fragments: &[Fragment],
+        position_area_override: Option<PositionArea>,
+    ) -> (Fragment, bool) {
         let absolutely_positioned_box = self.absolutely_positioned_box.borrow();
         let independent_formatting_context = &absolutely_positioned_box.context;
 
@@ -677,6 +745,7 @@ impl HoistedAbsolutelyPositionedBox {
                 original_containing_block_rect,
                 preceding_fragments,
                 &self.fragment,
+                position_area_override,
             )
         } else {
             None
@@ -796,7 +865,22 @@ impl HoistedAbsolutelyPositionedBox {
             })
         });
 
-        fragment
+        // The position-try overflow test: the margin box must be fully
+        // contained in the inset-modified containing block.
+        let contained = fragment
+            .retrieve_box_fragment()
+            .map(|box_fragment| {
+                let margin_rect = box_fragment.margin_rect();
+                margin_rect.origin.x >= containing_block_rect.origin.x &&
+                    margin_rect.origin.y >= containing_block_rect.origin.y &&
+                    margin_rect.origin.x + margin_rect.size.width <=
+                        containing_block_rect.origin.x + containing_block_rect.size.width &&
+                    margin_rect.origin.y + margin_rect.size.height <=
+                        containing_block_rect.origin.y + containing_block_rect.size.height
+            })
+            .unwrap_or(true);
+
+        (fragment, contained)
     }
 
     fn static_position_rect(&self) -> StaticPositionRect {

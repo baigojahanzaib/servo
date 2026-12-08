@@ -236,8 +236,9 @@ pub(crate) fn resolve_absolute_style(
     containing_rect: PhysicalRect<Au>,
     fragments: &[Fragment],
     _placeholder: &ArcRefCell<HoistedSharedFragment>,
+    position_area_override: Option<PositionArea>,
 ) -> Option<ResolvedAbsoluteStyle> {
-    if !has_anchor_functions(style) {
+    if !has_anchor_functions(style) && position_area_override.is_none() {
         return None;
     }
 
@@ -252,6 +253,7 @@ pub(crate) fn resolve_absolute_style(
         containing_mode: containing_style.writing_mode,
         containing_rect,
         candidates,
+        position_area_override,
     };
     let area_alignment = resolver.resolve_position_area().map(|defaults| {
         let explicit = |value: AlignFlags, default: AlignFlags| {
@@ -279,6 +281,7 @@ struct Resolver<'a> {
     containing_mode: WritingMode,
     containing_rect: PhysicalRect<Au>,
     candidates: &'a [Fragment],
+    position_area_override: Option<PositionArea>,
 }
 
 impl Resolver<'_> {
@@ -433,7 +436,9 @@ impl Resolver<'_> {
     }
 
     fn resolve_position_area(&mut self) -> Option<LogicalVec2<AlignFlags>> {
-        let area = self.style.get_position().position_area;
+        let area = self
+            .position_area_override
+            .unwrap_or(self.style.get_position().position_area);
         if area.is_none() {
             return None;
         }
