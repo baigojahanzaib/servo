@@ -1,0 +1,133 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>CSS anchor positioning resolves named sibling geometry in absolute layout</title>
+<link rel="help" href="https://drafts.csswg.org/css-anchor-position-1/">
+<meta name="assert" content="Anchor geometry resolves direct and calculated size, margin and inset functions using the anchor border box, including after mutations.">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+  body { margin: 0; }
+  .host { position: relative; width: 400px; height: 300px; }
+  .source { display: block; box-sizing: content-box; width: 100px; height: 40px;
+            padding: 5px; border: 2px solid; margin: 10px 0 0 20px; }
+  .target { position: absolute; display: block; box-sizing: border-box;
+            top: 0; left: 0; width: 20px; height: 20px; margin: 0; }
+</style>
+<div id="fixtures"></div>
+<script>
+let next = 0;
+function fixture(t, sourceStyle = "", targetStyle = "", duplicate = false) {
+  const name = `--feather-anchor-${++next}`;
+  const host = document.createElement("div");
+  host.className = "host";
+  const source = document.createElement("div");
+  source.className = "source";
+  source.style.cssText = `anchor-name: ${name}; ${sourceStyle}`;
+  host.append(source);
+  if (duplicate) {
+    const second = source.cloneNode();
+    second.style.width = "150px";
+    host.append(second);
+  }
+  const target = document.createElement("div");
+  target.className = "target";
+  target.style.cssText = `position-anchor: ${name}; ${targetStyle.replaceAll("--name", name)}`;
+  host.append(target);
+  document.querySelector("#fixtures").append(host);
+  t.add_cleanup(() => host.remove());
+  return {host, source, target};
+}
+function bounds(element) { return element.getBoundingClientRect(); }
+function relative(element, host) {
+  const target = bounds(element), parent = bounds(host);
+  return [target.x - parent.x, target.y - parent.y];
+}
+function equal(actual, expected, message) {
+  assert_approx_equals(actual, expected, 0.02, message);
+}
+const sizing = [
+  ["explicit name width", "width: anchor-size(--name width)", 114, 20],
+  ["default named anchor height", "height: anchor-size(height)", 20, 54],
+  ["omitted size dimension", "width: anchor-size(); height: anchor-size()", 114, 54],
+  ["min width", "min-width: anchor-size(width)", 114, 20],
+  ["min height", "min-height: anchor-size(height)", 20, 54],
+  ["max width", "width: 300px; max-width: anchor-size(width)", 114, 20],
+  ["max height", "height: 200px; max-height: anchor-size(height)", 20, 54],
+  ["calc width and percentage", "width: calc(anchor-size(width) + 10%)", 154, 20],
+  ["nested calc min/max", "min-width: max(80px, calc(anchor-size(width) + 6px)); height: 200px; max-height: min(80px, anchor-size(height))", 120, 54],
+  ["missing named anchor fallback", "width: anchor-size(--missing width, 73px)", 73, 20],
+  ["nested calc fallback", "width: calc(anchor-size(--missing width, 25%) + 7px)", 107, 20],
+  ["negative calculation clamps to zero", "width: calc(anchor-size(width) - 500px)", 0, 20],
+  ["content box target", "box-sizing: content-box; padding: 4px; border: 1px solid; width: anchor-size(width)", 124, 30],
+];
+for (const [name, css, width, height] of sizing) {
+  test(t => {
+    const {target} = fixture(t, "", css);
+    equal(bounds(target).width, width, "width");
+    equal(bounds(target).height, height, "height");
+  }, name);
+}
+test(t => {
+  const {target} = fixture(t, "writing-mode: vertical-rl", "width: anchor-size(inline); height: anchor-size(block)");
+  equal(bounds(target).width, 114, "containing block inline dimension");
+  equal(bounds(target).height, 54, "containing block block dimension");
+}, "anchor logical dimensions use the containing block writing mode, not the source writing mode");
+test(t => {
+  const {target} = fixture(t, "", "width: anchor-size(self-inline); height: anchor-size(self-block)");
+  equal(bounds(target).width, 114, "self inline");
+  equal(bounds(target).height, 54, "self block");
+}, "self dimensions use the target writing mode");
+test(t => {
+  const {target} = fixture(t, "", "width: anchor-size(width)", true);
+  equal(bounds(target).width, 164, "last eligible source");
+}, "duplicate names select the last eligible preceding anchor");
+test(t => {
+  const {host, source, target} = fixture(t, "", "left: anchor(right); top: anchor(bottom)");
+  const a = bounds(source), h = bounds(host), p = relative(target, host);
+  equal(p[0], a.right - h.left, "right edge");
+  equal(p[1], a.bottom - h.top, "bottom edge");
+}, "physical anchor insets");
+test(t => {
+  const {host, source, target} = fixture(t, "", "left: auto; top: auto; right: anchor(left); bottom: anchor(top)");
+  const a = bounds(source), b = bounds(target);
+  equal(b.right, a.left, "right inset reverses distance");
+  equal(b.bottom, a.top, "bottom inset reverses distance");
+}, "end-side offsets use containing block extent");
+test(t => {
+  const {host, source, target} = fixture(t, "", "left: calc(anchor(right) + 7px); top: anchor(50%)");
+  const a = bounds(source), h = bounds(host), p = relative(target, host);
+  equal(p[0], a.right - h.left + 7, "calculated inset");
+  equal(p[1], (a.top + a.bottom) / 2 - h.top, "percentage side");
+}, "calculated anchor inset and percentage interpolation");
+test(t => {
+  const {host, source, target} = fixture(t, "", "left: anchor(end); top: anchor(start)");
+  const a = bounds(source), b = bounds(target);
+  equal(b.left, a.right, "inline end");
+  equal(b.top, a.top, "block start");
+}, "logical start/end sides use containing block writing mode");
+test(t => {
+  const {host, target} = fixture(t, "", "margin-left: anchor-size(width); margin-top: calc(anchor-size(height) / 2)");
+  const p = relative(target, host);
+  equal(p[0], 114, "horizontal margin");
+  equal(p[1], 27, "calculated vertical margin");
+}, "anchor-size in margins");
+test(t => {
+  const {host, target} = fixture(t, "", "left: anchor(top, 19px); top: anchor(--missing bottom, 23px)");
+  const p = relative(target, host);
+  equal(p[0], 19, "wrong axis uses fallback");
+  equal(p[1], 23, "missing source uses fallback");
+}, "invalid anchor side and missing anchor fallback");
+test(t => {
+  const {source, target} = fixture(t, "", "width: anchor-size(width, 31px); left: anchor(right, 11px)");
+  equal(bounds(target).width, 114, "initial width");
+  source.style.width = "170px";
+  equal(bounds(target).width, 184, "resized source");
+  equal(bounds(target).left, bounds(source).right, "resized source inset");
+  source.style.anchorName = "none";
+  equal(bounds(target).width, 31, "renamed source fallback");
+  source.style.anchorName = target.style.positionAnchor;
+  equal(bounds(target).width, 184, "restored source");
+  source.remove();
+  equal(bounds(target).width, 31, "removed source fallback");
+}, "source resize, rename, restore and removal invalidate anchor geometry");
+</script>
