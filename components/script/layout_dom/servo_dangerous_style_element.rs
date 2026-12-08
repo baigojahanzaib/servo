@@ -567,10 +567,17 @@ impl<'dom> style::dom::TElement for ServoDangerousStyleElement<'dom> {
             // `position-try-fallbacks` options are cascade-resolved into
             // per-option styles when the layout box tree is built, so any
             // change to them (or the order they are applied in) must rebuild
-            // the box tree rather than updating styles in place.
-            if old.get_position().position_try_fallbacks !=
-                new.get_position().position_try_fallbacks ||
-                old.get_position().position_try_order != new.get_position().position_try_order
+            // the box tree rather than updating styles in place. The resolved
+            // styles also depend on the *contents* of referenced `@position-try`
+            // rules, which can change with no change to the element's own
+            // computed style, so any element actively using fallbacks must
+            // rebuild whenever it is re-cascaded. Elements using fallbacks are
+            // rare enough that this is not a meaningful invalidation cost.
+            let new_position = new.get_position();
+            if !new_position.position_try_fallbacks.value.is_none() ||
+                old.get_position().position_try_fallbacks !=
+                    new_position.position_try_fallbacks ||
+                old.get_position().position_try_order != new_position.position_try_order
             {
                 return true;
             }
