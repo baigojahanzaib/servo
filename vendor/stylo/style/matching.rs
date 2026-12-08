@@ -827,6 +827,13 @@ trait PrivateMatchMethods: TElement {
         // If the ElementAnimationSet is empty, and don't store it in order to
         // save memory and to avoid extra processing later.
         let changed_animations = animation_set.dirty;
+        // A running animation or transition produces time-dependent values, so
+        // the element must be recascaded on every tick even when the set itself
+        // is otherwise unchanged. Without this the rule node retains the
+        // declarations sampled when the animation started: the cascade output
+        // never changes, no layout damage is computed, and no new display list
+        // is generated — starving the frame production the animation depends on.
+        let needs_tick_recascade = animation_set.needs_animation_ticks();
         if !animation_set.is_empty() {
             animation_set.dirty = false;
             self.set_may_have_animations();
@@ -837,7 +844,7 @@ trait PrivateMatchMethods: TElement {
                 .insert(key, animation_set);
         }
 
-        changed_animations
+        changed_animations || needs_tick_recascade
     }
 
     /// Computes and applies non-redundant damage.

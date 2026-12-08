@@ -124,6 +124,20 @@ impl BaseRefreshDriver {
     pub(crate) fn wait_to_paint(&self) -> bool {
         !self.observers.borrow().is_empty() && self.waiting_for_frame.load(Ordering::Relaxed)
     }
+
+    /// Re-arm frame-start observation if observers are registered but no frame
+    /// start is currently pending. Frame observations are one-shot: they are
+    /// re-armed in `notify_will_paint` after a paint, but when a frame start
+    /// fires while no repaint is pending no paint happens and the observation
+    /// chain dies — even though observers (e.g. running animations) still need
+    /// ticks. That permanently starves frame production for any animation that
+    /// cannot drive the compositor directly.
+    pub(crate) fn ensure_observing_if_needed(&self) {
+        if !self.observers.borrow().is_empty() && !self.waiting_for_frame.load(Ordering::Relaxed)
+        {
+            self.observe_next_frame();
+        }
+    }
 }
 
 /// A [`RefreshDriverObserver`] is an internal subscriber to frame start signals from the

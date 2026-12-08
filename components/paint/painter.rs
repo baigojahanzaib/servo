@@ -583,6 +583,11 @@ impl Painter {
     pub(crate) fn needs_repaint(&self) -> bool {
         let repaint_reason = self.needs_repaint.get();
         if repaint_reason.is_empty() {
+            // Keep frame-start observation alive while observers are
+            // registered: a frame start that fires while no repaint is pending
+            // otherwise consumes the observation without re-arming it,
+            // permanently starving tick-driven animations of frames.
+            self.refresh_driver.ensure_observing_if_needed();
             return false;
         }
 

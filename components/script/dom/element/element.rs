@@ -427,7 +427,14 @@ impl Element {
         restyle.hint.insert(RestyleHint::RESTYLE_SELF);
 
         match damage {
-            NodeDamage::Style => {},
+            NodeDamage::Style => {
+                // Style-only damage must still propagate dirty-descendant
+                // flags: the restyle traversal only re-matches elements it
+                // visits, and it only visits dirty subtrees. Without this,
+                // per-tick animation dirtying never reaches the matcher and
+                // animated values freeze after the first restyle.
+                doc.note_dirty_element(no_gc, self);
+            },
             NodeDamage::ContentOrHeritage => {
                 doc.note_dirty_element(no_gc, self);
                 restyle
