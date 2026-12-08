@@ -17,6 +17,7 @@ use style::computed_values::position::T as Position;
 use style::logical_geometry::{LogicalAxis, PhysicalSide, WritingMode};
 use style::properties::ComputedValues;
 use style::values::specified::align::AlignFlags;
+use style::values::computed::{Inset, Length};
 use style::values::specified::position::{
     PositionArea, PositionTryFallbacksItem, PositionTryFallbacksTryTacticKeyword,
 };
@@ -828,25 +829,40 @@ impl HoistedAbsolutelyPositionedBox {
                     PositionTryOrder::Normal => unreachable!(),
                 }
             };
-            let mut candidates: Vec<(Fragment, bool, _)> = std::iter::once(None)
+            // The ordering metric is the inset-modified containing block size
+            // "with auto inset values treated as zero" — a pure function of
+            // the resolved style, so no trial layout is needed to sort. Once
+            // sorted, the usual first-fully-contained rule applies, with the
+            // base position as an ordinary list entry.
+            let mut options: Vec<(Option<ServoArc<ComputedValues>>, Au)> = std::iter::once(None)
                 .chain(fallbacks.iter().map(|style| Some(style.clone())))
                 .map(|try_style| {
-                    let (retry, contained, imcb_rect) = self.layout_once(
-                        layout_context,
-                        hoisted_absolutes_from_children,
+                    let rect = self.measure_inset_modified_containing_block(
                         absolute_containing_block,
                         preceding_fragments,
-                        try_style,
+                        try_style.clone(),
                     );
-                    let measurement = metric(&imcb_rect);
-                    (retry, contained, measurement)
+                    (try_style, metric(&rect))
                 })
                 .collect();
-            candidates.sort_by(|a, b| b.2.cmp(&a.2));
-            if let Some((fragment, _, _)) =
-                candidates.into_iter().find(|candidate| candidate.1)
-            {
-                return fragment;
+            options.sort_by(|a, b| b.1.cmp(&a.1));
+            for (try_style, _) in options {
+                let Some(try_style) = try_style else {
+                    if base_contained {
+                        return fragment;
+                    }
+                    continue;
+                };
+                let (retry, contained, _) = self.layout_once(
+                    layout_context,
+                    hoisted_absolutes_from_children,
+                    absolute_containing_block,
+                    preceding_fragments,
+                    Some(try_style),
+                );
+                if contained {
+                    return retry;
+                }
             }
         }
 
@@ -858,6 +874,52 @@ impl HoistedAbsolutelyPositionedBox {
             None,
         )
         .0
+    }
+
+    /// Compute the inset-modified containing block rect used by the
+    /// `position-try-order` metric: the (position-area-adjusted) containing
+    /// block contracted by the resolved insets, with auto inset values
+    /// treated as zero per
+    /// <https://drafts.csswg.org/css-anchor-position-1/#position-try-order>.
+    /// This is a pure function of style resolution — no layout is required.
+    fn measure_inset_modified_containing_block(
+        &self,
+        absolute_containing_block: &AbsoluteContainingBlock,
+        preceding_fragments: &[Fragment],
+        try_style_override: Option<ServoArc<ComputedValues>>,
+    ) -> PhysicalRect<Au> {
+        let absolutely_positioned_box = self.absolutely_positioned_box.borrow();
+        let independent_formatting_context = &absolutely_positioned_box.context;
+        let containing_block_style = absolute_containing_block.style();
+        let input_style = try_style_override
+            .as_deref()
+            .unwrap_or_else(|| independent_formatting_context.style());
+        let original_containing_block_rect =
+            absolute_containing_block.rect_for_item(input_style);
+        let resolved_style = if pref!(layout_css_anchor_positioning_enabled) &&
+            !input_style.in_top_layer() &&
+            !independent_formatting_context.layout_style().is_table() &&
+            input_style.get_box().position == Position::Absolute
+        {
+            anchor_positioning::resolve_absolute_style(
+                input_style,
+                &containing_block_style,
+                original_containing_block_rect,
+                preceding_fragments,
+                &self.fragment,
+                try_style_override.is_some(),
+            )
+        } else {
+            None
+        };
+        let containing_block_rect = resolved_style.as_ref().map_or(
+            original_containing_block_rect, |resolved| resolved.containing_rect,
+        );
+        let inset_source = resolved_style
+            .as_ref()
+            .map(|resolved| &resolved.style)
+            .unwrap_or(input_style);
+        inset_modified_containing_block(containing_block_rect, inset_source)
     }
 
     fn layout_once(
@@ -1028,7 +1090,20 @@ impl HoistedAbsolutelyPositionedBox {
             })
             .unwrap_or(true);
 
-        (fragment, contained, containing_block_rect)
+        // The `position-try-order` metric is the inset-modified containing
+        // block size "with auto inset values treated as zero" — unlike actual
+        // layout, which resolves auto insets to static positions. When anchor
+        // resolution ran, the resolved style carries anchor()-resolved inset
+        // values with auto preserved; otherwise the input style's insets are
+        // used directly.
+        let inset_source = resolved_style
+            .as_ref()
+            .map(|resolved| &resolved.style)
+            .unwrap_or(input_style);
+        let inset_modified_rect =
+            inset_modified_containing_block(containing_block_rect, inset_source);
+
+        (fragment, contained, inset_modified_rect)
     }
 
     fn static_position_rect(&self) -> StaticPositionRect {
@@ -1868,3 +1943,38 @@ mod anchor_center_tests {
         assert_eq!(solve(70, 200, 400, -100, 0), Au::from_px(-30));
     }
 }
+
+/// The inset-modified containing block of an absolutely positioned box for a
+/// given style: the containing block rect contracted by the style's insets,
+/// with auto values treated as zero.
+fn inset_modified_containing_block(
+    containing_block_rect: PhysicalRect<Au>,
+    style: &ComputedValues,
+) -> PhysicalRect<Au> {
+    let position = style.get_position();
+    let width_basis = Length::new(containing_block_rect.size.width.to_f32_px());
+    let height_basis = Length::new(containing_block_rect.size.height.to_f32_px());
+    let resolve_inset = |inset: &Inset, basis: Length| -> Au {
+        match inset {
+            Inset::LengthPercentage(length_percentage) =>
+                Au::from_f32_px(length_percentage.resolve(basis).px()),
+            _ => Au::zero(),
+        }
+    };
+    let left = resolve_inset(&position.left, width_basis);
+    let right = resolve_inset(&position.right, width_basis);
+    let top = resolve_inset(&position.top, height_basis);
+    let bottom = resolve_inset(&position.bottom, height_basis);
+    PhysicalRect::new(
+        PhysicalPoint::new(
+            containing_block_rect.origin.x + left,
+            containing_block_rect.origin.y + top,
+        ),
+        PhysicalSize::new(
+            (containing_block_rect.size.width - left - right).max(Au::zero()),
+            (containing_block_rect.size.height - top - bottom).max(Au::zero()),
+        ),
+    )
+}
+
+// https://drafts.csswg.org/css-position-4/#abspos-layout
