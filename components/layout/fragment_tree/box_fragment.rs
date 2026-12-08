@@ -236,6 +236,12 @@ pub(crate) struct BoxFragment {
 
     /// Shared caret paint state when this fragment is for an editing host with no children.
     empty_editable_caret_state: AtomicRefCell<Option<ServoArc<AtomicBool>>>,
+
+    /// Anchor names whose fragments were dropped when this box was strong-hidden
+    /// by `position-visibility`. The scan matches these to propagate the hidden
+    /// state to descendants anchored into this subtree.
+    #[ignore_malloc_size_of = "stylo types do not implement MallocSizeOf"]
+    pub hidden_anchor_names: Option<Box<Vec<style::values::DashedIdent>>>,
 }
 
 impl BoxFragment {
@@ -288,6 +294,7 @@ impl BoxFragment {
             block_level_layout_info: None,
             spatial_tree_node: Default::default(),
             empty_editable_caret_state: AtomicRefCell::new(None),
+            hidden_anchor_names: None,
         }
     }
 

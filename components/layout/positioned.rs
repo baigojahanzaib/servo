@@ -1489,6 +1489,29 @@ impl IndependentFormattingContext {
         use style::properties::longhands::visibility::computed_value::T as VisibilityValue;
         let strong_hidden = style.get_inherited_box().visibility != VisibilityValue::Visible &&
             self.style().get_inherited_box().visibility == VisibilityValue::Visible;
+        // Anchors inside a strong-hidden subtree lose their fragments, so a
+        // descendant of some other box anchored to them would scan empty and
+        // stay visible. Record the dropped anchor names on the fragment: the
+        // anchor scan matches them and propagates the hidden state.
+        let hidden_anchor_names = strong_hidden.then(|| {
+            fn collect<'a>(fragments: impl Iterator<Item = &'a crate::fragment_tree::Fragment>, names: &mut Vec<style::values::DashedIdent>) {
+                for fragment in fragments {
+                    if let crate::fragment_tree::Fragment::Box(box_fragment) = fragment {
+                        for name in box_fragment.style().get_box().anchor_name.value.0.iter() {
+                            if !names.contains(name) {
+                                names.push(name.clone());
+                            }
+                        }
+                    }
+                    if let Some(children) = fragment.children() {
+                        collect(children.iter(), names);
+                    }
+                }
+            }
+            let mut names = Vec::new();
+            collect(fragments.fragments(), &mut names);
+            names
+        }).filter(|names| !names.is_empty());
         let fragments = if strong_hidden {
             crate::fragment_tree::FragmentChildren(Vec::new())
         } else {
@@ -1502,6 +1525,10 @@ impl IndependentFormattingContext {
             PhysicalBoxSides::from_pbm(&pbm, margin, containing_block_writing_mode),
             specific_layout_info,
         );
+
+        if let Some(names) = hidden_anchor_names {
+            new_box_fragment.hidden_anchor_names = Some(Box::new(names));
+        }
 
         // Retain the anchor-resolved min/max sizing substitutions for later
         // resolved-style (getComputedStyle) queries: the author-facing computed
