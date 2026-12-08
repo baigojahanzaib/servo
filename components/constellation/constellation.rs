@@ -3747,6 +3747,16 @@ where
         }
         self.process_death_recovery.insert(webview_id, now);
 
+        // Inform the embedder that this webview's content died, mirroring the
+        // thread-panic path — the recovery is automatic, but shells use this
+        // for crash metrics and UI affordances.
+        self.constellation_to_embedder_proxy
+            .send(ConstellationToEmbedderMsg::Panic(
+                webview_id,
+                "content process terminated unexpectedly".to_owned(),
+                None,
+            ));
+
         self.close_browsing_context_children(
             webview_id,
             browsing_context_id,
