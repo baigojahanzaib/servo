@@ -121,8 +121,6 @@ impl SVGUseElement {
             self.clear_stale_instance(cx);
             return;
         };
-            return;
-        };
         let referenced_node = referenced.upcast::<Node>();
 
         // A use target must belong to the SVG namespace. It need not
