@@ -2735,7 +2735,7 @@ impl Node {
         };
 
         // Step 5. If node has a form owner:
-        if button.form_owner().is_some() {
+        if button.form_owner_unrooted(cx.no_gc()).is_some() {
             // Step 5.1. If element is a submit button, then return null.
             if button.is_submit_button() {
                 return None;
@@ -4956,6 +4956,11 @@ pub(crate) trait NodeTraits {
     fn owner_global(&self) -> DomRoot<GlobalScope>;
     /// If this [`Node`] is contained in a [`ShadowRoot`] return it, otherwise `None`.
     fn containing_shadow_root(&self) -> Option<DomRoot<ShadowRoot>>;
+    /// If this [`Node`] is contained in a [`ShadowRoot`] return it, otherwise `None`.
+    fn containing_shadow_root_unrooted<'no_gc>(
+        &self,
+        no_gc: &'no_gc NoGC,
+    ) -> Option<UnrootedDom<'no_gc, ShadowRoot>>;
     /// Get the stylesheet owner for this node: either the [`Document`] or the [`ShadowRoot`]
     /// of the node.
     fn stylesheet_list_owner(&self) -> StyleSheetListOwner;
@@ -4987,6 +4992,13 @@ impl<T: DerivedFrom<Node> + DomObject> NodeTraits for T {
 
     fn containing_shadow_root(&self) -> Option<DomRoot<ShadowRoot>> {
         Node::containing_shadow_root(self.upcast())
+    }
+
+    fn containing_shadow_root_unrooted<'no_gc>(
+        &self,
+        no_gc: &'no_gc NoGC,
+    ) -> Option<UnrootedDom<'no_gc, ShadowRoot>> {
+        Node::containing_shadow_root_unrooted(self.upcast(), no_gc)
     }
 
     fn stylesheet_list_owner(&self) -> StyleSheetListOwner {
