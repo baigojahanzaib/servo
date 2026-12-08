@@ -21,6 +21,8 @@ use style::values::specified::position::{
     PositionArea, PositionTryFallbacksItem, PositionTryFallbacksTryTacticKeyword,
 };
 
+use layout_api::{LayoutElement as _, LayoutNode as _};
+
 use crate::PropagatedBoxTreeData;
 use crate::anchor_positioning;
 use crate::cell::{ArcRefCell, RefOrAtomicRef};
@@ -45,6 +47,12 @@ use crate::style_ext::{Clamp, ComputedValuesExt, ContentBoxSizesAndPBM, DisplayI
 #[derive(Debug, MallocSizeOf)]
 pub(crate) struct AbsolutelyPositionedBox {
     pub context: IndependentFormattingContext,
+    /// Spec-cascade-resolved styles for each applicable `position-try-fallbacks`
+    /// option, in list order. Resolved at construction time, where the DOM
+    /// element is available for stylo's full `resolve_position_try` cascade
+    /// (which handles `@position-try` rules and try tactics exactly).
+    #[ignore_malloc_size_of = "stylo types measured through stylist"]
+    pub position_try_styles: Vec<ServoArc<ComputedValues>>,
 }
 
 #[derive(Clone, Copy, MallocSizeOf)]
@@ -143,9 +151,56 @@ pub(crate) struct HoistedAbsolutelyPositionedBox {
     pub original_parent_writing_mode: WritingMode,
 }
 
+
+/// Resolve the `position-try-fallbacks` options of this element into fully
+/// cascaded styles, one per applicable option in list order. This runs at
+/// construction time because stylo's `resolve_position_try` needs the DOM
+/// element (for tree-scoped `@position-try` rule lookup) and layout proper is
+/// DOM-agnostic. Options that fail to resolve are dropped, matching the
+/// spec's treatment of invalid fallback entries.
+#[allow(unsafe_code)]
+fn resolve_position_try_styles(
+    context: &LayoutContext,
+    node_info: &NodeAndStyleInfo,
+) -> Vec<ServoArc<ComputedValues>> {
+    if !pref!(layout_css_anchor_positioning_enabled) {
+        return Vec::new();
+    }
+    let style = &node_info.style;
+    let fallbacks = &style.get_position().position_try_fallbacks.value.0;
+    if fallbacks.is_empty() {
+        return Vec::new();
+    }
+
+
+    let Some(element) = node_info.node.as_element() else {
+        return Vec::new();
+    };
+    // SAFETY: box construction runs on the layout thread with exclusive DOM
+    // access, and the resolution below only reads style and cascade data.
+    let element = unsafe { element.dangerous_style_element() };
+    let stylist = context.style_context.stylist;
+    let guards = &context.style_context.guards;
+    fallbacks
+        .iter()
+        .filter_map(|item| {
+            stylist.resolve_position_try(
+                style,
+                guards,
+                style::rule_tree::CascadeLevel::same_tree_author_normal(),
+                element,
+                item,
+            )
+        })
+        .collect()
+}
+
 impl AbsolutelyPositionedBox {
     pub fn new(context: IndependentFormattingContext) -> Self {
-        Self { context }
+        Self {
+            context,
+            position_try_styles: Vec::new(),
+        }
     }
 
     pub fn construct(
@@ -155,6 +210,7 @@ impl AbsolutelyPositionedBox {
         contents: Contents,
     ) -> Self {
         Self {
+            position_try_styles: resolve_position_try_styles(context, node_info),
             context: IndependentFormattingContext::construct(
                 context,
                 node_info,
@@ -660,57 +716,20 @@ impl HoistedAbsolutelyPositionedBox {
     ) -> Fragment {
         // Position-try fallback: lay out with the base style first, and if
         // the margin box overflows the inset-modified containing block, try
-        // each position-area fallback in order. The first fully contained
-        // option wins; if none fits, the base layout is kept, per the
-        // fallback algorithm's final step. Scroll-offset memory, try tactics,
-        // @position-try rules and position-try-order remain future work.
-        let base_area = self
-            .absolutely_positioned_box
-            .borrow()
-            .context
-            .style()
-            .get_position()
-            .position_area;
-        let base_wm = self
-            .absolutely_positioned_box
-            .borrow()
-            .context
-            .style()
-            .writing_mode;
-        // Each try option reduces to a position-area override plus the list
-        // of try tactics to apply to the resolved insets and margins. A bare
-        // tactic keeps the base position-area (flipped); @position-try rule
-        // references are not yet resolved and reduce to their tactics only.
-        let fallbacks: Vec<(PositionArea, Vec<PositionTryFallbacksTryTacticKeyword>)> =
-            if pref!(layout_css_anchor_positioning_enabled) {
-                self.absolutely_positioned_box
-                    .borrow()
-                    .context
-                    .style()
-                    .get_position()
-                    .position_try_fallbacks
-                    .value
-                    .0
-                    .iter()
-                    .filter_map(|item| match item {
-                        PositionTryFallbacksItem::PositionArea(area) => Some((*area, Vec::new())),
-                        PositionTryFallbacksItem::IdentAndOrTactic(ident_and_tactic) => {
-                            if ident_and_tactic.try_tactic.is_empty() {
-                                return None;
-                            }
-                            let mut area = base_area;
-                            let mut tactics = Vec::new();
-                            for tactic in ident_and_tactic.try_tactic.iter() {
-                                area = area.with_tactic(base_wm, *tactic);
-                                tactics.push(*tactic);
-                            }
-                            Some((area, tactics))
-                        },
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
+        // each fallback option's pre-resolved style in order. The first fully
+        // contained option wins; if none fits, the base layout is kept, per
+        // the fallback algorithm's final step. The styles were cascade-resolved
+        // at box construction time (including `@position-try` rules and try
+        // tactics, which the cascade applies exactly). Scroll-offset memory
+        // and position-try-order remain future work.
+        let fallbacks: Vec<ServoArc<ComputedValues>> = if pref!(layout_css_anchor_positioning_enabled) {
+            self.absolutely_positioned_box
+                .borrow()
+                .position_try_styles
+                .clone()
+        } else {
+            Vec::new()
+        };
 
         let (fragment, base_contained) = self.layout_once(
             layout_context,
@@ -723,13 +742,13 @@ impl HoistedAbsolutelyPositionedBox {
             return fragment;
         }
 
-        for (area, tactics) in &fallbacks {
+        for try_style in &fallbacks {
             let (retry, contained) = self.layout_once(
                 layout_context,
                 hoisted_absolutes_from_children,
                 absolute_containing_block,
                 preceding_fragments,
-                Some((*area, tactics.clone())),
+                Some(try_style.clone()),
             );
             if contained {
                 return retry;
@@ -752,48 +771,38 @@ impl HoistedAbsolutelyPositionedBox {
         hoisted_absolutes_from_children: &mut Vec<HoistedAbsolutelyPositionedBox>,
         absolute_containing_block: &AbsoluteContainingBlock,
         preceding_fragments: &[Fragment],
-        position_area_override: Option<(PositionArea, Vec<PositionTryFallbacksTryTacticKeyword>)>,
+        try_style_override: Option<ServoArc<ComputedValues>>,
     ) -> (Fragment, bool) {
         let absolutely_positioned_box = self.absolutely_positioned_box.borrow();
         let independent_formatting_context = &absolutely_positioned_box.context;
 
-        let original_containing_block_rect =
-            absolute_containing_block.rect_for_item(independent_formatting_context.style());
         let containing_block_style = absolute_containing_block.style();
         // Use a private used-value style for the anchor-dependent longhands.
         // Keep the author/computed style on the layout box and final fragment.
         // Resolution runs for both fragment and initial-containing-block
         // containing blocks: in either case `preceding_fragments` is the
         // containing block's own child list, so the scan set is correct.
+        let input_style = try_style_override
+            .as_deref()
+            .unwrap_or_else(|| independent_formatting_context.style());
+        let original_containing_block_rect =
+            absolute_containing_block.rect_for_item(input_style);
         let resolved_style = if pref!(layout_css_anchor_positioning_enabled) &&
-            !independent_formatting_context.style().in_top_layer() &&
+            !input_style.in_top_layer() &&
             !independent_formatting_context.layout_style().is_table() &&
-            independent_formatting_context.style().get_box().position == Position::Absolute
+            input_style.get_box().position == Position::Absolute
         {
             anchor_positioning::resolve_absolute_style(
-                independent_formatting_context.style(),
+                input_style,
                 &containing_block_style,
                 original_containing_block_rect,
                 preceding_fragments,
                 &self.fragment,
-                position_area_override.as_ref().map(|(area, _)| *area),
+                try_style_override.is_some(),
             )
         } else {
             None
         };
-
-        // Try tactics transform the resolved geometry: swap the resolved
-        // inset and margin pairs across each flipped axis. Because anchor
-        // functions are already resolved to lengths at this point, the
-        // spec's anchor-side rewriting is absorbed; inset percentages were
-        // resolved against the unflipped containing block, which is exact
-        // for the auto/anchor cases that dominate usage.
-        let mut resolved_style = resolved_style;
-        if let Some((_, ref tactics)) = position_area_override &&
-            let Some(resolved) = resolved_style.as_mut()
-        {
-            apply_try_tactics(&mut resolved.style, tactics);
-        }
 
         // Position-area changes the actual containing block, not just its
         // insets. Percentage sizes, offsets and the child constraints must
@@ -958,7 +967,10 @@ impl IndependentFormattingContext {
         let cbis = containing_block.size.inline;
         let cbbs = containing_block.size.block;
         let containing_block_writing_mode = containing_block.style.writing_mode;
-        let style = self.style().clone();
+        let style = match resolved_style {
+            Some(resolved) => ServoArc::new(resolved.style.clone()),
+            None => self.style().clone(),
+        };
         let layout_style = resolved_style
             .map(|resolved| LayoutStyle::Default(&resolved.style))
             .unwrap_or_else(|| self.layout_style());
@@ -1638,87 +1650,6 @@ impl LayoutRootLayoutInputs {
 /// tactics, using the element's writing mode to map logical axes to physical
 /// sides. flip-start cross-axis swapping is approximated as no-op here; the
 /// dominant flip-block/flip-inline cases are exact.
-fn apply_try_tactics(
-    style: &mut ComputedValues,
-    tactics: &[PositionTryFallbacksTryTacticKeyword],
-) {
-    use style::logical_geometry::LogicalAxis;
-    let writing_mode = style.writing_mode;
-    for tactic in tactics {
-        let axis = match tactic {
-            PositionTryFallbacksTryTacticKeyword::FlipBlock => Some(LogicalAxis::Block),
-            PositionTryFallbacksTryTacticKeyword::FlipInline => Some(LogicalAxis::Inline),
-            PositionTryFallbacksTryTacticKeyword::FlipX => {
-                Some(if writing_mode.is_horizontal() {
-                    LogicalAxis::Inline
-                } else {
-                    LogicalAxis::Block
-                })
-            },
-            PositionTryFallbacksTryTacticKeyword::FlipY => {
-                Some(if writing_mode.is_vertical() {
-                    LogicalAxis::Inline
-                } else {
-                    LogicalAxis::Block
-                })
-            },
-            PositionTryFallbacksTryTacticKeyword::FlipStart => None,
-        };
-        let Some(axis) = axis else {
-            continue;
-        };
-        let (start, end) = match (axis, writing_mode.is_vertical()) {
-            (LogicalAxis::Block, false) => (PhysicalSide::Top, PhysicalSide::Bottom),
-            (LogicalAxis::Inline, false) => (PhysicalSide::Left, PhysicalSide::Right),
-            (LogicalAxis::Block, true) => (PhysicalSide::Right, PhysicalSide::Left),
-            (LogicalAxis::Inline, true) => (PhysicalSide::Top, PhysicalSide::Bottom),
-        };
-        let get_inset = |style: &ComputedValues, side: PhysicalSide| match side {
-            PhysicalSide::Top => style.get_position().top.clone(),
-            PhysicalSide::Right => style.get_position().right.clone(),
-            PhysicalSide::Bottom => style.get_position().bottom.clone(),
-            PhysicalSide::Left => style.get_position().left.clone(),
-        };
-        let get_margin = |style: &ComputedValues, side: PhysicalSide| match side {
-            PhysicalSide::Top => style.get_margin().margin_top.clone(),
-            PhysicalSide::Right => style.get_margin().margin_right.clone(),
-            PhysicalSide::Bottom => style.get_margin().margin_bottom.clone(),
-            PhysicalSide::Left => style.get_margin().margin_left.clone(),
-        };
-        let start_inset = get_inset(style, start);
-        let end_inset = get_inset(style, end);
-        let start_margin = get_margin(style, start);
-        let end_margin = get_margin(style, end);
-        {
-            let position = style.mutate_position();
-            match (start, end) {
-                (PhysicalSide::Top, PhysicalSide::Bottom) => {
-                    position.set_top(end_inset.clone());
-                    position.set_bottom(start_inset.clone());
-                },
-                (PhysicalSide::Left, PhysicalSide::Right) |
-                (PhysicalSide::Right, PhysicalSide::Left) => {
-                    position.set_left(end_inset.clone());
-                    position.set_right(start_inset.clone());
-                },
-                _ => {},
-            }
-            let margin = style.mutate_margin();
-            match (start, end) {
-                (PhysicalSide::Top, PhysicalSide::Bottom) => {
-                    margin.set_margin_top(end_margin.clone());
-                    margin.set_margin_bottom(start_margin.clone());
-                },
-                (PhysicalSide::Left, PhysicalSide::Right) |
-                (PhysicalSide::Right, PhysicalSide::Left) => {
-                    margin.set_margin_left(end_margin.clone());
-                    margin.set_margin_right(start_margin.clone());
-                },
-                _ => {},
-            }
-        }
-    }
-}
 
 enum AbsoluteContainingBlock<'a> {
     Fragment(&'a BoxFragment),
