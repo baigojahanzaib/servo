@@ -576,6 +576,18 @@ pub struct Constellation<STF, SWF> {
     online: bool,
 }
 
+/// Reload inputs for one webview whose content process died, captured before
+/// the dead pipeline is closed (which drops the data along with it).
+#[cfg(feature = "multiprocess")]
+struct ProcessDeathRecovery {
+    webview_id: WebViewId,
+    browsing_context_id: BrowsingContextId,
+    old_pipeline_id: PipelineId,
+    load_data: LoadData,
+    opener: Option<BrowsingContextId>,
+    viewport_details: embedder_traits::ViewportDetails,
+}
+
 /// State needed to construct a constellation.
 pub struct InitialConstellationState {
     /// A channel through which messages can be sent to the embedder. This is not used by the `Constellation`
@@ -3629,18 +3641,22 @@ where
     /// because a process death carries no evidence that the content itself is
     /// unrecoverable. Reload loops are broken by falling back to the crash
     /// error page when a webview dies again shortly after being recovered.
+    ///
+    /// Ordering matters: the dead pipelines are closed *before* the
+    /// replacements are created. Each pipeline holds a strong `Rc<EventLoop>`
+    /// reference, and the same-domain event loop registry is keyed by weak
+    /// references — closing first drops the dead event loop so replacement
+    /// pipelines can never be spawned into it.
     #[cfg(feature = "multiprocess")]
     fn handle_content_process_death(&mut self, event_loop_id: ScriptEventLoopId) {
         if self.shutting_down {
             return;
         }
 
-        let mut webview_ids = HashSet::new();
         let mut dead_pipelines = Vec::new();
         for pipeline in self.pipelines.values() {
             if pipeline.event_loop.id() == event_loop_id {
-                dead_pipelines.push(pipeline.id);
-                webview_ids.insert(pipeline.webview_id);
+                dead_pipelines.push((pipeline.id, pipeline.webview_id));
             }
         }
         if dead_pipelines.is_empty() {
@@ -3652,27 +3668,42 @@ where
             dead_pipelines.len()
         );
 
+        let dead_ids: Vec<PipelineId> = dead_pipelines.iter().map(|(id, _)| *id).collect();
+
+        // Capture everything the reloads need before closing anything: once
+        // the pipelines are gone, their load data goes with them.
+        let webview_ids: HashSet<WebViewId> =
+            dead_pipelines.iter().map(|(_, webview_id)| *webview_id).collect();
+        let mut recoveries = Vec::new();
         for webview_id in webview_ids {
-            self.recover_webview_after_process_death(webview_id, &dead_pipelines);
+            if let Some(recovery) = self.capture_process_death_recovery(webview_id, &dead_ids) {
+                recoveries.push(recovery);
+            }
         }
 
-        for pipeline_id in dead_pipelines {
-            self.close_pipeline(pipeline_id, DiscardBrowsingContext::No);
+        for (pipeline_id, _) in &dead_pipelines {
+            self.close_pipeline(*pipeline_id, DiscardBrowsingContext::No);
             // The pipeline is unreachable along with its entire process, so it
             // is gone: do not wait for confirmation from the dead event loop.
-            self.handle_pipeline_exited(pipeline_id, PipelineExitSource::all());
+            self.handle_pipeline_exited(*pipeline_id, PipelineExitSource::all());
+        }
+
+        for recovery in recoveries {
+            self.execute_process_death_recovery(recovery);
         }
     }
 
-    /// Reload a [`WebView`]'s dead active pipeline with its original load data
-    /// after the hosting content process terminated. Falls back to the crash
-    /// error page when the reload would loop.
+    /// Capture the reload inputs for one webview, unwedging pending
+    /// navigations whose target pipeline died. Returns `None` when the
+    /// webview needs no reload — either because its active pipeline survived
+    /// in another process or because nothing live references the dead one.
     #[cfg(feature = "multiprocess")]
-    fn recover_webview_after_process_death(
+    #[expect(clippy::type_complexity)]
+    fn capture_process_death_recovery(
         &mut self,
         webview_id: WebViewId,
         dead_pipelines: &[PipelineId],
-    ) {
+    ) -> Option<ProcessDeathRecovery> {
         let browsing_context_id = BrowsingContextId::from(webview_id);
 
         // Resolve the pipeline to recover either from the browsing context or,
@@ -3715,22 +3746,34 @@ where
             }
         }
 
-        let Some((old_pipeline_id, viewport_details)) = resolved else {
-            return;
-        };
-
-        let Some(pipeline) = self.pipelines.get(&old_pipeline_id) else {
-            return;
-        };
+        let (old_pipeline_id, viewport_details) = resolved?;
+        let pipeline = self.pipelines.get(&old_pipeline_id)?;
         let opener = pipeline.opener;
-        let Some(old_load_data) = self.refresh_load_data(old_pipeline_id) else {
-            return;
-        };
+        let load_data = self.refresh_load_data(old_pipeline_id)?;
+        Some(ProcessDeathRecovery {
+            webview_id,
+            browsing_context_id,
+            old_pipeline_id,
+            load_data,
+            opener,
+            viewport_details,
+        })
+    }
 
-        // Loop protection: if this webview was already auto-recovered within
-        // the last 30 seconds, the replacement content is likely a
-        // deterministic crasher — show the crash error page instead of
-        // respawning it forever.
+    /// Reload one webview from captured recovery data, with loop protection:
+    /// a webview dying again within 30 seconds of an automatic recovery falls
+    /// back to the crash error page instead of respawning forever.
+    #[cfg(feature = "multiprocess")]
+    fn execute_process_death_recovery(&mut self, recovery: ProcessDeathRecovery) {
+        let ProcessDeathRecovery {
+            webview_id,
+            browsing_context_id,
+            old_pipeline_id,
+            load_data: old_load_data,
+            opener,
+            viewport_details,
+        } = recovery;
+
         let now = Instant::now();
         let reload_loops = self
             .process_death_recovery
