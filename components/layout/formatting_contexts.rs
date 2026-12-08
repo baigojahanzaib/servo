@@ -45,6 +45,10 @@ pub(crate) struct IndependentFormattingContext {
     // and avoids the risk of accidentally calling `layout()` on the inner contents,
     // which would bypass caching and be bad for performance.
     contents: IndependentFormattingContextContents,
+    /// Spec-cascade-resolved styles for each applicable `position-try-fallbacks`
+    /// option, in list order. Resolved at construction time and re-resolved
+    /// on in-place style repair, since mutations do not rebuild the box tree.
+    pub position_try_styles: Vec<Arc<ComputedValues>>,
     /// Data that was originally propagated down to this [`IndependentFormattingContext`]
     /// during creation. This is used during incremental layout.
     pub propagated_data: PropagatedBoxTreeData,
@@ -133,6 +137,7 @@ impl IndependentFormattingContext {
         Self {
             base,
             contents,
+            position_try_styles: Vec::new(),
             propagated_data,
             layout_root_layout_inputs: None.into(),
         }
@@ -194,6 +199,7 @@ impl IndependentFormattingContext {
         Self {
             base,
             contents,
+            position_try_styles: Vec::new(),
             propagated_data,
             layout_root_layout_inputs: None.into(),
         }
@@ -427,6 +433,8 @@ impl IndependentFormattingContext {
         new_style: &Arc<ComputedValues>,
     ) {
         self.base.repair_style(new_style);
+        self.position_try_styles =
+            crate::positioned::resolve_position_try_styles_for_repair(context, node, new_style);
         match &mut self.contents {
             IndependentFormattingContextContents::Replaced(replaced, ..) => {
                 *replaced.selected_style.borrow_mut() = node.selected_style(context);

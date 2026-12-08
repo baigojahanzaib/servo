@@ -23,6 +23,8 @@ use style::values::specified::position::{
 
 use layout_api::{LayoutElement as _, LayoutNode as _};
 
+use script::layout_dom::ServoLayoutNode;
+
 use crate::PropagatedBoxTreeData;
 use crate::anchor_positioning;
 use crate::cell::{ArcRefCell, RefOrAtomicRef};
@@ -47,12 +49,6 @@ use crate::style_ext::{Clamp, ComputedValuesExt, ContentBoxSizesAndPBM, DisplayI
 #[derive(Debug, MallocSizeOf)]
 pub(crate) struct AbsolutelyPositionedBox {
     pub context: IndependentFormattingContext,
-    /// Spec-cascade-resolved styles for each applicable `position-try-fallbacks`
-    /// option, in list order. Resolved at construction time, where the DOM
-    /// element is available for stylo's full `resolve_position_try` cascade
-    /// (which handles `@position-try` rules and try tactics exactly).
-    #[ignore_malloc_size_of = "stylo types measured through stylist"]
-    pub position_try_styles: Vec<ServoArc<ComputedValues>>,
 }
 
 #[derive(Clone, Copy, MallocSizeOf)]
@@ -195,12 +191,46 @@ fn resolve_position_try_styles(
         .collect()
 }
 
+
+/// Re-resolution entry point for in-place style repair: mutations do not
+/// rebuild the box tree, so the pre-resolved fallback styles must be
+/// recomputed when the element's style is repaired in place.
+#[allow(unsafe_code)]
+pub(crate) fn resolve_position_try_styles_for_repair(
+    context: &style::context::SharedStyleContext,
+    node: &ServoLayoutNode,
+    style: &ServoArc<ComputedValues>,
+) -> Vec<ServoArc<ComputedValues>> {
+    if !pref!(layout_css_anchor_positioning_enabled) {
+        return Vec::new();
+    }
+    let fallbacks = &style.get_position().position_try_fallbacks.value.0;
+    if fallbacks.is_empty() {
+        return Vec::new();
+    }
+    let Some(element) = node.as_element() else {
+        return Vec::new();
+    };
+    // SAFETY: style repair runs on the layout thread with exclusive DOM
+    // access, and the resolution below only reads style and cascade data.
+    let element = unsafe { element.dangerous_style_element() };
+    fallbacks
+        .iter()
+        .filter_map(|item| {
+            context.stylist.resolve_position_try(
+                style,
+                &context.guards,
+                style::rule_tree::CascadeLevel::same_tree_author_normal(),
+                element,
+                item,
+            )
+        })
+        .collect()
+}
+
 impl AbsolutelyPositionedBox {
     pub fn new(context: IndependentFormattingContext) -> Self {
-        Self {
-            context,
-            position_try_styles: Vec::new(),
-        }
+        Self { context }
     }
 
     pub fn construct(
@@ -209,18 +239,19 @@ impl AbsolutelyPositionedBox {
         display_inside: DisplayInside,
         contents: Contents,
     ) -> Self {
+        let mut context_ifc = IndependentFormattingContext::construct(
+            context,
+            node_info,
+            display_inside,
+            contents,
+            // Text decorations are not propagated to any out-of-flow descendants. In addition,
+            // absolutes don't affect the size of ancestors so it is fine to allow descendent
+            // tables to resolve percentage columns.
+            PropagatedBoxTreeData::default(),
+        );
+        context_ifc.position_try_styles = resolve_position_try_styles(context, node_info);
         Self {
-            position_try_styles: resolve_position_try_styles(context, node_info),
-            context: IndependentFormattingContext::construct(
-                context,
-                node_info,
-                display_inside,
-                contents,
-                // Text decorations are not propagated to any out-of-flow descendants. In addition,
-                // absolutes don't affect the size of ancestors so it is fine to allow descendent
-                // tables to resolve percentage columns.
-                PropagatedBoxTreeData::default(),
-            ),
+            context: context_ifc,
         }
     }
 
@@ -725,6 +756,7 @@ impl HoistedAbsolutelyPositionedBox {
         let fallbacks: Vec<ServoArc<ComputedValues>> = if pref!(layout_css_anchor_positioning_enabled) {
             self.absolutely_positioned_box
                 .borrow()
+                .context
                 .position_try_styles
                 .clone()
         } else {
