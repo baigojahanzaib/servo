@@ -83,6 +83,7 @@ use crate::css::stylesheet_loader::StylesheetOwner;
 use crate::dom::accessors::AttrStrRef;
 use crate::dom::activation::Activatable;
 use crate::dom::animation::Animation;
+use crate::dom::types::AnimationTimeline;
 use crate::dom::animations::keyframeeffect::KeyframeEffect;
 use crate::dom::attr::{Attr, is_relevant_attribute};
 use crate::dom::bindings::cell::AtomicSafeBorrowMut;
@@ -5312,17 +5313,17 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         // Step 3. If options is a KeyframeAnimationOptions object, let timeline be the timeline member of
         // options or, if timeline member of options is missing, the default document timeline of the node document
         // of the element on which this method was called.
-        let timeline = match &options {
+        // The timeline member distinguishes three states: missing means the
+        // default document timeline, null means no timeline at all, and a
+        // timeline value is used as-is. The Animation constructor interprets
+        // its own outer None as the missing state, so propagate it unchanged.
+        let timeline: Option<Option<DomRoot<AnimationTimeline>>> = match &options {
             UnrestrictedDoubleOrKeyframeAnimationOptions::KeyframeAnimationOptions(opts) => opts
                 .timeline
                 .as_ref()
-                .and_then(|inner| inner.as_ref().map(Dom::as_rooted)),
+                .map(|inner| inner.as_ref().map(Dom::as_rooted)),
             _ => None,
         };
-        let timeline = timeline.unwrap_or_else(|| {
-            let document = self.owner_document();
-            DomRoot::upcast(document.Timeline())
-        });
 
         // Step 2. Construct a new KeyframeEffect object effect in the relevant Realm
         // of target by using the same procedure as the KeyframeEffect(target, keyframes, options)
@@ -5365,7 +5366,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
             &window,
             None,
             Some(effect.upcast()),
-            Some(Some(&timeline)),
+            timeline.as_ref().map(|inner| inner.as_deref()),
         );
 
         // Step 5. If options is a KeyframeAnimationOptions object, assign the value of the id member of options
