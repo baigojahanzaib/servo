@@ -1741,6 +1741,7 @@ animation_type = "discrete"
 rule_types_allowed = ["style", "keyframe", "position-try"]
 servo_pref = "layout.css.anchor-positioning.enabled"
 spec = "https://drafts.csswg.org/css-anchor-position-1/#typedef-position-area"
+servo_restyle_damage = "rebuild_box"
 affects = "layout"
 
 [position-try-fallbacks]
