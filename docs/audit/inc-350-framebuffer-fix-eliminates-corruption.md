@@ -39,9 +39,19 @@ determinism; the #1076 binary never produced it once.
 3. Prior exonerations stand as consistent: JIT/media/content-class discrimination
    were probabilistic correlates of render pipeline activity, not the cause —
    github-class content simply exercises the framebuffer blit/resize paths hardest.
-4. Confidence is bounded by era scope: 12/12 within one heat window. Replicates
-   across further windows would confirm persistence, but the determinism of the
-   ctl baseline makes additional replication a formality.
+4. ~~Confidence is bounded by era scope~~ — REPLICATION COMPLETE: the continuous
+   battery ran 30+ interleaved cycles across three separate heat waves
+   (04:47-04:52, 05:17-05:30+ UTC): ctl died of corruption in EVERY cycle
+   (30/30, death timing 7.8-11.7s), after1076 survived every window (0/30).
+   Extended-exposure control: after1076 survived a full 60-second continuous
+   soak on github.com in active heat — 5x the window in which ctl dies with
+   100% determinism.
+5. Content-class discrimination reconfirmed post-harness-fix within one era:
+   wikipedia probe alive past window, github probe corrupt at 11.3s — same
+   binary, minutes apart. The github-class-content requirement is real.
+6. Observer effect documented in inc-351: debugger-attached probes never
+   corrupt even in full heat — explains why forensic capture never fired and
+   validates the exit-code epidemiology methodology.
 
 ## Enabling discoveries (measurement integrity)
 
@@ -66,9 +76,11 @@ victim layout, content-class discrimination) remain valid as positive evidence.
 
 ## Residual open items
 
-- The atomic_refcell double-borrow panic (inc-346) is a SEPARATE feather-main-shell
-  regression — not #1076, not the heap corruption. It blocks fleet main usability
-  on github-class content and needs its own hunt.
+- The atomic_refcell double-borrow panic (inc-346) was proven NOT caused by #1076
+  (binary-delta experiment) and appears ABSENT in current feather main post the
+  #909-912 merge batch — mainshell+val-1076 survives github 30s+ clean. Either
+  the merged batch fixed/masked it or it requires rarer conditions. Deprioritized;
+  re-open if it resurfaces in dogfooding.
 - Victim-object type identity (280-byte struct) is now academically interesting
   rather than blocking: confirming it as a framebuffer-path struct would close
   the loop on the mechanism.
