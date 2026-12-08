@@ -34,7 +34,16 @@ pub fn collect_reports(request: ReporterRequest) {
 
         // Virtual and physical memory usage, as reported by the OS.
         report(path!["vsize"], vsize());
+        #[cfg(not(target_os = "windows"))]
         report(path!["resident"], resident());
+        #[cfg(target_os = "windows")]
+        if let Some(counters) = windows_memory_counters() {
+            // These are byte counts from one OS snapshot. Private commit is
+            // not private resident memory and must not be added to RSS.
+            report(path!["resident"], Some(counters.WorkingSetSize));
+            report(path!["private-commit"], Some(counters.PrivateUsage));
+            report(path!["resident-peak"], Some(counters.PeakWorkingSetSize));
+        }
         report(path!["pss"], proportional_set_size());
 
         // Memory segments, as reported by the OS.
@@ -180,13 +189,22 @@ fn proportional_set_size() -> Option<usize> {
     let mut file = File::open("/proc/self/smaps_rollup").ok()?;
     let mut contents = String::new();
     file.read_to_string(&mut contents).ok()?;
-    let pss_line = contents
-        .split("\n")
-        .find(|string| string.contains("Pss:"))?;
+    parse_pss_bytes(&contents)
+}
 
-    // String looks like: "Pss:                 227 kB"
-    let pss_str = pss_line.split_whitespace().nth(1)?;
-    pss_str.parse().ok()
+#[cfg(target_os = "linux")]
+fn parse_pss_bytes(contents: &str) -> Option<usize> {
+    // procfs reports KiB, while Report::size is always bytes.
+    let mut fields = contents
+        .lines()
+        .map(str::split_whitespace)
+        .find(|fields| fields.clone().next() == Some("Pss:"))?;
+    fields.next()?;
+    let kib = fields.next()?.parse::<usize>().ok()?;
+    if fields.next()? != "kB" {
+        return None;
+    }
+    kib.checked_mul(1024)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -232,9 +250,28 @@ fn vsize() -> Option<usize> {
     None
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 fn resident() -> Option<usize> {
     None
+}
+
+#[cfg(target_os = "windows")]
+fn windows_memory_counters()
+-> Option<windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS_EX> {
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    // SAFETY: this is a plain C integer structure, zero is valid for all
+    // fields, and the API receives a writable buffer of its full size.
+    let mut counters: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    counters.cb = size;
+    let success = unsafe {
+        K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut counters).cast(), size)
+    };
+    (success != 0).then_some(counters)
 }
 
 #[cfg(target_os = "linux")]
@@ -349,4 +386,32 @@ fn resident_segments() -> Vec<(String, usize)> {
 #[cfg(not(target_os = "linux"))]
 fn resident_segments() -> Vec<(String, usize)> {
     vec![]
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pss_is_reported_in_bytes() {
+        use super::parse_pss_bytes;
+
+        assert_eq!(
+            parse_pss_bytes("Rss: 500 kB\nPss: 227 kB\nSwapPss: 2 kB"),
+            Some(227 * 1024)
+        );
+        assert_eq!(parse_pss_bytes("Pss: 0 kB"), Some(0));
+        assert_eq!(parse_pss_bytes("SwapPss: 2 kB"), None);
+        assert_eq!(parse_pss_bytes("Pss: 227 MB"), None);
+        assert_eq!(parse_pss_bytes("Pss: invalid kB"), None);
+        assert_eq!(parse_pss_bytes(&format!("Pss: {} kB", usize::MAX)), None);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_reports_current_process_memory() {
+        let counters = super::windows_memory_counters().expect("query current process");
+        assert!(counters.WorkingSetSize > 0);
+        assert!(counters.PrivateUsage > 0);
+        assert!(counters.PeakWorkingSetSize >= counters.WorkingSetSize);
+    }
 }
