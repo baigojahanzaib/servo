@@ -10,6 +10,7 @@ use js::rust::HandleObject;
 use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
 use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
 use script_bindings::inheritance::Castable;
+use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 use script_bindings::num::Finite;
 use script_bindings::reflector::reflect_dom_object_with_proto;
 use crate::dom::bindings::reflector::DomGlobal;
@@ -1380,37 +1381,79 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-commitstyles>
-    fn CommitStyles(&self) {
+    fn CommitStyles(&self) -> script_bindings::error::Fallible<()> {
         let Some(runtime) = js::rust::Runtime::get() else {
-            return;
+            return Ok(());
         };
         #[allow(unsafe_code)]
         let mut cx = unsafe { JSContext::from_ptr(runtime) };
         let cx = &mut cx;
         use crate::dom::bindings::codegen::Bindings::CSSStyleDeclarationBinding::CSSStyleDeclarationMethods;
+        use crate::dom::bindings::codegen::Bindings::CSSStylePropertiesBinding::CSSStylePropertiesMethods;
         use crate::dom::bindings::codegen::Bindings::HTMLElementBinding::HTMLElementMethods;
         use crate::dom::bindings::codegen::Bindings::SVGElementBinding::SVGElementMethods;
         use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
         use style_traits::{CssWriter, ToCss};
 
         let Some(effect) = self.associated_effect.get() else {
-            return;
+            return Ok(());
         };
         let Some(keyframe_effect) = effect.downcast::<crate::dom::types::KeyframeEffect>() else {
-            return;
+            return Ok(());
         };
+        // > If the effect target is a pseudo-element, or the effect target is
+        // > not an element that supports the style attribute, throw a
+        // > NoModificationAllowedError. The pseudo-element condition is checked
+        // > first per spec ordering.
+        if keyframe_effect.target_pseudo_element().is_some() {
+            return Err(script_bindings::error::Error::NoModificationAllowed(None));
+        }
         let Some(target) = keyframe_effect.target_element() else {
-            return;
+            return Ok(());
         };
         let inline_style = if let Some(html_element) = target.downcast::<crate::dom::types::HTMLElement>() {
             html_element.Style(cx)
         } else if let Some(svg_element) = target.downcast::<crate::dom::types::SVGElement>() {
             svg_element.Style(cx)
         } else {
-            return;
+            return Err(script_bindings::error::Error::NoModificationAllowed(None));
         };
-
         let window = effect.window();
+
+        // > If the effect target is not rendered, throw an InvalidStateError.
+        // > Elements not in the document or in a display:none subtree are not
+        // > rendered. Display values are read through the computed style object
+        // > so resolving them flushes pending style work first.
+        let mut display_is_none =
+            |element: &crate::dom::types::Element| window
+                .GetComputedStyle(cx, element, None)
+                .Display(cx.no_gc())
+                .str() == "none";
+        let target_node = target.upcast::<crate::dom::types::Node>();
+        let mut not_rendered = !target_node.is_connected();
+        if !not_rendered {
+            let mut current = target_node.GetParentNode();
+            if target_node
+                .downcast::<crate::dom::types::Element>()
+                .is_some_and(|element| display_is_none(element))
+            {
+                not_rendered = true;
+            }
+            while let Some(node) = current {
+                if node
+                    .downcast::<crate::dom::types::Element>()
+                    .is_some_and(|element| display_is_none(element))
+                {
+                    not_rendered = true;
+                    break;
+                }
+                current = node.GetParentNode();
+            }
+        }
+        if not_rendered {
+            return Err(script_bindings::error::Error::InvalidState(None));
+        }
+
         let computed_style = window.GetComputedStyle(cx, &target, None);
         let keyframes = keyframe_effect.keyframes_for_sampling();
         let mut property_names = Vec::new();
@@ -1438,6 +1481,7 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
                 );
             }
         }
+        Ok(())
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-persist>
