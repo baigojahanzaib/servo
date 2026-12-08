@@ -16,7 +16,10 @@ use euclid::default::{Point2D, Rect, Size2D};
 use image::imageops::{self, FilterType};
 use image::{ImageBuffer, ImageFormat, Rgba};
 use log::{debug, error};
-use malloc_size_of::{MallocConditionalSizeOf, MallocSizeOf as MallocSizeOfTrait, MallocSizeOfOps};
+use malloc_size_of::{
+    MallocConditionalShallowSizeOf, MallocConditionalSizeOf, MallocSizeOf as MallocSizeOfTrait,
+    MallocSizeOfOps,
+};
 use malloc_size_of_derive::MallocSizeOf;
 use serde::{Deserialize, Serialize};
 use servo_base::cross_process_instant::CrossProcessInstant;
@@ -796,8 +799,16 @@ impl RasterImage {
 
 impl MallocSizeOfTrait for RasterImage {
     fn size_of(&self, ops: &mut MallocSizeOfOps) -> usize {
-        let mut total = self.encoded_bytes.conditional_size_of(ops);
-        if let Ok(guard) = self.decoded_residency.read() {
+        // Frame metadata is cloned with RasterImage, while decoded residency
+        // is shared. Measure the former for every clone and the Arc/RwLock
+        // allocation only once per traversal, independently of the byte Arc.
+        let mut total = self.frames.size_of(ops);
+        total += self.decoded_residency.conditional_shallow_size_of(ops);
+        total += self.encoded_bytes.conditional_size_of(ops);
+        // A writer mid-eviction must not stall the measurement thread: a
+        // blocked reporter is worse than a skipped one, so treat contention
+        // as missing coverage rather than waiting for the lock.
+        if let Ok(guard) = self.decoded_residency.try_read() {
             if let DecodedBytes::Resident(ref bytes) = *guard {
                 total += bytes.0.conditional_size_of(ops);
             }
@@ -1042,5 +1053,48 @@ mod test {
         assert!(detect_image_format(&bmp).is_ok());
         assert!(detect_image_format(&ico).is_ok());
         assert!(detect_image_format(&junk_format).is_err());
+    }
+}
+
+#[cfg(test)]
+mod memory_report_tests {
+    use super::*;
+
+    // Count heap allocations, rather than depending on platform malloc size
+    // classes. The callback only receives pointers to real allocations.
+    unsafe extern "C" fn one_allocation(_: *const std::ffi::c_void) -> usize {
+        1
+    }
+
+    #[test]
+    fn raster_metadata_is_measured_and_shared_residency_is_deduplicated() {
+        let image = RasterImage {
+            metadata: ImageMetadata { width: 1, height: 1 },
+            format: PixelFormat::RGBA8,
+            id: None,
+            cors_status: CorsStatus::Unsafe,
+            load_time: None,
+            decoded_residency: Arc::new(std::sync::RwLock::new(DecodedBytes::Evicted)),
+            encoded_bytes: None,
+            frames: vec![ImageFrame {
+                delay: None,
+                byte_range: 0..4,
+                width: 1,
+                height: 1,
+            }],
+            is_opaque: false,
+            loop_count: None,
+        };
+        let other = image.clone();
+        let mut seen = std::collections::HashSet::new();
+        let mut ops = MallocSizeOfOps::new(
+            one_allocation,
+            None,
+            Some(Box::new(move |ptr| !seen.insert(ptr))),
+        );
+        assert_eq!(image.size_of(&mut ops), 2);
+        // A cloned frame Vec owns separate storage; the lock allocation is
+        // shared and must not be counted again.
+        assert_eq!(other.size_of(&mut ops), 1);
     }
 }

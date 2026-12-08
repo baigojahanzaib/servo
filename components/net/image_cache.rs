@@ -1429,7 +1429,24 @@ impl ImageCache for ImageCacheImpl {
     }
 
     fn memory_reports(&self, prefix: &str, ops: &mut MallocSizeOfOps) -> Vec<Report> {
-        let store_size = self.store.lock().size_of(ops);
+        let (store_size, pending_capacity, completed_charge) = {
+            let store = self.store.lock();
+            let pending_capacity = store.pending_loads.loads.values().fold(
+                0usize,
+                |total, load| {
+                    let capacity = match &load.bytes {
+                        ImageBytes::InProgress(bytes) => bytes.capacity(),
+                        ImageBytes::Complete(bytes) => bytes.capacity(),
+                    };
+                    total.saturating_add(capacity)
+                },
+            );
+            (
+                store.size_of(ops),
+                pending_capacity,
+                store.completed_loads_bytes,
+            )
+        };
         let fontdb_size = self.usvg_options.conditional_size_of(ops);
         let broken_image_size = self.broken_image_icon_data.conditional_size_of(ops);
         let svg_id_map = self.svg_id_image_id_map.conditional_size_of(ops);
@@ -1439,6 +1456,28 @@ impl ImageCache for ImageCacheImpl {
                 path: path![prefix, "image-cache", "cache"],
                 kind: ReportKind::ExplicitSystemHeapSize,
                 size: store_size,
+            },
+            // These are cross-cutting logical byte counters, not extra
+            // allocations. Process-global counters repeat per cache report.
+            Report {
+                path: path![prefix, "image-cache", "logical", "pending-encoded-capacity"],
+                kind: ReportKind::NonExplicitSize,
+                size: pending_capacity,
+            },
+            Report {
+                path: path![prefix, "image-cache", "logical", "completed-cache-charge"],
+                kind: ReportKind::NonExplicitSize,
+                size: completed_charge,
+            },
+            Report {
+                path: path![prefix, "image-cache", "logical", "process-completed-cache-charge"],
+                kind: ReportKind::NonExplicitSize,
+                size: GLOBAL_COMPLETED_LOADS_BYTES.load(Ordering::Relaxed),
+            },
+            Report {
+                path: path![prefix, "image-cache", "logical", "process-decoded-token-bytes"],
+                kind: ReportKind::NonExplicitSize,
+                size: pixels::GLOBAL_RESIDENT_DECODED_BYTES.load(Ordering::Relaxed),
             },
             Report {
                 path: path![prefix, "image-cache", "svg_id_map"],
