@@ -49,8 +49,8 @@ General acceptable-anchor selection (including following in-flow anchors,
 nested descendants/ancestors, previously laid out absolute anchors, full
 tree/scope identity, fragmentation and transformed geometry), implicit
 popover anchors, fixed/top-layer anchors, grid/flex order, tables, scroll
-adjustment, position-area, anchor-center and position-try remain outside this
-lane. Layout-time invalid used-value defaults do not implement computed-value
+adjustment, position-area, general anchor-center resolution beyond the direct-sibling subset,
+and position-try remain outside this lane. Layout-time invalid used-value defaults do not implement computed-value
 time invalidation or guarantee CSSOM serialization. Full min/max IACVT
 coverage from inc-488 remains a required gate. Do not enable the preference
 based on this implementation alone.
@@ -91,3 +91,30 @@ Required native gate, using the repository's existing build/test workflow:
 
 Native compile, Rust unit tests, Feather WPT and performance acceptance:
 **PENDING**. No release or compatibility-score claim.
+
+## Follow-up: direct-sibling anchor-center alignment
+
+The same draft now resolves an explicitly anchor-centered axis to the
+default anchor's border-box midpoint relative to the containing block's
+logical start. It feeds the center into the existing absolute axis solver,
+zeros auto insets and margins on that axis, aligns the margin box rather
+than the border box, and shifts within the inset-modified block when it
+fits (otherwise uses the original block's overflow bounds). Without a
+resolved default anchor the absolute alignment value falls back to center,
+with ordinary inset and margin handling. This is still the initial named
+preceding-sibling subset, not complete anchor-center or position-area.
+
+- New WPT: `feather-anchor-center-alignment.html`, 17 reference cases:
+  horizontal LTR/RTL, vertical-rl LTR/RTL, vertical-lr, both axes with auto
+  margins, asymmetric margins, explicit inset limits, overflow, resize,
+  name removal and restoration.
+- The exact fixture passed 17/17 in Chromium 144.0.7559.96 with a local
+  testharness assertion/cleanup adapter. Uploaded Git blob:
+  `5673de911464d9e2f3fa09b763f5ac0032d938be`.
+- One additional native Rust test exercises eight solver cases. It has
+  not been compiled or executed. Run all four authored Rust tests and
+  both new WPT files (40 cases total), plus existing anchor-center tests.
+- Native acceptance must also check auto sizing, scrollable containing
+  blocks, negative insets/margins, pseudo elements, non-absolute alignment,
+  and unsupported/default anchor lookup. Keep the feature off. No native
+  improvement or WPT percentage is claimed.
