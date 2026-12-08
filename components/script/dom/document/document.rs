@@ -6162,9 +6162,13 @@ impl Document {
                 .node_to_state_map
                 .clear();
         }
+        // The retained layout boxes and image references are not limited to
+        // the light DOM. Traverse open, closed and UA shadow roots as well,
+        // matching dirty_all_nodes' shadow-inclusive traversal. Slotted
+        // light-DOM children remain ordinary descendants of their host.
         for node in self
             .upcast::<Node>()
-            .traverse_preorder(ShadowIncluding::No)
+            .traverse_preorder(ShadowIncluding::Yes)
         {
             if visibility_state == DocumentVisibilityState::Hidden {
                 // Each node's `layout_data` keeps its `LayoutBox` (and for

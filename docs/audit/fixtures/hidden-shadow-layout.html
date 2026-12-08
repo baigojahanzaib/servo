@@ -1,0 +1,80 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Feather hidden shadow layout reclamation fixture</title>
+<style>body { font: 16px sans-serif; } #status { white-space: pre-wrap; } img { width: 40px; height: 40px; }</style>
+<h1>Hidden shadow layout reclamation</h1>
+<p>Wait for READY, hide the tab, return, then verify visible layout. No background geometry queries are performed.</p>
+<button id="verify">Verify visible layout</button>
+<pre id="status">Loading…</pre>
+<div id="root"></div>
+<script>
+(async () => {
+  const status = document.getElementById('status');
+  const root = document.getElementById('root');
+  const images = [], probes = [], transitions = [], pending = [];
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 384;
+  const ctx = canvas.getContext('2d');
+  const style = `.container { container-type: inline-size; width: 360px; }
+    .probe { width: 20px; height: 10px; background: red; }
+    @container (min-width: 300px) { .probe { width: 40px; background: green; } }
+    img { width: 40px; height: 40px; }`;
+  let loaded = 0;
+  function populate(target, group) {
+    const sheet = document.createElement('style');
+    sheet.textContent = style;
+    target.append(sheet);
+    const box = document.createElement('div');
+    box.className = 'container';
+    const probe = document.createElement('div');
+    probe.className = 'probe';
+    box.append(probe);
+    probes.push(probe);
+    for (let i = 0; i < 24; i++) {
+      const n = group * 24 + i;
+      ctx.fillStyle = `rgb(${n * 3}, ${255 - n * 3}, ${n * 2})`;
+      ctx.fillRect(0, 0, 384, 384);
+      ctx.fillStyle = 'black';
+      ctx.fillRect(n + 1, 0, 3, 384);
+      const img = document.createElement('img');
+      img.alt = `image-${n}`;
+      pending.push(new Promise((resolve, reject) => {
+        img.addEventListener('load', () => { loaded++; resolve(); }, {once:true});
+        img.addEventListener('error', () => reject(Error(`image ${n} failed`)), {once:true});
+      }));
+      img.src = canvas.toDataURL('image/png');
+      box.append(img);
+      images.push(img);
+    }
+    target.append(box);
+  }
+  populate(root, 0);
+  const host = document.createElement('div');
+  root.append(host);
+  const open = host.attachShadow({mode:'open'});
+  populate(open, 1);
+  const inner = document.createElement('div');
+  open.append(inner);
+  const closed = inner.attachShadow({mode:'closed'});
+  populate(closed, 2);
+  canvas.width = canvas.height = 1;
+  await Promise.all(pending);
+  function verify() {
+    if (document.hidden) return;
+    const widths = probes.map(p => p.getBoundingClientRect().width);
+    const validImages = images.filter(i => i.complete && i.naturalWidth === 384 &&
+      i.naturalHeight === 384 && i.getBoundingClientRect().width === 40).length;
+    const ok = widths.every(w => w === 40) && validImages === 72;
+    status.textContent = `${ok ? 'PASS' : 'FAIL'} widths=${widths.join(',')} images=${validImages}/72 transitions=${transitions.join('>')}`;
+    document.title = ok ? 'PASS hidden-shadow-layout' : 'FAIL hidden-shadow-layout';
+  }
+  document.addEventListener('visibilitychange', () => {
+    transitions.push(document.visibilityState);
+    // Never force layout or image decoding while hidden.
+    status.textContent = `READY loads=${loaded} transitions=${transitions.join('>')}`;
+  });
+  document.getElementById('verify').addEventListener('click', verify);
+  status.textContent = `READY loads=${loaded}`;
+  document.title = 'READY hidden-shadow-layout';
+})().catch(error => { document.getElementById('status').textContent = `FAIL ${error}`; });
+</script>
