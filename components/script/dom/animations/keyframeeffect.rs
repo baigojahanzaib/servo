@@ -75,6 +75,10 @@ pub(crate) struct KeyframeEffect {
     // https://drafts.csswg.org/web-animations-1/#keyframe-effect-effect-target.
     target_element: MutNullableDom<Element>,
 
+    /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-pseudoelement>
+    /// The normalized pseudo-element selector this effect targets, if any.
+    pseudo_element: DomRefCell<Option<DOMString>>,
+
     /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-composite>
     composite: DomRefCell<CompositeOperation>,
 
@@ -111,6 +115,7 @@ impl KeyframeEffect {
         Self {
             animationeffect: AnimationEffect::new_inherited(window),
             target_element: Default::default(),
+            pseudo_element: DomRefCell::new(None),
             composite: DomRefCell::new(CompositeOperation::Replace),
             iteration_composite: DomRefCell::new(IterationCompositeOperation::Replace),
             keyframes: Default::default(),
@@ -169,6 +174,79 @@ pub(crate) fn script_effect_target(
         .and_then(|keyframe_effect| keyframe_effect.target_element())
 }
 
+/// Validate and normalize a pseudo-element selector per css-pseudo-4 as
+/// required by the `pseudoElement` setter: the name must be a known
+/// pseudo-element, non-functional names must not have an argument and
+/// functional names must have one. Names are ASCII case-insensitive and
+/// normalize to lowercase, while functional arguments (custom idents) preserve
+/// their case.
+fn normalize_pseudo_element_selector(input: &str) -> Option<String> {
+    let rest = input.strip_prefix("::")?;
+    let (name, argument) = match rest.find('(') {
+        Some(position) => {
+            if !rest.ends_with(')') {
+                return None;
+            }
+            (&rest[..position], Some(&rest[position + 1..rest.len() - 1]))
+        },
+        None => (rest, None),
+    };
+    let valid_ident_char = |c: char| {
+        c.is_ascii_alphanumeric() || c == '-' || c == '_' || !c.is_ascii()
+    };
+    if name.is_empty() ||
+        !name.chars().all(&valid_ident_char) ||
+        name.chars().next().is_some_and(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let lowercased_name = name.to_ascii_lowercase();
+    const TREE_PSEUDOS: &[&str] = &[
+        "after",
+        "backdrop",
+        "before",
+        "details-content",
+        "file-selector-button",
+        "first-letter",
+        "first-line",
+        "grammar-error",
+        "marker",
+        "placeholder",
+        "selection",
+        "spelling-error",
+        "target-text",
+        "view-transition",
+    ];
+    const FUNCTIONAL_PSEUDOS: &[&str] = &[
+        "highlight",
+        "part",
+        "slotted",
+        "view-transition-group",
+        "view-transition-image-pair",
+        "view-transition-new",
+        "view-transition-old",
+    ];
+    match argument {
+        None => {
+            if TREE_PSEUDOS.contains(&lowercased_name.as_str()) {
+                Some(format!("::{lowercased_name}"))
+            } else {
+                None
+            }
+        },
+        Some(argument) => {
+            if !FUNCTIONAL_PSEUDOS.contains(&lowercased_name.as_str()) {
+                return None;
+            }
+            let trimmed = argument.trim();
+            if trimmed.is_empty() || !trimmed.chars().all(|c| valid_ident_char(c) || c == '*' || c.is_ascii_whitespace()) {
+                return None;
+            }
+            Some(format!("::{lowercased_name}({trimmed})"))
+        },
+    }
+}
+
 impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
     /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-keyframeeffect>
     fn Constructor(
@@ -185,8 +263,17 @@ impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
         // Step 2. Set the target element of effect to target.
         effect.target_element.set(target);
 
-        // TODO: Step 3. Set the target pseudo-selector to the result corresponding to
-        // the first matching condition below:
+        // Step 3. Set the target pseudo-selector to the pseudoElement value of
+        // options, if any, validating it as a pseudo-element selector.
+        if let UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(options) =
+            &options
+        {
+            if let Some(pseudo) = &options.pseudoElement {
+                let normalized = normalize_pseudo_element_selector(&pseudo.str())
+                    .ok_or(Error::Syntax(None))?;
+                *effect.pseudo_element.borrow_mut() = Some(normalized.into());
+            }
+        }
 
         // Step 4. Let timing input be the result corresponding to the first matching
         // condition below: if options is a KeyframeEffectOptions object, the timing
@@ -257,6 +344,7 @@ impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
             .copy_timing_properties_from(source.upcast::<AnimationEffect>());
         *effect.composite.borrow_mut() = *source.composite.borrow();
         *effect.iteration_composite.borrow_mut() = *source.iteration_composite.borrow();
+        *effect.pseudo_element.borrow_mut() = source.pseudo_element.borrow().clone();
         *effect.keyframes.borrow_mut() =
             clone_keyframes_for_copy_constructor(&source.keyframes.borrow());
         Ok(effect)
@@ -281,6 +369,27 @@ impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-composite>
+    /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-pseudoelement>
+    fn GetPseudoElement(&self) -> Fallible<Option<DOMString>> {
+        Ok(self.pseudo_element.borrow().clone())
+    }
+
+    /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-pseudoelement>
+    fn SetPseudoElement(&self, pseudo_element: Option<DOMString>) -> Fallible<()> {
+        match pseudo_element {
+            None => {
+                *self.pseudo_element.borrow_mut() = None;
+                Ok(())
+            },
+            Some(value) => {
+                let normalized = normalize_pseudo_element_selector(&value.str())
+                    .ok_or(Error::Syntax(None))?;
+                *self.pseudo_element.borrow_mut() = Some(normalized.into());
+                Ok(())
+            },
+        }
+    }
+
     fn SetComposite(&self, composite: CompositeOperation) {
         *self.composite.borrow_mut() = composite;
         crate::dom::document::animation_manager::replace_script_animation_keyframes(
