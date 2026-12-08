@@ -535,7 +535,7 @@ impl<'dom> LayoutDom<'dom, SVGElement> {
         self.parse_svg_attribute(
             &parser_context,
             "font-stretch",
-            longhands::font_stretch::parse_declared,
+            longhands::font_width::parse_declared,
             push,
         );
         self.parse_svg_attribute(
