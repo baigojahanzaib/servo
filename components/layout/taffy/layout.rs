@@ -377,7 +377,7 @@ impl taffy::LayoutGridContainer for TaffyContainerContext<'_> {
         _node_id: taffy::NodeId,
         specific_layout_info: taffy::DetailedGridInfo<Atom>,
     ) {
-        self.specific_layout_info = Some(SpecificLayoutInfo::Grid(Box::new(
+        self.specific_layout_info = Some(SpecificLayoutInfo::Grid(std::sync::Arc::new(
             SpecificTaffyGridInfo::from_detailed_grid_layout(specific_layout_info),
         )));
     }

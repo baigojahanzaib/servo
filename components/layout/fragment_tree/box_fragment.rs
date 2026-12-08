@@ -58,9 +58,12 @@ pub(crate) struct ExtraBackground {
 
 #[derive(Clone, Debug, MallocSizeOf)]
 pub(crate) enum SpecificLayoutInfo {
-    Grid(Box<SpecificTaffyGridInfo>),
+    // Layout results, fragments and queries may share the same completed
+    // immutable metadata. Cloning a result must not copy all track arrays
+    // or collapsed border lines; memory reporting counts each allocation once.
+    Grid(#[conditional_malloc_size_of] Arc<SpecificTaffyGridInfo>),
     TableCellWithCollapsedBorders,
-    TableGridWithCollapsedBorders(Box<SpecificTableGridInfo>),
+    TableGridWithCollapsedBorders(#[conditional_malloc_size_of] Arc<SpecificTableGridInfo>),
     TableWrapper,
 }
 
@@ -862,5 +865,38 @@ impl<'a> BoxFragmentWithStyle<'a> {
         !outline.outline_style.none_or_hidden() &&
             (matches!(outline.outline_style, OutlineStyle::Auto) ||
                 !outline.outline_width.0.is_zero())
+    }
+}
+
+
+#[cfg(test)]
+mod shared_layout_metadata_tests {
+    use super::*;
+    use crate::geom::PhysicalVec;
+
+    #[test]
+    fn shared_layout_metadata_clones_share_collapsed_table_arrays() {
+        let original = SpecificLayoutInfo::TableGridWithCollapsedBorders(Arc::new(
+            SpecificTableGridInfo {
+                collapsed_borders: PhysicalVec::new(Vec::new(), Vec::new()),
+                track_sizes: PhysicalVec::new(vec![Au(60); 1024], vec![Au(120); 1024]),
+            },
+        ));
+        let clone = original.clone();
+        let (
+            SpecificLayoutInfo::TableGridWithCollapsedBorders(first),
+            SpecificLayoutInfo::TableGridWithCollapsedBorders(second),
+        ) = (&original, &clone) else {
+            panic!("expected table metadata");
+        };
+        assert!(Arc::ptr_eq(first, second));
+        assert_eq!(first.track_sizes.x.as_ptr(), second.track_sizes.x.as_ptr());
+        assert_eq!(first.track_sizes.y.as_ptr(), second.track_sizes.y.as_ptr());
+        drop(original);
+        let SpecificLayoutInfo::TableGridWithCollapsedBorders(retained) = clone else {
+            panic!("expected retained metadata");
+        };
+        assert_eq!(retained.track_sizes.x.len(), 1024);
+        assert_eq!(retained.track_sizes.y[1023], Au(120));
     }
 }
