@@ -597,7 +597,16 @@ impl HoistedAbsolutelyPositionedBox {
                 .context
                 .subtree_size()
         });
-        if layout_context.should_parallelize_layout(job_sizes) {
+        // Anchor-dependent boxes resolve against absolutes already laid out in
+        // this batch, so they must observe batch order: parallel workers would
+        // each see only the pre-batch snapshot and miss earlier anchor boxes.
+        let batch_has_anchor_dependencies = boxes.iter().any(|hoisted_box| {
+            pref!(layout_css_anchor_positioning_enabled) &&
+                anchor_positioning::has_anchor_functions(
+                    hoisted_box.absolutely_positioned_box.borrow().context.style(),
+                )
+        });
+        if layout_context.should_parallelize_layout(job_sizes) && !batch_has_anchor_dependencies {
             let mut new_fragments = Vec::new();
             let mut new_hoisted_boxes = Vec::new();
 
@@ -622,16 +631,17 @@ impl HoistedAbsolutelyPositionedBox {
             for_nearest_containing_block_for_all_descendants
                 .extend(new_hoisted_boxes.into_iter().flatten());
         } else {
-            // Keep the original fragment snapshot identical to the parallel
-            // path, excluding absolutes appended during this batch.
-            let original_len = fragments.len();
+            // Anchor resolution consults the fragments laid out so far,
+            // including earlier absolutes of this batch: spec-wise an anchor
+            // must precede the positioned element in layout order, so the
+            // growing in-order snapshot is exactly the resolvable set.
             fragments.reserve(boxes.len());
             for hoisted_box in &mut boxes {
                 let fragment = hoisted_box.layout(
                     layout_context,
                     for_nearest_containing_block_for_all_descendants,
                     absolute_containing_block,
-                    &fragments[..original_len],
+                    &fragments[..],
                 );
                 fragments.push(fragment);
             }
@@ -653,8 +663,10 @@ impl HoistedAbsolutelyPositionedBox {
         let containing_block_style = absolute_containing_block.style();
         // Use a private used-value style for the anchor-dependent longhands.
         // Keep the author/computed style on the layout box and final fragment.
+        // Resolution runs for both fragment and initial-containing-block
+        // containing blocks: in either case `preceding_fragments` is the
+        // containing block's own child list, so the scan set is correct.
         let resolved_style = if pref!(layout_css_anchor_positioning_enabled) &&
-            matches!(absolute_containing_block, AbsoluteContainingBlock::Fragment(_)) &&
             !independent_formatting_context.style().in_top_layer() &&
             !independent_formatting_context.layout_style().is_table() &&
             independent_formatting_context.style().get_box().position == Position::Absolute

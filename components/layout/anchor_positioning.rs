@@ -199,7 +199,7 @@ fn scopes_anchor_name(scope: &ScopedName, name: &DashedIdent) -> bool {
     scope.value.iter().any(|ident| ident.0 == name.0 || &*ident.0 == "all")
 }
 
-fn has_anchor_functions(style: &ComputedValues) -> bool {
+pub(crate) fn has_anchor_functions(style: &ComputedValues) -> bool {
     let p = style.get_position();
     let m = style.get_margin();
     !p.position_area.is_none() ||
@@ -235,26 +235,18 @@ pub(crate) fn resolve_absolute_style(
     containing_style: &ComputedValues,
     containing_rect: PhysicalRect<Au>,
     fragments: &[Fragment],
-    placeholder: &ArcRefCell<HoistedSharedFragment>,
+    _placeholder: &ArcRefCell<HoistedSharedFragment>,
 ) -> Option<ResolvedAbsoluteStyle> {
     if !has_anchor_functions(style) {
         return None;
     }
 
-    // The original placeholder must belong directly to this fragment list.
-    // Every in-flow sibling has already been laid out before this absolute
-    // batch, including siblings occurring later in tree order. A shared
-    // containing-block scope does not separate these direct siblings.
-    // Name-specific private scopes are checked during lookup; nested target
-    // ancestry and complete CSS tree-scoping require additional DOM information.
-    let candidates = if fragments.iter().any(|f| {
-            matches!(f, Fragment::AbsoluteOrFixedPositionedPlaceholder(p) if p.ptr_eq(placeholder))
-        })
-    {
-        fragments
-    } else {
-        &[]
-    };
+    // Every child of the containing block — in-flow or already laid out
+    // absolute — is present in this fragment list: the batch being laid out
+    // is by construction the containing block's own batch, so the list is the
+    // correct scan set regardless of where the target's placeholder sits in
+    // the tree (targets nested inside static descendants hoist here too).
+    let candidates = fragments;
     let mut resolver = Resolver {
         style,
         containing_mode: containing_style.writing_mode,
@@ -307,16 +299,10 @@ impl Resolver<'_> {
         }
 
         for fragment in self.candidates.iter().rev() {
-            let source = match fragment {
-                Fragment::Box(source) | Fragment::Float(source) => source,
-                _ => continue,
+            let Some(source) = fragment.retrieve_box_fragment() else {
+                continue;
             };
             let style = source.style();
-            // A previously laid-out absolute may be present in a later
-            // hoisted batch. Do not use it until dependency order is tracked.
-            if style.get_box().position.is_absolutely_positioned() {
-                continue;
-            }
             let names = &style.get_box().anchor_name;
             if &names.scope != scope || !names.value.0.iter().any(|n| n == name) {
                 continue;
