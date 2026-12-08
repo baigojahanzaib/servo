@@ -96,7 +96,7 @@ impl Callback for RepresentationDataPromiseRejectionHandler {
 const CUSTOM_FORMAT_PREFIX: &str = "web ";
 
 /// <https://w3c.github.io/clipboard-apis/#representation>
-#[derive(JSTraceable, MallocSizeOf)]
+#[derive(Clone, JSTraceable, MallocSizeOf)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 pub(super) struct Representation {
     #[no_trace]
@@ -322,7 +322,10 @@ impl ClipboardItemMethods<crate::DomTypeHolder> for ClipboardItem {
             Mime::from_str(type_).map_err(|_| Error::Type(c"Invalid mime type".to_owned()))?;
 
         // Step 6 Let itemTypeList be this’s clipboard item’s list of representations.
-        let item_type_list = self.representations.borrow();
+        // Clone the list out instead of holding the cell borrow: the loop below
+        // constructs promises and native handlers (JS-heap allocations), and a
+        // borrow live across that window is a fatal GC re-entrancy hazard.
+        let item_type_list = self.representations.borrow().clone();
 
         // Step 7 Let p be a new promise in realm.
         let p = Promise::new_in_realm(realm);
