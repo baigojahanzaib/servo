@@ -1545,3 +1545,30 @@ mod shared_positioning_list_tests {
         assert_eq!(cached.into_vec(), vec![1, 2, 3, 4]);
     }
 }
+
+#[cfg(test)]
+mod anchor_center_tests {
+    use super::anchor_center_origin;
+    use app_units::Au;
+
+    #[test]
+    fn anchor_center_respects_margin_box_and_insets() {
+        let solve = |center, size, cb, start, end| {
+            anchor_center_origin(
+                Au::from_px(center),
+                Au::from_px(size),
+                Au::from_px(cb),
+                Au::from_px(start),
+                Au::from_px(end),
+            )
+        };
+        assert_eq!(solve(130, 30, 400, 0, 0), Au::from_px(115));
+        assert_eq!(solve(130, 50, 400, 0, 0), Au::from_px(105));
+        assert_eq!(solve(130, 30, 400, 200, 100), Au::from_px(200));
+        assert_eq!(solve(370, 60, 400, 0, 40), Au::from_px(300));
+        assert_eq!(solve(130, 100, 400, 200, 150), Au::from_px(80));
+        assert_eq!(solve(20, 200, 400, 0, 0), Au::from_px(0));
+        assert_eq!(solve(130, 500, 400, 0, 0), Au::from_px(0));
+        assert_eq!(solve(70, 200, 400, -100, 0), Au::from_px(-30));
+    }
+}
