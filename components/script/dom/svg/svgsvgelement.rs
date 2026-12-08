@@ -420,33 +420,45 @@ impl SVGSVGElement {
 
     /// <https://www.w3.org/TR/SVG11/coords.html#ViewBoxAttribute>
     fn ratio_from_view_box(&self, view_box: &str) -> Option<f32> {
+        // A comma is a separator, not an optional leading or trailing token.
+        // Reject empty comma-delimited fields before splitting whitespace.
+        if view_box
+            .split(',')
+            .any(|part| part.trim_matches(char_is_whitespace).is_empty())
+        {
+            return None;
+        }
+
         let mut iter = view_box
             .split(|c| char_is_whitespace(c) || c == ',')
             .filter(|part| !part.is_empty());
-        let _min_x = iter.next().and_then(|string| parse_double(string).ok())?;
-        let _min_y = iter.next().and_then(|string| parse_double(string).ok())?;
-
+        let min_x = iter.next().and_then(|string| parse_double(string).ok())?;
+        let min_y = iter.next().and_then(|string| parse_double(string).ok())?;
         let width = iter.next().and_then(|string| parse_double(string).ok())?;
-        if width == 0f64 {
-            return None;
-        }
         let height = iter.next().and_then(|string| parse_double(string).ok())?;
-        if height == 0f64 {
+
+        // SVG viewBox coordinates are represented as finite floats. In
+        // particular, don't cache an inf/inf or divide by an underflowed zero.
+        if iter.next().is_some() ||
+            ![min_x, min_y, width, height]
+                .iter()
+                .all(|value| (*value as f32).is_finite())
+        {
             return None;
         }
-        if width < 0f64 || height < 0f64 {
+        if width < 0.0 || height < 0.0 {
             Console::error_to_console(
                 &self.global(),
                 "ViewBox does not have valid dimension".into(),
             );
             return None;
         }
-
-        if iter.next().is_none() {
-            Some(width as f32 / height as f32)
-        } else {
-            None
+        if width as f32 == 0.0 || height as f32 == 0.0 {
+            return None;
         }
+
+        let ratio = (width / height) as f32;
+        (ratio.is_finite() && ratio > 0.0).then_some(ratio)
     }
 }
 
