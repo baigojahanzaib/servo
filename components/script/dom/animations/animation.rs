@@ -1297,10 +1297,20 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
                         .set(Some(timeline_time - current_time / *playback_rate));
                     self.hold_time.set(None);
                 }
-            } else if self.hold_time.get().is_none() {
+            } else if self.hold_time.get().is_none() || self.start_time.get().is_some() {
+                // Re-anchor so the current time is preserved across the rate change.
+                // Besides running animations (no hold time) this must cover the
+                // boundary-held state a seek into the finished state produces before
+                // the finished latch runs: there the hold time is resolved while the
+                // start time still is too, and skipping the re-anchor would leave the
+                // animation anchored to its pre-flip start time — with the rate
+                // inverted, the current time then jumps to the opposite boundary
+                // instead of continuing seamlessly. Paused animations (hold time
+                // resolved, start time unresolved) are correctly excluded.
                 if let (Some(current_time), Some(timeline_time)) = (current_time, timeline_time) {
                     self.start_time
                         .set(Some(timeline_time - current_time / *playback_rate));
+                    self.hold_time.set(None);
                 }
             }
             if let Some(effect) = self.associated_effect.get() {
