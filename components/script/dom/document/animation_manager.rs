@@ -702,39 +702,57 @@ impl AnimationManager {
             return None;
         }
         let name = format!("__script_animation_{}", script_animation_id);
-        let mut sets = self.sets.sets.write();
-        let mut preserved = None;
-        for set in sets.values_mut() {
-            if let Some(index) = set
-                .script_inputs
-                .iter()
-                .position(|input| input.id == script_animation_id)
-            {
-                let input = set.script_inputs.remove(index);
-                preserved.get_or_insert((
-                    input.started_at,
-                    input.paused_progress,
-                    input.iteration_state.clone(),
-                ));
-                set.dirty = true;
+        let mut affected_keys = Vec::new();
+        let preserved = {
+            let mut sets = self.sets.sets.write();
+            let mut preserved = None;
+            for (key, set) in sets.iter_mut() {
+                let mut removed_in_set = false;
+                if let Some(index) = set
+                    .script_inputs
+                    .iter()
+                    .position(|input| input.id == script_animation_id)
+                {
+                    let input = set.script_inputs.remove(index);
+                    preserved.get_or_insert((
+                        input.started_at,
+                        input.paused_progress,
+                        input.iteration_state.clone(),
+                    ));
+                    set.dirty = true;
+                    removed_in_set = true;
+                }
+                if let Some(index) = set
+                    .animations
+                    .iter()
+                    .position(|entry| AsRef::<str>::as_ref(&entry.name) == name.as_str())
+                {
+                    let entry = set.animations.remove(index);
+                    let paused_progress = match entry.state {
+                        AnimationState::Paused(progress) => Some(progress),
+                        _ => None,
+                    };
+                    preserved.get_or_insert((
+                        entry.started_at,
+                        paused_progress,
+                        entry.iteration_state.clone(),
+                    ));
+                    set.dirty = true;
+                    removed_in_set = true;
+                }
+                if removed_in_set {
+                    affected_keys.push(key.clone());
+                }
             }
-            if let Some(index) = set
-                .animations
-                .iter()
-                .position(|entry| AsRef::<str>::as_ref(&entry.name) == name.as_str())
-            {
-                let entry = set.animations.remove(index);
-                let paused_progress = match entry.state {
-                    AnimationState::Paused(progress) => Some(progress),
-                    _ => None,
-                };
-                preserved.get_or_insert((
-                    entry.started_at,
-                    paused_progress,
-                    entry.iteration_state.clone(),
-                ));
-                set.dirty = true;
-            }
+            preserved
+        };
+        // Dirty the elements the removed entries applied to synchronously:
+        // they may belong to a different target than the replacement compiles
+        // for (for example after `effect.target` changed or was cleared), so
+        // without this their last animated style would stick until the next
+        // animation frame happened to tick them.
+        for key in affected_keys {
+            self.dirty_script_animation_node(&key);
         }
         preserved
     }
