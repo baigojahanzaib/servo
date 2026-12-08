@@ -1065,6 +1065,22 @@ impl IndependentFormattingContext {
             specific_layout_info,
         );
 
+        // Retain the anchor-resolved min/max sizing substitutions for later
+        // resolved-style (getComputedStyle) queries: the author-facing computed
+        // style still contains the raw anchor functions, but invalid functions
+        // without a fallback behave as invalid at computed-value time, and
+        // resolvable ones compute to their substitution.
+        if let Some(resolved) = resolved_style {
+            let position = resolved.style.get_position();
+            new_box_fragment.ensure_rare_data().anchor_resolved_min_max_sizes =
+                Some(Box::new((
+                    position.get_min_width().clone(),
+                    position.get_min_height().clone(),
+                    position.get_max_width().clone(),
+                    position.get_max_height().clone(),
+                )));
+        }
+
         // This is an absolutely positioned element, which means it also establishes a
         // containing block for absolutes. We lay out any absolutely positioned children
         // here and pass the rest to `hoisted_absolutes_from_children.`

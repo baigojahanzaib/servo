@@ -22,6 +22,7 @@ use style::computed_values::overflow_x::T as ComputedOverflow;
 use style::logical_geometry::WritingMode;
 use style::properties::ComputedValues;
 use style::values::computed::OutlineStyle;
+use style::values::computed::{MaxSize, Size};
 
 use super::{BaseFragment, BaseFragmentInfo, CollapsedBlockMargins, Fragment, FragmentFlags};
 use crate::SharedStyle;
@@ -102,6 +103,14 @@ pub(crate) struct BoxFragmentRareData {
     /// If the associated [`BoxFragment`] establishes a spatial node via CSS this holds the
     /// [`ScrollTreeNodeId`] for the generated node set during stacking context tree construction.
     pub generated_scroll_tree_node_id: Option<ScrollTreeNodeId>,
+
+    /// When experimental anchor positioning resolved `anchor-size()` or
+    /// anchor-containing `calc()`s in this box's min/max sizing longhands,
+    /// the substituted values `(min_width, min_height, max_width, max_height)`.
+    /// Invalid functions without a fallback are substituted with the initial
+    /// value (`auto`/`none`), matching invalid-at-computed-value-time behavior.
+    #[ignore_malloc_size_of = "stylo types do not implement MallocSizeOf"]
+    pub anchor_resolved_min_max_sizes: Option<Box<(Size, Size, MaxSize, MaxSize)>>,
 }
 
 impl BoxFragmentRareData {
@@ -115,6 +124,7 @@ impl BoxFragmentRareData {
                     specific_layout_info: Some(info),
                     generated_clip_id: None,
                     generated_scroll_tree_node_id: None,
+                    anchor_resolved_min_max_sizes: None,
                 })))
             })
             .unwrap_or_default()
