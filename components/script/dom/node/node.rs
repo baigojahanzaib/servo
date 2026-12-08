@@ -626,6 +626,7 @@ impl Node {
         let document = root.owner_document();
         for node in root.traverse_preorder(ShadowIncluding::No) {
             let node_was_in_tree = node.is_in_a_document_tree() || node.is_in_a_shadow_tree();
+            let node_was_in_shadow_tree = node.is_in_a_shadow_tree();
 
             node.set_flag(RESET_FLAGS | NodeFlags::IS_IN_SHADOW_TREE, false);
             document.clean_up_style_and_layout_data_for_node(&node);
@@ -633,7 +634,7 @@ impl Node {
             // Unregister the `id` and `name` attributes for this node. Note that they
             // will be re-registered when added to the tree again.
             if node_was_in_tree && let Some(element) = node.downcast::<Element>() {
-                element.unregister_current_id_and_name_attribute(cx);
+                element.unregister_current_id_and_name_attribute(cx, node_was_in_shadow_tree);
             }
 
             // Make sure that we don't accidentally initialize the rare data for this node
