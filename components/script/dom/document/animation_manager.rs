@@ -871,7 +871,7 @@ impl AnimationManager {
         // part of the frame-based animation update so time-driven natural
         // completion is independent of whether layout produced damage.
         for (animation, _effect) in self.script_animations.borrow().iter() {
-            animation.queue_async_finish_if_at_boundary(None);
+            animation.queue_async_finish_if_at_boundary(None, false);
         }
 
         for (key, set) in sets.iter_mut() {
@@ -1226,6 +1226,17 @@ impl AnimationManager {
             .values()
             .map(|state| state.running_animation_and_transition_count())
             .sum()
+    }
+
+    /// Whether any script-driven animation still needs frame-based clock
+    /// updates. Such animations can have no compiled stylo entry (for example
+    /// empty keyframes or no target), so `running_animation_count` alone is not
+    /// sufficient to keep fallback rendering opportunities scheduled.
+    pub(crate) fn has_running_script_animations(&self) -> bool {
+        self.script_animations.borrow().iter().any(|(animation, _)| {
+            animation.play_state_for_replacement() == AnimationPlayState::Running &&
+                animation.playback_rate_for_timing() != 0.0
+        })
     }
 
     /// Walk through the list of pending animations and start all of the ones that
@@ -1849,6 +1860,12 @@ fn register_script_animation_with_timing_override(
         return;
     }
 
+    // Even a script animation with no target or no animatable keyframes has a
+    // clock that can reach its finished state. Arm the frame machinery before
+    // the compilation-only early returns below; `update_for_new_timeline_value`
+    // clears this presence again once no script animation is running.
+    manager.update_running_animations_presence(window, true);
+
     let Some(target) = crate::dom::keyframeeffect::script_effect_target(effect) else {
         return;
     };
@@ -2083,8 +2100,23 @@ pub(crate) fn update_script_animation(
 ) {
     // Pause: keep registered (the held time still needs applying). Finish:
     // keep registered as well since fill:forwards must keep the end state.
-    // Restyle presence is recomputed below regardless.
-    let _ = (effect, animation);
+    //
+    // If this mutation returned the animation to the running state (for
+    // example seeking back out of the finished state), the frame machinery
+    // must be armed here. Otherwise whether the clock advances again depends
+    // on a race with the pump disarm in the next frame update: with no other
+    // animating content, no further frame would ever observe the running
+    // state, and the animation could never finish again.
+    use crate::dom::bindings::codegen::Bindings::AnimationBinding::AnimationPlayState;
+    if animation.play_state_for_replacement() == AnimationPlayState::Running &&
+        animation.playback_rate_for_timing() != 0.0
+    {
+        let window = effect.window();
+        window
+            .Document()
+            .animation_manager()
+            .update_running_animations_presence(&window, true);
+    }
 }
 
 /// Queue a script animation's ready-promise resolution for the next

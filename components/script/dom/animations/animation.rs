@@ -80,6 +80,9 @@ pub(crate) struct Animation {
     /// Whether the finished state has been reached and latched.
     finished: Cell<bool>,
 
+    /// The current time captured by the previous finished-state update.
+    previous_current_time: Cell<Option<f64>>,
+
     /// <https://drafts.csswg.org/web-animations-1/#replace-state>
     replace_state: Cell<AnimationReplaceState>,
 
@@ -164,6 +167,7 @@ impl Animation {
             pending_task: Cell::new(PendingAnimationTask::None),
             ready_task_generation: Cell::new(0),
             finished: Cell::new(false),
+            previous_current_time: Cell::new(None),
             replace_state: Cell::new(AnimationReplaceState::Active),
             script_animation_id: Cell::new(0),
             finished_promise: Default::default(),
@@ -251,6 +255,15 @@ impl Animation {
         self.playback_rate.get()
     }
 
+    fn compute_current_time_from_start(&self) -> Option<f64> {
+        let start_time = self.start_time.get()?;
+        let timeline_time = self.timeline_current_time_ms()?;
+        let current_time = (timeline_time - start_time) * self.playback_rate.get();
+        // Time values are mathematical rather than IEEE-signed values; exposing
+        // negative zero violates the zero-boundary behavior script observes.
+        Some(if current_time == 0.0 { 0.0 } else { current_time })
+    }
+
     fn compute_current_time(&self) -> Option<f64> {
         // The current time is calculated from the first matching condition below:
         // 1. If the animation has a hold time, it is the hold time.
@@ -259,12 +272,7 @@ impl Animation {
         }
         // 2. Otherwise, it is (timeline time - start time) * playback rate, or zero if
         // either is unresolved.
-        let start_time = self.start_time.get()?;
-        let timeline_time = self.timeline_current_time_ms()?;
-        let current_time = (timeline_time - start_time) * self.playback_rate.get();
-        // Time values are mathematical rather than IEEE-signed values; exposing
-        // negative zero violates the zero-boundary behavior script observes.
-        Some(if current_time == 0.0 { 0.0 } else { current_time })
+        self.compute_current_time_from_start()
     }
 
     /// The end time of the associated effect in milliseconds: start delay + active
@@ -330,13 +338,19 @@ impl Animation {
         if self.finished.get() {
             return;
         }
-        let end_time = self.effect_end_time_ms();
-        if self.playback_rate.get() >= 0.0 {
-            self.hold_time.set(Some(end_time));
-        } else {
-            self.hold_time.set(Some(0.0));
+        if self.hold_time.get().is_none() {
+            let end_time = self.effect_end_time_ms();
+            if self.playback_rate.get() >= 0.0 {
+                self.hold_time.set(Some(end_time));
+            } else {
+                self.hold_time.set(Some(0.0));
+            }
         }
-        self.start_time.set(None);
+        // The finished state only sets the hold time; the start time stays
+        // resolved (<https://drafts.csswg.org/web-animations-1/#updating-the-finished-state>).
+        // Keeping it resolved is observable: seeking back from the finished state
+        // updates the start time rather than the hold time, so the animation
+        // resumes running and can finish again.
         self.zero_rate_frozen.set(false);
         self.finished.set(true);
         self.cancel_pending_ready_task();
@@ -590,7 +604,7 @@ impl Animation {
         self.pending_task.set(PendingAnimationTask::None);
         self.ready_task_pending.set(false);
         self.resolve_ready_promise(cx);
-        self.queue_async_finish_if_at_boundary(Some(cx));
+        self.queue_async_finish_if_at_boundary(Some(cx), false);
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#playing-an-animation>
@@ -724,6 +738,55 @@ impl Animation {
         *self.ready_promise.borrow_mut() = Some(promise);
     }
 
+    /// Update hold and start times using the state-maintenance portion of
+    /// <https://drafts.csswg.org/web-animations-1/#updating-the-finished-state>.
+    fn update_finished_state_timing(&self, did_seek: bool) {
+        let unconstrained_current_time = if did_seek {
+            self.compute_current_time()
+        } else {
+            self.compute_current_time_from_start()
+        };
+        let timeline_time = self.timeline_current_time_ms();
+        if let Some(unconstrained_current_time) = unconstrained_current_time {
+            if self.start_time.get().is_some() &&
+                self.pending_task.get() == PendingAnimationTask::None
+            {
+                let playback_rate = self.playback_rate.get();
+                let end_time = self.effect_end_time_ms();
+                if playback_rate > 0.0 && unconstrained_current_time >= end_time {
+                    let hold_time = if did_seek {
+                        unconstrained_current_time
+                    } else {
+                        self.previous_current_time
+                            .get()
+                            .map_or(end_time, |previous| previous.max(end_time))
+                    };
+                    self.hold_time.set(Some(hold_time));
+                } else if playback_rate < 0.0 && unconstrained_current_time <= 0.0 {
+                    let hold_time = if did_seek {
+                        unconstrained_current_time
+                    } else {
+                        self.previous_current_time
+                            .get()
+                            .map_or(0.0, |previous| previous.min(0.0))
+                    };
+                    self.hold_time.set(Some(hold_time));
+                } else if playback_rate != 0.0 && timeline_time.is_some() {
+                    if did_seek {
+                        if let (Some(hold_time), Some(timeline_time)) =
+                            (self.hold_time.get(), timeline_time)
+                        {
+                            self.start_time
+                                .set(Some(timeline_time - hold_time / playback_rate));
+                        }
+                    }
+                    self.hold_time.set(None);
+                }
+            }
+        }
+        self.previous_current_time.set(self.compute_current_time());
+    }
+
     /// Update the finished latch and notification state after timing
     /// properties or playback direction mutate the boundary being approached.
     pub(crate) fn update_finished_state_after_timing_mutation(
@@ -746,9 +809,8 @@ impl Animation {
             if !still_finished {
                 self.finished.set(false);
             }
-            return;
         }
-        self.queue_async_finish_if_at_boundary(cx);
+        self.queue_async_finish_if_at_boundary(cx, false);
     }
 
     /// Queue asynchronous finish notification when a mutation has left a
@@ -758,12 +820,13 @@ impl Animation {
     pub(crate) fn queue_async_finish_if_at_boundary(
         &self,
         cx: Option<&mut js::context::JSContext>,
+        did_seek: bool,
     ) {
+        self.update_finished_state_timing(did_seek);
         if self.finished.get() ||
             self.pending_task.get() == PendingAnimationTask::Pause ||
             self.playback_rate.get() == 0.0 ||
-            self.start_time.get().is_none() ||
-            self.hold_time.get().is_some()
+            self.start_time.get().is_none()
         {
             return;
         }
@@ -1055,6 +1118,7 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
                 );
             }
         }
+        self.queue_async_finish_if_at_boundary(None, true);
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-currenttime>
@@ -1079,7 +1143,7 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
                     }
                 }
                 let was_paused = self.hold_time.get().is_some() && self.start_time.get().is_none();
-                if was_idle || was_paused {
+                if was_idle || was_paused || self.playback_rate.get() == 0.0 {
                     // Idle and paused animations remain held at the seek position.
                     // The compiled stylo entry is a static snapshot while held, so
                     // update it too; otherwise computed style keeps reflecting the
@@ -1112,7 +1176,7 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
         if let Some(effect) = self.associated_effect.get() {
             effect.update_animation_manager_registration(&self);
         }
-        self.queue_async_finish_if_at_boundary(Some(cx));
+        self.queue_async_finish_if_at_boundary(Some(cx), true);
         Ok(())
     }
 
@@ -1193,7 +1257,7 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
                 }
             }
         }
-        self.queue_async_finish_if_at_boundary(Some(cx));
+        self.queue_async_finish_if_at_boundary(Some(cx), false);
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-replacestate>

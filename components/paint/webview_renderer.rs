@@ -331,7 +331,6 @@ impl WebViewRenderer {
         animation_state: AnimationState,
     ) -> bool {
         let pipeline_details = self.ensure_pipeline_details(pipeline_id);
-        let was_animating = pipeline_details.animating();
         match animation_state {
             AnimationState::AnimationsPresent => {
                 pipeline_details.animations_running = true;
@@ -346,7 +345,10 @@ impl WebViewRenderer {
                 pipeline_details.animation_callbacks_running = false;
             },
         }
-        let started_animating = !was_animating && pipeline_details.animating();
+        let should_kick_animation = matches!(
+            animation_state,
+            AnimationState::AnimationsPresent | AnimationState::AnimationCallbacksPresent
+        ) && pipeline_details.animating();
 
         self.update_animation_state();
 
@@ -354,7 +356,7 @@ impl WebViewRenderer {
         // WebViewRenderer's overall animation state hasn't changed. It's possible that
         // the WebView was animating, but not producing new display lists. In that case,
         // no repaint will happen and thus no repaint will trigger the next animation tick.
-        started_animating
+        should_kick_animation
     }
 
     /// Sets or unsets the throttled flag for the given pipeline. Returns
