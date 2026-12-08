@@ -763,27 +763,90 @@ impl HoistedAbsolutelyPositionedBox {
             Vec::new()
         };
 
-        let (fragment, base_contained) = self.layout_once(
+        use style::values::specified::position::PositionTryOrder;
+        let order = self
+            .absolutely_positioned_box
+            .borrow()
+            .context
+            .style()
+            .get_position()
+            .position_try_order;
+
+        let (fragment, base_contained, _) = self.layout_once(
             layout_context,
             hoisted_absolutes_from_children,
             absolute_containing_block,
             preceding_fragments,
             None,
         );
-        if fallbacks.is_empty() || base_contained {
+        // With a non-normal `position-try-order` the base position is just one
+        // entry in the sorted options list, so it gets no first-try priority.
+        if fallbacks.is_empty() || (base_contained && order == PositionTryOrder::Normal) {
             return fragment;
         }
 
-        for try_style in &fallbacks {
-            let (retry, contained) = self.layout_once(
-                layout_context,
-                hoisted_absolutes_from_children,
-                absolute_containing_block,
-                preceding_fragments,
-                Some(try_style.clone()),
-            );
-            if contained {
-                return retry;
+        if order == PositionTryOrder::Normal {
+            for try_style in &fallbacks {
+                let (retry, contained, _) = self.layout_once(
+                    layout_context,
+                    hoisted_absolutes_from_children,
+                    absolute_containing_block,
+                    preceding_fragments,
+                    Some(try_style.clone()),
+                );
+                if contained {
+                    return retry;
+                }
+            }
+        } else {
+            // `position-try-order` stably sorts the entire position options
+            // list — the base position included — by the inset-modified
+            // containing block size each option produces, largest first
+            // (spec: <https://drafts.csswg.org/css-anchor-position-1/#position-try-order>).
+            // This requires laying out every option to measure it; elements
+            // using a non-normal order are rare enough that this is acceptable.
+            let writing_mode = absolute_containing_block.style().writing_mode;
+            let metric = |imcb_rect: &PhysicalRect<Au>| {
+                let size = imcb_rect.size;
+                match order {
+                    PositionTryOrder::MostWidth => size.width,
+                    PositionTryOrder::MostHeight => size.height,
+                    PositionTryOrder::MostInlineSize => {
+                        if writing_mode.is_vertical() {
+                            size.height
+                        } else {
+                            size.width
+                        }
+                    },
+                    PositionTryOrder::MostBlockSize => {
+                        if writing_mode.is_vertical() {
+                            size.width
+                        } else {
+                            size.height
+                        }
+                    },
+                    PositionTryOrder::Normal => unreachable!(),
+                }
+            };
+            let mut candidates: Vec<(Fragment, bool, _)> = std::iter::once(None)
+                .chain(fallbacks.iter().map(|style| Some(style.clone())))
+                .map(|try_style| {
+                    let (retry, contained, imcb_rect) = self.layout_once(
+                        layout_context,
+                        hoisted_absolutes_from_children,
+                        absolute_containing_block,
+                        preceding_fragments,
+                        try_style,
+                    );
+                    let measurement = metric(&imcb_rect);
+                    (retry, contained, measurement)
+                })
+                .collect();
+            candidates.sort_by(|a, b| b.2.cmp(&a.2));
+            if let Some((fragment, _, _)) =
+                candidates.into_iter().find(|candidate| candidate.1)
+            {
+                return fragment;
             }
         }
 
@@ -804,7 +867,7 @@ impl HoistedAbsolutelyPositionedBox {
         absolute_containing_block: &AbsoluteContainingBlock,
         preceding_fragments: &[Fragment],
         try_style_override: Option<ServoArc<ComputedValues>>,
-    ) -> (Fragment, bool) {
+    ) -> (Fragment, bool, PhysicalRect<Au>) {
         let absolutely_positioned_box = self.absolutely_positioned_box.borrow();
         let independent_formatting_context = &absolutely_positioned_box.context;
 
@@ -965,7 +1028,7 @@ impl HoistedAbsolutelyPositionedBox {
             })
             .unwrap_or(true);
 
-        (fragment, contained)
+        (fragment, contained, containing_block_rect)
     }
 
     fn static_position_rect(&self) -> StaticPositionRect {
