@@ -1349,9 +1349,21 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
             }
         }
 
-        if let Some(reversed_rate) = Finite::new(reversed_rate) {
-            self.SetPlaybackRate(cx, reversed_rate);
-            self.play_animation(cx, true)?;
+        // <https://drafts.csswg.org/web-animations-1/#reverse-an-animation>
+        // Reversing sets the *pending* playback rate to the additive inverse of the
+        // effective playback rate and then plays; the inversion only becomes visible
+        // in the playbackRate attribute once the pending play task completes. The
+        // inverse of zero is negative zero in IEEE arithmetic, but the attribute
+        // must read back as positive zero.
+        let original_pending_playback_rate = self.pending_playback_rate.get();
+        let mut reversed_rate = -self.effective_playback_rate();
+        if reversed_rate == 0.0 {
+            reversed_rate = 0.0;
+        }
+        self.pending_playback_rate.set(Some(reversed_rate));
+        if let Err(error) = self.play_animation(cx, true) {
+            self.pending_playback_rate.set(original_pending_playback_rate);
+            return Err(error);
         }
         Ok(())
     }
