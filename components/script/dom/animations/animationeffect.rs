@@ -493,6 +493,7 @@ impl AnimationEffectMethods<crate::DomTypeHolder> for AnimationEffect {
                 iterationStart: specified_timing_properties.iteration_start,
                 iterations: specified_timing_properties.iteration_count,
             },
+            startTime: Finite::new(0.0).unwrap(),
             endTime: Some(end_time),
             activeDuration: Some(active_duration),
             localTime: Some(local_time_value),
