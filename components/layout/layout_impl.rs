@@ -205,6 +205,11 @@ pub struct LayoutThread {
     /// to preserve scroll offsets from the old tree to the new one.
     need_new_stacking_context_tree: Cell<bool>,
 
+    /// Sticky once set: the document has absolutely-positioned elements whose
+    /// `position-visibility` evaluation depends on scroll offsets, so
+    /// scroll-driven reflows must re-run layout rather than reuse fragments.
+    scroll_dependent_anchor_visibility: Cell<bool>,
+
     /// Whether the previous stylesheet flush observed any custom counter-style rules.
     had_counter_style_rules: Cell<bool>,
 
@@ -1047,6 +1052,7 @@ impl LayoutThread {
             need_new_display_list: Cell::new(false),
             culled_display_list_origins: RefCell::new(None),
             need_new_stacking_context_tree: Cell::new(false),
+            scroll_dependent_anchor_visibility: Cell::new(false),
             had_counter_style_rules: Cell::new(false),
             box_tree: Default::default(),
             fragment_tree: Default::default(),
@@ -1098,6 +1104,14 @@ impl LayoutThread {
     fn can_skip_reflow_request_entirely(&self, reflow_request: &ReflowRequest) -> bool {
         // If a restyle is necessary, restyle and reflow is a necessity.
         if reflow_request.restyle.is_some() {
+            return false;
+        }
+        // Scroll-driven reflows must re-run layout when anchor visibility
+        // depends on scroll offsets: evaluation happens during layout, so a
+        // fragment-reuse pass can never re-evaluate it.
+        if self.scroll_dependent_anchor_visibility.get() &&
+            matches!(reflow_request.reflow_goal, ReflowGoal::UpdateScrollNode(..))
+        {
             return false;
         }
         // We always need to at least build a fragment tree.
@@ -1802,6 +1816,7 @@ impl LayoutThread {
                 .clone_from(&reflow_request.new_top_layer);
         }
 
+        let scroll_visibility_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let layout_context = LayoutContext {
             style_context: self.build_shared_style_context(
                 guards,
@@ -1824,12 +1839,24 @@ impl LayoutThread {
             saw_size_container: std::sync::atomic::AtomicBool::new(false),
             counter_states: Mutex::default(),
             quote_states: Mutex::default(),
-            scroll_offsets: self
-                .stacking_context_tree
-                .borrow()
-                .as_ref()
-                .map(|tree| tree.paint_info.scroll_tree.non_zero_scroll_offsets())
-                .unwrap_or_default(),
+            scroll_offsets: {
+                let mut offsets = self
+                    .stacking_context_tree
+                    .borrow()
+                    .as_ref()
+                    .map(|tree| tree.paint_info.scroll_tree.non_zero_scroll_offsets())
+                    .unwrap_or_default();
+                // The scroll tree update for this reflow's own scroll request
+                // is only applied after layout, so overlay it here: visibility
+                // evaluation must see the post-scroll offset, not lag a frame.
+                if let ReflowGoal::UpdateScrollNode(external_scroll_id, offset) =
+                    reflow_request.reflow_goal
+                {
+                    offsets.insert(external_scroll_id, offset);
+                }
+                offsets
+            },
+            scroll_dependent_visibility_observed: scroll_visibility_flag.clone(),
         };
 
         // Generated quote depth and counter values are document-order state, so restyle or
@@ -1906,8 +1933,15 @@ impl LayoutThread {
             damage_from_environment.insert(LayoutDamage::BoxDamage);
         }
 
+        // Scroll-driven re-evaluation of `position-visibility` happens during
+        // layout, and fragment reuse cannot re-run it — same staleness shape
+        // as `@position-try` rule mutation, so drop and rebuild wholesale.
+        // Script scrolls on anchor-dependent pages are the rare case this
+        // heavy path is gated on.
+        let scroll_visibility_relayout = self.scroll_dependent_anchor_visibility.get() &&
+            matches!(reflow_request.reflow_goal, ReflowGoal::UpdateScrollNode(..));
         let mut box_tree = self.box_tree.borrow_mut();
-        if position_try_rules_changed && box_tree.is_some() {
+        if (position_try_rules_changed || scroll_visibility_relayout) && box_tree.is_some() {
             // `position-try` fallback styles are resolved into the box tree when it is
             // built, so changes to `@position-try` rule contents must rebuild the boxes of
             // elements referencing them. Incremental damage propagation does not reach
@@ -2047,6 +2081,9 @@ impl LayoutThread {
         }
 
         // GC the rule tree if some heuristics are met.
+        if scroll_visibility_flag.load(std::sync::atomic::Ordering::Relaxed) {
+            self.scroll_dependent_anchor_visibility.set(true);
+        }
         layout_context.style_context.stylist.rule_tree().maybe_gc();
 
         let mut iframe_sizes = layout_context.iframe_sizes.lock();

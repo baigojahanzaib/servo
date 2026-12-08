@@ -84,6 +84,13 @@ pub(crate) struct LayoutContext<'a> {
     /// can be evaluated against live scroll positions during layout.
     pub scroll_offsets:
         rustc_hash::FxHashMap<webrender_api::ExternalScrollId, webrender_api::units::LayoutVector2D>,
+
+    /// Set during layout when any absolutely-positioned element's
+    /// `position-visibility` evaluation captures an anchor inside a scroll
+    /// container, meaning scroll offset changes can flip visibility and
+    /// scroll-driven reflows must re-run layout rather than reuse the
+    /// fragment tree.
+    pub scroll_dependent_visibility_observed: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl LayoutContext<'_> {
