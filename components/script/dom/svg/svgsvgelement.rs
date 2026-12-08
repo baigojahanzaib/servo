@@ -296,13 +296,17 @@ impl SVGSVGElement {
         };
         let referenced_node = referenced_element.upcast::<Node>();
 
-        // Don't use this node if it doesn't have an `<svg>` ancestor.
-        if !referenced_node
-            .inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::No)
-            .any(|ancestor| ancestor.is::<SVGSVGElement>())
-        {
+        // Match the DOM use resolver: SVG namespace, not an SVG ancestor,
+        // determines whether a fragment target is valid.
+        if referenced_element.namespace() != &ns!(svg) {
             return;
-        };
+        }
+
+        // An enclosing target would include this SVG and its use again.
+        // Reject it before cloning into the isolated rasterization tree.
+        if referenced_node.is_shadow_including_inclusive_ancestor_of(self.upcast()) {
+            return;
+        }
 
         // Don't use this node if it already exists within the same `<svg>` element.
         if referenced_node

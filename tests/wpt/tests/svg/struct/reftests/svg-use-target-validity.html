@@ -1,0 +1,36 @@
+<!doctype html>
+<html class="reftest-wait">
+<meta charset="utf-8">
+<title>SVG use accepts SVG namespace targets and rejects enclosing references</title>
+<link rel="help" href="https://svgwg.org/svg2-draft/struct.html#UseElement">
+<link rel="match" href="svg-use-target-validity-ref.html">
+<style>body { margin: 0; background: white; }</style>
+<div id="outside" hidden></div>
+<script>
+const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+rect.setAttribute("id", "standalone");
+rect.setAttribute("width", "40");
+rect.setAttribute("height", "40");
+rect.setAttribute("fill", "green");
+document.getElementById("outside").appendChild(rect);
+</script>
+<svg id="outer" width="160" height="40" style="display:block">
+  <defs>
+    <foreignObject width="40" height="40">
+      <div id="foreign-target" xmlns="http://www.w3.org/1999/xhtml" style="width:40px;height:40px;background:red"></div>
+    </foreignObject>
+  </defs>
+  <use href="#standalone"/>
+  <use x="40" href="#foreign-target"/>
+  <svg x="80" width="40" height="40">
+    <use href="#outer"/>
+    <rect width="40" height="40" fill="blue"/>
+  </svg>
+  <rect x="120" width="40" height="40" fill="orange"/>
+</svg>
+<script>
+requestAnimationFrame(() => requestAnimationFrame(() => {
+  document.documentElement.classList.remove("reftest-wait");
+}));
+</script>
+</html>
