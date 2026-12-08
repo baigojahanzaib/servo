@@ -8,7 +8,8 @@
 //! direct in-flow box fragments in the absolute's own containing block,
 //! with an explicit fragment name or named position-anchor. It does not
 //! establish general tree-scoped anchor lookup, out-of-flow dependency
-//! ordering, fragmented anchors, position-area or position-try behavior.
+//! ordering, fragmented anchors, or position-try behavior. Position-area is
+//! supported for the same direct-sibling geometry subset.
 //! Keep the feature preference disabled by default until those lanes and
 //! computed-value invalidation are qualified.
 
@@ -24,7 +25,7 @@ use style::values::generics::NonNegative;
 use style::values::generics::length::AnchorSizeKeyword;
 use style::values::generics::position::{AnchorSideKeyword, GenericAnchorSide, TreeScoped};
 use style::values::specified::align::AlignFlags;
-use style::values::specified::position::{PositionAnchorKeyword, PositionArea, PositionAreaTrack};
+use style::values::specified::position::{PositionAnchorKeyword, PositionArea, PositionAreaTrack, ScopedName};
 
 use crate::cell::ArcRefCell;
 use crate::fragment_tree::{Fragment, FragmentFlags, HoistedSharedFragment};
@@ -192,6 +193,12 @@ fn position_area_rect(
     ))
 }
 
+/// A name-specific scope restricts only its listed names; `all` restricts
+/// every name. This is deliberately local to the supported sibling subset.
+fn scopes_anchor_name(scope: &ScopedName, name: &DashedIdent) -> bool {
+    scope.value.0.iter().any(|ident| ident.0 == name.0 || &*ident.0 == "all")
+}
+
 fn has_anchor_functions(style: &ComputedValues) -> bool {
     let p = style.get_position();
     let m = style.get_margin();
@@ -238,10 +245,9 @@ pub(crate) fn resolve_absolute_style(
     // Every in-flow sibling has already been laid out before this absolute
     // batch, including siblings occurring later in tree order. A shared
     // containing-block scope does not separate these direct siblings.
-    // Still reject a private scope on the target; nested target ancestry
-    // and complete CSS tree-scoping require additional DOM information.
-    let candidates = if style.get_box().anchor_scope.is_none() &&
-        fragments.iter().any(|f| {
+    // Name-specific private scopes are checked during lookup; nested target
+    // ancestry and complete CSS tree-scoping require additional DOM information.
+    let candidates = if fragments.iter().any(|f| {
             matches!(f, Fragment::AbsoluteOrFixedPositionedPlaceholder(p) if p.ptr_eq(placeholder))
         })
     {
@@ -296,6 +302,10 @@ impl Resolver<'_> {
             (name, &default.scope)
         };
 
+        if scopes_anchor_name(&self.style.get_box().anchor_scope, name) {
+            return None;
+        }
+
         for fragment in self.candidates.iter().rev() {
             let source = match fragment {
                 Fragment::Box(source) | Fragment::Float(source) => source,
@@ -312,10 +322,9 @@ impl Resolver<'_> {
                 continue;
             }
 
-            // A private scope on the source hides its name from siblings.
-            // For now treat any non-none source scope as a boundary; matching
-            // a name-specific scope and exact tree roots remains future work.
-            if !style.get_box().anchor_scope.is_none() {
+            // A private scope on the source hides matching names from siblings.
+            // Exact shadow-tree identity remains future work.
+            if scopes_anchor_name(&style.get_box().anchor_scope, name) {
                 continue;
             }
 
@@ -516,6 +525,24 @@ mod tests {
             PhysicalPoint::new(Au::from_px(x), Au::from_px(y)),
             PhysicalSize::new(Au::from_px(w), Au::from_px(h)),
         )
+    }
+
+    #[test]
+    fn position_area_tracks_include_anchor_edges_and_outside_extents() {
+        let px = Au::from_px;
+        let tracks = [
+            (PositionAreaTrack::Start, (0, 80)),
+            (PositionAreaTrack::SpanStart, (0, 180)),
+            (PositionAreaTrack::End, (180, 400)),
+            (PositionAreaTrack::SpanEnd, (80, 400)),
+            (PositionAreaTrack::Center, (80, 180)),
+            (PositionAreaTrack::SpanAll, (0, 400)),
+        ];
+        for (track, (start, end)) in tracks {
+            assert_eq!(position_area_track(px(0), px(400), px(80), px(180), track), (px(start), px(end)));
+        }
+        assert_eq!(position_area_track(px(0), px(400), px(-30), px(70), PositionAreaTrack::Start), (px(-30), px(-30)));
+        assert_eq!(position_area_track(px(0), px(400), px(380), px(470), PositionAreaTrack::End), (px(470), px(470)));
     }
 
     #[test]
