@@ -952,6 +952,7 @@ impl HoistedAbsolutelyPositionedBox {
                 preceding_fragments,
                 &self.fragment,
                 try_style_override.is_some(),
+                &Default::default(),
             )
         } else {
             None
@@ -1000,6 +1001,7 @@ impl HoistedAbsolutelyPositionedBox {
                 preceding_fragments,
                 &self.fragment,
                 try_style_override.is_some(),
+                &layout_context.scroll_offsets,
             )
         } else {
             None

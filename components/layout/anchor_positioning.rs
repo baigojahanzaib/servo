@@ -226,6 +226,12 @@ pub(crate) struct ResolvedAbsoluteStyle {
     /// Distance of the default anchor's center from the logical start of
     /// the containing block, for each explicitly anchor-centered axis.
     pub(crate) center: LogicalVec2<Option<Au>>,
+    /// The resolved default-anchor rect and the innermost scroll container
+    /// enclosing it (scrollport rect in containing-block coordinates plus
+    /// the container's display list fragment id), for
+    /// `position-visibility: anchors-visible` evaluation.
+    pub(crate) anchor_visibility_info:
+        Option<(PhysicalRect<Au>, Option<(PhysicalRect<Au>, u64)>)>,
 }
 
 /// Resolve the direct-sibling subset into a private style consumed only by
@@ -237,6 +243,10 @@ pub(crate) fn resolve_absolute_style(
     fragments: &[Fragment],
     _placeholder: &ArcRefCell<HoistedSharedFragment>,
     force_engagement: bool,
+    scroll_offsets: &rustc_hash::FxHashMap<
+        webrender_api::ExternalScrollId,
+        webrender_api::units::LayoutVector2D,
+    >,
 ) -> Option<ResolvedAbsoluteStyle> {
     if !has_anchor_functions(style) && !force_engagement {
         return None;
@@ -253,6 +263,7 @@ pub(crate) fn resolve_absolute_style(
         containing_mode: containing_style.writing_mode,
         containing_rect,
         candidates,
+        anchor_capture: std::cell::Cell::new(None),
     };
     let area_alignment = resolver.resolve_position_area().map(|defaults| {
         let explicit = |value: AlignFlags, default: AlignFlags| {
@@ -267,11 +278,49 @@ pub(crate) fn resolve_absolute_style(
             block: explicit(style.get_align_self().0, defaults.block),
         }
     });
+    let mut resolved_style = resolver.resolve_style();
+    let capture = resolver.anchor_capture.get();
+    // `position-visibility: anchors-visible` strong-hides the box when its
+    // anchor is scrolled out of the nearest enclosing scroll container. The
+    // anchor rect is in unscrolled fragment coordinates, so the visible
+    // window is the scrollport translated by the live scroll offset. First
+    // cut evaluates only scroll-container clipping, not viewport clipping.
+    use style::properties::longhands::visibility::computed_value::T as VisibilityValue;
+    use style::values::specified::position::PositionVisibility;
+    if style
+        .get_position()
+        .position_visibility
+        .contains(PositionVisibility::ANCHORS_VISIBLE) &&
+        resolved_style.get_inherited_box().visibility == VisibilityValue::Visible
+    {
+        if let Some((anchor_rect, Some((scrollport, fragment_id)))) = capture {
+            let scroll_offset = scroll_offsets
+                .iter()
+                .find(|(id, _)| id.0 == fragment_id)
+                .map(|(_, offset)| *offset)
+                .unwrap_or_default();
+            let visible_window = scrollport.translate(crate::geom::PhysicalVec::new(
+                Au::from_f32_px(scroll_offset.x),
+                Au::from_f32_px(scroll_offset.y),
+            ));
+            // Zero-area (edge-touching) overlap is not visible either.
+            let visibly_intersects = anchor_rect.min_x() < visible_window.max_x() &&
+                anchor_rect.max_x() > visible_window.min_x() &&
+                anchor_rect.min_y() < visible_window.max_y() &&
+                anchor_rect.max_y() > visible_window.min_y();
+            if !visibly_intersects {
+                resolved_style
+                    .mutate_inherited_box()
+                    .set_visibility(VisibilityValue::Hidden);
+            }
+        }
+    }
     Some(ResolvedAbsoluteStyle {
-        style: resolver.resolve_style(),
+        style: resolved_style,
         containing_rect: resolver.containing_rect,
         area_alignment,
         center: resolver.anchor_center(area_alignment),
+        anchor_visibility_info: capture,
     })
 }
 
@@ -316,6 +365,31 @@ fn match_anchor_source(source: &crate::fragment_tree::BoxFragment, name: &Dashed
 struct AnchorUnion {
     owner: Option<crate::fragment_tree::Tag>,
     rect: Option<crate::geom::PhysicalRect<Au>>,
+    scroll: Option<(crate::geom::PhysicalRect<Au>, u64)>,
+}
+
+/// If this fragment establishes a scroll container (overflow other than
+/// visible or clip), return its scrollport rect translated into the scan's
+/// accumulated coordinate space along with its display list fragment id.
+fn scroll_container_context(
+    box_fragment: &crate::fragment_tree::BoxFragment,
+    offset: crate::geom::PhysicalVec<Au>,
+) -> Option<(crate::geom::PhysicalRect<Au>, u64)> {
+    use style::computed_values::overflow_x::T as ComputedOverflow;
+    let style = box_fragment.style();
+    let overflow = &style.get_box().overflow_x;
+    let scrollable = match overflow {
+        ComputedOverflow::Scroll | ComputedOverflow::Auto | ComputedOverflow::Hidden => true,
+        _ => false,
+    };
+    if !scrollable {
+        return None;
+    }
+    let tag = box_fragment.base.tag?;
+    Some((
+        box_fragment.padding_rect().translate(offset),
+        tag.to_display_list_fragment_id(),
+    ))
 }
 
 fn scan_anchor_candidates(
@@ -324,6 +398,7 @@ fn scan_anchor_candidates(
     scope: &style::rule_tree::CascadeLevel,
     offset: crate::geom::PhysicalVec<Au>,
     union: &mut AnchorUnion,
+    scroll: Option<(crate::geom::PhysicalRect<Au>, u64)>,
 ) -> bool {
     // Nested fragments are positioned relative to their parent's content
     // rect, so ancestor origins accumulate while descending. A fragmented
@@ -335,7 +410,7 @@ fn scan_anchor_candidates(
     // union together.
     //
     // Returns true if a blocking (unsuitable) anchor source was found.
-    let mut merge = |tag: Option<crate::fragment_tree::Tag>, rect: crate::geom::PhysicalRect<Au>, union: &mut AnchorUnion| {
+    let merge = |tag: Option<crate::fragment_tree::Tag>, rect: crate::geom::PhysicalRect<Au>, union: &mut AnchorUnion, scroll: Option<(crate::geom::PhysicalRect<Au>, u64)>| {
         match union.owner {
             None => {
                 union.owner = tag;
@@ -343,6 +418,7 @@ fn scan_anchor_candidates(
                     Some(existing) => existing.union(&rect),
                     None => rect,
                 });
+                union.scroll = scroll;
             },
             Some(owner) if Some(owner) == tag => {
                 union.rect = Some(match union.rect {
@@ -357,12 +433,16 @@ fn scan_anchor_candidates(
         match fragment {
             Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => {
                 let child_offset = offset + box_fragment.content_rect().origin.to_vector();
-                if scan_anchor_candidates(&box_fragment.children, name, scope, child_offset, union) {
+                let child_scroll = match scroll_container_context(box_fragment, offset) {
+                    Some(context) => Some(context),
+                    None => scroll,
+                };
+                if scan_anchor_candidates(&box_fragment.children, name, scope, child_offset, union, child_scroll) {
                     return true;
                 }
                 match match_anchor_source(box_fragment, name, scope) {
                     AnchorScan::Found(rect) => {
-                        merge(box_fragment.base.tag, rect.translate(offset), union);
+                        merge(box_fragment.base.tag, rect.translate(offset), union, scroll);
                     },
                     AnchorScan::Blocked => return true,
                     AnchorScan::Skip => {},
@@ -370,7 +450,7 @@ fn scan_anchor_candidates(
             },
             Fragment::Positioning(positioning) => {
                 let child_offset = offset + positioning_fragment_content_origin(positioning);
-                if scan_anchor_candidates(&positioning.children, name, scope, child_offset, union) {
+                if scan_anchor_candidates(&positioning.children, name, scope, child_offset, union, scroll) {
                     return true;
                 }
             },
@@ -378,7 +458,7 @@ fn scan_anchor_candidates(
                 let inner = layout_root.inner_box_fragment();
                 match match_anchor_source(&inner, name, scope) {
                     AnchorScan::Found(rect) => {
-                        merge(inner.base.tag, rect.translate(offset), union);
+                        merge(inner.base.tag, rect.translate(offset), union, scroll);
                     },
                     AnchorScan::Blocked => return true,
                     AnchorScan::Skip => {},
@@ -401,6 +481,12 @@ struct Resolver<'a> {
     containing_mode: WritingMode,
     containing_rect: PhysicalRect<Au>,
     candidates: &'a [Fragment],
+    anchor_capture: std::cell::Cell<
+        Option<(
+            crate::geom::PhysicalRect<Au>,
+            Option<(crate::geom::PhysicalRect<Au>, u64)>,
+        )>,
+    >,
 }
 
 impl Resolver<'_> {
@@ -424,8 +510,13 @@ impl Resolver<'_> {
         // contexts are not direct children of the containing block, so the
         // scan descends through box children. Reverse document order keeps
         // the last matching name winning, as before.
-        let mut union = AnchorUnion { owner: None, rect: None };
-        scan_anchor_candidates(self.candidates, name, scope, crate::geom::PhysicalVec::zero(), &mut union);
+        let mut union = AnchorUnion { owner: None, rect: None, scroll: None };
+        scan_anchor_candidates(self.candidates, name, scope, crate::geom::PhysicalVec::zero(), &mut union, None);
+        if self.anchor_capture.get().is_none() {
+            if let Some(rect) = union.rect {
+                self.anchor_capture.set(Some((rect, union.scroll)));
+            }
+        }
         union.rect
     }
 

@@ -78,6 +78,12 @@ pub(crate) struct LayoutContext<'a> {
 
     /// Lazily-computed document-order generated-content quote depth snapshots.
     pub quote_states: Mutex<Option<QuoteStates>>,
+
+    /// Current scroll offsets keyed by external scroll id, carried forward
+    /// from the previous frame's scroll tree so anchor-dependent visibility
+    /// can be evaluated against live scroll positions during layout.
+    pub scroll_offsets:
+        rustc_hash::FxHashMap<webrender_api::ExternalScrollId, webrender_api::units::LayoutVector2D>,
 }
 
 impl LayoutContext<'_> {
