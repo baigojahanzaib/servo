@@ -985,19 +985,27 @@ unsafe extern "C" fn gc_slice_callback(
             script_bindings::root::set_in_gc_slice(true);
         }),
         GCProgress::GC_SLICE_END => GC_SLICE_START.with(|start| {
-            let duration = start.get().unwrap().elapsed();
-            start.set(None);
-            if profiling {
-                println!("GC slice ended: duration={:?}", duration);
+            // SpiderMonkey does not guarantee strictly balanced slice events
+            // (e.g. an incremental cycle finished non-incrementally or torn
+            // down at runtime shutdown can deliver END without a matching
+            // BEGIN on this thread). A missing start instant must never
+            // panic — this callback cannot unwind through SpiderMonkey's
+            // C++ frames, so a panic here is process-fatal.
+            if let Some(started) = start.get() {
+                if profiling {
+                    println!("GC slice ended: duration={:?}", started.elapsed());
+                }
             }
+            start.set(None);
             script_bindings::root::set_in_gc_slice(false);
         }),
         GCProgress::GC_CYCLE_END => GC_CYCLE_START.with(|start| {
-            let duration = start.get().unwrap().elapsed();
-            start.set(None);
-            if profiling {
-                println!("GC cycle ended: duration={:?}", duration);
+            if let Some(started) = start.get() {
+                if profiling {
+                    println!("GC cycle ended: duration={:?}", started.elapsed());
+                }
             }
+            start.set(None);
             script_bindings::root::set_in_incremental_marking(false);
         }),
     };
