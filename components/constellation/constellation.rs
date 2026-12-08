@@ -543,6 +543,14 @@ pub struct Constellation<STF, SWF> {
     #[cfg(feature = "multiprocess")]
     pub(crate) process_manager: crate::process_manager::ProcessManager,
 
+    /// Tracks the last time each [`WebView`]'s content process died and was
+    /// automatically reloaded. Used to break reload loops: if a webview dies
+    /// again shortly after an automatic recovery, the replacement content is
+    /// likely a deterministic crasher, so recovery falls back to the crash
+    /// error page instead of respawning it forever.
+    #[cfg(feature = "multiprocess")]
+    process_death_recovery: FxHashMap<WebViewId, Instant>,
+
     /// The async runtime.
     async_runtime: Box<dyn AsyncRuntime>,
 
@@ -566,6 +574,18 @@ pub struct Constellation<STF, SWF> {
 
     /// Whether Servo is online or not. This is controlled by the embedder.
     online: bool,
+}
+
+/// Reload inputs for one webview whose content process died, captured before
+/// the dead pipeline is closed (which drops the data along with it).
+#[cfg(feature = "multiprocess")]
+struct ProcessDeathRecovery {
+    webview_id: WebViewId,
+    browsing_context_id: BrowsingContextId,
+    old_pipeline_id: PipelineId,
+    load_data: LoadData,
+    opener: Option<BrowsingContextId>,
+    viewport_details: embedder_traits::ViewportDetails,
 }
 
 /// State needed to construct a constellation.
@@ -787,6 +807,8 @@ where
                     broken_image_icon_data: broken_image_icon_data.clone(),
                     #[cfg(feature = "multiprocess")]
                     process_manager: crate::process_manager::ProcessManager::new(state.mem_profiler_chan),
+                    #[cfg(feature = "multiprocess")]
+                    process_death_recovery: Default::default(),
                     async_runtime: state.async_runtime,
                     event_loop_join_handles: Default::default(),
                     privileged_urls: state.privileged_urls,
@@ -1308,7 +1330,12 @@ where
                 self.handle_request_from_background_hang_monitor(message);
             },
             #[cfg(feature = "multiprocess")]
-            Request::RemoveProcess(index) => self.process_manager.remove(index),
+            Request::RemoveProcess(index) => {
+                let kind = self.process_manager.remove(index);
+                if let crate::process_manager::ProcessKind::ScriptEventLoop(event_loop_id) = kind {
+                    self.handle_content_process_death(event_loop_id);
+                }
+            },
             #[cfg(not(feature = "multiprocess"))]
             Request::RemoveProcess(_) => {},
         }
@@ -3000,7 +3027,11 @@ where
 
                     if let Ok(process) = content.spawn_multiprocess() {
                         let crossbeam_receiver = receiver.route_preserving_errors();
-                        self.process_manager.add(crossbeam_receiver, process);
+                        self.process_manager.add(
+                            crossbeam_receiver,
+                            process,
+                            crate::process_manager::ProcessKind::ServiceWorkerManager,
+                        );
                     } else {
                         return warn!("Failed to spawn process for SW manager.");
                     }
@@ -3591,6 +3622,213 @@ where
             new_pipeline_id,
             // Pipeline already closed by close_browsing_context_children, so we can pass Yes here
             // to avoid closing again in handle_activate_document_msg (though it would be harmless)
+            replace: Some(NeedsToReload::Yes(old_pipeline_id, old_load_data)),
+            new_browsing_context_info: None,
+            viewport_details,
+        });
+    }
+
+    /// Recover pipelines hosted in a content process that terminated.
+    ///
+    /// In multiprocess mode a fatal script-thread panic takes the whole content
+    /// process down with it, so the in-process panic-reporting path
+    /// (`LogEntry::Panic` forwarding) never fires — the only signal the
+    /// constellation receives is the lifeline channel closing. This handler is
+    /// the multiprocess analogue of [`Self::handle_panic`]: it finds the
+    /// orphaned pipelines, reloads the affected webviews, and tears down the
+    /// dead pipelines. Unlike the thread-panic path, recovery reloads the
+    /// original content automatically instead of showing the crash error page,
+    /// because a process death carries no evidence that the content itself is
+    /// unrecoverable. Reload loops are broken by falling back to the crash
+    /// error page when a webview dies again shortly after being recovered.
+    ///
+    /// Ordering matters: the dead pipelines are closed *before* the
+    /// replacements are created. Each pipeline holds a strong `Rc<EventLoop>`
+    /// reference, and the same-domain event loop registry is keyed by weak
+    /// references — closing first drops the dead event loop so replacement
+    /// pipelines can never be spawned into it.
+    #[cfg(feature = "multiprocess")]
+    fn handle_content_process_death(&mut self, event_loop_id: ScriptEventLoopId) {
+        if self.shutting_down {
+            return;
+        }
+
+        let mut dead_pipelines = Vec::new();
+        for pipeline in self.pipelines.values() {
+            if pipeline.event_loop.id() == event_loop_id {
+                dead_pipelines.push((pipeline.id, pipeline.webview_id));
+            }
+        }
+        if dead_pipelines.is_empty() {
+            return;
+        }
+        warn!(
+            "Content process hosting {event_loop_id:?} terminated; \
+             recovering {} pipeline(s)",
+            dead_pipelines.len()
+        );
+
+        let dead_ids: Vec<PipelineId> = dead_pipelines.iter().map(|(id, _)| *id).collect();
+
+        // Capture everything the reloads need before closing anything: once
+        // the pipelines are gone, their load data goes with them.
+        let webview_ids: HashSet<WebViewId> =
+            dead_pipelines.iter().map(|(_, webview_id)| *webview_id).collect();
+        let mut recoveries = Vec::new();
+        for webview_id in webview_ids {
+            if let Some(recovery) = self.capture_process_death_recovery(webview_id, &dead_ids) {
+                recoveries.push(recovery);
+            }
+        }
+
+        for (pipeline_id, _) in &dead_pipelines {
+            self.close_pipeline(*pipeline_id, DiscardBrowsingContext::No);
+            // The pipeline is unreachable along with its entire process, so it
+            // is gone: do not wait for confirmation from the dead event loop.
+            self.handle_pipeline_exited(*pipeline_id, PipelineExitSource::all());
+        }
+
+        for recovery in recoveries {
+            self.execute_process_death_recovery(recovery);
+        }
+    }
+
+    /// Capture the reload inputs for one webview, unwedging pending
+    /// navigations whose target pipeline died. Returns `None` when the
+    /// webview needs no reload — either because its active pipeline survived
+    /// in another process or because nothing live references the dead one.
+    #[cfg(feature = "multiprocess")]
+    #[expect(clippy::type_complexity)]
+    fn capture_process_death_recovery(
+        &mut self,
+        webview_id: WebViewId,
+        dead_pipelines: &[PipelineId],
+    ) -> Option<ProcessDeathRecovery> {
+        let browsing_context_id = BrowsingContextId::from(webview_id);
+
+        // Resolve the pipeline to recover either from the browsing context or,
+        // for a first load that died before registering its browsing context,
+        // from the pending initial navigation. Only recover when the pipeline
+        // that would be replaced actually died — a process death must not
+        // disturb pipelines that survived in other processes.
+        let resolved = match self.browsing_contexts.get(&browsing_context_id) {
+            Some(browsing_context) => {
+                if dead_pipelines.contains(&browsing_context.pipeline_id) {
+                    Some((
+                        browsing_context.pipeline_id,
+                        browsing_context.viewport_details,
+                    ))
+                } else {
+                    None
+                }
+            },
+            None => self.webviews.get(&webview_id).and_then(|webview| {
+                webview
+                    .pending_changes
+                    .iter()
+                    .find(|change| {
+                        change.browsing_context_id == browsing_context_id &&
+                            dead_pipelines.contains(&change.new_pipeline_id)
+                    })
+                    .map(|change| (change.new_pipeline_id, change.viewport_details))
+            }),
+        };
+
+        // Unwedge pending navigations whose target pipeline died with the
+        // process: a dead pipeline can never complete its load, so keeping the
+        // pending change would wedge the webview in a navigating state (and
+        // block replacement changes for the same browsing context). Removing
+        // it settles the webview back onto its live content — equivalent to a
+        // navigation that failed.
+        if let Some(webview) = self.webviews.get_mut(&webview_id) {
+            for pipeline_id in dead_pipelines {
+                webview.remove_pending_change_for_pipeline(*pipeline_id);
+            }
+        }
+
+        let (old_pipeline_id, viewport_details) = resolved?;
+        let pipeline = self.pipelines.get(&old_pipeline_id)?;
+        let opener = pipeline.opener;
+        let load_data = self.refresh_load_data(old_pipeline_id)?;
+        Some(ProcessDeathRecovery {
+            webview_id,
+            browsing_context_id,
+            old_pipeline_id,
+            load_data,
+            opener,
+            viewport_details,
+        })
+    }
+
+    /// Reload one webview from captured recovery data, with loop protection:
+    /// a webview dying again within 30 seconds of an automatic recovery falls
+    /// back to the crash error page instead of respawning forever.
+    #[cfg(feature = "multiprocess")]
+    fn execute_process_death_recovery(&mut self, recovery: ProcessDeathRecovery) {
+        let ProcessDeathRecovery {
+            webview_id,
+            browsing_context_id,
+            old_pipeline_id,
+            load_data: old_load_data,
+            opener,
+            viewport_details,
+        } = recovery;
+
+        let now = Instant::now();
+        let reload_loops = self
+            .process_death_recovery
+            .get(&webview_id)
+            .is_some_and(|last| now.duration_since(*last) < Duration::from_secs(30));
+        if reload_loops {
+            warn!("{webview_id}: content process died again after recovery; showing crash page");
+            self.process_death_recovery.remove(&webview_id);
+            return self.handle_panic_in_webview(
+                webview_id,
+                &"content process terminated unexpectedly".to_owned(),
+                &None,
+            );
+        }
+        self.process_death_recovery.insert(webview_id, now);
+
+        // Inform the embedder that this webview's content died, mirroring the
+        // thread-panic path — the recovery is automatic, but shells use this
+        // for crash metrics and UI affordances.
+        self.constellation_to_embedder_proxy
+            .send(ConstellationToEmbedderMsg::Panic(
+                webview_id,
+                "content process terminated unexpectedly".to_owned(),
+                None,
+            ));
+
+        self.close_browsing_context_children(
+            webview_id,
+            browsing_context_id,
+            DiscardBrowsingContext::No,
+        );
+
+        warn!("{webview_id}: reloading pipeline after content process death");
+        let new_pipeline_id = PipelineId::new();
+        let is_private = false;
+        self.new_pipeline(
+            new_pipeline_id,
+            browsing_context_id,
+            webview_id,
+            None,
+            opener,
+            viewport_details,
+            old_load_data.clone(),
+            is_private,
+            TargetSnapshotParams::default(),
+            None,
+        );
+
+        let Some(webview) = self.webviews.get_mut(&webview_id) else {
+            return warn!("Adding pending change to unknown WebView: {webview_id:?}");
+        };
+        webview.add_pending_change(SessionHistoryChange {
+            webview_id,
+            browsing_context_id,
+            new_pipeline_id,
             replace: Some(NeedsToReload::Yes(old_pipeline_id, old_load_data)),
             new_browsing_context_info: None,
             viewport_details,
