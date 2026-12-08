@@ -317,36 +317,70 @@ fn scan_anchor_candidates(
     fragments: &[Fragment],
     name: &DashedIdent,
     scope: &style::rule_tree::CascadeLevel,
+    offset: crate::geom::PhysicalVec<Au>,
 ) -> AnchorScan {
+    // Nested fragments are positioned relative to their parent's content
+    // rect, so ancestor origins accumulate while descending. Fragmented
+    // anchors (e.g. an inline box wrapping across lines) produce one
+    // fragment per line; per spec the anchor rectangle is the union of
+    // all of them, so scanning continues past the first match.
+    let mut union_rect: Option<crate::geom::PhysicalRect<Au>> = None;
+    let mut merge = |scan: AnchorScan, union_rect: &mut Option<crate::geom::PhysicalRect<Au>>| {
+        if let AnchorScan::Found(rect) = scan {
+            *union_rect = Some(match *union_rect {
+                Some(existing) => existing.union(&rect),
+                None => rect,
+            });
+        }
+    };
     for fragment in fragments.iter().rev() {
         match fragment {
             Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => {
-                let nested = scan_anchor_candidates(&box_fragment.children, name, scope);
-                if !matches!(nested, AnchorScan::Skip) {
-                    return nested;
+                let child_offset = offset + box_fragment.content_rect().origin.to_vector();
+                match scan_anchor_candidates(&box_fragment.children, name, scope, child_offset) {
+                    scan @ AnchorScan::Found(_) => merge(scan, &mut union_rect),
+                    AnchorScan::Blocked => return AnchorScan::Blocked,
+                    AnchorScan::Skip => {},
                 }
-                let verdict = match_anchor_source(box_fragment, name, scope);
-                if !matches!(verdict, AnchorScan::Skip) {
-                    return verdict;
+                match match_anchor_source(box_fragment, name, scope) {
+                    AnchorScan::Found(rect) => {
+                        merge(AnchorScan::Found(rect.translate(offset)), &mut union_rect);
+                    },
+                    AnchorScan::Blocked => return AnchorScan::Blocked,
+                    AnchorScan::Skip => {},
                 }
             },
             Fragment::Positioning(positioning) => {
-                let nested = scan_anchor_candidates(&positioning.children, name, scope);
-                if !matches!(nested, AnchorScan::Skip) {
-                    return nested;
+                let child_offset = offset + positioning_fragment_content_origin(positioning);
+                match scan_anchor_candidates(&positioning.children, name, scope, child_offset) {
+                    scan @ AnchorScan::Found(_) => merge(scan, &mut union_rect),
+                    AnchorScan::Blocked => return AnchorScan::Blocked,
+                    AnchorScan::Skip => {},
                 }
             },
             Fragment::LayoutRoot(layout_root) => {
                 let inner = layout_root.inner_box_fragment();
-                let verdict = match_anchor_source(&inner, name, scope);
-                if !matches!(verdict, AnchorScan::Skip) {
-                    return verdict;
+                match match_anchor_source(&inner, name, scope) {
+                    AnchorScan::Found(rect) => {
+                        merge(AnchorScan::Found(rect.translate(offset)), &mut union_rect);
+                    },
+                    AnchorScan::Blocked => return AnchorScan::Blocked,
+                    AnchorScan::Skip => {},
                 }
             },
             _ => {},
         }
     }
-    AnchorScan::Skip
+    match union_rect {
+        Some(rect) => AnchorScan::Found(rect),
+        None => AnchorScan::Skip,
+    }
+}
+
+fn positioning_fragment_content_origin(
+    positioning: &crate::fragment_tree::PositioningFragment,
+) -> crate::geom::PhysicalVec<Au> {
+    positioning.base.rect().origin.to_vector()
 }
 
 struct Resolver<'a> {
@@ -377,7 +411,7 @@ impl Resolver<'_> {
         // contexts are not direct children of the containing block, so the
         // scan descends through box children. Reverse document order keeps
         // the last matching name winning, as before.
-        match scan_anchor_candidates(self.candidates, name, scope) {
+        match scan_anchor_candidates(self.candidates, name, scope, crate::geom::PhysicalVec::zero()) {
             AnchorScan::Found(rect) => Some(rect),
             _ => None,
         }
