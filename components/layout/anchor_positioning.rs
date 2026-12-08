@@ -23,11 +23,12 @@ use style::values::computed::position::AnchorSide;
 use style::values::generics::NonNegative;
 use style::values::generics::length::AnchorSizeKeyword;
 use style::values::generics::position::{AnchorSideKeyword, GenericAnchorSide, TreeScoped};
+use style::values::specified::align::AlignFlags;
 use style::values::specified::position::PositionAnchorKeyword;
 
 use crate::cell::ArcRefCell;
 use crate::fragment_tree::{Fragment, FragmentFlags, HoistedSharedFragment};
-use crate::geom::PhysicalRect;
+use crate::geom::{LogicalVec2, PhysicalRect};
 use crate::style_ext::ComputedValuesExt;
 
 fn axis(side: PhysicalSide) -> PhysicalAxis {
@@ -145,7 +146,9 @@ fn anchor_offset(
 fn has_anchor_functions(style: &ComputedValues) -> bool {
     let p = style.get_position();
     let m = style.get_margin();
-    [p.get_width(), p.get_height(), p.get_min_width(), p.get_min_height()]
+    style.get_justify_self().0.value() == AlignFlags::ANCHOR_CENTER ||
+        style.get_align_self().0.value() == AlignFlags::ANCHOR_CENTER ||
+        [p.get_width(), p.get_height(), p.get_min_width(), p.get_min_height()]
         .iter()
         .any(|v| matches!(v, Size::AnchorSizeFunction(_) | Size::AnchorContainingCalcFunction(_))) ||
         [p.get_max_width(), p.get_max_height()]
@@ -159,6 +162,13 @@ fn has_anchor_functions(style: &ComputedValues) -> bool {
             .any(|v| matches!(v, Margin::AnchorSizeFunction(_) | Margin::AnchorContainingCalcFunction(_)))
 }
 
+pub(crate) struct ResolvedAbsoluteStyle {
+    pub(crate) style: ComputedValues,
+    /// Distance of the default anchor's center from the logical start of
+    /// the containing block, for each explicitly anchor-centered axis.
+    pub(crate) center: LogicalVec2<Option<Au>>,
+}
+
 /// Resolve the direct-sibling subset into a private style consumed only by
 /// the absolute-axis solvers. Ordinary style values never allocate a copy.
 pub(crate) fn resolve_absolute_style(
@@ -167,7 +177,7 @@ pub(crate) fn resolve_absolute_style(
     containing_rect: PhysicalRect<Au>,
     fragments: &[Fragment],
     placeholder: &ArcRefCell<HoistedSharedFragment>,
-) -> Option<ComputedValues> {
+) -> Option<ResolvedAbsoluteStyle> {
     if !has_anchor_functions(style) {
         return None;
     }
@@ -191,7 +201,10 @@ pub(crate) fn resolve_absolute_style(
         containing_rect,
         preceding,
     };
-    Some(resolver.resolve_style())
+    Some(ResolvedAbsoluteStyle {
+        style: resolver.resolve_style(),
+        center: resolver.anchor_center(),
+    })
 }
 
 struct Resolver<'a> {
@@ -202,16 +215,16 @@ struct Resolver<'a> {
 }
 
 impl Resolver<'_> {
-    fn lookup(&self, explicit: &TreeScoped<DashedIdent>) -> Option<PhysicalRect<Au>> {
-        let (name, scope) = if explicit.value.is_empty() {
+    fn lookup(&self, explicit: Option<&TreeScoped<DashedIdent>>) -> Option<PhysicalRect<Au>> {
+        let (name, scope) = if let Some(explicit) = explicit.filter(|name| !name.value.is_empty()) {
+            (&explicit.value, &explicit.scope)
+        } else {
             let default = &self.style.get_position().position_anchor;
             let PositionAnchorKeyword::Ident(name) = &default.value else {
                 // Implicit anchors (e.g. popover invokers) require DOM integration.
                 return None;
             };
             (name, &default.scope)
-        } else {
-            (&explicit.value, &explicit.scope)
         };
 
         for fragment in self.preceding.iter().rev() {
@@ -246,14 +259,14 @@ impl Resolver<'_> {
     }
 
     fn size(&self, name: &TreeScoped<DashedIdent>, keyword: AnchorSizeKeyword, property_axis: PhysicalAxis) -> Option<Length> {
-        self.lookup(name).map(|rect| size_dimension(
+        self.lookup(Some(name)).map(|rect| size_dimension(
             rect, property_axis, keyword, self.containing_mode, self.style.writing_mode,
         ))
     }
 
     fn offset(&self, name: &TreeScoped<DashedIdent>, side: &AnchorSide, property_side: PhysicalSide) -> Option<Length> {
         anchor_offset(
-            self.lookup(name)?, self.containing_rect, property_side, side,
+            self.lookup(Some(name))?, self.containing_rect, property_side, side,
             self.containing_mode, self.style.writing_mode,
         )
     }
@@ -342,6 +355,32 @@ impl Resolver<'_> {
                 .map(Margin::LengthPercentage)
                 .unwrap_or_else(zero),
             _ => value.clone(),
+        }
+    }
+
+    fn anchor_center(&self) -> LogicalVec2<Option<Au>> {
+        let inline = self.style.get_justify_self().0.value() == AlignFlags::ANCHOR_CENTER;
+        let block = self.style.get_align_self().0.value() == AlignFlags::ANCHOR_CENTER;
+        if !inline && !block {
+            return LogicalVec2::default();
+        }
+        let Some(anchor) = self.lookup(None) else {
+            return LogicalVec2::default();
+        };
+        let center = |side| {
+            anchor_offset(
+                anchor,
+                self.containing_rect,
+                side,
+                &AnchorSide::Keyword(AnchorSideKeyword::Center),
+                self.containing_mode,
+                self.style.writing_mode,
+            )
+            .map(|length| Au::from_f32_px(length.px()))
+        };
+        LogicalVec2 {
+            inline: inline.then(|| center(self.containing_mode.inline_start_physical_side())).flatten(),
+            block: block.then(|| center(self.containing_mode.block_start_physical_side())).flatten(),
         }
     }
 
