@@ -86,6 +86,27 @@ impl SVGUseElement {
         }
     }
 
+    /// An unresolved or circular reference must not retain the instance of
+    /// an earlier href. Preserve the existing UA shadow root for reuse.
+    fn clear_stale_instance(&self, cx: &mut js::context::JSContext) {
+        let Some(root) = self.upcast::<Element>().shadow_root() else {
+            return;
+        };
+        if !root.is_user_agent_widget() {
+            return;
+        }
+        let children: Vec<DomRoot<Node>> = root.upcast::<Node>().children().collect();
+        if children.is_empty() {
+            return;
+        }
+        for child in children {
+            child.remove_self(cx);
+        }
+        self.upcast::<Node>()
+            .dirty(cx.no_gc(), crate::dom::node::NodeDamage::Other);
+        self.upcast::<SVGElement>()
+            .invalidate_nearest_svg_serialization_cache(cx.no_gc());
+    }
     /// Resolve a same-document `href="#id"` (or legacy `xlink:href`) reference
     /// into a closed shadow tree containing a deep clone of the referenced
     /// element, per <https://svgwg.org/svg2-draft/struct.html#UseShadowTree>.
@@ -98,6 +119,7 @@ impl SVGUseElement {
         let node = self.upcast::<Node>();
         let document = node.owner_doc();
         let Some(referenced) = self.fragment_reference_target(cx) else {
+            self.clear_stale_instance(cx);
             return;
         };
         let referenced_node = referenced.upcast::<Node>();
@@ -107,6 +129,7 @@ impl SVGUseElement {
             .inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::No)
             .any(|ancestor| ancestor.is::<SVGSVGElement>())
         {
+            self.clear_stale_instance(cx);
             return;
         }
         // Circularity guard: never clone a subtree containing this use
@@ -117,6 +140,7 @@ impl SVGUseElement {
             node.inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::No)
                 .any(|ancestor| *ancestor == referenced_node)
         {
+            self.clear_stale_instance(cx);
             return;
         }
 

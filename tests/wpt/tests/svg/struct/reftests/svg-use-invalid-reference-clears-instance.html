@@ -1,0 +1,33 @@
+<!doctype html>
+<html class="reftest-wait">
+<meta charset="utf-8">
+<title>Changing an SVG use to an invalid reference removes its old instance</title>
+<link rel="help" href="https://svgwg.org/svg2-draft/struct.html#UseShadowTree">
+<link rel="match" href="svg-use-invalid-reference-clears-instance-ref.html">
+<style>body { margin: 0; background: white; }</style>
+<svg width="240" height="40" style="display:block" xmlns:xlink="http://www.w3.org/1999/xlink">
+  <defs>
+    <rect id="old-icon" width="40" height="40" fill="red"/>
+    <rect id="fallback-icon" width="40" height="40" fill="green"/>
+  </defs>
+  <use id="missing" href="#old-icon"/>
+  <use id="empty" x="40" href="#old-icon" xlink:href="#fallback-icon"/>
+  <use id="removed" x="80" href="#old-icon"/>
+  <use id="cycle" x="120" href="#old-icon"/>
+  <use id="fallback" x="160" href="#old-icon" xlink:href="#fallback-icon"/>
+  <rect x="200" width="40" height="40" fill="blue"/>
+</svg>
+<script>
+"use strict";
+requestAnimationFrame(() => requestAnimationFrame(() => {
+  document.getElementById("missing").setAttribute("href", "#nonexistent");
+  document.getElementById("empty").setAttribute("href", "");
+  document.getElementById("removed").removeAttribute("href");
+  document.getElementById("cycle").setAttribute("href", "#cycle");
+  document.getElementById("fallback").removeAttribute("href");
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    document.documentElement.classList.remove("reftest-wait");
+  }));
+}));
+</script>
+</html>
