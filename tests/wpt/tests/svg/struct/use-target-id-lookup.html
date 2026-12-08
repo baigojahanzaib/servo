@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>id lookup of use-target symbol content survives use instantiation</title>
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<body>
+<svg width="100" height="100" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="sym-target" viewBox="0 0 40 40">
+    <rect id="rect-inside-symbol" width="40" height="40" fill="red"/>
+  </symbol>
+</svg>
+<svg width="40" height="40"><use href="#sym-target"/></svg>
+<script>
+// Instantiating a <use> that references a <symbol> deep-clones the subtree
+// into the use element's shadow tree. That clone churn must not disturb the
+// document id map entries of the original elements.
+test(() => {
+  assert_equals(
+    document.getElementById("rect-inside-symbol"),
+    document.querySelector("symbol rect"),
+  );
+}, "getElementById finds symbol content after use instantiation");
+
+test(() => {
+  assert_equals(document.querySelectorAll("#rect-inside-symbol").length, 1);
+}, "id selector matching finds symbol content after use instantiation");
+</script>

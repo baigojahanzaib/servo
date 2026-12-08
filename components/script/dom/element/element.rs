@@ -3218,7 +3218,11 @@ impl Element {
         }
     }
 
-    pub(crate) fn unregister_current_id_and_name_attribute(&self, cx: &mut JSContext) {
+    pub(crate) fn unregister_current_id_and_name_attribute(
+        &self,
+        cx: &mut JSContext,
+        removed_from_shadow_tree: bool,
+    ) {
         if let Some(shadow_root) = self.containing_shadow_root() {
             // Only unregister the element id if the node was disconnected from it's
             // shadow root (as opposed to the whole shadow tree being disconnected as a
@@ -3230,6 +3234,14 @@ impl Element {
                 shadow_root.unregister_element_id(id);
             }
         } else {
+            if removed_from_shadow_tree {
+                // Nodes inside a shadow tree are registered in their shadow root's
+                // id/name maps, never in the document's. When the containing shadow
+                // root bookkeeping is missing for a node removed from a shadow tree,
+                // unregistering from the document would destroy the registration of
+                // an unrelated document-tree element that shares the id.
+                return;
+            }
             if let Some(ref id) = *self.id_attribute.borrow() {
                 self.owner_document().unregister_element_id(cx, id);
             }
@@ -5758,7 +5770,7 @@ impl VirtualMethods for Element {
 
         self.fullscreen_removing_steps(cx);
 
-        self.unregister_current_id_and_name_attribute(cx);
+        self.unregister_current_id_and_name_attribute(cx, context.tree_is_in_a_shadow_tree);
 
         if element_had_focus_within &&
             let Some(parent_element) = context.parent.downcast::<Element>()
