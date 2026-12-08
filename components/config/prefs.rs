@@ -80,6 +80,10 @@ pub fn set(preferences: Preferences) {
         preferences.layout_css_has_selector_enabled
     );
     stylo_static_prefs::set_pref!(
+        "layout.css.svg-properties.enabled",
+        preferences.layout_css_svg_properties_enabled
+    );
+    stylo_static_prefs::set_pref!(
         "layout.css.word-break.break-word.enabled",
         preferences.layout_css_word_break_break_word_enabled
     );
@@ -422,6 +426,7 @@ pub struct Preferences {
     pub layout_css_has_selector_enabled: bool,
     pub layout_css_word_break_break_word_enabled: bool,
     pub layout_css_masking_enabled: bool,
+    pub layout_css_svg_properties_enabled: bool,
     pub layout_css_scroll_behavior_enabled: bool,
     pub layout_css_container_queries_enabled: bool,
     pub layout_css_ellipse_corners_enabled: bool,
@@ -719,6 +724,7 @@ impl Preferences {
             layout_css_has_selector_enabled: false,
             layout_css_word_break_break_word_enabled: false,
             layout_css_masking_enabled: true,
+            layout_css_svg_properties_enabled: true,
             layout_css_scroll_behavior_enabled: false,
             layout_css_container_queries_enabled: false,
             layout_css_starting_style_enabled: false,
