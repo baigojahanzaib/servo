@@ -96,6 +96,11 @@ impl KeyframeEffect {
     }
 
     /// The parsed keyframes (offsets, easings, declarations) for sampling.
+    /// The normalized pseudo-element selector this effect targets, if any.
+    pub(crate) fn target_pseudo_element(&self) -> Option<DOMString> {
+        self.pseudo_element.borrow().clone()
+    }
+
     pub(crate) fn keyframes_for_sampling(&self) -> std::cell::Ref<'_, Vec<Keyframe>> {
         self.keyframes.borrow()
     }
