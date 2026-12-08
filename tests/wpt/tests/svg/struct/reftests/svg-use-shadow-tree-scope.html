@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>SVG use resolves same-tree fragment references in an author shadow root</title>
+<link rel="help" href="https://svgwg.org/svg2-draft/struct.html#UseElement">
+<link rel="match" href="svg-use-shadow-tree-scope-ref.html">
+<style>body { margin: 0; background: white; }</style>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="shared-icon" viewBox="0 0 40 40"><rect width="40" height="40" fill="red"/></symbol>
+  <symbol id="document-only" viewBox="0 0 40 40"><rect width="40" height="40" fill="red"/></symbol>
+</svg>
+<div id="host"></div>
+<script>
+const shadow = document.getElementById("host").attachShadow({mode: "open"});
+shadow.innerHTML = `<svg width="0" height="0" style="position:absolute">
+  <symbol id="shared-icon" viewBox="0 0 40 40"><rect width="40" height="40" fill="green"/></symbol>
+</svg>
+<svg width="120" height="40" style="display:block">
+  <rect width="120" height="40" fill="white"/>
+  <use href="#shared-icon" width="40" height="40"/>
+  <use href="#document-only" x="40" width="40" height="40"/>
+  <rect x="80" width="40" height="40" fill="blue"/>
+</svg>`;
+</script>

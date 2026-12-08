@@ -60,6 +60,32 @@ impl SVGUseElement {
         )
     }
 
+    /// Resolve a fragment-only reference in the original use element's tree.
+    /// The isolated rasterizer must consult the same scope as the DOM instance.
+    pub(crate) fn fragment_reference_target(
+        &self,
+        cx: &mut js::context::JSContext,
+    ) -> Option<DomRoot<Element>> {
+        let element = self.upcast::<Element>();
+        // A present href, even if empty, takes precedence over xlink:href.
+        let href = element
+            .get_attribute_with_namespace(cx, &ns!(), &local_name!("href"))
+            .or_else(|| element.get_attribute_with_namespace(cx, &ns!(xlink), &local_name!("href")))
+            .map(|attr| attr.Value())
+            .unwrap_or_default();
+        let id = href.str().strip_prefix("#").map(str::to_owned)?;
+        if id.is_empty() {
+            return None;
+        }
+        let node = self.upcast::<Node>();
+        let atom = Atom::from(id.as_str());
+        if let Some(shadow_root) = node.containing_shadow_root() {
+            shadow_root.get_element_by_id(cx.no_gc(), &atom)
+        } else {
+            node.owner_doc().get_element_by_id(cx.no_gc(), &atom)
+        }
+    }
+
     /// Resolve a same-document `href="#id"` (or legacy `xlink:href`) reference
     /// into a closed shadow tree containing a deep clone of the referenced
     /// element, per <https://svgwg.org/svg2-draft/struct.html#UseShadowTree>.
@@ -69,33 +95,9 @@ impl SVGUseElement {
     /// use-in-use resolution beyond the direct containment guard.
     pub(crate) fn resolve_instance(&self, cx: &mut js::context::JSContext) {
         let element = self.upcast::<Element>();
-        // SVG 2 gives an unnamespaced href precedence even when its value is
-        // empty. Fall back to the legacy attribute only when href is absent.
-        let href = element
-            .get_attribute_with_namespace(cx, &ns!(), &local_name!("href"))
-            .or_else(|| element.get_attribute_with_namespace(cx, &ns!(xlink), &local_name!("href")))
-            .map(|attr| attr.Value())
-            .unwrap_or_default();
-        let Some(id) = href.str().strip_prefix("#").map(str::to_owned) else {
-            return;
-        };
-        if id.is_empty() {
-            return;
-        }
         let node = self.upcast::<Node>();
         let document = node.owner_doc();
-        // Fragment-only references resolve within the use element's own tree
-        // scope: a shadow-contained use must look up the shadow tree's id map,
-        // not the document's — sprite sheets inside player chrome shadow roots
-        // (YouTube video controls) register their ids there and are invisible
-        // to document.get_element_by_id, which is why the icons never resolved.
-        let atom = Atom::from(id.as_str());
-        let referenced = if let Some(shadow_root) = node.containing_shadow_root() {
-            shadow_root.get_element_by_id(cx.no_gc(), &atom)
-        } else {
-            node.owner_doc().get_element_by_id(cx.no_gc(), &atom)
-        };
-        let Some(referenced) = referenced else {
+        let Some(referenced) = self.fragment_reference_target(cx) else {
             return;
         };
         let referenced_node = referenced.upcast::<Node>();
