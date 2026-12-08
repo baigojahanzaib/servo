@@ -1,0 +1,431 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! Experimental used-value resolution for CSS Anchor Positioning.
+//!
+//! This first geometry lane intentionally handles only already laid-out,
+//! preceding in-flow box fragments in the absolute's own containing block,
+//! with an explicit fragment name or named position-anchor. It does not
+//! establish general tree-scoped anchor lookup, out-of-flow dependency
+//! ordering, fragmented anchors, position-area or position-try behavior.
+//! Keep the feature preference disabled by default until those lanes and
+//! computed-value invalidation are qualified.
+
+use app_units::Au;
+use style::Zero;
+use style::logical_geometry::{PhysicalAxis, PhysicalSide, WritingMode};
+use style::properties::ComputedValues;
+use style::values::DashedIdent;
+use style::values::computed::{Inset, Length, LengthPercentage, Margin, MaxSize, Size};
+use style::values::computed::length_percentage::{CalcNode, ComputedLeaf};
+use style::values::computed::position::AnchorSide;
+use style::values::generics::NonNegative;
+use style::values::generics::length::AnchorSizeKeyword;
+use style::values::generics::position::{AnchorSideKeyword, GenericAnchorSide, TreeScoped};
+use style::values::specified::position::PositionAnchorKeyword;
+
+use crate::cell::ArcRefCell;
+use crate::fragment_tree::{Fragment, FragmentFlags, HoistedSharedFragment};
+use crate::geom::PhysicalRect;
+use crate::style_ext::ComputedValuesExt;
+
+fn axis(side: PhysicalSide) -> PhysicalAxis {
+    match side {
+        PhysicalSide::Left | PhysicalSide::Right => PhysicalAxis::Horizontal,
+        PhysicalSide::Top | PhysicalSide::Bottom => PhysicalAxis::Vertical,
+    }
+}
+
+fn logical_axis(mode: WritingMode, inline: bool) -> PhysicalAxis {
+    if mode.is_horizontal() == inline {
+        PhysicalAxis::Horizontal
+    } else {
+        PhysicalAxis::Vertical
+    }
+}
+
+fn start_side(mode: WritingMode, physical_axis: PhysicalAxis) -> PhysicalSide {
+    let inline = mode.inline_start_physical_side();
+    if axis(inline) == physical_axis {
+        inline
+    } else {
+        mode.block_start_physical_side()
+    }
+}
+
+fn is_low_side(side: PhysicalSide) -> bool {
+    matches!(side, PhysicalSide::Left | PhysicalSide::Top)
+}
+
+/// Return the border-box dimension in the required physical axis.
+/// The non-self logical keywords follow the containing block, not the
+/// anchor element's own writing mode.
+fn size_dimension(
+    rect: PhysicalRect<Au>,
+    property_axis: PhysicalAxis,
+    keyword: AnchorSizeKeyword,
+    containing_mode: WritingMode,
+    self_mode: WritingMode,
+) -> Length {
+    use AnchorSizeKeyword::*;
+    let physical_axis = match keyword {
+        None => property_axis,
+        Width => PhysicalAxis::Horizontal,
+        Height => PhysicalAxis::Vertical,
+        Block => logical_axis(containing_mode, false),
+        Inline => logical_axis(containing_mode, true),
+        SelfBlock => logical_axis(self_mode, false),
+        SelfInline => logical_axis(self_mode, true),
+    };
+    let value = match physical_axis {
+        PhysicalAxis::Horizontal => rect.size.width,
+        PhysicalAxis::Vertical => rect.size.height,
+    };
+    Length::new(value.to_f32_px())
+}
+
+/// Extract origin and extent separately to avoid overflowing app-unit
+/// arithmetic while converting edge distances to CSS lengths.
+fn rect_axis(rect: PhysicalRect<Au>, physical_axis: PhysicalAxis) -> (f32, f32) {
+    match physical_axis {
+        PhysicalAxis::Horizontal => (rect.origin.x.to_f32_px(), rect.size.width.to_f32_px()),
+        PhysicalAxis::Vertical => (rect.origin.y.to_f32_px(), rect.size.height.to_f32_px()),
+    }
+}
+
+fn anchor_offset(
+    anchor: PhysicalRect<Au>,
+    containing_block: PhysicalRect<Au>,
+    property_side: PhysicalSide,
+    side: &AnchorSide,
+    containing_mode: WritingMode,
+    self_mode: WritingMode,
+) -> Option<Length> {
+    use AnchorSideKeyword::*;
+    if !side.valid_for(property_side) {
+        return None;
+    }
+    let physical_axis = axis(property_side);
+    let (origin, extent) = rect_axis(anchor, physical_axis);
+    let (cb_origin, cb_extent) = rect_axis(containing_block, physical_axis);
+    let start = start_side(containing_mode, physical_axis);
+    let self_start = start_side(self_mode, physical_axis);
+    let fraction = match side {
+        GenericAnchorSide::Percentage(value) => {
+            if is_low_side(start) { value.0 } else { 1.0 - value.0 }
+        },
+        GenericAnchorSide::Keyword(Center) => 0.5,
+        GenericAnchorSide::Keyword(keyword) => {
+            let edge = match keyword {
+                Inside => property_side,
+                Outside => property_side.opposite_side(),
+                Top => PhysicalSide::Top,
+                Right => PhysicalSide::Right,
+                Bottom => PhysicalSide::Bottom,
+                Left => PhysicalSide::Left,
+                Start => start,
+                End => start.opposite_side(),
+                SelfStart => self_start,
+                SelfEnd => self_start.opposite_side(),
+                Center => unreachable!("center was handled above"),
+            };
+            if is_low_side(edge) { 0.0 } else { 1.0 }
+        },
+    };
+    let coordinate = origin + extent * fraction;
+    let distance = if is_low_side(property_side) {
+        coordinate - cb_origin
+    } else {
+        cb_origin + cb_extent - coordinate
+    };
+    Some(Length::new(distance))
+}
+
+fn has_anchor_functions(style: &ComputedValues) -> bool {
+    let p = style.get_position();
+    let m = style.get_margin();
+    [p.get_width(), p.get_height(), p.get_min_width(), p.get_min_height()]
+        .iter()
+        .any(|v| matches!(v, Size::AnchorSizeFunction(_) | Size::AnchorContainingCalcFunction(_))) ||
+        [p.get_max_width(), p.get_max_height()]
+            .iter()
+            .any(|v| matches!(v, MaxSize::AnchorSizeFunction(_) | MaxSize::AnchorContainingCalcFunction(_))) ||
+        [&p.top, &p.right, &p.bottom, &p.left]
+            .iter()
+            .any(|v| matches!(v, Inset::AnchorFunction(_) | Inset::AnchorSizeFunction(_) | Inset::AnchorContainingCalcFunction(_))) ||
+        [&m.margin_top, &m.margin_right, &m.margin_bottom, &m.margin_left]
+            .iter()
+            .any(|v| matches!(v, Margin::AnchorSizeFunction(_) | Margin::AnchorContainingCalcFunction(_)))
+}
+
+/// Resolve the direct-sibling subset into a private style consumed only by
+/// the absolute-axis solvers. Ordinary style values never allocate a copy.
+pub(crate) fn resolve_absolute_style(
+    style: &ComputedValues,
+    containing_style: &ComputedValues,
+    containing_rect: PhysicalRect<Au>,
+    fragments: &[Fragment],
+    placeholder: &ArcRefCell<HoistedSharedFragment>,
+) -> Option<ComputedValues> {
+    if !has_anchor_functions(style) {
+        return None;
+    }
+
+    // The placeholder identifies the original tree position, unlike the
+    // hoisted fragments appended after layout. Only a direct preceding
+    // in-flow box is currently eligible. Never infer an order from pointer
+    // addresses, recurse through an unresolved absolute or use a later box.
+    let preceding = if style.get_box().anchor_scope.is_none() &&
+        containing_style.get_box().anchor_scope.is_none()
+    {
+        fragments.iter().position(|f| {
+            matches!(f, Fragment::AbsoluteOrFixedPositionedPlaceholder(p) if p.ptr_eq(placeholder))
+        }).map_or(&[][..], |i| &fragments[..i])
+    } else {
+        &[]
+    };
+    let resolver = Resolver {
+        style,
+        containing_mode: containing_style.writing_mode,
+        containing_rect,
+        preceding,
+    };
+    Some(resolver.resolve_style())
+}
+
+struct Resolver<'a> {
+    style: &'a ComputedValues,
+    containing_mode: WritingMode,
+    containing_rect: PhysicalRect<Au>,
+    preceding: &'a [Fragment],
+}
+
+impl Resolver<'_> {
+    fn lookup(&self, explicit: &TreeScoped<DashedIdent>) -> Option<PhysicalRect<Au>> {
+        let (name, scope) = if explicit.value.is_empty() {
+            let default = &self.style.get_position().position_anchor;
+            let PositionAnchorKeyword::Ident(name) = &default.value else {
+                // Implicit anchors (e.g. popover invokers) require DOM integration.
+                return None;
+            };
+            (name, &default.scope)
+        } else {
+            (&explicit.value, &explicit.scope)
+        };
+
+        for fragment in self.preceding.iter().rev() {
+            let source = match fragment {
+                Fragment::Box(source) | Fragment::Float(source) => source,
+                _ => continue,
+            };
+            let style = source.style();
+            let names = &style.get_box().anchor_name;
+            if &names.scope != scope || !names.value.0.iter().any(|n| n == name) {
+                continue;
+            }
+
+            // A matching but unsupported source must not select an older
+            // same-name box instead. In-flow, non-pseudo, non-reordered,
+            // untransformed boxes are the supported geometry subset.
+            let tag = source.base.tag?;
+            if tag.pseudo_element_chain.primary.is_some() ||
+                tag.pseudo_element_chain.secondary.is_some() ||
+                style.get_box().position.is_absolutely_positioned() ||
+                source.base.flags.intersects(
+                    FragmentFlags::IS_COLLAPSED | FragmentFlags::IS_FLEX_OR_GRID_ITEM
+                ) ||
+                !style.get_box().anchor_scope.is_none() ||
+                style.has_effective_transform_or_perspective(source.base.flags)
+            {
+                return None;
+            }
+            return Some(source.border_rect());
+        }
+        None
+    }
+
+    fn size(&self, name: &TreeScoped<DashedIdent>, keyword: AnchorSizeKeyword, property_axis: PhysicalAxis) -> Option<Length> {
+        self.lookup(name).map(|rect| size_dimension(
+            rect, property_axis, keyword, self.containing_mode, self.style.writing_mode,
+        ))
+    }
+
+    fn offset(&self, name: &TreeScoped<DashedIdent>, side: &AnchorSide, property_side: PhysicalSide) -> Option<Length> {
+        anchor_offset(
+            self.lookup(name)?, self.containing_rect, property_side, side,
+            self.containing_mode, self.style.writing_mode,
+        )
+    }
+
+    // The replacement callback descends into fallback calculations itself.
+    // Ordinary percentages survive until the normal layout percentage basis
+    // is known; the original calc clamping mode survives in Stylo.
+    fn calc_node(&self, node: &CalcNode, property_axis: PhysicalAxis, inset: Option<PhysicalSide>) -> Result<Option<CalcNode>, ()> {
+        match node {
+            CalcNode::AnchorSize(f) => {
+                if let Some(length) = self.size(&f.target_element, f.size, property_axis) {
+                    return Ok(Some(CalcNode::Leaf(ComputedLeaf::Length(length))));
+                }
+                let mut fallback = f.fallback.as_ref().ok_or(())?.node.clone();
+                fallback.map_node(|node| self.calc_node(node, property_axis, inset))?;
+                Ok(Some(fallback))
+            },
+            CalcNode::Anchor(f) => {
+                let side = inset.ok_or(())?;
+                if let Some(length) = self.offset(&f.target_element, &AnchorSide::from(&f.side), side) {
+                    return Ok(Some(CalcNode::Leaf(ComputedLeaf::Length(length))));
+                }
+                let mut fallback = f.fallback.as_ref().ok_or(())?.node.clone();
+                fallback.map_node(|node| self.calc_node(node, property_axis, inset))?;
+                Ok(Some(fallback))
+            },
+            _ => Ok(None),
+        }
+    }
+
+    fn calc(&self, value: &LengthPercentage, property_axis: PhysicalAxis, inset: Option<PhysicalSide>) -> Result<LengthPercentage, ()> {
+        value.map_layout_anchor_functions(|node| self.calc_node(node, property_axis, inset))
+    }
+
+    fn preferred_size(&self, value: &Size, property_axis: PhysicalAxis) -> Size {
+        match value {
+            Size::AnchorSizeFunction(f) => self.size(&f.target_element, f.size, property_axis)
+                .map(|v| Size::LengthPercentage(NonNegative(LengthPercentage::new_length(v))))
+                .or_else(|| f.fallback.as_ref().map(|v| self.preferred_size(v, property_axis)))
+                .unwrap_or(Size::Auto),
+            Size::AnchorContainingCalcFunction(v) => self.calc(&v.0, property_axis, None)
+                .map(|v| Size::LengthPercentage(NonNegative(v)))
+                .unwrap_or(Size::Auto),
+            _ => value.clone(),
+        }
+    }
+
+    fn maximum_size(&self, value: &MaxSize, property_axis: PhysicalAxis) -> MaxSize {
+        match value {
+            MaxSize::AnchorSizeFunction(f) => self.size(&f.target_element, f.size, property_axis)
+                .map(|v| MaxSize::LengthPercentage(NonNegative(LengthPercentage::new_length(v))))
+                .or_else(|| f.fallback.as_ref().map(|v| self.maximum_size(v, property_axis)))
+                .unwrap_or(MaxSize::None),
+            MaxSize::AnchorContainingCalcFunction(v) => self.calc(&v.0, property_axis, None)
+                .map(|v| MaxSize::LengthPercentage(NonNegative(v)))
+                .unwrap_or(MaxSize::None),
+            _ => value.clone(),
+        }
+    }
+
+    fn inset(&self, value: &Inset, side: PhysicalSide) -> Inset {
+        match value {
+            Inset::AnchorFunction(f) => self.offset(&f.target_element, &f.side, side)
+                .map(|v| Inset::LengthPercentage(LengthPercentage::new_length(v)))
+                .or_else(|| f.fallback.as_ref().map(|v| self.inset(v, side)))
+                .unwrap_or(Inset::Auto),
+            Inset::AnchorSizeFunction(f) => self.size(&f.target_element, f.size, axis(side))
+                .map(|v| Inset::LengthPercentage(LengthPercentage::new_length(v)))
+                .or_else(|| f.fallback.as_ref().map(|v| self.inset(v, side)))
+                .unwrap_or(Inset::Auto),
+            Inset::AnchorContainingCalcFunction(v) => self.calc(v, axis(side), Some(side))
+                .map(Inset::LengthPercentage)
+                .unwrap_or(Inset::Auto),
+            _ => value.clone(),
+        }
+    }
+
+    fn margin(&self, value: &Margin, side: PhysicalSide) -> Margin {
+        let zero = || Margin::LengthPercentage(LengthPercentage::zero());
+        match value {
+            Margin::AnchorSizeFunction(f) => self.size(&f.target_element, f.size, axis(side))
+                .map(|v| Margin::LengthPercentage(LengthPercentage::new_length(v)))
+                .or_else(|| f.fallback.as_ref().map(|v| self.margin(v, side)))
+                .unwrap_or_else(zero),
+            Margin::AnchorContainingCalcFunction(v) => self.calc(v, axis(side), None)
+                .map(Margin::LengthPercentage)
+                .unwrap_or_else(zero),
+            _ => value.clone(),
+        }
+    }
+
+    fn resolve_style(&self) -> ComputedValues {
+        use PhysicalAxis::{Horizontal, Vertical};
+        use PhysicalSide::{Bottom, Left, Right, Top};
+        let mut resolved = (*self.style).clone();
+        let original = self.style.get_position();
+        let position = resolved.mutate_position();
+        position.set_width(self.preferred_size(original.get_width(), Horizontal));
+        position.set_height(self.preferred_size(original.get_height(), Vertical));
+        position.set_min_width(self.preferred_size(original.get_min_width(), Horizontal));
+        position.set_min_height(self.preferred_size(original.get_min_height(), Vertical));
+        position.set_max_width(self.maximum_size(original.get_max_width(), Horizontal));
+        position.set_max_height(self.maximum_size(original.get_max_height(), Vertical));
+        position.set_top(self.inset(&original.top, Top));
+        position.set_right(self.inset(&original.right, Right));
+        position.set_bottom(self.inset(&original.bottom, Bottom));
+        position.set_left(self.inset(&original.left, Left));
+
+        let original = self.style.get_margin();
+        let margin = resolved.mutate_margin();
+        margin.set_margin_top(self.margin(&original.margin_top, Top));
+        margin.set_margin_right(self.margin(&original.margin_right, Right));
+        margin.set_margin_bottom(self.margin(&original.margin_bottom, Bottom));
+        margin.set_margin_left(self.margin(&original.margin_left, Left));
+        resolved
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom::{PhysicalPoint, PhysicalSize};
+    use style::values::computed::Percentage;
+
+    fn rect(x: i32, y: i32, w: i32, h: i32) -> PhysicalRect<Au> {
+        PhysicalRect::new(
+            PhysicalPoint::new(Au::from_px(x), Au::from_px(y)),
+            PhysicalSize::new(Au::from_px(w), Au::from_px(h)),
+        )
+    }
+
+    #[test]
+    fn anchor_size_uses_property_containing_and_self_axes() {
+        let a = rect(20, 30, 100, 40);
+        let horizontal = WritingMode::empty();
+        let vertical = WritingMode::VERTICAL;
+        assert_eq!(size_dimension(a, PhysicalAxis::Horizontal, AnchorSizeKeyword::None, horizontal, vertical).px(), 100.0);
+        assert_eq!(size_dimension(a, PhysicalAxis::Vertical, AnchorSizeKeyword::None, horizontal, vertical).px(), 40.0);
+        assert_eq!(size_dimension(a, PhysicalAxis::Horizontal, AnchorSizeKeyword::Inline, vertical, horizontal).px(), 40.0);
+        assert_eq!(size_dimension(a, PhysicalAxis::Horizontal, AnchorSizeKeyword::SelfInline, vertical, horizontal).px(), 100.0);
+        assert_eq!(size_dimension(a, PhysicalAxis::Horizontal, AnchorSizeKeyword::Block, vertical, horizontal).px(), 100.0);
+        assert_eq!(size_dimension(a, PhysicalAxis::Horizontal, AnchorSizeKeyword::SelfBlock, vertical, horizontal).px(), 40.0);
+    }
+
+    #[test]
+    fn anchor_insets_use_padding_box_origin_and_reverse_end_distance() {
+        let a = rect(20, 30, 100, 40);
+        let cb = rect(-10, -5, 400, 300);
+        let mode = WritingMode::empty();
+        let resolve = |property, keyword| {
+            anchor_offset(a, cb, property, &AnchorSide::Keyword(keyword), mode, mode).map(|v| v.px())
+        };
+        assert_eq!(resolve(PhysicalSide::Left, AnchorSideKeyword::Right), Some(130.0));
+        assert_eq!(resolve(PhysicalSide::Right, AnchorSideKeyword::Left), Some(370.0));
+        assert_eq!(resolve(PhysicalSide::Top, AnchorSideKeyword::Bottom), Some(75.0));
+        assert_eq!(resolve(PhysicalSide::Bottom, AnchorSideKeyword::Top), Some(265.0));
+        assert_eq!(resolve(PhysicalSide::Left, AnchorSideKeyword::Top), None);
+        assert_eq!(resolve(PhysicalSide::Left, AnchorSideKeyword::Center), Some(80.0));
+    }
+
+    #[test]
+    fn logical_and_percentage_sides_respect_reversed_and_orthogonal_axes() {
+        let a = rect(20, 30, 100, 40);
+        let cb = rect(0, 0, 400, 300);
+        let rtl = WritingMode::RTL | WritingMode::INLINE_REVERSED;
+        let vertical = WritingMode::VERTICAL;
+        let resolve = |side, containing, own| {
+            anchor_offset(a, cb, PhysicalSide::Left, &side, containing, own).unwrap().px()
+        };
+        assert_eq!(resolve(AnchorSide::Keyword(AnchorSideKeyword::Start), rtl, WritingMode::empty()), 120.0);
+        assert_eq!(resolve(AnchorSide::Keyword(AnchorSideKeyword::SelfStart), rtl, WritingMode::empty()), 20.0);
+        assert_eq!(resolve(AnchorSide::Percentage(Percentage(0.25)), rtl, WritingMode::empty()), 95.0);
+        assert_eq!(resolve(AnchorSide::Keyword(AnchorSideKeyword::Start), vertical, WritingMode::empty()), 120.0);
+    }
+}

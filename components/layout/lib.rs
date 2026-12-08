@@ -8,6 +8,7 @@
 //! painted.
 
 mod accessibility;
+mod anchor_positioning;
 mod cell;
 mod containing_block;
 mod counters;

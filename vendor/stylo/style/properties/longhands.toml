@@ -183,7 +183,8 @@ struct = "box"
 servo_pref = "layout.css.anchor-positioning.enabled"
 animation_type = "discrete"
 spec = "https://drafts.csswg.org/css-anchor-position-1/#propdef-anchor-name"
-affects = ""
+servo_restyle_damage = "rebuild_box"
+affects = "layout"
 
 [anchor-scope]
 type = "ScopedName"
@@ -192,7 +193,8 @@ struct = "box"
 servo_pref = "layout.css.anchor-positioning.enabled"
 animation_type = "discrete"
 spec = "https://drafts.csswg.org/css-anchor-position-1/#propdef-scope"
-affects = ""
+servo_restyle_damage = "rebuild_box"
+affects = "layout"
 
 [animation-delay]
 type = "Time"
@@ -1728,6 +1730,7 @@ servo_pref = "layout.css.anchor-positioning.enabled"
 animation_type = "discrete"
 rule_types_allowed = ["style", "keyframe", "position-try"]
 spec = "https://drafts.csswg.org/css-anchor-position-1/#propdef-position-anchor"
+servo_restyle_damage = "rebuild_box"
 affects = "layout"
 
 [position-area]
