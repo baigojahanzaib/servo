@@ -37,6 +37,7 @@ use net_traits::ReferrerPolicy;
 use net_traits::request::{CorsSettings, CredentialsMode};
 use rustc_hash::FxBuildHasher;
 use script_bindings::callback::RootedCallback;
+use script_bindings::trace::CustomTraceable;
 use script_bindings::cell::{DomRefCell, Ref, RefMut};
 use script_bindings::codegen::GenericBindings::AnimationBinding::AnimationMethods;
 use script_bindings::codegen::GenericBindings::KeyframeEffectBinding::KeyframeEffectMethods;
