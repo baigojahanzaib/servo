@@ -199,9 +199,36 @@ impl Animation {
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#animation-set-the-timeline-of-an-animation>
+    /// <https://drafts.csswg.org/web-animations-1/#setting-the-timeline>
     fn set_the_timeline(&self, timeline: Option<&AnimationTimeline>) {
-        // FIXME: Implement this fully
+        // > If new timeline is the same object as old timeline, abort this
+        // > procedure.
+        let same_timeline = match (self.timeline.get().as_deref(), timeline) {
+            (Some(old_timeline), Some(new_timeline)) => {
+                std::ptr::eq(old_timeline, new_timeline)
+            },
+            (None, None) => true,
+            _ => false,
+        };
+        if same_timeline {
+            return;
+        }
+        // > Let the timeline of animation be new timeline.
         self.timeline.set(timeline);
+        // > If the start time of animation is resolved, make animation's hold
+        // > time unresolved.
+        if self.start_time.get().is_some() {
+            self.hold_time.set(None);
+        }
+        // Re-register with the animation manager so pending play or pause
+        // tasks can complete now that a timeline is available.
+        if let Some(effect) = self.associated_effect.get() {
+            effect.register_with_animation_manager(&self);
+        }
+        // > Run the procedure to update an animation's finished state for
+        // > animation with the did seek flag set to false, and the
+        // > synchronously notify flag set to false.
+        self.update_finished_state_after_timing_mutation(None);
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#animation-set-the-associated-effect-of-an-animation>
@@ -318,20 +345,32 @@ impl Animation {
     }
 
     /// <https://drafts.csswg.org/web-animations-1/#play-state>
+    /// <https://drafts.csswg.org/web-animations-1/#play-states>
     fn compute_play_state(&self) -> AnimationPlayState {
         let current_time = self.compute_current_time();
-        if self.pending_task.get() == PendingAnimationTask::Pause {
-            return AnimationPlayState::Paused;
-        }
-        if self.pending_task.get() == PendingAnimationTask::None &&
+        // > The current time of animation is unresolved, and the start time of
+        // > animation is unresolved, and animation does not have either a
+        // > pending play task or a pending pause task → idle
+        if current_time.is_none() &&
             self.start_time.get().is_none() &&
-            self.hold_time.get().is_none()
+            self.pending_task.get() == PendingAnimationTask::None
         {
             return AnimationPlayState::Idle;
         }
-        if self.finished.get() {
-            return AnimationPlayState::Finished;
+        // > animation has a pending pause task, or both the start time of
+        // > animation is unresolved and it does not have a pending play task
+        // > → paused. The paused play state effectively "wins" over the
+        // > finished play state.
+        if self.pending_task.get() == PendingAnimationTask::Pause ||
+            (self.start_time.get().is_none() &&
+                self.pending_task.get() != PendingAnimationTask::Play)
+        {
+            return AnimationPlayState::Paused;
         }
+        // > current time is resolved and either of the following conditions
+        // > are true: effective playback rate > 0 and current time ≥ associated
+        // > effect end; or effective playback rate < 0 and current time ≤ 0
+        // > → finished
         if let Some(current_time) = current_time {
             let playback_rate = self.effective_playback_rate();
             if (playback_rate > 0.0 && current_time >= self.effect_end_time_ms()) ||
@@ -339,12 +378,6 @@ impl Animation {
             {
                 return AnimationPlayState::Finished;
             }
-        }
-        if self.pending_task.get() == PendingAnimationTask::Play {
-            return AnimationPlayState::Running;
-        }
-        if self.hold_time.get().is_some() && !self.zero_rate_frozen.get() {
-            return AnimationPlayState::Paused;
         }
         AnimationPlayState::Running
     }
@@ -537,6 +570,22 @@ impl Animation {
         // null timeline therefore leaves the task pending indefinitely.
         if self.timeline_current_time_ms().is_some() {
             self.queue_ready_notification_microtask(cx, generation);
+        }
+    }
+
+    /// Complete a pending play or pause task during the per-frame update
+    /// animations and send events pass, once an active timeline is available.
+    /// Tasks scheduled while no timeline was associated cannot queue their
+    /// ready-notification microtask, so the frame pass completes them instead.
+    pub(crate) fn complete_pending_ready_task_if_possible(
+        &self,
+        cx: &mut js::context::JSContext,
+    ) {
+        if self.pending_task.get() != PendingAnimationTask::None &&
+            self.timeline_current_time_ms().is_some()
+        {
+            let generation = self.ready_task_generation.get();
+            self.complete_ready_task(cx, generation);
         }
     }
 

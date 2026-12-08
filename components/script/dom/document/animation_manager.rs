@@ -1523,6 +1523,20 @@ impl AnimationManager {
         // 7. Dispatch each of the events in events to dispatch at their corresponding
         // target using the order established in the previous step.
         // Fire queued Web-Animations API finish events on their Animation objects.
+        // Run pending play and pause tasks that were scheduled while the
+        // animation had no active timeline: they could not complete until a
+        // timeline became available. Take a snapshot since completion can
+        // mutate the script animation registry.
+        let script_pending: Vec<_> = self
+            .script_animations
+            .borrow()
+            .iter()
+            .map(|(animation, effect)| (animation.clone(), effect.clone()))
+            .collect();
+        for (animation, _) in script_pending {
+            animation.complete_pending_ready_task_if_possible(cx);
+        }
+
         let script_ready = std::mem::take(&mut *self.pending_script_ready.safe_borrow_mut(cx.no_gc()));
         for animation in script_ready {
             animation.resolve_ready_promise(cx);
