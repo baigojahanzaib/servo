@@ -154,7 +154,7 @@ impl Profiler {
         let mut statuses = Vec::new();
         let mut pending = Vec::new();
         for (name, reporter) in &self.reporters {
-            let Ok((chan, port)) = generic_channel::channel() else {
+            let Some((chan, port)) = generic_channel::channel() else {
                 statuses.push(failed_status(name, ReporterOutcome::ChannelFailed));
                 continue;
             };
