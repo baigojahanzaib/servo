@@ -214,6 +214,12 @@ pub struct LayoutThread {
     /// The fragment tree.
     pub(crate) fragment_tree: RefCell<Option<Rc<FragmentTree>>>,
 
+    /// The last successful `position-try` option for each element, persisted
+    /// across reflows (spec: the remembered option wins when nothing fits).
+    /// `usize::MAX` encodes the base position. Cleared entries are simply absent.
+    pub(crate) position_try_memory:
+        Arc<parking_lot::Mutex<rustc_hash::FxHashMap<style::dom::OpaqueNode, (usize, usize)>>>,
+
     /// The [`StackingContextTree`] cached from previous layouts.
     stacking_context_tree: RefCell<Option<StackingContextTree>>,
 
@@ -1050,6 +1056,7 @@ impl LayoutThread {
             had_counter_style_rules: Cell::new(false),
             box_tree: Default::default(),
             fragment_tree: Default::default(),
+            position_try_memory: Arc::default(),
             stacking_context_tree: Default::default(),
             transform_animation_nodes: Default::default(),
             paint_api: config.paint_api,
@@ -1830,6 +1837,7 @@ impl LayoutThread {
                 .as_ref()
                 .map(|tree| tree.paint_info.scroll_tree.non_zero_scroll_offsets())
                 .unwrap_or_default(),
+            position_try_memory: self.position_try_memory.clone(),
         };
 
         // Generated quote depth and counter values are document-order state, so restyle or

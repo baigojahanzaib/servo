@@ -84,6 +84,11 @@ pub(crate) struct LayoutContext<'a> {
     /// can be evaluated against live scroll positions during layout.
     pub scroll_offsets:
         rustc_hash::FxHashMap<webrender_api::ExternalScrollId, webrender_api::units::LayoutVector2D>,
+
+    /// Shared last-successful `position-try` memory, owned by the layout
+    /// thread and persisted across reflows.
+    pub position_try_memory:
+        Arc<Mutex<rustc_hash::FxHashMap<style::dom::OpaqueNode, (usize, usize)>>>,
 }
 
 impl LayoutContext<'_> {

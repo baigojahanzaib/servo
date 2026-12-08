@@ -784,6 +784,15 @@ impl HoistedAbsolutelyPositionedBox {
         );
         // With a non-normal `position-try-order` the base position is just one
         // entry in the sorted options list, so it gets no first-try priority.
+        if base_contained && !fallbacks.is_empty() {
+            if let Some(key) = self.position_try_memory_key() {
+                let fingerprint = &*fallbacks[0] as *const _ as usize;
+                layout_context
+                    .position_try_memory
+                    .lock()
+                    .insert(key, (usize::MAX, fingerprint));
+            }
+        }
         if fallbacks.is_empty() || (base_contained && order == PositionTryOrder::Normal) {
             // `position-visibility: no-overflow` hides the box when even its
             // final position overflows the inset-modified containing block —
@@ -802,7 +811,7 @@ impl HoistedAbsolutelyPositionedBox {
         }
 
         if order == PositionTryOrder::Normal {
-            for try_style in &fallbacks {
+            for (index, try_style) in fallbacks.iter().enumerate() {
                 let (retry, contained, _) = self.layout_once(
                     layout_context,
                     hoisted_absolutes_from_children,
@@ -811,6 +820,13 @@ impl HoistedAbsolutelyPositionedBox {
                     Some(try_style.clone()),
                 );
                 if contained {
+                    if let Some(key) = self.position_try_memory_key() {
+                        let fingerprint = &*fallbacks[0] as *const _ as usize;
+                        layout_context
+                            .position_try_memory
+                            .lock()
+                            .insert(key, (index, fingerprint));
+                    }
                     return retry;
                 }
             }
@@ -881,9 +897,33 @@ impl HoistedAbsolutelyPositionedBox {
             }
         }
 
-        // No option was fully contained. `position-visibility: no-overflow`
-        // forces the box strongly hidden in this case instead of keeping the
-        // overflowing base position.
+        // No option was fully contained. The spec's final step keeps the
+        // last successful position-try option (the remembered fallback)
+        // rather than reverting to the base position.
+        // Memory invalidates when the fallback list is re-resolved (mutation
+        // produces fresh style arcs, detected by fingerprint mismatch).
+        let remembered = self
+            .position_try_memory_key()
+            .and_then(|key| layout_context.position_try_memory.lock().get(&key).copied())
+            .filter(|(_, fingerprint)| {
+                !fallbacks.is_empty() && &*fallbacks[0] as *const _ as usize == *fingerprint
+            })
+            .map(|(index, _)| index);
+        if let Some(index) = remembered {
+            if index != usize::MAX && index < fallbacks.len() {
+                return self.layout_once(
+                    layout_context,
+                    hoisted_absolutes_from_children,
+                    absolute_containing_block,
+                    preceding_fragments,
+                    Some(fallbacks[index].clone()),
+                )
+                .0;
+            }
+        }
+        // `position-visibility: no-overflow` forces the box strongly hidden
+        // when even its final position overflows the inset-modified containing
+        // block — including when there are no fallback options at all.
         let hidden_style = self
             .position_visibility_no_overflow()
             .then(|| self.hidden_visibility_style());
@@ -895,6 +935,16 @@ impl HoistedAbsolutelyPositionedBox {
             hidden_style,
         )
         .0
+    }
+
+    fn position_try_memory_key(&self) -> Option<style::dom::OpaqueNode> {
+        self.absolutely_positioned_box
+            .borrow()
+            .context
+            .base
+            .base_fragment_info
+            .tag
+            .map(|tag| tag.node)
     }
 
     fn position_visibility_no_overflow(&self) -> bool {
