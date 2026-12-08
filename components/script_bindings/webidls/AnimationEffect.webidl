@@ -41,6 +41,10 @@ enum PlaybackDirection { "normal", "reverse", "alternate", "alternate-reverse" }
 
 // https://drafts.csswg.org/web-animations-1/#the-computedeffecttiming-dictionary
 dictionary ComputedEffectTiming : EffectTiming {
+  // https://drafts.csswg.org/web-animations-2/#dom-computedeffecttiming-starttime
+  // (typed as a plain double: servo has neither group effects nor progress-based
+  // timelines, so the start time in the inherited time space is always zero)
+  double               startTime = 0;
   unrestricted double  endTime;
   unrestricted double  activeDuration;
   double?              localTime;
