@@ -663,8 +663,10 @@ impl HoistedAbsolutelyPositionedBox {
         let containing_block_style = absolute_containing_block.style();
         // Use a private used-value style for the anchor-dependent longhands.
         // Keep the author/computed style on the layout box and final fragment.
+        // Resolution runs for both fragment and initial-containing-block
+        // containing blocks: in either case `preceding_fragments` is the
+        // containing block's own child list, so the scan set is correct.
         let resolved_style = if pref!(layout_css_anchor_positioning_enabled) &&
-            matches!(absolute_containing_block, AbsoluteContainingBlock::Fragment(_)) &&
             !independent_formatting_context.style().in_top_layer() &&
             !independent_formatting_context.layout_style().is_table() &&
             independent_formatting_context.style().get_box().position == Position::Absolute
