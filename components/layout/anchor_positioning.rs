@@ -366,11 +366,12 @@ fn match_anchor_source(source: &crate::fragment_tree::BoxFragment, name: &Dashed
     let Some(tag) = source.base.tag else {
         return AnchorScan::Blocked;
     };
+    // Flex and grid items are valid anchor sources: their fragment geometry
+    // is final post-layout, and the children list iterates in tree order
+    // regardless of visual reordering, so owner selection is unaffected.
     if tag.pseudo_element_chain.primary.is_some() ||
         tag.pseudo_element_chain.secondary.is_some() ||
-        source.base.flags.intersects(
-            FragmentFlags::IS_COLLAPSED | FragmentFlags::IS_FLEX_OR_GRID_ITEM
-        ) ||
+        source.base.flags.intersects(FragmentFlags::IS_COLLAPSED) ||
         style.has_effective_transform_or_perspective(source.base.flags)
     {
         return AnchorScan::Blocked;
