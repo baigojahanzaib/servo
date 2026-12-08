@@ -279,3 +279,13 @@ Standing series per coordinator directive 2026-12-08: port upstream servo/servo 
 | `5323cb1d5e` | layout: Map `align` on table sections, rows and cells to `text-align`. (#50349) | layout(anchor) |
 | `50a36e4eef` | layout: Compute tentative block size of flex item based on its IFC contents (#50030) | layout(anchor) |
 | `88cd1eb088` | layout: Implement support for rendering the top layer (#50040) | layout(anchor) |
+
+## 2026-12-08 scan update — definitive test-application results
+
+Full test-application scan of all 203 clean candidates (cherry-pick onto feather-engine tip):
+
+- **41 apply cleanly with real diffs** — the genuine remaining port surface
+- **104 apply empty** — content already present in feather-engine (prior unmarked ports or divergent reimplementations)
+- **58 conflict** — need manual review; includes significant features (CookieStore ServiceWorker, CacheStorage.keys, FontFaceSet.check, CSSPositionTryRule, backpressure, wgpu v31, IME API expansion, indexeddb key handling)
+
+Batching order: correctness/crash fixes first, then features, deps/infra lazily. Conflicts queued for manual reimplementation review, not blind cherry-picking.
