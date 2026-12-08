@@ -11,6 +11,7 @@ use malloc_size_of_derive::MallocSizeOf;
 use rayon::iter::IntoParallelRefMutIterator;
 use rayon::prelude::{IndexedParallelIterator, ParallelIterator};
 use servo_arc::Arc as ServoArc;
+use servo_config::pref;
 use style::Zero;
 use style::computed_values::position::T as Position;
 use style::logical_geometry::{LogicalAxis, PhysicalSide, WritingMode};
@@ -18,6 +19,7 @@ use style::properties::ComputedValues;
 use style::values::specified::align::AlignFlags;
 
 use crate::PropagatedBoxTreeData;
+use crate::anchor_positioning;
 use crate::cell::{ArcRefCell, RefOrAtomicRef};
 use crate::containing_block::{
     ConstraintSpace, ContainingBlock, ContainingBlockSize, DefiniteContainingBlock,
@@ -35,7 +37,7 @@ use crate::geom::{
 };
 use crate::layout_box_base::{IndependentFormattingContextLayoutResult, LayoutBoxBase};
 use crate::sizing::{LazySize, Size, SizeConstraint, Sizes, compute_ratio_dependent_block_size};
-use crate::style_ext::{Clamp, ComputedValuesExt, ContentBoxSizesAndPBM, DisplayInside};
+use crate::style_ext::{Clamp, ComputedValuesExt, ContentBoxSizesAndPBM, DisplayInside, LayoutStyle};
 
 #[derive(Debug, MallocSizeOf)]
 pub(crate) struct AbsolutelyPositionedBox {
@@ -599,6 +601,9 @@ impl HoistedAbsolutelyPositionedBox {
             let mut new_fragments = Vec::new();
             let mut new_hoisted_boxes = Vec::new();
 
+            // All workers read the same already-laid-out in-flow fragment
+            // snapshot. Hoisted results are appended only after the join.
+            let preceding_fragments = fragments.as_slice();
             boxes
                 .par_iter_mut()
                 .map(|hoisted_box| {
@@ -607,6 +612,7 @@ impl HoistedAbsolutelyPositionedBox {
                         layout_context,
                         &mut new_hoisted_boxes,
                         absolute_containing_block,
+                        preceding_fragments,
                     );
                     (new_fragment, new_hoisted_boxes)
                 })
@@ -616,13 +622,19 @@ impl HoistedAbsolutelyPositionedBox {
             for_nearest_containing_block_for_all_descendants
                 .extend(new_hoisted_boxes.into_iter().flatten());
         } else {
-            fragments.extend(boxes.iter_mut().map(|hoisted_box| {
-                hoisted_box.layout(
+            // Keep the original fragment snapshot identical to the parallel
+            // path, excluding absolutes appended during this batch.
+            let original_len = fragments.len();
+            fragments.reserve(boxes.len());
+            for hoisted_box in &mut boxes {
+                let fragment = hoisted_box.layout(
                     layout_context,
                     for_nearest_containing_block_for_all_descendants,
                     absolute_containing_block,
-                )
-            }))
+                    &fragments[..original_len],
+                );
+                fragments.push(fragment);
+            }
         }
     }
 
@@ -631,13 +643,39 @@ impl HoistedAbsolutelyPositionedBox {
         layout_context: &LayoutContext,
         hoisted_absolutes_from_children: &mut Vec<HoistedAbsolutelyPositionedBox>,
         absolute_containing_block: &AbsoluteContainingBlock,
+        preceding_fragments: &[Fragment],
     ) -> Fragment {
         let absolutely_positioned_box = self.absolutely_positioned_box.borrow();
         let independent_formatting_context = &absolutely_positioned_box.context;
 
-        let containing_block_rect =
+        let original_containing_block_rect =
             absolute_containing_block.rect_for_item(independent_formatting_context.style());
         let containing_block_style = absolute_containing_block.style();
+        // Use a private used-value style for the anchor-dependent longhands.
+        // Keep the author/computed style on the layout box and final fragment.
+        let resolved_style = if pref!(layout_css_anchor_positioning_enabled) &&
+            matches!(absolute_containing_block, AbsoluteContainingBlock::Fragment(_)) &&
+            !independent_formatting_context.style().in_top_layer() &&
+            !independent_formatting_context.layout_style().is_table() &&
+            independent_formatting_context.style().get_box().position == Position::Absolute
+        {
+            anchor_positioning::resolve_absolute_style(
+                independent_formatting_context.style(),
+                &containing_block_style,
+                original_containing_block_rect,
+                preceding_fragments,
+                &self.fragment,
+            )
+        } else {
+            None
+        };
+
+        // Position-area changes the actual containing block, not just its
+        // insets. Percentage sizes, offsets and the child constraints must
+        // all use the selected grid region.
+        let containing_block_rect = resolved_style.as_ref().map_or(
+            original_containing_block_rect, |resolved| resolved.containing_rect,
+        );
         let containing_block = DefiniteContainingBlock {
             size: LogicalVec2::from_physical_size(
                 &containing_block_rect.size,
@@ -671,6 +709,14 @@ impl HoistedAbsolutelyPositionedBox {
             containing_block_writing_mode,
             containing_block_size,
         );
+        let original_logical_rect = LogicalRect::from_physical(
+            original_containing_block_rect,
+            containing_block_writing_mode,
+            containing_block_size,
+        );
+        let mut overflow_rect = original_logical_rect;
+        overflow_rect.start_corner -= logical_containing_block_rect.start_corner;
+
         let mut fully_adjusted_static_position_rect = static_position_rect.rect;
         fully_adjusted_static_position_rect.start_corner -=
             logical_containing_block_rect.start_corner;
@@ -683,6 +729,8 @@ impl HoistedAbsolutelyPositionedBox {
                 &containing_block,
                 self.resolved_alignment,
                 self.original_parent_writing_mode,
+                resolved_style.as_ref(),
+                overflow_rect,
             );
 
         // An absolutely-positioned box can be a layout root if it does not hoist any
@@ -764,12 +812,16 @@ impl IndependentFormattingContext {
         containing_block: &DefiniteContainingBlock,
         resolved_alignment: LogicalVec2<AlignFlags>,
         original_parent_writing_mode: WritingMode,
+        resolved_style: Option<&anchor_positioning::ResolvedAbsoluteStyle>,
+        overflow_rect: LogicalRect<Au>,
     ) -> (Arc<BoxFragment>, LogicalRect<Au>, PositioningContext) {
         let cbis = containing_block.size.inline;
         let cbbs = containing_block.size.block;
         let containing_block_writing_mode = containing_block.style.writing_mode;
         let style = self.style().clone();
-        let layout_style = self.layout_style();
+        let layout_style = resolved_style
+            .map(|resolved| LayoutStyle::Default(&resolved.style))
+            .unwrap_or_else(|| self.layout_style());
         let ContentBoxSizesAndPBM {
             content_box_sizes,
             pbm,
@@ -779,27 +831,52 @@ impl IndependentFormattingContext {
         let is_table_or_replaced = is_table || self.is_replaced();
         let preferred_aspect_ratio = self.preferred_aspect_ratio(&pbm.padding_border_sums);
 
-        let box_offset = style.box_offsets(containing_block.style.writing_mode);
+        let box_offset = resolved_style
+            .map_or(&*style, |resolved| &resolved.style)
+            .box_offsets(containing_block.style.writing_mode);
+        let anchor_center = resolved_style.map_or_else(LogicalVec2::default, |r| r.center);
+        let area_alignment = resolved_style.and_then(|r| r.area_alignment);
+        let inline_zero_auto = area_alignment.is_some() || anchor_center.inline.is_some();
+        let block_zero_auto = area_alignment.is_some() || anchor_center.block.is_some();
+
+        // On an anchor-centered axis with a resolved default anchor, auto
+        // insets and auto margins are zero rather than static/auto alignment.
+        let zero_auto = |value: AuOrAuto| AuOrAuto::LengthPercentage(value.auto_is(Au::zero));
 
         // When the "static-position rect" doesn't come into play, we do not do any alignment
         // in the inline axis.
-        let inline_box_offsets = box_offset.inline_sides().percentages_relative_to(cbis);
-        let inline_alignment = match inline_box_offsets.either_specified() {
-            true => style.get_justify_self().0,
-            false => resolved_alignment.inline,
+        let mut inline_box_offsets = box_offset.inline_sides().percentages_relative_to(cbis);
+        let inline_alignment = if inline_zero_auto {
+            inline_box_offsets = inline_box_offsets.map(|value| zero_auto(*value));
+            area_alignment.map_or(style.get_justify_self().0, |alignment| alignment.inline)
+        } else {
+            match inline_box_offsets.either_specified() {
+                true => style.get_justify_self().0,
+                false => resolved_alignment.inline,
+            }
         };
 
         let inline_axis_solver = AbsoluteAxisSolver {
             axis: LogicalAxis::Inline,
             containing_size: cbis,
             padding_border_sum: pbm.padding_border_sums.inline,
-            computed_margin_start: pbm.margin.inline_start,
-            computed_margin_end: pbm.margin.inline_end,
+            computed_margin_start: if inline_zero_auto {
+                zero_auto(pbm.margin.inline_start)
+            } else {
+                pbm.margin.inline_start
+            },
+            computed_margin_end: if inline_zero_auto {
+                zero_auto(pbm.margin.inline_end)
+            } else {
+                pbm.margin.inline_end
+            },
             computed_sizes: content_box_sizes.inline,
             avoid_negative_margin_start: true,
             box_offsets: inline_box_offsets,
             static_position_rect_axis: static_position_rect.get_axis(LogicalAxis::Inline),
             alignment: inline_alignment,
+            anchor_center: anchor_center.inline,
+            overflow_axis: overflow_rect.get_axis(LogicalAxis::Inline),
             flip_anchor: original_parent_writing_mode.is_bidi_ltr() !=
                 containing_block_writing_mode.is_bidi_ltr(),
             is_table_or_replaced,
@@ -807,22 +884,37 @@ impl IndependentFormattingContext {
 
         // When the "static-position rect" doesn't come into play, we re-resolve "align-self"
         // against this containing block.
-        let block_box_offsets = box_offset.block_sides().percentages_relative_to(cbbs);
-        let block_alignment = match block_box_offsets.either_specified() {
-            true => style.get_align_self().0,
-            false => resolved_alignment.block,
+        let mut block_box_offsets = box_offset.block_sides().percentages_relative_to(cbbs);
+        let block_alignment = if block_zero_auto {
+            block_box_offsets = block_box_offsets.map(|value| zero_auto(*value));
+            area_alignment.map_or(style.get_align_self().0, |alignment| alignment.block)
+        } else {
+            match block_box_offsets.either_specified() {
+                true => style.get_align_self().0,
+                false => resolved_alignment.block,
+            }
         };
         let block_axis_solver = AbsoluteAxisSolver {
             axis: LogicalAxis::Block,
             containing_size: cbbs,
             padding_border_sum: pbm.padding_border_sums.block,
-            computed_margin_start: pbm.margin.block_start,
-            computed_margin_end: pbm.margin.block_end,
+            computed_margin_start: if block_zero_auto {
+                zero_auto(pbm.margin.block_start)
+            } else {
+                pbm.margin.block_start
+            },
+            computed_margin_end: if block_zero_auto {
+                zero_auto(pbm.margin.block_end)
+            } else {
+                pbm.margin.block_end
+            },
             computed_sizes: content_box_sizes.block,
             avoid_negative_margin_start: false,
             box_offsets: block_box_offsets,
             static_position_rect_axis: static_position_rect.get_axis(LogicalAxis::Block),
             alignment: block_alignment,
+            anchor_center: anchor_center.block,
+            overflow_axis: overflow_rect.get_axis(LogicalAxis::Block),
             flip_anchor: false,
             is_table_or_replaced,
         };
@@ -947,7 +1039,11 @@ impl IndependentFormattingContext {
 
         let physical_content_size = content_size.to_physical_size(containing_block_writing_mode);
 
+        // A source resize can alter resolved margins without changing the
+        // target's content size or cached child layout. Rebuild the outer
+        // fragment whenever an anchor-dependent used-value style was supplied.
         if is_cached &&
+            resolved_style.is_none() &&
             let Some(old_fragment) = self.base.fragments().first() &&
             let Some(old_box_fragment) = old_fragment
                 .retrieve_box_fragment()
@@ -1009,8 +1105,26 @@ struct AbsoluteAxisSolver {
     box_offsets: LogicalSides1D<AuOrAuto>,
     static_position_rect_axis: RectAxis,
     alignment: AlignFlags,
+    anchor_center: Option<Au>,
+    overflow_axis: RectAxis,
     flip_anchor: bool,
     is_table_or_replaced: bool,
+}
+
+/// Center the margin box over the default anchor when it fits. If the
+/// inset-modified block is too small, shift within the original block
+/// (including any outward insets), preferring its start on overflow.
+fn anchor_center_origin(
+    center: Au, size: Au, containing_size: Au, start: Au, end: Au, overflow_axis: RectAxis,
+) -> Au {
+    let desired = center - size / 2;
+    let max = containing_size - end - size;
+    if start <= max {
+        return desired.clamp_between_extremums(start, Some(max));
+    }
+    let min = overflow_axis.origin.min(start);
+    let max = (overflow_axis.origin + overflow_axis.length).max(containing_size - end) - size;
+    desired.clamp_between_extremums(min, Some(max))
 }
 
 impl AbsoluteAxisSolver {
@@ -1102,6 +1216,14 @@ impl AbsoluteAxisSolver {
         original_parent_writing_mode: WritingMode,
         containing_block_writing_mode: WritingMode,
     ) -> Au {
+        if let Some(center) = self.anchor_center {
+            let start = self.box_offsets.start.auto_is(Au::zero);
+            let end = self.box_offsets.end.auto_is(Au::zero);
+            return anchor_center_origin(
+                center, size, self.containing_size, start, end, self.overflow_axis,
+            );
+        }
+
         let (alignment_container, alignment_container_writing_mode, flip_anchor, offsets) = match (
             self.box_offsets.start.non_auto(),
             self.box_offsets.end.non_auto(),
@@ -1148,7 +1270,7 @@ impl AbsoluteAxisSolver {
             // https://drafts.csswg.org/css-align/#valdef-self-position-center
             // https://drafts.csswg.org/css-align/#valdef-align-content-space-around
             // https://drafts.csswg.org/css-align/#valdef-align-content-space-evenly
-            AlignFlags::CENTER | AlignFlags::SPACE_AROUND | AlignFlags::SPACE_EVENLY => {
+            AlignFlags::CENTER | AlignFlags::ANCHOR_CENTER | AlignFlags::SPACE_AROUND | AlignFlags::SPACE_EVENLY => {
                 AlignFlags::CENTER
             },
             // https://drafts.csswg.org/css-align/#valdef-self-position-self-start
@@ -1237,8 +1359,9 @@ impl AbsoluteAxisSolver {
 
         // Handle default overflow alignment.
         // https://drafts.csswg.org/css-align/#auto-safety-position
-        let min = Au::zero().min(offsets.start);
-        let max = self.containing_size - Au::zero().min(offsets.end) - size;
+        let min = self.overflow_axis.origin.min(offsets.start);
+        let max = (self.overflow_axis.origin + self.overflow_axis.length)
+            .max(self.containing_size - offsets.end) - size;
         origin.clamp_between_extremums(min, Some(max))
     }
 }
@@ -1333,6 +1456,8 @@ impl LayoutRootLayoutInputs {
             &containing_block,
             self.resolved_alignment,
             self.original_parent_writing_mode,
+            None,
+            LogicalRect { start_corner: LogicalVec2::zero(), size: containing_block.size },
         );
 
         if !positioning_context.is_empty() {
@@ -1445,5 +1570,33 @@ mod shared_positioning_list_tests {
         live.truncate(0);
         assert!(live.entries.is_none());
         assert_eq!(cached.into_vec(), vec![1, 2, 3, 4]);
+    }
+}
+
+#[cfg(test)]
+mod anchor_center_tests {
+    use super::{anchor_center_origin, RectAxis};
+    use app_units::Au;
+
+    #[test]
+    fn anchor_center_respects_margin_box_and_insets() {
+        let solve = |center, size, cb, start, end| {
+            anchor_center_origin(
+                Au::from_px(center),
+                Au::from_px(size),
+                Au::from_px(cb),
+                Au::from_px(start),
+                Au::from_px(end),
+                RectAxis { origin: Au::from_px(0), length: Au::from_px(cb) },
+            )
+        };
+        assert_eq!(solve(130, 30, 400, 0, 0), Au::from_px(115));
+        assert_eq!(solve(130, 50, 400, 0, 0), Au::from_px(105));
+        assert_eq!(solve(130, 30, 400, 200, 100), Au::from_px(200));
+        assert_eq!(solve(370, 60, 400, 0, 40), Au::from_px(300));
+        assert_eq!(solve(130, 100, 400, 200, 150), Au::from_px(80));
+        assert_eq!(solve(20, 200, 400, 0, 0), Au::from_px(0));
+        assert_eq!(solve(130, 500, 400, 0, 0), Au::from_px(0));
+        assert_eq!(solve(70, 200, 400, -100, 0), Au::from_px(-30));
     }
 }

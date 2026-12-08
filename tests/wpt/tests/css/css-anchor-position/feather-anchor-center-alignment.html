@@ -1,0 +1,70 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Absolute anchor-center alignment follows the containing block axes</title>
+<link rel="help" href="https://drafts.csswg.org/css-anchor-position-1/#anchor-center">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+  body { margin: 0; }
+  .host { position: relative; display: flow-root; width: 400px; height: 300px; }
+  .source { anchor-name: --center; width: 100px; height: 40px; margin: 60px 0 0 80px; }
+  .target { position: absolute; position-anchor: --center; width: 30px; height: 20px; margin: 0; }
+</style>
+<div id="fixtures"></div>
+<script>
+"use strict";
+function fixture(t, hostStyle = "", targetStyle = "", sourceStyle = "") {
+  const host = document.createElement("div"); host.className = "host"; host.style.cssText = hostStyle;
+  const source = document.createElement("div"); source.className = "source"; source.style.cssText = sourceStyle;
+  const target = document.createElement("div"); target.className = "target"; target.style.cssText = targetStyle;
+  host.append(source, target); document.getElementById("fixtures").append(host);
+  t.add_cleanup(() => host.remove());
+  return {host, source, target};
+}
+function rect(el) { return el.getBoundingClientRect(); }
+function midpoint(r, axis) { return axis === "x" ? (r.left + r.right) / 2 : (r.top + r.bottom) / 2; }
+function near(a, b, message) { assert_approx_equals(a, b, 0.02, message); }
+for (const [mode, direction] of [["horizontal-tb", "ltr"], ["horizontal-tb", "rtl"], ["vertical-rl", "ltr"], ["vertical-rl", "rtl"], ["vertical-lr", "ltr"]]) {
+  const hostStyle = `writing-mode:${mode}; direction:${direction};`;
+  for (const [property, axis] of [["justify-self", mode === "horizontal-tb" ? "x" : "y"], ["align-self", mode === "horizontal-tb" ? "y" : "x"]]) {
+    test(t => {
+      const {source, target} = fixture(t, hostStyle, `${property}:anchor-center`);
+      near(midpoint(rect(target), axis), midpoint(rect(source), axis), axis + " center");
+    }, `${mode} ${direction}: ${property} centers on containing-block axis`);
+  }
+}
+test(t => {
+  const {source, target} = fixture(t, "", "justify-self:anchor-center;align-self:anchor-center; margin:auto");
+  for (const axis of ["x", "y"]) near(midpoint(rect(target), axis), midpoint(rect(source), axis), axis + " center");
+}, "both axes with auto insets and auto margins");
+test(t => {
+  const {source, target} = fixture(t, "", "justify-self:anchor-center;left:0;right:0;margin-left:20px");
+  near(midpoint(rect(target), "x"), midpoint(rect(source), "x") + 10, "center the margin box, not border box");
+}, "explicit asymmetric margins");
+test(t => {
+  const {host, target} = fixture(t, "", "justify-self:anchor-center;left:200px;right:100px");
+  near(rect(target).left, rect(host).left + 200, "shift within inset-modified block");
+}, "explicit insets constrain the center when the target fits");
+test(t => {
+  const {source, target} = fixture(t, "", "justify-self:anchor-center;left:200px;right:150px;width:100px");
+  near(midpoint(rect(target), "x"), midpoint(rect(source), "x"), "fallback to original block when insets cannot contain target");
+}, "target larger than inset-modified block");
+test(t => {
+  const {host, target} = fixture(t, "", "justify-self:anchor-center;width:200px", "margin-left:0;width:40px");
+  near(rect(target).left, rect(host).left, "shift away from the original containing block edge");
+}, "clamp near containing block start");
+test(t => {
+  const {host, target} = fixture(t, "", "justify-self:anchor-center;width:500px");
+  near(rect(target).left, rect(host).left, "oversize target starts at containing block edge");
+}, "overflow larger than original containing block");
+test(t => {
+  const {host, source, target} = fixture(t, "", "justify-self:anchor-center;left:0;right:0");
+  near(midpoint(rect(target), "x"), midpoint(rect(source), "x"), "initial anchor center");
+  source.style.width = "180px";
+  near(midpoint(rect(target), "x"), midpoint(rect(source), "x"), "resized anchor center");
+  source.style.anchorName = "none";
+  near(midpoint(rect(target), "x"), midpoint(rect(host), "x"), "missing anchor behaves as ordinary center");
+  source.style.anchorName = "--center";
+  near(midpoint(rect(target), "x"), midpoint(rect(source), "x"), "restored anchor center");
+}, "anchor-center updates after source resize, rename and restoration");
+</script>

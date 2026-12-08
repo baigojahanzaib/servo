@@ -191,6 +191,26 @@ impl LengthPercentage {
         ))
     }
 
+    /// Resolve layout-dependent functions in a computed calculation without
+    /// losing the original allowed numeric range or unresolved percentages.
+    ///
+    /// Servo supplies the geometry-dependent replacement for each anchor node.
+    /// The callback must resolve replacement subtrees itself, and must reject
+    /// invalid anchor functions without a fallback. The original value is
+    /// untouched, so this can be used to construct a private used-value style.
+    #[cfg(feature = "servo")]
+    pub fn map_layout_anchor_functions(
+        &self,
+        mapping: impl FnMut(&CalcNode) -> Result<Option<CalcNode>, ()>,
+    ) -> Result<Self, ()> {
+        let Unpacked::Calc(calc) = self.unpack() else {
+            return Ok(self.clone());
+        };
+        let mut node = calc.node.clone();
+        node.map_node(mapping)?;
+        Ok(Self::new_calc(node, calc.clamping_mode))
+    }
+
     /// Given a `LengthPercentage` value `v`, construct the value representing
     /// `calc(100% - v)`.
     pub fn hundred_percent_minus(v: Self, clamping_mode: AllowedNumericType) -> Self {

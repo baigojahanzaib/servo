@@ -437,6 +437,11 @@ impl ScopedNameList {
         self.0.is_empty()
     }
 
+    /// Iterate over the scoped names.
+    pub fn iter(&self) -> impl Iterator<Item = &AtomIdent> + '_ {
+        self.0.iter()
+    }
+
     /// Return the `all` value.
     pub fn all() -> Self {
         static ALL: std::sync::LazyLock<ScopedNameList> = std::sync::LazyLock::new(|| {
