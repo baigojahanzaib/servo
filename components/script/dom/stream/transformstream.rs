@@ -669,7 +669,12 @@ impl TransformStream {
         // If stream.[[backpressure]] is true,
         if self.backpressure.get() {
             // Let backpressureChangePromise be stream.[[backpressureChangePromise]].
-            let backpressure_change_promise = self.backpressure_change_promise.borrow();
+            // Clone the reference out instead of holding the cell borrow: the
+            // handler construction below allocates in the JS heap, and a borrow
+            // live across that window conflicts fatally with any re-entrant
+            // mutation of the same cell (GC finalizer drop cascades run
+            // synchronously inside allocation-triggered slices).
+            let backpressure_change_promise = self.backpressure_change_promise.borrow().clone();
 
             // Assert: backpressureChangePromise is not undefined.
             assert!(backpressure_change_promise.is_some());

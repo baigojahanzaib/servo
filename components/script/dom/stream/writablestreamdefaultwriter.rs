@@ -188,7 +188,9 @@ impl WritableStreamDefaultWriter {
 
         // If writer.[[readyPromise]].[[PromiseState]] is "pending",
         if is_pending {
-            let ready_promise = self.ready_promise.borrow();
+            // Clone the reference out instead of holding the cell borrow across
+            // the cx-passing rejection calls (GC re-entrancy window).
+            let ready_promise = self.ready_promise.borrow().clone();
 
             // reject writer.[[readyPromise]] with error.
             ready_promise.reject_native(cx, &error);
@@ -216,7 +218,9 @@ impl WritableStreamDefaultWriter {
 
         // If writer.[[closedPromise]].[[PromiseState]] is "pending",
         if is_pending {
-            let closed_promise = self.closed_promise.borrow();
+            // Clone the reference out instead of holding the cell borrow across
+            // the cx-passing rejection calls (GC re-entrancy window).
+            let closed_promise = self.closed_promise.borrow().clone();
 
             closed_promise.reject_native(cx, &error);
 
