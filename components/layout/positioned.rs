@@ -737,8 +737,7 @@ impl HoistedAbsolutelyPositionedBox {
         // fixed positioned boxes out of it. This condition ensures isolation from parent
         // layout meaning that laying out the absolutely positioned box again, will not
         // affect ancestor layout.
-        let is_layout_root = positioning_context.is_empty() &&
-            !pref!(layout_css_anchor_positioning_enabled);
+        let is_layout_root = positioning_context.is_empty();
 
         // Any hoisted boxes that remain in this positioning context are going to be hoisted
         // up above this absolutely positioned box. These will necessarily be fixed position
