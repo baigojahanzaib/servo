@@ -677,7 +677,10 @@ impl AnimationManager {
                         },
                         _ => AnimationDirection::Normal,
                     };
-                    entry.set_keyframe_timing_function(timing_function.clone());
+                    // The effect easing applies to the overall iteration
+                    // progress; per-keyframe easings compiled into the steps
+                    // are independent and must not be overwritten here.
+                    entry.effect_timing_function = Some(timing_function.clone());
                     set.dirty = true;
                     found = true;
                     mutated_in_set = true;

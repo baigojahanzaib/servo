@@ -31,7 +31,7 @@ use crate::stylesheets::keyframes_rule::{KeyframesAnimation, KeyframesStep, Keyf
 use crate::stylesheets::layer_rule::LayerOrder;
 use crate::values::animated::{Animate, Procedure};
 use crate::values::computed::TimingFunction;
-use crate::values::generics::easing::BeforeFlag;
+use crate::values::generics::easing::{BeforeFlag, TimingKeyword};
 use crate::values::specified::TransitionBehavior;
 use debug_unreachable::debug_unreachable;
 use parking_lot::RwLock;
@@ -674,6 +674,14 @@ pub struct Animation {
     /// `Animation` object).
     pub is_script: bool,
 
+    /// The effect-level easing of a script-driven animation, applied to the
+    /// overall iteration progress before keyframe interpolation, per
+    /// <https://drafts.csswg.org/web-animations-1/#calculating-the-transformed-progress>.
+    /// Per-keyframe easings compose within segments instead of replacing this
+    /// easing. `None` for CSS animations, which apply their timing function
+    /// per keyframe interval instead.
+    pub effect_timing_function: Option<TimingFunction>,
+
     /// Whether this replaceable script animation has been automatically
     /// removed from the effect stack. Unlike cancellation, removal is
     /// reversible through `Animation.persist()` and does not emit cancel events.
@@ -681,17 +689,6 @@ pub struct Animation {
 }
 
 impl Animation {
-    /// Replace the timing function used between computed keyframes.
-    ///
-    /// Script-driven animations currently use the effect easing for every
-    /// keyframe interval, so dynamic `updateTiming()` calls can update the
-    /// compiled steps uniformly.
-    pub fn set_keyframe_timing_function(&mut self, timing_function: TimingFunction) {
-        for step in self.computed_steps.iter_mut() {
-            step.timing_function = timing_function.clone();
-        }
-    }
-
     /// Whether this animation is a single-property animation of the
     /// longhand `transform` property.
     pub fn is_transform_only(&self) -> bool {
@@ -1089,6 +1086,22 @@ impl Animation {
 
         // Progress clamped to the current iteration [0.0, 1.0].
         let total_progress = progress.min(self.current_iteration_end_progress()).max(0.0);
+
+        // Web Animations applies the effect easing to the overall iteration
+        // progress before keyframe interpolation; per-keyframe easings then
+        // compose within their segments. Endpoints are pinned (0 and 1 map to
+        // themselves for every valid easing), so the early endpoint returns
+        // above and below are unaffected. Overshooting cubit-bezier outputs
+        // are clamped to the keyframe range.
+        let total_progress = match &self.effect_timing_function {
+            Some(timing_function) => {
+                let epsilon = 1. / (200. * self.duration);
+                timing_function
+                    .calculate_output(total_progress, BeforeFlag::Unset, epsilon)
+                    .clamp(0.0, 1.0)
+            },
+            None => total_progress,
+        };
 
         // At 1.0 there is nothing left to interpolate. Return end keyframe.
         if total_progress == 1.0 {
@@ -1714,13 +1727,18 @@ impl ElementAnimationSet {
                 vendor_prefix: None,
             };
 
+            // Per web-animations, the effect easing applies to the overall
+            // iteration progress and composes with per-keyframe easings, so
+            // segments without an explicit keyframe easing interpolate
+            // linearly here rather than inheriting the effect easing.
+            let linear_segment_easing = TimingFunction::Keyword(TimingKeyword::Linear);
             let (computed_steps, uses_non_replace_composition, base_values) =
                 ComputedKeyframe::generate_for_keyframes(
                     element,
                     &keyframe_animation,
                     context,
                     new_style,
-                    input.timing_function.clone(),
+                    linear_segment_easing,
                     input.composition,
                     resolver,
                     animating_properties,
@@ -1753,6 +1771,7 @@ impl ElementAnimationSet {
                 accumulate_iterations: input.accumulate_iterations,
                 is_new: true,
                 is_script: true,
+                effect_timing_function: Some(input.timing_function.clone()),
                 replaced_removed: input.replaced_removed,
             };
             if input.paused_progress.is_none() {
@@ -2399,6 +2418,7 @@ pub fn maybe_start_animations<E>(
             accumulate_iterations: false,
             is_new: true,
             is_script: false,
+            effect_timing_function: None,
             replaced_removed: false,
         };
 
