@@ -27,7 +27,6 @@ use crate::dom::node::{BindContext, CloneChildrenFlag, Node, SuppressObserver};
 use crate::dom::shadowroot::shadowroot::IsUserAgentWidget;
 use crate::dom::svg::svgelement::SVGElement;
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
-use crate::dom::svg::svgsvgelement::SVGSVGElement;
 
 #[dom_struct]
 pub(crate) struct SVGUseElement {
@@ -102,19 +101,18 @@ impl SVGUseElement {
         };
         let referenced_node = referenced.upcast::<Node>();
 
-        // Only content inside an `<svg>` is valid use-source.
-        if !referenced_node
-            .inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::No)
-            .any(|ancestor| ancestor.is::<SVGSVGElement>())
-        {
+        // A use target must belong to the SVG namespace. It need not
+        // be inside an SVG root (for example, a detached SVG subtree
+        // inserted into an HTML container).
+        if referenced.namespace() != &ns!(svg) {
             return;
         }
         // Circularity guard: never clone a subtree containing this use
         // element, nor when the reference is inside our own shadow output.
         if referenced_node
-            .inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::No)
+            .inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::Yes)
             .any(|ancestor| *ancestor == node) ||
-            node.inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::No)
+            node.inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::Yes)
                 .any(|ancestor| *ancestor == referenced_node)
         {
             return;
