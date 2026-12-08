@@ -107,6 +107,10 @@ pub(crate) struct AnimationManager {
     /// Finish events whose promises were resolved in an earlier task. Promise
     /// reactions must observe the finished state before the event is dispatched.
     pending_script_finish_events: DomRefCell<Vec<(Dom<crate::dom::types::Animation>, f64)>>,
+    /// Remove events for replaced animations, deferred through the same task
+    /// flush as finish events so event order matches the spec: finish events
+    /// are always dispatched before the remove events scheduled after them.
+    pending_script_remove_events: DomRefCell<Vec<(Dom<crate::dom::types::Animation>, f64)>>,
     /// Script `Animation` objects whose ready promises are waiting for the next
     /// animation-event flush, where a JSContext is available.
     pending_script_ready: DomRefCell<Vec<Dom<crate::dom::types::Animation>>>,
@@ -147,6 +151,7 @@ impl AnimationManager {
             script_animations: Default::default(),
             pending_script_finishes: Default::default(),
             pending_script_finish_events: Default::default(),
+            pending_script_remove_events: Default::default(),
             pending_script_ready: Default::default(),
             pending_script_cancels: Default::default(),
             script_event_flush_task_pending: Cell::new(false),
@@ -341,6 +346,8 @@ impl AnimationManager {
             }
         }
 
+        let timeline_time_ms = window.Document().current_animation_timeline_value() * 1000.0;
+        let mut had_remove_events = false;
         for animation in removed_animations {
             animation.mark_replaced_removed();
             self.mutate_script_animation_lifecycle(
@@ -348,13 +355,13 @@ impl AnimationManager {
                 |input| input.replaced_removed = true,
                 |entry| entry.replaced_removed = true,
             );
-            Self::fire_script_playback_event(
-                window,
-                cx,
-                &animation,
-                stylo_atoms::atom!("remove"),
-                window.Document().current_animation_timeline_value() * 1000.0,
-            );
+            self.pending_script_remove_events
+                .safe_borrow_mut(cx.no_gc())
+                .push((animation, timeline_time_ms));
+            had_remove_events = true;
+        }
+        if had_remove_events {
+            self.schedule_script_event_flush(window);
         }
     }
 
@@ -1190,6 +1197,7 @@ impl AnimationManager {
             !self.pending_script_cancels.borrow().is_empty() ||
             !self.pending_script_finishes.borrow().is_empty() ||
             !self.pending_script_finish_events.borrow().is_empty() ||
+            !self.pending_script_remove_events.borrow().is_empty() ||
             !self.pending_script_ready.borrow().is_empty();
         let had_running_animations = self.has_running_animations.get();
         if new_value == had_running_animations {
@@ -1206,6 +1214,7 @@ impl AnimationManager {
             !self.pending_script_cancels.borrow().is_empty() ||
             !self.pending_script_finishes.borrow().is_empty() ||
             !self.pending_script_finish_events.borrow().is_empty() ||
+            !self.pending_script_remove_events.borrow().is_empty() ||
             !self.pending_script_ready.borrow().is_empty();
 
         // Do not send the AnimationCallbacksAbsent state until all pending
@@ -1534,6 +1543,21 @@ impl AnimationManager {
                     timeline_time_ms,
                 );
             }
+        }
+
+        // Remove events fire after the already-queued finish events: the spec
+        // sorts playback events by scheduled event time, and removals are
+        // always scheduled after the finishes that triggered them.
+        let script_remove_events =
+            std::mem::take(&mut *self.pending_script_remove_events.safe_borrow_mut(cx.no_gc()));
+        for (animation, timeline_time_ms) in script_remove_events {
+            Self::fire_script_playback_event(
+                window,
+                cx,
+                &animation,
+                stylo_atoms::atom!("remove"),
+                timeline_time_ms,
+            );
         }
 
         let script_finishes = std::mem::take(&mut *self.pending_script_finishes.safe_borrow_mut(cx.no_gc()));
