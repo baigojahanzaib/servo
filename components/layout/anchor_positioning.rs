@@ -264,6 +264,7 @@ pub(crate) fn resolve_absolute_style(
         containing_rect,
         candidates,
         anchor_capture: std::cell::Cell::new(None),
+        default_anchor_failed: std::cell::Cell::new(false),
     };
     let area_alignment = resolver.resolve_position_area().map(|defaults| {
         let explicit = |value: AlignFlags, default: AlignFlags| {
@@ -287,10 +288,23 @@ pub(crate) fn resolve_absolute_style(
     // cut evaluates only scroll-container clipping, not viewport clipping.
     use style::properties::longhands::visibility::computed_value::T as VisibilityValue;
     use style::values::specified::position::PositionVisibility;
+    // `position-visibility: anchor-valid` strong-hides the box when it has no
+    // valid default anchor at all — the lookup captured nothing.
     if style
         .get_position()
         .position_visibility
-        .contains(PositionVisibility::ANCHORS_VISIBLE) &&
+        .contains(PositionVisibility::ANCHOR_VALID) &&
+        resolver.default_anchor_failed.get() &&
+        resolved_style.get_inherited_box().visibility == VisibilityValue::Visible
+    {
+        resolved_style
+            .mutate_inherited_box()
+            .set_visibility(VisibilityValue::Hidden);
+    }
+    if style
+        .get_position()
+        .position_visibility
+        .contains(PositionVisibility::ANCHOR_VISIBLE) &&
         resolved_style.get_inherited_box().visibility == VisibilityValue::Visible
     {
         if let Some((anchor_rect, Some((scrollport, fragment_id)))) = capture {
@@ -487,16 +501,23 @@ struct Resolver<'a> {
             Option<(crate::geom::PhysicalRect<Au>, u64)>,
         )>,
     >,
+    /// Set when the default anchor was referenced (implicitly or via
+    /// position-area / anchor-center) but failed to resolve, for
+    /// `position-visibility: anchor-valid` evaluation.
+    default_anchor_failed: std::cell::Cell<bool>,
 }
 
 impl Resolver<'_> {
     fn lookup(&self, explicit: Option<&TreeScoped<DashedIdent>>) -> Option<PhysicalRect<Au>> {
+        let mut is_default_reference = false;
         let (name, scope) = if let Some(explicit) = explicit.filter(|name| !name.value.is_empty()) {
             (&explicit.value, &explicit.scope)
         } else {
+            is_default_reference = true;
             let default = &self.style.get_position().position_anchor;
             let PositionAnchorKeyword::Ident(name) = &default.value else {
                 // Implicit anchors (e.g. popover invokers) require DOM integration.
+                self.default_anchor_failed.set(true);
                 return None;
             };
             (name, &default.scope)
@@ -516,6 +537,9 @@ impl Resolver<'_> {
             if let Some(rect) = union.rect {
                 self.anchor_capture.set(Some((rect, union.scroll)));
             }
+        }
+        if is_default_reference && union.rect.is_none() {
+            self.default_anchor_failed.set(true);
         }
         union.rect
     }
