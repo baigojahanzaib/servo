@@ -1431,6 +1431,18 @@ impl Painter {
             .report_memory(MallocSizeOfOps::new(servo_allocator::usable_size, None))
     }
 
+    /// The backend API report does not include the renderer's allocations.
+    pub(crate) fn report_renderer_memory(&self) -> Option<MemoryReport> {
+        if let Some(thread) = self.paint_thread.borrow().as_ref() {
+            return thread.report_memory();
+        }
+        // Inline renderer belongs to this thread. Do not pass a fabricated
+        // SWGL context; the dependency accepts null to skip that accounting.
+        self.webrender_renderer
+            .as_ref()
+            .map(|renderer| renderer.report_memory(std::ptr::null_mut()))
+    }
+
     pub(crate) fn change_running_animations_state(
         &mut self,
         webview_id: WebViewId,
