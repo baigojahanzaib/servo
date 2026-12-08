@@ -81,6 +81,9 @@ pub(crate) enum PaintThreadMessage {
         option: WebRenderDebugOption,
         reply: Sender<()>,
     },
+    CollectMemoryReport {
+        reply: Sender<webrender::MemoryReport>,
+    },
     Shutdown {
         reply: Sender<()>,
     },
@@ -255,6 +258,20 @@ impl PaintThreadHandle {
         {
             let _ = reply_receiver.recv();
         }
+    }
+
+    /// Sample the renderer on its owning thread. Do not wait indefinitely
+    /// for a paint thread which is busy or has exited.
+    pub(crate) fn report_memory(&self) -> Option<webrender::MemoryReport> {
+        let (reply_sender, reply_receiver) = crossbeam_channel::bounded(1);
+        self.sender
+            .send(PaintThreadMessage::CollectMemoryReport {
+                reply: reply_sender,
+            })
+            .ok()?;
+        reply_receiver
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .ok()
     }
 
     /// Shut down the paint thread, deinitializing the renderer with its GL
@@ -561,6 +578,11 @@ fn paint_thread_main(
                 flags.toggle(flag);
                 renderer.set_debug_flags(flags);
                 let _ = reply.send(());
+            },
+            PaintThreadMessage::CollectMemoryReport { reply } => {
+                // The dedicated paint thread owns the renderer. A null SWGL
+                // context deliberately excludes native SWGL backing memory.
+                let _ = reply.send(renderer.report_memory(std::ptr::null_mut()));
             },
             PaintThreadMessage::Shutdown { reply } => {
                 if let Err(error) = rendering_context.make_current() {

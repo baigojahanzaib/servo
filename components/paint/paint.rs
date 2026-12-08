@@ -693,8 +693,18 @@ impl Paint {
 
     fn collect_memory_report(&self, sender: profile_traits::mem::ReportsChan) {
         let mut memory_report = MemoryReport::default();
+        let mut renderer_report = MemoryReport::default();
+        let mut renderer_report_complete = true;
         for painter in &self.painters {
-            memory_report += painter.borrow().report_memory();
+            let painter = painter.borrow();
+            memory_report += painter.report_memory();
+            match painter.report_renderer_memory() {
+                Some(report) => renderer_report += report,
+                None => {
+                    renderer_report_complete = false;
+                    warn!("WebRender renderer memory report unavailable");
+                },
+            }
         }
 
         let mut reports = vec![
@@ -714,6 +724,55 @@ impl Paint {
                 size: memory_report.display_list,
             },
         ];
+
+        // Preserve existing paths; these are additional backend/scene-builder
+        // allocations. Texture-cache structures are CPU metadata, not textures.
+        for (name, size) in [
+            ("clip-stores", memory_report.clip_stores),
+            ("hit-testers", memory_report.hit_testers),
+            ("weak-fonts", memory_report.weak_fonts),
+            ("rasterized-blobs", memory_report.rasterized_blobs),
+            ("texture-cache-structures", memory_report.texture_cache_structures),
+        ] {
+            reports.push(Report {
+                path: path!["webrender", "backend", name],
+                kind: ReportKind::ExplicitJemallocHeapSize,
+                size,
+            });
+        }
+
+        // Never present a partial aggregate as a complete measurement.
+        if renderer_report_complete {
+            for (name, size) in [
+                ("frame-allocator", renderer_report.frame_allocator),
+                ("render-tasks", renderer_report.render_tasks),
+                ("upload-staging-memory", renderer_report.upload_staging_memory),
+            ] {
+                reports.push(Report {
+                    path: path!["webrender", "renderer", "cpu", name],
+                    kind: ReportKind::ExplicitUnknownLocationSize,
+                    size,
+                });
+            }
+            // These are logical GPU resource sizes, not process-resident bytes.
+            // Software GL or driver staging may back them with host memory.
+            for (name, size) in [
+                ("vertex-data-textures", renderer_report.vertex_data_textures),
+                ("render-target-textures", renderer_report.render_target_textures),
+                ("picture-tile-textures", renderer_report.picture_tile_textures),
+                ("atlas-textures", renderer_report.atlas_textures),
+                ("standalone-textures", renderer_report.standalone_textures),
+                ("depth-target-textures", renderer_report.depth_target_textures),
+                ("texture-upload-pbos", renderer_report.texture_upload_pbos),
+                ("upload-staging-textures", renderer_report.upload_staging_textures),
+            ] {
+                reports.push(Report {
+                    path: path!["webrender", "renderer", "gpu-logical", name],
+                    kind: ReportKind::NonExplicitSize,
+                    size,
+                });
+            }
+        }
 
         perform_memory_report(|ops| {
             let scroll_trees_memory_usage = self
