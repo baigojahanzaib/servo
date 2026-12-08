@@ -1000,7 +1000,18 @@ impl Animation {
                 );
             }
         }
-        if let Some(hold_time) = self.hold_time.get().filter(|time| time.is_finite()) {
+        // The finished state is represented in the compiled animation with the
+        // exact paused progress at the finish limit rather than a re-anchored
+        // start time: reconstructing the start time round-trips through
+        // floating-point inversion, so the boundary check in sampling could
+        // fail by epsilon and a finished fill:none effect would keep applying
+        // its end keyframe.
+        let finished_hold_time = self
+            .hold_time
+            .get()
+            .filter(|time| time.is_finite())
+            .or(if limit.is_finite() { Some(limit) } else { None });
+        if let Some(hold_time) = finished_hold_time {
             self.set_compiled_paused_progress(hold_time);
         } else if let (Some(current_time), Some(timeline_time)) =
             (self.compute_current_time(), self.timeline_current_time_ms())
