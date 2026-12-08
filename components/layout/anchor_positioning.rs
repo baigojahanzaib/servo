@@ -320,44 +320,61 @@ fn scan_anchor_candidates(
     offset: crate::geom::PhysicalVec<Au>,
 ) -> AnchorScan {
     // Nested fragments are positioned relative to their parent's content
-    // rect, so ancestor origins accumulate while descending.
+    // rect, so ancestor origins accumulate while descending. Fragmented
+    // anchors (e.g. an inline box wrapping across lines) produce one
+    // fragment per line; per spec the anchor rectangle is the union of
+    // all of them, so scanning continues past the first match.
+    let mut union_rect: Option<crate::geom::PhysicalRect<Au>> = None;
+    let mut merge = |scan: AnchorScan, union_rect: &mut Option<crate::geom::PhysicalRect<Au>>| {
+        if let AnchorScan::Found(rect) = scan {
+            *union_rect = Some(match *union_rect {
+                Some(existing) => existing.union(&rect),
+                None => rect,
+            });
+        }
+    };
     for fragment in fragments.iter().rev() {
         match fragment {
             Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => {
                 let child_offset = offset + box_fragment.content_rect().origin.to_vector();
-                let nested = scan_anchor_candidates(&box_fragment.children, name, scope, child_offset);
-                if !matches!(nested, AnchorScan::Skip) {
-                    return nested;
+                match scan_anchor_candidates(&box_fragment.children, name, scope, child_offset) {
+                    scan @ AnchorScan::Found(_) => merge(scan, &mut union_rect),
+                    AnchorScan::Blocked => return AnchorScan::Blocked,
+                    AnchorScan::Skip => {},
                 }
-                let verdict = match_anchor_source(box_fragment, name, scope);
-                if let AnchorScan::Found(rect) = verdict {
-                    return AnchorScan::Found(rect.translate(offset));
-                }
-                if matches!(verdict, AnchorScan::Blocked) {
-                    return verdict;
+                match match_anchor_source(box_fragment, name, scope) {
+                    AnchorScan::Found(rect) => {
+                        merge(AnchorScan::Found(rect.translate(offset)), &mut union_rect);
+                    },
+                    AnchorScan::Blocked => return AnchorScan::Blocked,
+                    AnchorScan::Skip => {},
                 }
             },
             Fragment::Positioning(positioning) => {
                 let child_offset = offset + positioning_fragment_content_origin(positioning);
-                let nested = scan_anchor_candidates(&positioning.children, name, scope, child_offset);
-                if !matches!(nested, AnchorScan::Skip) {
-                    return nested;
+                match scan_anchor_candidates(&positioning.children, name, scope, child_offset) {
+                    scan @ AnchorScan::Found(_) => merge(scan, &mut union_rect),
+                    AnchorScan::Blocked => return AnchorScan::Blocked,
+                    AnchorScan::Skip => {},
                 }
             },
             Fragment::LayoutRoot(layout_root) => {
                 let inner = layout_root.inner_box_fragment();
-                let verdict = match_anchor_source(&inner, name, scope);
-                if let AnchorScan::Found(rect) = verdict {
-                    return AnchorScan::Found(rect.translate(offset));
-                }
-                if matches!(verdict, AnchorScan::Blocked) {
-                    return verdict;
+                match match_anchor_source(&inner, name, scope) {
+                    AnchorScan::Found(rect) => {
+                        merge(AnchorScan::Found(rect.translate(offset)), &mut union_rect);
+                    },
+                    AnchorScan::Blocked => return AnchorScan::Blocked,
+                    AnchorScan::Skip => {},
                 }
             },
             _ => {},
         }
     }
-    AnchorScan::Skip
+    match union_rect {
+        Some(rect) => AnchorScan::Found(rect),
+        None => AnchorScan::Skip,
+    }
 }
 
 fn positioning_fragment_content_origin(
