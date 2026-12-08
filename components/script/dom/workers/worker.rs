@@ -228,9 +228,12 @@ impl WorkerMethods<crate::DomTypeHolder> for Worker {
 
         #[cfg(feature = "devtools")]
         let (devtools_sender, devtools_receiver) = generic_channel::channel().unwrap();
+
         let worker_id = WorkerId(Uuid::new_v4());
+        // Set the devtools sender to None to disable DebuggerGlobal if not needed.
+        // This allows us to not change the type of devtools_receiver.
         #[cfg(feature = "devtools")]
-        if let Some(chan) = global.devtools_chan() {
+        let devtools_sender = if let Some(chan) = global.devtools_chan() {
             let pipeline_id = global.pipeline_id();
             let title = format!("Worker for {}", worker_url.url());
             if let Some(browsing_context) = browsing_context {
@@ -246,7 +249,10 @@ impl WorkerMethods<crate::DomTypeHolder> for Worker {
                     page_info,
                 ));
             }
-        }
+            Some(devtools_sender)
+        } else {
+            None
+        };
 
         #[cfg(feature = "webgl")]
         let webgl_chan = global.webgl_chan();
@@ -255,7 +261,7 @@ impl WorkerMethods<crate::DomTypeHolder> for Worker {
             global.is_secure_context(),
             global.origin().immutable().clone(),
             #[cfg(feature = "devtools")]
-            Some(devtools_sender),
+            devtools_sender,
             Some(worker_id),
             #[cfg(feature = "webgl")]
             webgl_chan,
