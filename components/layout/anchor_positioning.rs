@@ -196,7 +196,7 @@ fn position_area_rect(
 /// A name-specific scope restricts only its listed names; `all` restricts
 /// every name. This is deliberately local to the supported sibling subset.
 fn scopes_anchor_name(scope: &ScopedName, name: &DashedIdent) -> bool {
-    scope.value.0.iter().any(|ident| ident.0 == name.0 || &*ident.0 == "all")
+    scope.value.iter().any(|ident| ident.0 == name.0 || &*ident.0 == "all")
 }
 
 fn has_anchor_functions(style: &ComputedValues) -> bool {
@@ -441,7 +441,7 @@ impl Resolver<'_> {
                 .unwrap_or_else(zero),
             Margin::AnchorContainingCalcFunction(v) => self.calc(v, axis(side), None)
                 .map(Margin::LengthPercentage)
-                .unwrap_or_else(zero),
+                .unwrap_or_else(|_| zero()),
             _ => value.clone(),
         }
     }

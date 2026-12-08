@@ -842,7 +842,7 @@ impl IndependentFormattingContext {
 
         // On an anchor-centered axis with a resolved default anchor, auto
         // insets and auto margins are zero rather than static/auto alignment.
-        let zero_auto = |value: AuOrAuto| AuOrAuto::LengthPercentage(value.auto_is(Au::zero()));
+        let zero_auto = |value: AuOrAuto| AuOrAuto::LengthPercentage(value.auto_is(Au::zero));
 
         // When the "static-position rect" doesn't come into play, we do not do any alignment
         // in the inline axis.
@@ -1218,8 +1218,8 @@ impl AbsoluteAxisSolver {
         containing_block_writing_mode: WritingMode,
     ) -> Au {
         if let Some(center) = self.anchor_center {
-            let start = self.box_offsets.start.auto_is(Au::zero());
-            let end = self.box_offsets.end.auto_is(Au::zero());
+            let start = self.box_offsets.start.auto_is(Au::zero);
+            let end = self.box_offsets.end.auto_is(Au::zero);
             return anchor_center_origin(
                 center, size, self.containing_size, start, end, self.overflow_axis,
             );
