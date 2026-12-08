@@ -730,7 +730,39 @@ pub fn process_resolved_style_request(
         }
     };
 
-    let computed_style = |fragment: Option<&Fragment>| match longhand_id {
+    let computed_style = |fragment: Option<&Fragment>| {
+    let anchor_min_max = fragment.and_then(|fragment| {
+        let box_fragment = fragment.retrieve_box_fragment()?;
+        let rare = box_fragment.rare_data.get()?;
+        rare.borrow().anchor_resolved_min_max_sizes.as_deref().cloned()
+    });
+    match longhand_id {
+        // When anchor positioning resolved min/max sizing functions during
+        // layout, the retained substitution is the correct serialization:
+        // invalid functions without a fallback were substituted with the
+        // initial value, matching invalid-at-computed-value-time behavior.
+        LonghandId::MinWidth if anchor_min_max.is_some() => {
+            let value = &anchor_min_max.as_ref().unwrap().0;
+            if value == &Size::Auto && !should_honor_min_size_auto(fragment, style) {
+                String::from("0px")
+            } else {
+                value.to_css_string()
+            }
+        },
+        LonghandId::MinHeight if anchor_min_max.is_some() => {
+            let value = &anchor_min_max.as_ref().unwrap().1;
+            if value == &Size::Auto && !should_honor_min_size_auto(fragment, style) {
+                String::from("0px")
+            } else {
+                value.to_css_string()
+            }
+        },
+        LonghandId::MaxWidth if anchor_min_max.is_some() => {
+            anchor_min_max.as_ref().unwrap().2.to_css_string()
+        },
+        LonghandId::MaxHeight if anchor_min_max.is_some() => {
+            anchor_min_max.as_ref().unwrap().3.to_css_string()
+        },
         LonghandId::MinWidth
             if style.get_min_width() == &Size::Auto &&
                 !should_honor_min_size_auto(fragment, style) =>
@@ -748,6 +780,7 @@ pub fn process_resolved_style_request(
             Err(..) => style.computed_value_to_string(PropertyDeclarationId::Longhand(longhand_id)),
         },
         _ => style.computed_value_to_string(PropertyDeclarationId::Longhand(longhand_id)),
+    }
     };
 
     // https://drafts.csswg.org/cssom/#dom-window-getcomputedstyle
