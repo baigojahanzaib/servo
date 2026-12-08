@@ -1003,6 +1003,7 @@ impl HoistedAbsolutelyPositionedBox {
                 &self.fragment,
                 try_style_override.is_some(),
                 &Default::default(),
+                &std::sync::atomic::AtomicBool::new(false),
             )
         } else {
             None
@@ -1052,6 +1053,7 @@ impl HoistedAbsolutelyPositionedBox {
                 &self.fragment,
                 try_style_override.is_some(),
                 &layout_context.scroll_offsets,
+                &layout_context.scroll_dependent_visibility_observed,
             )
         } else {
             None
