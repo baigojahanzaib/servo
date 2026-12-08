@@ -1422,6 +1422,27 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
         self.compute_play_state()
     }
 
+    /// <https://drafts.csswg.org/web-animations-2/#the-overall-progress-of-an-animation>
+    fn GetOverallProgress(&self) -> Option<Finite<f64>> {
+        if self.associated_effect.get().is_none() {
+            return None;
+        }
+        let current_time = self.compute_current_time()?;
+        let end_time = self.effect_end_time_ms();
+        let progress = if end_time == 0.0 {
+            if current_time < 0.0 {
+                0.0
+            } else {
+                1.0
+            }
+        } else if end_time.is_infinite() {
+            0.0
+        } else {
+            (current_time / end_time).clamp(0.0, 1.0)
+        };
+        Some(Finite::new(progress).unwrap())
+    }
+
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-pending>
     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-finished>
     fn Finished(&self, cx: &mut js::context::JSContext) -> crate::dom::promise::RootedPromise {
