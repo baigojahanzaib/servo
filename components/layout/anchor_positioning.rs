@@ -281,6 +281,9 @@ pub(crate) fn resolve_absolute_style(
         }
     });
     let mut resolved_style = resolver.resolve_style();
+    // anchor-center resolution performs its own default-anchor lookups, so it
+    // must run before visibility evaluation for `anchor-valid` to see them.
+    let center = resolver.anchor_center(area_alignment);
     let capture = resolver.anchor_capture.get();
     // `position-visibility: anchors-visible` strong-hides the box when its
     // anchor is scrolled out of the nearest enclosing scroll container. The
@@ -335,7 +338,7 @@ pub(crate) fn resolve_absolute_style(
         style: resolved_style,
         containing_rect: resolver.containing_rect,
         area_alignment,
-        center: resolver.anchor_center(area_alignment),
+        center,
         anchor_visibility_info: capture,
     })
 }
