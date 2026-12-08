@@ -1760,7 +1760,22 @@ impl LayoutThread {
             reflow_request.stylesheets_force_invalidated()) &&
             (self.had_counter_style_rules.get() || has_counter_style_rules);
         self.had_counter_style_rules.set(has_counter_style_rules);
-        if counter_styles_may_have_changed &&
+        // `@position-try` rules are cascade-resolved into per-option styles when the box
+        // tree is built, so changes to their contents (or to layer ordering, which affects
+        // which rule wins) do not alter any element's computed style and normal stylesheet
+        // invalidation leaves every element clean. The stylist computes exactly which rule
+        // names changed; force a restyle when any did, with box damage added below so cached
+        // resolved styles cannot survive reconstruction.
+        let position_try_rules_changed = !stylist_update
+            .invalidation_set
+            .cascade_data_difference
+            .changed_position_try_names
+            .is_empty() ||
+            stylist_update
+                .invalidation_set
+                .cascade_data_difference
+                .layer_order_changed;
+        if (counter_styles_may_have_changed || position_try_rules_changed) &&
             let Some(mut data) = dangerous_root_element.mutate_data()
         {
             // Counter-style rules format generated-content and list-marker text during box-tree
@@ -1876,15 +1891,36 @@ impl LayoutThread {
         } else {
             LayoutDamage::empty()
         };
-        if counter_styles_may_have_changed || invalidates_generated_document_order_state {
-            // Counter-style changes do not necessarily change any element's computed style, and
-            // generated document-order state can depend on structurally dirty earlier siblings. In both
-            // cases text is baked into boxes, so force box damage to prevent reuse of stale
-            // generated-content boxes during box-tree reconstruction.
+        if counter_styles_may_have_changed || position_try_rules_changed || invalidates_generated_document_order_state {
+            // Counter-style and `@position-try` rule changes do not necessarily change any
+            // element's computed style, and generated document-order state can depend on
+            // structurally dirty earlier siblings. In these cases data is baked into boxes
+            // (generated text, resolved try-fallback styles), so force box damage to prevent
+            // reuse of stale boxes during box-tree reconstruction.
             damage_from_environment.insert(LayoutDamage::BoxDamage);
         }
 
         let mut box_tree = self.box_tree.borrow_mut();
+        if position_try_rules_changed && box_tree.is_some() {
+            // `position-try` fallback styles are resolved into the box tree when it is
+            // built, so changes to `@position-try` rule contents must rebuild the boxes of
+            // elements referencing them. Incremental damage propagation does not reach
+            // absolutely-positioned descendants nested inside isolating formatting contexts,
+            // and construction reuses boxes that were never explicitly unset — so damage
+            // alone cannot evict their stale resolved styles. Rule mutations are rare, so
+            // drop the box tree outright and let the traversal reconstruct it wholesale.
+            *box_tree = None;
+            // Construction reuses boxes still set on their nodes, so explicitly unset
+            // every box in the tree — damage propagation does not reach descendants of
+            // isolating formatting contexts on its own.
+            let mut stack = vec![root_node];
+            while let Some(node) = stack.pop() {
+                node.unset_all_boxes();
+                for child in node.flat_tree_children() {
+                    stack.push(child);
+                }
+            }
+        }
         let mut layout_roots = Vec::new();
         let _phase_guard_boxtree = phase_prof::guard(phase_prof::BOX_TREE);
         let damage = {
