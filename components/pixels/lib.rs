@@ -805,7 +805,10 @@ impl MallocSizeOfTrait for RasterImage {
         let mut total = self.frames.size_of(ops);
         total += self.decoded_residency.conditional_shallow_size_of(ops);
         total += self.encoded_bytes.conditional_size_of(ops);
-        if let Ok(guard) = self.decoded_residency.read() {
+        // A writer mid-eviction must not stall the measurement thread: a
+        // blocked reporter is worse than a skipped one, so treat contention
+        // as missing coverage rather than waiting for the lock.
+        if let Ok(guard) = self.decoded_residency.try_read() {
             if let DecodedBytes::Resident(ref bytes) = *guard {
                 total += bytes.0.conditional_size_of(ops);
             }
