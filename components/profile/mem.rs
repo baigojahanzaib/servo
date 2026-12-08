@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::thread;
 
-use log::debug;
+use log::{debug, warn};
 use profile_traits::mem::{
     MemoryReport, MemoryReportResult, ProfilerChan, ProfilerMsg, Report, Reporter, ReporterRequest,
     ReportsChan,
@@ -94,10 +94,16 @@ impl Profiler {
 
             ProfilerMsg::UnregisterReporter(name) => {
                 debug!("Unregistering memory reporter: {}", name);
-                // Panic if it hasn't previously been registered.
+                // A reporter can go missing when a content process exits
+                // abruptly or teardown messages race the registration; a
+                // profiler bookkeeping mismatch must never be fatal to the
+                // browser, so warn and continue instead of panicking.
                 match self.reporters.remove(&name) {
                     Some(_) => true,
-                    None => panic!("UnregisterReporter: '{}' name is unknown", name),
+                    None => {
+                        warn!("UnregisterReporter: '{}' name is unknown", name);
+                        true
+                    },
                 }
             },
 
