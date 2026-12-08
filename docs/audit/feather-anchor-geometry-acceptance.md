@@ -14,9 +14,9 @@ the containing block's in-flow children have been laid out.
 
 ## Implemented lane
 
-- Original in-flow fragment prefix is identified by the actual hoisted target's
-  placeholder identity; named candidates are searched in reverse order.
-- A candidate is currently a preceding direct in-flow, non-pseudo,
+- The direct fragment list is identified by the actual hoisted target's
+  placeholder identity; eligible named candidates are searched in reverse order.
+- A candidate is currently a direct in-flow, non-pseudo,
   non-flex/grid-reordered, non-transformed box in the same containing block.
   Explicit names and named position-anchor are supported. Matching uses the
   current cascade-scope representation; it is NOT a full shadow-tree identity
@@ -45,11 +45,11 @@ the containing block's in-flow children have been laid out.
 
 ## Explicitly not complete
 
-General acceptable-anchor selection (including following in-flow anchors,
-nested descendants/ancestors, previously laid out absolute anchors, full
+General acceptable-anchor selection (including nested descendants/ancestors,
+previously laid out absolute anchors, full
 tree/scope identity, fragmentation and transformed geometry), implicit
 popover anchors, fixed/top-layer anchors, grid/flex order, tables, scroll
-adjustment, position-area, general anchor-center resolution beyond the direct-sibling subset,
+adjustment, general position-area and anchor-center resolution beyond the direct-sibling subset,
 and position-try remain outside this lane. Layout-time invalid used-value defaults do not implement computed-value
 time invalidation or guarantee CSSOM serialization. Full min/max IACVT
 coverage from inc-488 remains a required gate. Do not enable the preference
@@ -118,3 +118,39 @@ preceding-sibling subset, not complete anchor-center or position-area.
   blocks, negative insets/margins, pseudo elements, non-absolute alignment,
   and unsupported/default anchor lookup. Keep the feature off. No native
   improvement or WPT percentage is claimed.
+
+## Follow-up: position-area and later in-flow sibling selection
+
+The resolver now considers both earlier and later eligible direct in-flow box
+fragments from the original batch snapshot. It excludes already-laid-out
+absolute boxes rather than introducing an unvalidated dependency ordering.
+The common containing-block scope no longer blocks both sibling boxes; a
+private source or query scope restricts only its listed dashed names (or all
+names). These are local sibling checks, not a full DOM/shadow-tree scope model.
+
+Position-area now uses Stylo's physical track conversion and border-box
+geometry to select a real used containing rectangle. Percentage sizing and
+insets use that region, default self-alignment comes from the selected tracks,
+auto margins and insets resolve to zero, and default overflow adjustment
+retains the original containing-block bounds. Changing the position-area
+property requests layout rebuilding. Keep the original fragment coordinate
+system for final placement. The source remains an eligible direct sibling.
+
+The additional fixture `tests/wpt/tests/css/css-anchor-position/feather-anchor-area-and-selection.html`
+passed 24/24 in Chromium 144.0.7559.96 using the offline assertion and cleanup
+adapter. Its exact uploaded Git blob is
+`26cde66fbb4f77c99a449b46574172bb72c4f742`. Cases cover physical/logical
+areas, RTL/vertical writing, percentage dimensions/insets, overflow,
+source resize, area mutation, later/duplicate anchors and name-specific scopes.
+The draft has 64 authored/reference-qualified cases across three fixtures
+and five authored Rust tests. The additional track unit test is not executed.
+
+Native acceptance must include all three fixtures, original WPT area/overflow,
+anchor-center, sizing/fallback and scope tests, feature-off regression tests,
+serial/parallel parity and dependency/cache/performance measurements. The
+latest known GitHub Actions failure was a startup_failure, not a compiler
+result. No native pass, WPT gain, memory gain, crash fix, or feature enablement
+is claimed. Full out-of-flow/nested selection, shadow-tree identity, implicit
+anchors, scroll-adjusted geometry, CSSOM/IACVT, position-try and broader
+position-area integration remain open. Do not merge or enable on reference
+results alone.
