@@ -798,14 +798,14 @@ impl IndependentFormattingContext {
         containing_block: &DefiniteContainingBlock,
         resolved_alignment: LogicalVec2<AlignFlags>,
         original_parent_writing_mode: WritingMode,
-        resolved_style: Option<&ComputedValues>,
+        resolved_style: Option<&anchor_positioning::ResolvedAbsoluteStyle>,
     ) -> (Arc<BoxFragment>, LogicalRect<Au>, PositioningContext) {
         let cbis = containing_block.size.inline;
         let cbbs = containing_block.size.block;
         let containing_block_writing_mode = containing_block.style.writing_mode;
         let style = self.style().clone();
         let layout_style = resolved_style
-            .map(LayoutStyle::Default)
+            .map(|resolved| LayoutStyle::Default(&resolved.style))
             .unwrap_or_else(|| self.layout_style());
         let ContentBoxSizesAndPBM {
             content_box_sizes,
@@ -816,27 +816,48 @@ impl IndependentFormattingContext {
         let is_table_or_replaced = is_table || self.is_replaced();
         let preferred_aspect_ratio = self.preferred_aspect_ratio(&pbm.padding_border_sums);
 
-        let box_offset = resolved_style.unwrap_or(&style).box_offsets(containing_block.style.writing_mode);
+        let box_offset = resolved_style
+            .map_or(&*style, |resolved| &resolved.style)
+            .box_offsets(containing_block.style.writing_mode);
+        let anchor_center = resolved_style.map_or_else(LogicalVec2::default, |r| r.center);
+
+        // On an anchor-centered axis with a resolved default anchor, auto
+        // insets and auto margins are zero rather than static/auto alignment.
+        let zero_auto = |value: AuOrAuto| AuOrAuto::LengthPercentage(value.auto_is(Au::zero()));
 
         // When the "static-position rect" doesn't come into play, we do not do any alignment
         // in the inline axis.
-        let inline_box_offsets = box_offset.inline_sides().percentages_relative_to(cbis);
-        let inline_alignment = match inline_box_offsets.either_specified() {
-            true => style.get_justify_self().0,
-            false => resolved_alignment.inline,
+        let mut inline_box_offsets = box_offset.inline_sides().percentages_relative_to(cbis);
+        let inline_alignment = if anchor_center.inline.is_some() {
+            inline_box_offsets = inline_box_offsets.map(|value| zero_auto(*value));
+            style.get_justify_self().0
+        } else {
+            match inline_box_offsets.either_specified() {
+                true => style.get_justify_self().0,
+                false => resolved_alignment.inline,
+            }
         };
 
         let inline_axis_solver = AbsoluteAxisSolver {
             axis: LogicalAxis::Inline,
             containing_size: cbis,
             padding_border_sum: pbm.padding_border_sums.inline,
-            computed_margin_start: pbm.margin.inline_start,
-            computed_margin_end: pbm.margin.inline_end,
+            computed_margin_start: if anchor_center.inline.is_some() {
+                zero_auto(pbm.margin.inline_start)
+            } else {
+                pbm.margin.inline_start
+            },
+            computed_margin_end: if anchor_center.inline.is_some() {
+                zero_auto(pbm.margin.inline_end)
+            } else {
+                pbm.margin.inline_end
+            },
             computed_sizes: content_box_sizes.inline,
             avoid_negative_margin_start: true,
             box_offsets: inline_box_offsets,
             static_position_rect_axis: static_position_rect.get_axis(LogicalAxis::Inline),
             alignment: inline_alignment,
+            anchor_center: anchor_center.inline,
             flip_anchor: original_parent_writing_mode.is_bidi_ltr() !=
                 containing_block_writing_mode.is_bidi_ltr(),
             is_table_or_replaced,
@@ -844,22 +865,36 @@ impl IndependentFormattingContext {
 
         // When the "static-position rect" doesn't come into play, we re-resolve "align-self"
         // against this containing block.
-        let block_box_offsets = box_offset.block_sides().percentages_relative_to(cbbs);
-        let block_alignment = match block_box_offsets.either_specified() {
-            true => style.get_align_self().0,
-            false => resolved_alignment.block,
+        let mut block_box_offsets = box_offset.block_sides().percentages_relative_to(cbbs);
+        let block_alignment = if anchor_center.block.is_some() {
+            block_box_offsets = block_box_offsets.map(|value| zero_auto(*value));
+            style.get_align_self().0
+        } else {
+            match block_box_offsets.either_specified() {
+                true => style.get_align_self().0,
+                false => resolved_alignment.block,
+            }
         };
         let block_axis_solver = AbsoluteAxisSolver {
             axis: LogicalAxis::Block,
             containing_size: cbbs,
             padding_border_sum: pbm.padding_border_sums.block,
-            computed_margin_start: pbm.margin.block_start,
-            computed_margin_end: pbm.margin.block_end,
+            computed_margin_start: if anchor_center.block.is_some() {
+                zero_auto(pbm.margin.block_start)
+            } else {
+                pbm.margin.block_start
+            },
+            computed_margin_end: if anchor_center.block.is_some() {
+                zero_auto(pbm.margin.block_end)
+            } else {
+                pbm.margin.block_end
+            },
             computed_sizes: content_box_sizes.block,
             avoid_negative_margin_start: false,
             box_offsets: block_box_offsets,
             static_position_rect_axis: static_position_rect.get_axis(LogicalAxis::Block),
             alignment: block_alignment,
+            anchor_center: anchor_center.block,
             flip_anchor: false,
             is_table_or_replaced,
         };
@@ -1050,8 +1085,23 @@ struct AbsoluteAxisSolver {
     box_offsets: LogicalSides1D<AuOrAuto>,
     static_position_rect_axis: RectAxis,
     alignment: AlignFlags,
+    anchor_center: Option<Au>,
     flip_anchor: bool,
     is_table_or_replaced: bool,
+}
+
+/// Center the margin box over the default anchor when it fits. If the
+/// inset-modified block is too small, shift within the original block
+/// (including any outward insets), preferring its start on overflow.
+fn anchor_center_origin(center: Au, size: Au, containing_size: Au, start: Au, end: Au) -> Au {
+    let desired = center - size / 2;
+    let max = containing_size - end - size;
+    if start <= max {
+        return desired.clamp_between_extremums(start, Some(max));
+    }
+    let min = Au::zero().min(start);
+    let max = containing_size - Au::zero().min(end) - size;
+    desired.clamp_between_extremums(min, Some(max))
 }
 
 impl AbsoluteAxisSolver {
@@ -1143,6 +1193,12 @@ impl AbsoluteAxisSolver {
         original_parent_writing_mode: WritingMode,
         containing_block_writing_mode: WritingMode,
     ) -> Au {
+        if let Some(center) = self.anchor_center {
+            let start = self.box_offsets.start.auto_is(Au::zero());
+            let end = self.box_offsets.end.auto_is(Au::zero());
+            return anchor_center_origin(center, size, self.containing_size, start, end);
+        }
+
         let (alignment_container, alignment_container_writing_mode, flip_anchor, offsets) = match (
             self.box_offsets.start.non_auto(),
             self.box_offsets.end.non_auto(),
@@ -1189,7 +1245,7 @@ impl AbsoluteAxisSolver {
             // https://drafts.csswg.org/css-align/#valdef-self-position-center
             // https://drafts.csswg.org/css-align/#valdef-align-content-space-around
             // https://drafts.csswg.org/css-align/#valdef-align-content-space-evenly
-            AlignFlags::CENTER | AlignFlags::SPACE_AROUND | AlignFlags::SPACE_EVENLY => {
+            AlignFlags::CENTER | AlignFlags::ANCHOR_CENTER | AlignFlags::SPACE_AROUND | AlignFlags::SPACE_EVENLY => {
                 AlignFlags::CENTER
             },
             // https://drafts.csswg.org/css-align/#valdef-self-position-self-start
