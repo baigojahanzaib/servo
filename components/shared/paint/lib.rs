@@ -1329,7 +1329,7 @@ mod tests {
         assert_eq!(queue.stats().pending_keys, 1);
 
         // Once Painter processes AddImage, the staged update is unblocked.
-        assert!(queue.mark_image_added(pid, key));
+        assert!(queue.mark_ordered_update_applied(pid, key));
         let drained = queue.drain_ready(pid);
         assert_eq!(drained.len(), 1);
 
