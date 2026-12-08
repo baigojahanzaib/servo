@@ -935,6 +935,10 @@ thread_local!(
 #[expect(unsafe_code)]
 unsafe extern "C" fn get_size(obj: *mut JSObject) -> usize {
     let ops = MALLOC_SIZE_OF_OPS.get();
+    if ops.is_null() {
+        // No active measurement owns the operations pointer.
+        return 0;
+    }
     ALREADY_COMPUTED_OBJECTS.with(|objects| {
         let ignored = objects.borrow();
         DOM_OBJECT_SIZES.with(|dom_sizes| {
@@ -1178,19 +1182,29 @@ pub(crate) fn get_reports(
         *objects.borrow_mut() = already_computed_objects;
     });
 
-    let stats = unsafe {
-        let mut stats = ::std::mem::zeroed();
-        if !CollectServoSizes(cx, &mut stats, Some(get_size)) {
-            return vec![];
-        }
-        stats
-    };
+    // A failed collection can have invoked the DOM measurement callback
+    // before returning false. Clear any stale state before a new collection.
+    DOM_OBJECT_SIZES.with(|sizes| sizes.borrow_mut().0.clear());
+    let mut stats = unsafe { ::std::mem::zeroed() };
+    let collected = unsafe { CollectServoSizes(cx, &mut stats, Some(get_size)) };
+    // Clear the borrowed pointer and ignored objects regardless of success.
     MALLOC_SIZE_OF_OPS.with(|ops| ops.set(ptr::null_mut()));
     ALREADY_COMPUTED_OBJECTS.with(|objects| {
         let mut objects = objects.borrow_mut();
         objects.clear();
         objects.shrink_to_fit();
     });
+    if !collected {
+        DOM_OBJECT_SIZES.with(|sizes| {
+            let mut sizes = sizes.borrow_mut();
+            sizes.0.clear();
+            sizes.0.shrink_to_fit();
+        });
+        log::warn!("SpiderMonkey memory collection failed for {path_seg}");
+        // Missing mandatory GC/malloc leaves signal an incomplete report;
+        // never emit fabricated zero byte counts.
+        return vec![];
+    }
 
     let mut reports = vec![];
     let mut report = |mut path_suffix, kind, size| {
