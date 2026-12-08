@@ -69,9 +69,16 @@ impl ComputedTimingFunction {
 
     /// The output of the timing function given the progress ratio of this animation.
     pub fn calculate_output(&self, progress: f64, before_flag: BeforeFlag, epsilon: f64) -> f64 {
+        // Cubic-bezier solving uses a fixed tight epsilon: the duration-scaled
+        // epsilon specified for step functions (used for before-flag boundary
+        // comparisons) is far too coarse for inversion and produced visibly
+        // inaccurate easings for typical sub-second durations. Newton's method
+        // converges in a few iterations at this precision, with the bisection
+        // fallback bounding worst-case cost.
+        const BEZIER_EPSILON: f64 = 1e-7;
         let progress = match self {
             TimingFunction::CubicBezier { x1, y1, x2, y2 } => {
-                Bezier::calculate_bezier_output(progress, epsilon, *x1, *y1, *x2, *y2)
+                Bezier::calculate_bezier_output(progress, BEZIER_EPSILON, *x1, *y1, *x2, *y2)
             },
             TimingFunction::Steps(steps, pos) => {
                 Self::calculate_step_output(*steps, *pos, progress, before_flag)
@@ -80,16 +87,16 @@ impl ComputedTimingFunction {
             TimingFunction::Keyword(keyword) => match keyword {
                 TimingKeyword::Linear => progress,
                 TimingKeyword::Ease => {
-                    Bezier::calculate_bezier_output(progress, epsilon, 0.25, 0.1, 0.25, 1.)
+                    Bezier::calculate_bezier_output(progress, BEZIER_EPSILON, 0.25, 0.1, 0.25, 1.)
                 },
                 TimingKeyword::EaseIn => {
-                    Bezier::calculate_bezier_output(progress, epsilon, 0.42, 0., 1., 1.)
+                    Bezier::calculate_bezier_output(progress, BEZIER_EPSILON, 0.42, 0., 1., 1.)
                 },
                 TimingKeyword::EaseOut => {
-                    Bezier::calculate_bezier_output(progress, epsilon, 0., 0., 0.58, 1.)
+                    Bezier::calculate_bezier_output(progress, BEZIER_EPSILON, 0., 0., 0.58, 1.)
                 },
                 TimingKeyword::EaseInOut => {
-                    Bezier::calculate_bezier_output(progress, epsilon, 0.42, 0., 0.58, 1.)
+                    Bezier::calculate_bezier_output(progress, BEZIER_EPSILON, 0.42, 0., 0.58, 1.)
                 },
             },
         };
