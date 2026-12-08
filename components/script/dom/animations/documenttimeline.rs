@@ -7,8 +7,9 @@ use js::context::JSContext;
 use js::gc::HandleObject;
 use num_traits::ToPrimitive;
 use script_bindings::codegen::GenericBindings::DocumentTimelineBinding::DocumentTimelineOptions;
+use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
 use script_bindings::reflector::{reflect_dom_object, reflect_dom_object_with_proto};
-use script_bindings::root::DomRoot;
+use script_bindings::root::{Dom, DomRoot};
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_config::pref;
 use time::Duration;
@@ -29,6 +30,10 @@ pub(crate) struct DocumentTimeline {
     ///   - <https://html.spec.whatwg.org/multipage/#concept-settings-object-time-origin>
     #[no_trace]
     origin_offset: Duration,
+
+    /// The window whose navigation start anchors this timeline, used to
+    /// compute the current time live when it is read.
+    window: Dom<Window>,
 }
 
 impl DocumentTimeline {
@@ -45,6 +50,7 @@ impl DocumentTimeline {
             Box::new(Self {
                 animation_timeline: AnimationTimeline::new_inherited(duration_since_time_origin),
                 origin_offset: origin_time,
+                window: Dom::from_ref(window),
             }),
             window,
             proto,
@@ -62,6 +68,7 @@ impl DocumentTimeline {
             Box::new(Self {
                 animation_timeline: AnimationTimeline::new_inherited(duration),
                 origin_offset: Duration::ZERO,
+                window: Dom::from_ref(window),
             }),
             window,
         )
@@ -80,6 +87,23 @@ impl DocumentTimeline {
     pub(crate) fn advance_specific(&self, by: Duration) {
         self.animation_timeline.advance_specific(by);
     }
+
+    /// The current time of this timeline in milliseconds, derived from the
+    /// document's shared timeline clock. Per
+    /// <https://drafts.csswg.org/web-animations-1/#dom-animationtimeline-currenttime>
+    /// every document timeline in a document shares one clock: reading two
+    /// timelines in the same task must produce consistent values. Servo advances
+    /// that clock with animation frames, so computing a wall-clock time at read
+    /// time instead would run ahead of the clock the animation machinery uses
+    /// and break every boundary calculation. Deriving all document timelines
+    /// from the one shared clock keeps them mutually consistent (and, for the
+    /// document's own default timeline with its zero origin offset, identical
+    /// to the cached value) regardless of when frames happen to run.
+    pub(crate) fn shared_clock_current_time_ms(&self) -> f64 {
+        (self.window.Document().current_animation_timeline_value() -
+            self.origin_offset.as_seconds_f64()) * 1000.0
+    }
+
 }
 
 impl DocumentTimelineMethods<crate::DomTypeHolder> for DocumentTimeline {

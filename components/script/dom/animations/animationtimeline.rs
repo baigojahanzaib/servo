@@ -10,6 +10,7 @@ use script_bindings::reflector::Reflector;
 use time::Duration;
 
 use crate::dom::bindings::codegen::Bindings::AnimationTimelineBinding::AnimationTimelineMethods;
+use crate::dom::bindings::inheritance::Castable;
 
 /// <https://drafts.csswg.org/web-animations-1/#animationtimeline>
 #[dom_struct]
@@ -47,6 +48,11 @@ impl AnimationTimeline {
 impl AnimationTimelineMethods<crate::DomTypeHolder> for AnimationTimeline {
     /// <https://drafts.csswg.org/web-animations-1/#dom-animationtimeline-currenttime>
     fn GetCurrentTime(&self) -> Option<Finite<f64>> {
+        if let Some(document_timeline) =
+            self.downcast::<crate::dom::types::DocumentTimeline>()
+        {
+            return Finite::new(document_timeline.shared_clock_current_time_ms());
+        }
         Finite::new(self.current_time.get().as_seconds_f64() * 1000.0)
     }
 }
