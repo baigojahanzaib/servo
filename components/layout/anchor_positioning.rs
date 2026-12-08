@@ -266,6 +266,7 @@ pub(crate) fn resolve_absolute_style(
         candidates,
         anchor_capture: std::cell::Cell::new(None),
         default_anchor_failed: std::cell::Cell::new(false),
+            default_anchor_hidden: std::cell::Cell::new(false),
     };
     let area_alignment = resolver.resolve_position_area().map(|defaults| {
         let explicit = |value: AlignFlags, default: AlignFlags| {
@@ -311,7 +312,11 @@ pub(crate) fn resolve_absolute_style(
         .contains(PositionVisibility::ANCHOR_VISIBLE) &&
         resolved_style.get_inherited_box().visibility == VisibilityValue::Visible
     {
-        if let Some((anchor_rect, Some((scrollport, fragment_id)))) = capture {
+        if resolver.default_anchor_hidden.get() {
+            resolved_style
+                .mutate_inherited_box()
+                .set_visibility(VisibilityValue::Hidden);
+        } else if let Some((anchor_rect, Some((scrollport, fragment_id)))) = capture {
             scroll_dependent_visibility_observed.store(true, std::sync::atomic::Ordering::Relaxed);
             let scroll_offset = scroll_offsets
                 .iter()
@@ -386,6 +391,9 @@ struct AnchorUnion {
     owner: Option<crate::fragment_tree::Tag>,
     rect: Option<crate::geom::PhysicalRect<Au>>,
     scroll: Option<(crate::geom::PhysicalRect<Au>, u64)>,
+    /// A strong-hidden subtree recorded this anchor name when its fragments
+    /// were dropped: the anchor exists but is invisible.
+    hidden: bool,
 }
 
 /// If this fragment establishes a scroll container (overflow other than
@@ -452,6 +460,11 @@ fn scan_anchor_candidates(
     for fragment in fragments.iter().rev() {
         match fragment {
             Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => {
+                if let Some(hidden_names) = &box_fragment.hidden_anchor_names &&
+                    hidden_names.iter().any(|hidden| hidden == name)
+                {
+                    union.hidden = true;
+                }
                 let child_offset = offset + box_fragment.content_rect().origin.to_vector();
                 let child_scroll = match scroll_container_context(box_fragment, offset) {
                     Some(context) => Some(context),
@@ -475,7 +488,23 @@ fn scan_anchor_candidates(
                 }
             },
             Fragment::LayoutRoot(layout_root) => {
+                // Absolutely positioned boxes produce layout roots; anchors
+                // nested inside them must be reachable, so descend like any
+                // other box before matching the root itself.
                 let inner = layout_root.inner_box_fragment();
+                if let Some(hidden_names) = &inner.hidden_anchor_names &&
+                    hidden_names.iter().any(|hidden| hidden == name)
+                {
+                    union.hidden = true;
+                }
+                let child_offset = offset + inner.content_rect().origin.to_vector();
+                let child_scroll = match scroll_container_context(&inner, offset) {
+                    Some(context) => Some(context),
+                    None => scroll,
+                };
+                if scan_anchor_candidates(&inner.children, name, scope, child_offset, union, child_scroll) {
+                    return true;
+                }
                 match match_anchor_source(&inner, name, scope) {
                     AnchorScan::Found(rect) => {
                         merge(inner.base.tag, rect.translate(offset), union, scroll);
@@ -511,6 +540,10 @@ struct Resolver<'a> {
     /// position-area / anchor-center) but failed to resolve, for
     /// `position-visibility: anchor-valid` evaluation.
     default_anchor_failed: std::cell::Cell<bool>,
+    /// Set when the default anchor resolved only to a name recorded on a
+    /// strong-hidden subtree: the anchor exists but is invisible, for
+    /// chained `position-visibility: anchor-visible` propagation.
+    default_anchor_hidden: std::cell::Cell<bool>,
 }
 
 impl Resolver<'_> {
@@ -537,7 +570,7 @@ impl Resolver<'_> {
         // contexts are not direct children of the containing block, so the
         // scan descends through box children. Reverse document order keeps
         // the last matching name winning, as before.
-        let mut union = AnchorUnion { owner: None, rect: None, scroll: None };
+        let mut union = AnchorUnion { owner: None, rect: None, scroll: None, hidden: false };
         scan_anchor_candidates(self.candidates, name, scope, crate::geom::PhysicalVec::zero(), &mut union, None);
         if self.anchor_capture.get().is_none() {
             if let Some(rect) = union.rect {
@@ -545,7 +578,11 @@ impl Resolver<'_> {
             }
         }
         if is_default_reference && union.rect.is_none() {
-            self.default_anchor_failed.set(true);
+            if union.hidden {
+                self.default_anchor_hidden.set(true);
+            } else {
+                self.default_anchor_failed.set(true);
+            }
         }
         union.rect
     }
