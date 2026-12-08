@@ -52,6 +52,13 @@ determinism; the #1076 binary never produced it once.
 6. Observer effect documented in inc-351: debugger-attached probes never
    corrupt even in full heat — explains why forensic capture never fired and
    validates the exit-code epidemiology methodology.
+7. servoshell immunity reconfirmed post-harness-fix: 2/2 servoshell probes
+   survived full windows on github in active heat while interleaved ctl probes
+   died at their usual rate. This is mechanistically consistent — servoshell
+   presents frames directly without feather's deferred-blit compositor
+   callbacks, so it never exercises the retiring-framebuffer-name path the
+   corruptor lives in. Its immunity is predicted by the mechanism, not an
+   anomaly.
 
 ## Enabling discoveries (measurement integrity)
 
