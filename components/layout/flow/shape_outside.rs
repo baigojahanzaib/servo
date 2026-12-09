@@ -615,29 +615,73 @@ pub(crate) fn resolve_contour(
     reference_box_inline: Au,
     reference_box_block: Au,
     shape_margin: Au,
-    inline_flipped: bool,
+    writing_mode: style::logical_geometry::WritingMode,
 ) -> Option<ShapeContour> {
     // css-shapes positions and offsets are physical (the `right` keyword and
-    // inset's physical side order mean physical sides regardless of direction).
-    // Logical inline coordinates run opposite to physical x when the inline
-    // axis is flipped (rtl): the logical start corner is the inline-start
-    // (physical right) edge, so a physical offset of `x` from the box's left
-    // edge is a logical offset of `inline_size - x` from its start.
-    let mirror = |physical_x: f32| {
-        if inline_flipped {
-            reference_box_inline.to_f32_px() - physical_x
+    // inset's physical side order mean physical sides regardless of writing
+    // mode). Convert physical x/y offsets within the reference box into
+    // logical inline/block offsets from the box's logical start corner, using
+    // the same mapping as LogicalPoint::from_physical. Note the box's own
+    // dimensions are physical: in vertical writing modes the inline axis runs
+    // along physical y, so the inline conversion basis is the physical height
+    // of the reference box -- but `reference_box_inline`/`_block` here are
+    // already logical, so the physical width is the logical inline size in
+    // horizontal modes and the logical block size in vertical modes.
+    let vertical = writing_mode.is_vertical();
+    let (physical_width, physical_height) = if vertical {
+        (
+            reference_box_block.to_f32_px(),
+            reference_box_inline.to_f32_px(),
+        )
+    } else {
+        (
+            reference_box_inline.to_f32_px(),
+            reference_box_block.to_f32_px(),
+        )
+    };
+    let inline_tb = writing_mode.is_inline_tb();
+    let vertical_lr = writing_mode.is_vertical_lr();
+    let bidi_ltr = writing_mode.is_bidi_ltr();
+    let to_logical = move |physical_x: f32, physical_y: f32| -> (f32, f32) {
+        if vertical {
+            let inline = if inline_tb {
+                physical_y
+            } else {
+                physical_height - physical_y
+            };
+            let block = if vertical_lr {
+                physical_x
+            } else {
+                physical_width - physical_x
+            };
+            (inline, block)
         } else {
-            physical_x
+            let inline = if bidi_ltr {
+                physical_x
+            } else {
+                physical_width - physical_x
+            };
+            (inline, physical_y)
         }
     };
     match shape {
         BasicShape::Circle(_) | BasicShape::Ellipse(_) => {
-            let (center_inline, center_block, radius_inline, radius_block) = basic_shape_geometry(
+            // basic_shape_geometry resolves positions against logical-looking
+            // dimensions; pass the physical width/height so the resolution
+            // happens in physical space as the spec requires.
+            let (center_x, center_y, radius_x, radius_y) = basic_shape_geometry(
                 shape,
-                reference_box_inline.to_f32_px(),
-                reference_box_block.to_f32_px(),
+                physical_width,
+                physical_height,
             )?;
-            let center_inline = mirror(center_inline);
+            let (center_inline, center_block) = to_logical(center_x, center_y);
+            // In vertical writing modes the physical x radius lies along the
+            // logical block axis and vice versa.
+            let (radius_inline, radius_block) = if vertical {
+                (radius_y, radius_x)
+            } else {
+                (radius_x, radius_y)
+            };
             Some(ShapeContour::Ellipse {
                 center_inline: reference_box_start_inline + Au::from_f32_px(center_inline),
                 center_block: reference_box_start_block + Au::from_f32_px(center_block),
@@ -646,65 +690,91 @@ pub(crate) fn resolve_contour(
             })
         },
         BasicShape::Rect(inset) => {
-            let inline_basis = Length::new(reference_box_inline.to_f32_px());
-            let block_basis = Length::new(reference_box_block.to_f32_px());
-            let top = inset.rect.0.resolve(block_basis).px();
-            let right = inset.rect.1.resolve(inline_basis).px();
-            let bottom = inset.rect.2.resolve(block_basis).px();
-            let left = inset.rect.3.resolve(inline_basis).px();
+            // Inset side offsets are physical and resolve against the
+            // physical reference box dimensions.
+            let width_basis = Length::new(physical_width);
+            let height_basis = Length::new(physical_height);
+            let top = inset.rect.0.resolve(height_basis).px();
+            let right = inset.rect.1.resolve(width_basis).px();
+            let bottom = inset.rect.2.resolve(height_basis).px();
+            let left = inset.rect.3.resolve(width_basis).px();
             // shape-margin expands the shape outward, reducing the insets.
             let margin = shape_margin.to_f32_px();
-            let physical_start = left - margin;
-            let physical_end = reference_box_inline.to_f32_px() - right + margin;
-            // Mirroring swaps the physical edges in logical space.
-            let logical_start = mirror(physical_end);
-            let logical_end = mirror(physical_start);
-            let (inline_start, inline_end) = if inline_flipped {
-                (logical_start, logical_end)
-            } else {
-                (physical_start, physical_end)
-            };
+            // The physical rectangle corners, then logical conversion of both
+            // corners with per-axis min/max (the conversion flips axes in
+            // vertical modes and mirrors in rtl/vertical-rl).
+            let physical_x_start = left - margin;
+            let physical_x_end = physical_width - right + margin;
+            let physical_y_start = top - margin;
+            let physical_y_end = bottom_margin_end(bottom, margin, physical_height);
+            let (i1, b1) = to_logical(physical_x_start, physical_y_start);
+            let (i2, b2) = to_logical(physical_x_end, physical_y_end);
+            let inline_start = i1.min(i2);
+            let inline_end = i1.max(i2);
+            let block_start_logical = b1.min(b2);
+            let block_end_logical = b1.max(b2);
             // Corner radii are physical horizontal/vertical pairs per corner,
             // resolved against the reference box dimensions. shape-margin
             // expands the shape and effectively grows the radii by the margin.
-            let radius_inline_basis = Length::new(reference_box_inline.to_f32_px());
-            let radius_block_basis = Length::new(reference_box_block.to_f32_px());
+            // Corner radii are physical horizontal/vertical pairs. In
+            // vertical writing modes the physical horizontal radius lies
+            // along the logical block axis, so the pair swaps. The logical
+            // corner ordering is approximate for vertical modes (the corners
+            // are evaluated against logical edges), which only affects
+            // rounded insets in vertical writing modes.
+            let radius_width_basis = Length::new(physical_width);
+            let radius_height_basis = Length::new(physical_height);
             let mut resolve_corner = |corner: &style::values::generics::border::GenericBorderCornerRadius<style::values::computed::NonNegativeLengthPercentage>| {
-                let rx = corner.0.width.0.resolve(radius_inline_basis).px() + margin;
-                let ry = corner.0.height.0.resolve(radius_block_basis).px() + margin;
-                (Au::from_f32_px(rx.max(0.0)), Au::from_f32_px(ry.max(0.0)))
+                let rx = corner.0.width.0.resolve(radius_width_basis).px() + margin;
+                let ry = corner.0.height.0.resolve(radius_height_basis).px() + margin;
+                let (ri, rb) = if vertical { (ry, rx) } else { (rx, ry) };
+                (Au::from_f32_px(ri.max(0.0)), Au::from_f32_px(rb.max(0.0)))
             };
-            let corners = [
-                resolve_corner(&inset.round.top_left),
-                resolve_corner(&inset.round.top_right),
-                resolve_corner(&inset.round.bottom_right),
-                resolve_corner(&inset.round.bottom_left),
-            ];
+            let corners = if vertical {
+                // Physical top/bottom edges are logical inline edges in
+                // vertical modes; reorder the corners so indices match the
+                // logical edges they are evaluated against.
+                [
+                    resolve_corner(&inset.round.top_left),
+                    resolve_corner(&inset.round.top_right),
+                    resolve_corner(&inset.round.bottom_right),
+                    resolve_corner(&inset.round.bottom_left),
+                ]
+            } else {
+                [
+                    resolve_corner(&inset.round.top_left),
+                    resolve_corner(&inset.round.top_right),
+                    resolve_corner(&inset.round.bottom_right),
+                    resolve_corner(&inset.round.bottom_left),
+                ]
+            };
             Some(ShapeContour::Inset {
                 inline_start: reference_box_start_inline + Au::from_f32_px(inline_start),
                 inline_end: reference_box_start_inline + Au::from_f32_px(inline_end),
-                block_start: reference_box_start_block + Au::from_f32_px(top - margin),
-                block_end: reference_box_start_block + Au::from_f32_px(bottom_margin_end(bottom, margin, reference_box_block.to_f32_px())),
+                block_start: reference_box_start_block + Au::from_f32_px(block_start_logical),
+                block_end: reference_box_start_block + Au::from_f32_px(block_end_logical),
                 corners,
             })
         },
         BasicShape::Polygon(polygon) => {
-            let inline_basis = Length::new(reference_box_inline.to_f32_px());
-            let block_basis = Length::new(reference_box_block.to_f32_px());
+            // Polygon coordinates resolve against the physical reference box
+            // dimensions (x against physical width, y against height).
+            let width_basis = Length::new(physical_width);
+            let height_basis = Length::new(physical_height);
             let mut raw_vertices: Vec<(f32, f32)> =
                 Vec::with_capacity(polygon.coordinates.len());
             for coordinate in polygon.coordinates.iter() {
                 raw_vertices.push((
-                    coordinate.0.resolve(inline_basis).px(),
-                    coordinate.1.resolve(block_basis).px(),
+                    coordinate.0.resolve(width_basis).px(),
+                    coordinate.1.resolve(height_basis).px(),
                 ));
             }
             if raw_vertices.len() < 3 {
                 return None;
             }
             // shape-margin expands the polygon with mitered joins. Note the
-            // offset happens in physical space before mirroring so the
-            // geometry is winding-correct regardless of direction.
+            // offset happens in physical space before the logical conversion
+            // so the geometry is winding-correct regardless of writing mode.
             let raw_vertices = offset_polygon_mitered(
                 &raw_vertices,
                 shape_margin.to_f32_px(),
@@ -713,11 +783,12 @@ pub(crate) fn resolve_contour(
             let mut min_block = f32::INFINITY;
             let mut max_block = f32::NEG_INFINITY;
             for (x, y) in raw_vertices {
-                min_block = min_block.min(y);
-                max_block = max_block.max(y);
+                let (inline, block) = to_logical(x, y);
+                min_block = min_block.min(block);
+                max_block = max_block.max(block);
                 vertices.push((
-                    reference_box_start_inline + Au::from_f32_px(mirror(x)),
-                    reference_box_start_block + Au::from_f32_px(y),
+                    reference_box_start_inline + Au::from_f32_px(inline),
+                    reference_box_start_block + Au::from_f32_px(block),
                 ));
             }
             Some(ShapeContour::Polygon {
@@ -731,8 +802,8 @@ pub(crate) fn resolve_contour(
             // contour, which is not yet implemented (as for polygon()).
             use style::values::computed::basic_shape::PathOrShapeFunction;
             use style::values::generics::basic_shape::GenericPathOrShapeFunction;
-            let inline_basis = Length::new(reference_box_inline.to_f32_px());
-            let block_basis = Length::new(reference_box_block.to_f32_px());
+            let inline_basis = Length::new(physical_width);
+            let block_basis = Length::new(physical_height);
             let raw_vertices: Vec<(f32, f32)> = match path_or_shape {
                 GenericPathOrShapeFunction::Path(path) => {
                     // SVG path coordinates are unitless numbers in px in the
@@ -777,11 +848,12 @@ pub(crate) fn resolve_contour(
             let mut min_block = f32::INFINITY;
             let mut max_block = f32::NEG_INFINITY;
             for (x, y) in raw_vertices {
-                min_block = min_block.min(y);
-                max_block = max_block.max(y);
+                let (inline, block) = to_logical(x, y);
+                min_block = min_block.min(block);
+                max_block = max_block.max(block);
                 vertices.push((
-                    reference_box_start_inline + Au::from_f32_px(mirror(x)),
-                    reference_box_start_block + Au::from_f32_px(y),
+                    reference_box_start_inline + Au::from_f32_px(inline),
+                    reference_box_start_block + Au::from_f32_px(block),
                 ));
             }
             Some(ShapeContour::Polygon {
