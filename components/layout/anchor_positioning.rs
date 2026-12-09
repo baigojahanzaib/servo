@@ -277,6 +277,7 @@ pub(crate) fn resolve_absolute_style(
         anchor_capture: std::cell::Cell::new(None),
         default_anchor_failed: std::cell::Cell::new(false),
             default_anchor_hidden: std::cell::Cell::new(false),
+        scroll_offsets,
     };
     let area_alignment = resolver.resolve_position_area().map(|defaults| {
         let explicit = |value: AlignFlags, default: AlignFlags| {
@@ -595,6 +596,10 @@ struct Resolver<'a> {
     /// strong-hidden subtree: the anchor exists but is invisible, for
     /// chained `position-visibility: anchor-visible` propagation.
     default_anchor_hidden: std::cell::Cell<bool>,
+    scroll_offsets: &'a rustc_hash::FxHashMap<
+        webrender_api::ExternalScrollId,
+        webrender_api::units::LayoutVector2D,
+    >,
 }
 
 impl Resolver<'_> {
@@ -635,7 +640,31 @@ impl Resolver<'_> {
                 self.default_anchor_failed.set(true);
             }
         }
-        union.rect
+        // Positions resolve against the anchor's *visual* position: an anchor
+        // inside a scroll container shifts with its content while the box's
+        // containing block (typically outside the scroller) does not, so the
+        // rect used for anchor()/anchor-size() resolution is translated by the
+        // negative live scroll offset. The captured rect stays in unscrolled
+        // coordinates — scroll-visibility evaluation translates the scrollport
+        // instead. As with `position-visibility`, the anchor's scroll container
+        // approximates the adjustment scope — exact for the dominant pattern
+        // of box and anchor sharing a scroll container.
+        union.rect.map(|rect| {
+            if let Some((_, fragment_id)) = union.scroll {
+                let offset = self
+                    .scroll_offsets
+                    .iter()
+                    .find(|(id, _)| id.0 == fragment_id)
+                    .map(|(_, offset)| *offset)
+                    .unwrap_or_default();
+                rect.translate(crate::geom::PhysicalVec::new(
+                    Au::from_f32_px(-offset.x),
+                    Au::from_f32_px(-offset.y),
+                ))
+            } else {
+                rect
+            }
+        })
     }
 
     fn size(&self, name: &TreeScoped<DashedIdent>, keyword: AnchorSizeKeyword, property_axis: PhysicalAxis) -> Option<Length> {
