@@ -7,7 +7,7 @@
 
 use crate::Zero;
 use crate::derives::*;
-use crate::values::animated::{Animate, Procedure, ToAnimatedZero, lists};
+use crate::values::animated::{Animate, Context, Procedure, ToAnimatedValue, ToAnimatedZero, lists};
 use crate::values::computed::Percentage;
 use crate::values::distance::{ComputeSquaredDistance, SquaredDistance};
 use crate::values::generics::{
@@ -204,7 +204,13 @@ pub enum GenericBasicShape<Angle, AxisPosition, Position, LengthPercentage, Basi
         Ellipse<Position, LengthPercentage>,
     ),
     /// Defines a polygon with pair arguments.
-    Polygon(GenericPolygon<LengthPercentage>),
+    Polygon(
+        #[animation(field_bound)]
+        #[css(field_bound)]
+        #[compute(field_bound)]
+        #[shmem(field_bound)]
+        GenericPolygon<LengthPercentage>,
+    ),
     /// Defines a path() or shape().
     PathOrShape(
         #[animation(field_bound)]
@@ -348,9 +354,7 @@ pub use self::GenericShapeRadius as ShapeRadius;
     PartialEq,
     Serialize,
     SpecifiedValueInfo,
-    ToAnimatedValue,
     ToComputedValue,
-    ToCss,
     ToResolvedValue,
     ToShmem,
 )]
@@ -360,9 +364,53 @@ pub struct GenericPolygon<LengthPercentage> {
     /// The filling rule for a polygon.
     #[css(skip_if = "is_default")]
     pub fill: FillRule,
+    /// The optional rounding radius for the polygon vertices.
+    #[shmem(field_bound)]
+    pub round: crate::values::generics::NonNegative<LengthPercentage>,
     /// A collection of (x, y) coordinates to draw the polygon.
     #[css(iterable)]
     pub coordinates: crate::OwnedSlice<PolygonCoord<LengthPercentage>>,
+}
+
+impl<L> ToCss for GenericPolygon<L>
+where
+    L: ToCss + PartialEq,
+    crate::values::generics::NonNegative<L>: Zero,
+{
+    fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+    where
+        W: Write,
+    {
+        use std::fmt::Write as _;
+        dest.write_str("polygon(")?;
+        let mut preamble = false;
+        if !is_default(&self.fill) {
+            self.fill.to_css(dest)?;
+            preamble = true;
+        }
+        if !self.round.is_zero() {
+            if preamble {
+                dest.write_char(' ')?;
+            }
+            dest.write_str("round ")?;
+            self.round.0.to_css(dest)?;
+            preamble = true;
+        }
+        if preamble {
+            dest.write_str(", ")?;
+        }
+        let mut first = true;
+        for coord in self.coordinates.iter() {
+            if !first {
+                dest.write_str(", ")?;
+            }
+            first = false;
+            coord.0.to_css(dest)?;
+            dest.write_char(' ')?;
+            coord.1.to_css(dest)?;
+        }
+        dest.write_str(")")
+    }
 }
 
 pub use self::GenericPolygon as Polygon;
@@ -581,6 +629,31 @@ impl<L> Default for ShapeRadius<L> {
     }
 }
 
+impl<L> ToAnimatedValue for GenericPolygon<L>
+where
+    L: ToAnimatedValue + crate::values::generics::ClampToNonNegative,
+{
+    type AnimatedValue = GenericPolygon<L::AnimatedValue>;
+
+    #[inline]
+    fn to_animated_value(self, context: &Context) -> Self::AnimatedValue {
+        GenericPolygon {
+            fill: self.fill,
+            round: self.round.to_animated_value(context),
+            coordinates: self.coordinates.to_animated_value(context),
+        }
+    }
+
+    #[inline]
+    fn from_animated_value(animated: Self::AnimatedValue) -> Self {
+        GenericPolygon {
+            fill: animated.fill,
+            round: ToAnimatedValue::from_animated_value(animated.round),
+            coordinates: ToAnimatedValue::from_animated_value(animated.coordinates),
+        }
+    }
+}
+
 impl<L> Animate for Polygon<L>
 where
     L: Animate,
@@ -593,6 +666,7 @@ where
             lists::by_computed_value::animate(&self.coordinates, &other.coordinates, procedure)?;
         Ok(Polygon {
             fill: self.fill,
+            round: self.round.animate(&other.round, procedure)?,
             coordinates,
         })
     }

@@ -492,7 +492,21 @@ impl Polygon {
         input: &mut Parser,
         shape_type: ShapeType,
     ) -> Result<Self, ParseError> {
-        let fill = parse_fill_rule(input, shape_type, true /* has comma */);
+        let fill_start = input.position();
+        let fill = parse_fill_rule(input, shape_type, false);
+        let has_fill = input.position() != fill_start;
+        let has_round = input
+            .try_parse(|i| i.expect_ident_matching("round"))
+            .is_ok();
+        let round = if has_round {
+            let len = crate::values::specified::length::Length::parse_non_negative(context, input)?;
+            crate::values::generics::NonNegative(LengthPercentage::from(len))
+        } else {
+            crate::values::generics::NonNegative(LengthPercentage::zero())
+        };
+        if has_round || has_fill {
+            input.expect_comma()?;
+        }
         let coordinates = input
             .parse_comma_separated(|i| {
                 Ok(PolygonCoord(
@@ -502,7 +516,11 @@ impl Polygon {
             })?
             .into();
 
-        Ok(Polygon { fill, coordinates })
+        Ok(Polygon {
+            fill,
+            round,
+            coordinates,
+        })
     }
 }
 
