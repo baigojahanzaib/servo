@@ -463,6 +463,7 @@ impl ComputedKeyframe {
         resolver: &mut StyleResolverForElement<E>,
         animating_properties: PropertyDeclarationIdSet,
         number_of_animating_properties: usize,
+        synthesize_endpoints: bool,
     ) -> (Box<[Self]>, bool, Box<[AnimationValue]>)
     where
         E: TElement,
@@ -523,7 +524,9 @@ impl ComputedKeyframe {
                         // > using the computed values of the properties being animated. If a 100% or to keyframe is
                         // > not specified, then the user agent constructs a 100% keyframe using the computed values
                         // > of the properties being animated.
-                        if step_index == 0 || remaining_steps.as_slice().is_empty() {
+                        if synthesize_endpoints &&
+                            (step_index == 0 || remaining_steps.as_slice().is_empty())
+                        {
                             return AnimationValueOrReference::UnderlyingValue;
                         }
 
@@ -574,30 +577,32 @@ impl ComputedKeyframe {
 
         // The first and last steps (at 0% and 100% respectively) should declare all animating properties.
         // If they don't then we should have filled the missing properties with the computed values.
-        debug_assert!(computed_steps.first().is_none_or(|first_step| {
-            first_step
-                .values
-                .iter()
-                .all(|value| {
-                    matches!(
-                        value,
-                        AnimationValueOrReference::AnimationValue(_) |
-                            AnimationValueOrReference::UnderlyingValue
-                    )
-                })
-        }));
-        debug_assert!(computed_steps.last().is_none_or(|first_step| {
-            first_step
-                .values
-                .iter()
-                .all(|value| {
-                    matches!(
-                        value,
-                        AnimationValueOrReference::AnimationValue(_) |
-                            AnimationValueOrReference::UnderlyingValue
-                    )
-                })
-        }));
+        if synthesize_endpoints {
+            debug_assert!(computed_steps.first().is_none_or(|first_step| {
+                first_step
+                    .values
+                    .iter()
+                    .all(|value| {
+                        matches!(
+                            value,
+                            AnimationValueOrReference::AnimationValue(_) |
+                                AnimationValueOrReference::UnderlyingValue
+                        )
+                    })
+            }));
+            debug_assert!(computed_steps.last().is_none_or(|first_step| {
+                first_step
+                    .values
+                    .iter()
+                    .all(|value| {
+                        matches!(
+                            value,
+                            AnimationValueOrReference::AnimationValue(_) |
+                                AnimationValueOrReference::UnderlyingValue
+                        )
+                    })
+            }));
+        }
 
         (
             computed_steps.into_boxed_slice(),
@@ -1073,7 +1078,7 @@ impl Animation {
         };
 
         // Handle negative progress (before animation start) with backwards/both fill mode
-        if progress < 0.0 {
+        if progress < 0.0 && !self.is_script {
             if let Some(keyframe) = match self.current_direction {
                 AnimationDirection::Normal => self.computed_steps.first(),
                 AnimationDirection::Reverse => self.computed_steps.last(),
@@ -1093,24 +1098,142 @@ impl Animation {
         // themselves for every valid easing), so the early endpoint returns
         // above and below are unaffected. Overshooting cubit-bezier outputs
         // are clamped to the keyframe range.
+        // Per css-easing, the output progress of an easing function is
+        // unbounded: overshooting cubic-bezier outputs must extrapolate the
+        // keyframe interpolation rather than clamp to the keyframe range.
         let total_progress = match &self.effect_timing_function {
             Some(timing_function) => {
                 let epsilon = 1. / (200. * self.duration);
-                timing_function
-                    .calculate_output(total_progress, BeforeFlag::Unset, epsilon)
-                    .clamp(0.0, 1.0)
+                timing_function.calculate_output(total_progress, BeforeFlag::Unset, epsilon)
             },
             None => total_progress,
         };
 
         // At 1.0 there is nothing left to interpolate. Return end keyframe.
-        if total_progress == 1.0 {
+        if total_progress == 1.0 && !self.is_script {
             let keyframe = match self.current_direction {
                 AnimationDirection::Normal => self.computed_steps.last().unwrap(),
                 AnimationDirection::Reverse => self.computed_steps.first().unwrap(),
                 _ => unreachable!("Current animation direction can only be `normal` or `reverse`."),
             };
             add_declarations_to_map(keyframe);
+            return;
+        }
+
+        // Script (Web Animations API) keyframe effects do not synthesize endpoint
+        // keyframes. Per web-animations, when the iteration progress falls outside
+        // the span of keyframes defining a property, the value is extrapolated
+        // from the nearest pair of keyframes that do define it, with unclamped
+        // interpolation progress. Handle them with a dedicated per-property scan
+        // that makes no endpoint assumptions.
+        if self.is_script {
+            let reversed = self.current_direction != AnimationDirection::Normal;
+            for property_index in 0..self.number_of_animating_properties {
+                // Collect the indices of keyframes declaring this property, in
+                // direction-aware temporal order: in reverse, animation time flows
+                // from high keyframe percentages to low ones.
+                let mut declaring: Vec<(usize, f64)> = self
+                    .computed_steps
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, step)| {
+                        !matches!(
+                            step.values[property_index],
+                            AnimationValueOrReference::NotDefinedHere(_)
+                        )
+                    })
+                    .map(|(index, step)| {
+                        let position = if reversed {
+                            1.0 - step.start_percentage
+                        } else {
+                            step.start_percentage
+                        };
+                        (index, position)
+                    })
+                    .collect();
+                if declaring.is_empty() {
+                    continue;
+                }
+                declaring.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+
+                // Select the keyframe pair bracketing the current progress in
+                // temporal order, or the nearest pair on one side when the progress
+                // falls outside the declared span (extrapolation).
+                let (first, second) = if declaring.len() == 1 {
+                    (declaring[0], declaring[0])
+                } else if total_progress <= declaring[0].1 {
+                    (declaring[0], declaring[1])
+                } else if total_progress >= declaring[declaring.len() - 1].1 {
+                    (declaring[declaring.len() - 2], declaring[declaring.len() - 1])
+                } else {
+                    let mut pair = (declaring[0], declaring[declaring.len() - 1]);
+                    for window in declaring.windows(2) {
+                        if total_progress >= window[0].1 && total_progress <= window[1].1 {
+                            pair = (window[0], window[1]);
+                            break;
+                        }
+                    }
+                    pair
+                };
+
+                let previous_keyframe = &self.computed_steps[first.0];
+                let next_keyframe = &self.computed_steps[second.0];
+                let underlying_value = self.underlying_value_for_property(map, property_index);
+
+                if first.0 == second.0 || first.1 == second.1 {
+                    // A single keyframe (or duplicate positions) defines this
+                    // property: its composited value is constant.
+                    let value = Self::composite_keyframe_value(
+                        &previous_keyframe.values[property_index],
+                        &underlying_value,
+                        previous_keyframe.composition,
+                    );
+                    let value = self.apply_iteration_composition(
+                        property_index,
+                        value,
+                        &underlying_value,
+                        completed_iterations,
+                    );
+                    map.insert(value.id().to_owned(), value);
+                    continue;
+                }
+
+                let percentage_between_keyframes = second.1 - first.1;
+                let duration_between_keyframes = percentage_between_keyframes * self.duration;
+                // Unclamped: negative or >1 when extrapolating outside the pair.
+                let progress_between_keyframes =
+                    (total_progress - first.1) / percentage_between_keyframes;
+
+                let previous_value = Self::composite_keyframe_value(
+                    &previous_keyframe.values[property_index],
+                    &underlying_value,
+                    previous_keyframe.composition,
+                );
+                let next_value = Self::composite_keyframe_value(
+                    &next_keyframe.values[property_index],
+                    &underlying_value,
+                    next_keyframe.composition,
+                );
+                let animation = PropertyAnimation {
+                    from: self.apply_iteration_composition(
+                        property_index,
+                        previous_value,
+                        &underlying_value,
+                        completed_iterations,
+                    ),
+                    to: self.apply_iteration_composition(
+                        property_index,
+                        next_value,
+                        &underlying_value,
+                        completed_iterations,
+                    ),
+                    timing_function: previous_keyframe.timing_function.clone(),
+                    duration: duration_between_keyframes,
+                };
+
+                let value = animation.calculate_value(progress_between_keyframes);
+                map.insert(value.id().to_owned(), value);
+            }
             return;
         }
 
@@ -1686,35 +1809,9 @@ impl ElementAnimationSet {
                 });
             }
 
-            if !steps.is_empty() {
-                if steps.first().is_some_and(|step| step.start_offset.percentage.0 != 0.0) {
-                    steps.insert(
-                        0,
-                        KeyframesStep {
-                            start_offset: KeyframeSelector {
-                                range_name: TimelineRangeName::None,
-                                percentage: KeyframePercentage::new(0.0),
-                            },
-                            value: KeyframesStepValue::ComputedValues,
-                            declared_timing_function: false,
-                            declared_composition: false,
-                            composition_override: None,
-                        },
-                    );
-                }
-                if steps.last().is_some_and(|step| step.start_offset.percentage.0 != 1.0) {
-                    steps.push(KeyframesStep {
-                        start_offset: KeyframeSelector {
-                            range_name: TimelineRangeName::None,
-                            percentage: KeyframePercentage::new(1.0),
-                        },
-                        value: KeyframesStepValue::ComputedValues,
-                        declared_timing_function: false,
-                        declared_composition: false,
-                        composition_override: None,
-                    });
-                }
-            }
+            // Per web-animations, keyframe effects do not synthesize 0%/100%
+            // endpoints: sampling outside the span of keyframes defining a
+            // property extrapolates between the nearest pair of real keyframes.
 
             if steps.is_empty() || number_of_animating_properties == 0 {
                 continue;
@@ -1743,6 +1840,7 @@ impl ElementAnimationSet {
                     resolver,
                     animating_properties,
                     number_of_animating_properties,
+                    false,
                 );
 
             let initial_direction =
@@ -2397,6 +2495,7 @@ pub fn maybe_start_animations<E>(
                 resolver,
                 animating_properties,
                 number_of_animating_properties,
+                true,
             );
 
         let mut new_animation = Animation {
