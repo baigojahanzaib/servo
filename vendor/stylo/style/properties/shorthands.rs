@@ -413,6 +413,150 @@ pub mod border_image {
     }
 }
 
+pub mod mask_border {
+    pub use crate::properties::generated::shorthands::mask_border::*;
+
+    use super::*;
+    use crate::properties::longhands::{
+        mask_border_outset, mask_border_repeat, mask_border_slice, mask_border_source,
+        mask_border_width,
+    };
+
+    pub fn parse_value(
+        context: &ParserContext,
+        input: &mut Parser,
+    ) -> Result<Longhands, ParseError> {
+        let mut outset = mask_border_outset::get_initial_specified_value();
+        let mut repeat = mask_border_repeat::get_initial_specified_value();
+        let mut slice = mask_border_slice::get_initial_specified_value();
+        let mut source = mask_border_source::get_initial_specified_value();
+        let mut width = mask_border_width::get_initial_specified_value();
+        let mut any = false;
+        let mut parsed_slice = false;
+        let mut parsed_source = false;
+        let mut parsed_repeat = false;
+        loop {
+            if !parsed_slice
+                && let Ok(value) =
+                    input.try_parse(|input| mask_border_slice::parse(context, input))
+            {
+                parsed_slice = true;
+                any = true;
+                slice = value;
+                // Parse border image width and outset, if applicable.
+                let maybe_width_outset: Result<_, ParseError> = input.try_parse(|input| {
+                    input.expect_delim('/')?;
+
+                    // Parse border image width, if applicable.
+                    let w = input
+                        .try_parse(|input| mask_border_width::parse(context, input))
+                        .ok();
+
+                    // Parse border image outset if applicable.
+                    let o = input
+                        .try_parse(|input| {
+                            input.expect_delim('/')?;
+                            mask_border_outset::parse(context, input)
+                        })
+                        .ok();
+                    if w.is_none() && o.is_none() {
+                        return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+                    }
+                    Ok((w, o))
+                });
+                if let Ok((w, o)) = maybe_width_outset {
+                    if let Some(w) = w {
+                        width = w;
+                    }
+                    if let Some(o) = o {
+                        outset = o;
+                    }
+                }
+                continue;
+            }
+            if !parsed_source
+                && let Ok(value) =
+                    input.try_parse(|input| mask_border_source::parse(context, input))
+            {
+                source = value;
+                parsed_source = true;
+                any = true;
+                continue;
+            }
+            if !parsed_repeat
+                && let Ok(value) =
+                    input.try_parse(|input| mask_border_repeat::parse(context, input))
+            {
+                repeat = value;
+                parsed_repeat = true;
+                any = true;
+                continue;
+            }
+            break;
+        }
+        if !any {
+            return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+        }
+        Ok(expanded! {
+           mask_border_outset: outset,
+           mask_border_repeat: repeat,
+           mask_border_slice: slice,
+           mask_border_source: source,
+           mask_border_width: width,
+        })
+    }
+
+    impl<'a> ToCss for LonghandsToSerialize<'a> {
+        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+        where
+            W: fmt::Write,
+        {
+            let mut has_any = false;
+            let has_source = !self.mask_border_source_has_initial_specified_value();
+            has_any = has_any || has_source;
+            let has_slice = !self.mask_border_slice_has_initial_specified_value();
+            has_any = has_any || has_slice;
+            let has_outset = !self.mask_border_outset_has_initial_specified_value();
+            has_any = has_any || has_outset;
+            let has_width = !self.mask_border_width_has_initial_specified_value();
+            has_any = has_any || has_width;
+            let has_repeat = !self.mask_border_repeat_has_initial_specified_value();
+            has_any = has_any || has_repeat;
+            if has_source || !has_any {
+                self.mask_border_source.to_css(dest)?;
+                if !has_any {
+                    return Ok(());
+                }
+            }
+            let needs_slice = has_slice || has_width || has_outset;
+            if needs_slice {
+                if has_source {
+                    dest.write_char(' ')?;
+                }
+                self.mask_border_slice.to_css(dest)?;
+                if has_width || has_outset {
+                    dest.write_str(" /")?;
+                    if has_width {
+                        dest.write_char(' ')?;
+                        self.mask_border_width.to_css(dest)?;
+                    }
+                    if has_outset {
+                        dest.write_str(" / ")?;
+                        self.mask_border_outset.to_css(dest)?;
+                    }
+                }
+            }
+            if has_repeat {
+                if has_source || needs_slice {
+                    dest.write_char(' ')?;
+                }
+                self.mask_border_repeat.to_css(dest)?;
+            }
+            Ok(())
+        }
+    }
+}
+
 pub mod border {
     pub use crate::properties::generated::shorthands::border::*;
 
