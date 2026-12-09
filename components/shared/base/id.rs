@@ -160,7 +160,15 @@ impl PipelineNamespaceInstaller {
                     .expect("The constellation to make a pipeline namespace id available");
                 PipelineNamespace::install(namespace_id);
             },
-            None => unreachable!("PipelineNamespaceInstaller should have a request_sender setup"),
+            None => {
+                // Content processes in multiprocess mode never receive a request
+                // sender, and some threads (e.g. the service worker manager) can
+                // reach this path before the feature is gated off. Losing the
+                // namespace request is recoverable; panicking is not.
+                log::warn!(
+                    "PipelineNamespaceInstaller has no request_sender; skipping namespace install"
+                );
+            },
         }
     }
 }

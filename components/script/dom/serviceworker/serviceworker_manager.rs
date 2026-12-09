@@ -1313,5 +1313,8 @@ impl ServiceWorkerManagerFactory for ServiceWorkerManager {
 }
 
 pub(crate) fn serviceworker_enabled() -> bool {
-    pref!(dom_serviceworker_enabled)
+    // Service workers request dynamic pipeline-namespace installation, which
+    // content processes cannot perform: the namespace-request wiring to the
+    // constellation was never implemented for multiprocess mode upstream.
+    pref!(dom_serviceworker_enabled) && !servo_config::opts::get().multiprocess
 }
