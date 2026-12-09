@@ -76,9 +76,11 @@ verify against the exact-fit integer test design).
 
 ## Critical unknowns to resolve first (dig order)
 
-1. Does servo relayout when a shape-outside image finishes loading? (probe:
-   html with slow image — hard to test locally; alternatively read the image
-   load → restyle/dirty propagation path in script/layout).
+1. ~~Does servo relayout when a shape-outside image finishes loading?~~
+   RESOLVED 2026-12-09: yes — `components/layout/context.rs` `get_image`
+   documents the mechanism inline: pending images are tracked in
+   `pending_images` and "when the image loads it will trigger a reflow
+   and/or repaint". The implementation can use this path directly.
 2. Spec text for image positioning/sizing within the reference box.
 3. Whether VectorImage rasterization is accessible at layout time.
 
