@@ -1642,6 +1642,12 @@ impl Painter {
         let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
             return warn!("Could not find WebView for Epoch update.");
         };
+        // Ordering is safe here: layout sends display lists synchronously
+        // within the script-driven reflow, so any list for this epoch is
+        // already enqueued ahead of this message. The message is required for
+        // epochs whose display list is never retransmitted — content-identical
+        // rebuilds dropped by the identity dedup still represent valid frame
+        // state for screenshot readiness.
         webview_renderer
             .ensure_pipeline_details(pipeline_id)
             .display_list_epoch = Some(Epoch(epoch.0));
@@ -1706,6 +1712,7 @@ impl Painter {
             .applied_wheel_generation
             .max(display_list_info.wheel_listener_generation);
 
+        let display_list_epoch = display_list_info.epoch;
         let epoch = display_list_info.epoch.into();
         let first_reflow = display_list_info.first_reflow;
         if details.first_paint_metric == PaintMetricState::Waiting &&
@@ -1790,6 +1797,11 @@ impl Painter {
         // so it strictly supersedes any stashed older list for this pipeline.
         details.deferred_display_list = None;
         details.last_display_list_sent = Some(std::time::Instant::now());
+        // Track the display list epoch on arrival of the list itself, not on
+        // the separate epoch-update message: the two travel independently and
+        // the message can overtake the list, passing screenshot readiness
+        // before the rebuilt content has even reached WebRender.
+        details.display_list_epoch = Some(display_list_epoch);
 
         let mut transaction = Transaction::new();
         details.replace_clip_masks(&mut transaction, clip_masks);
@@ -1823,6 +1835,9 @@ impl Painter {
                 details.deferred_display_list.take()
             {
                 details.last_display_list_sent = Some(std::time::Instant::now());
+                // See `handle_new_display_list`: the epoch advances only when
+                // the list carrying it actually reaches WebRender.
+                details.display_list_epoch = Some(Epoch(epoch.0));
                 details.replace_clip_masks(&mut transaction, clip_masks);
                 transaction.set_display_list(epoch, (pipeline_id, built_display_list));
                 submitted_any = true;

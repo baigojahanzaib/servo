@@ -691,6 +691,16 @@ impl CrossProcessPaintApi {
             let map = guard.get_or_insert_with(Default::default);
             let key = (webview_id, display_list_info.pipeline_id);
             if map.get(&key) == Some(&content_hash) {
+                // The retransmission is skipped, but the epoch still has to
+                // reach the painter in order: screenshot readiness tracks
+                // display list arrival, and a skipped list never arrives.
+                // Publishing here keeps the ordering guarantee — this is the
+                // same sender the list would have travelled on.
+                self.update_epoch(
+                    webview_id,
+                    display_list_info.pipeline_id.into(),
+                    display_list_info.epoch,
+                );
                 if std::env::var("FEATHER_RENDER_DEBUG").is_ok() {
                     use std::sync::atomic::{AtomicU64, Ordering};
                     static SKIPS: AtomicU64 = AtomicU64::new(0);
