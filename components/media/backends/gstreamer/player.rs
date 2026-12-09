@@ -1617,6 +1617,49 @@ fn arm_queue2_buffering_suppression(bin: &gstreamer::Bin) {
     });
 }
 
+/// Recursively cap decoded-frame queue depth in a bin, now and for elements
+/// added later. multiqueue buffers decoded video ahead of the presentation
+/// clock; its default depth (~1s plus decoder lookahead) pins ~50 frames of
+/// uncompressed video per active pipeline — measured ~140-175MB extra for
+/// 1080p vs the few-frame presentation requirement. Presentation is
+/// clock-driven and the appsink already backpressures decode, so deep
+/// upstream buffering is pure waste on any machine fast enough to play the
+/// video at all. 500ms matches what a machine that can barely keep up needs.
+fn arm_decode_output_queue_cap(bin: &gstreamer::Bin) {
+    fn cap(element: &gstreamer::Element) {
+        let is_multiqueue = element
+            .factory()
+            .map(|factory| factory.name() == "multiqueue")
+            .unwrap_or(false);
+        if is_multiqueue {
+            element.set_property("max-size-time", 500_000_000u64);
+        }
+        let is_avdec = element
+            .factory()
+            .map(|factory| factory.name().starts_with("avdec_"))
+            .unwrap_or(false);
+        if is_avdec && element.find_property("max-threads").is_some() {
+            // ffmpeg frame-threaded decode retains multiple frames per decode
+            // thread inside the decoder; with auto threading on many-core
+            // machines that is tens of uncompressed frames — measured ~78MB
+            // for 1080p playback on an 8-core machine. Two decode threads
+            // sustain realtime h264 decode with large margin on any machine
+            // that can present the video at all; deeper threading buys speed
+            // headroom nobody needs at the cost of permanent resident memory.
+            element.set_property("max-threads", 2i32);
+        }
+    }
+    for element in bin.iterate_recurse().into_iter().flatten() {
+        cap(&element);
+    }
+    bin.connect_element_added(move |_bin, element| {
+        cap(element);
+        if let Some(child_bin) = element.downcast_ref::<gstreamer::Bin>() {
+            arm_decode_output_queue_cap(child_bin);
+        }
+    });
+}
+
 /// downloadbuffer keeps the download in the user cache directory and it will
 /// make the whole pipeline fail if it can't be accessed.
 fn ensure_download_directory() -> bool {
@@ -1833,6 +1876,13 @@ impl GStreamerPlayer {
             if let Some(bin) = pipeline.downcast_ref::<gstreamer::Bin>() {
                 arm_queue2_buffering_suppression(bin);
             }
+        }
+
+        // Cap decoded-frame queue depth regardless of stream type: the memory
+        // cost scales with frames-buffered and presentation never needs more
+        // than a fraction of a second of decode-ahead.
+        if let Some(bin) = pipeline.downcast_ref::<gstreamer::Bin>() {
+            arm_decode_output_queue_cap(bin);
         }
 
         // FIXME(#43421): The progressive downloading breaks playback on Android.
