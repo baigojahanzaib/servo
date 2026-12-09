@@ -223,12 +223,24 @@ pub(crate) fn resolve_contour(
     reference_box_inline: Au,
     reference_box_block: Au,
     shape_margin: Au,
+    inline_flipped: bool,
 ) -> Option<ShapeContour> {
     let (center_inline, center_block, radius_inline, radius_block) = basic_shape_geometry(
         shape,
         reference_box_inline.to_f32_px(),
         reference_box_block.to_f32_px(),
     )?;
+    // css-shapes positions are physical (the `right` keyword means physical
+    // right), so the resolved center is a physical-x offset from the reference
+    // box's left edge. Logical inline coordinates run opposite to physical x
+    // when the inline axis is flipped (rtl): the logical start corner is the
+    // inline-start (physical right) edge, so a physical offset of `x` from the
+    // box's left edge is a logical offset of `inline_size - x` from its start.
+    let center_inline = if inline_flipped {
+        reference_box_inline.to_f32_px() - center_inline
+    } else {
+        center_inline
+    };
     Some(ShapeContour::Ellipse {
         center_inline: reference_box_start_inline + Au::from_f32_px(center_inline),
         center_block: reference_box_start_block + Au::from_f32_px(center_block),
