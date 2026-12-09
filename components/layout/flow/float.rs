@@ -1030,7 +1030,7 @@ impl FloatBox {
         positioning_context: &mut PositioningContext,
         containing_block: &ContainingBlock,
     ) -> WithLogicalRect<BoxFragment> {
-        positioning_context.layout_maybe_position_relative_fragment(
+        let mut result = positioning_context.layout_maybe_position_relative_fragment(
             layout_context,
             containing_block,
             &self.contents.base,
@@ -1043,7 +1043,73 @@ impl FloatBox {
                     )
                     .fragment
             },
-        )
+        );
+        // Extract shape-outside image alpha rows once, while the layout
+        // context (and with it the image cache) is available. Registration in
+        // the float context later scales and positions them.
+        if let style::values::computed::basic_shape::ShapeOutside::Image(image) =
+            &self.contents.base.style.get_box().shape_outside
+        {
+            if let style::values::computed::image::Image::Url(
+                style::values::computed::url::ComputedUrl::Valid(image_url),
+            ) = image
+            {
+                if let Some(tag) = &self.contents.base.base_fragment_info.tag {
+                    if let crate::context::LayoutImageCacheResult::DataAvailable(
+                        net_traits::image_cache::ImageOrMetadataAvailable::ImageAvailable {
+                            image,
+                            ..
+                        },
+                    ) = layout_context.image_resolver.get_or_request_image_or_meta(
+                        tag.node,
+                        image_url.clone().into(),
+                        layout_api::LayoutImageDestination::BoxTreeConstruction,
+                        net_traits::request::InternalRequest::No,
+                    ) {
+                        let raster = match image {
+                            net_traits::image_cache::Image::Raster(raster) => Some(raster),
+                            net_traits::image_cache::Image::Vector(vector_image) => {
+                                // Rasterize at the image's intrinsic size; the
+                                // registration rescales rows into the content
+                                // box, so any aspect-preserving size suffices.
+                                let metadata = vector_image.metadata;
+                                let raster_size = euclid::Size2D::new(
+                                    metadata.width as i32,
+                                    metadata.height as i32,
+                                );
+                                layout_context
+                                    .image_resolver
+                                    .rasterize_vector_image(
+                                        vector_image.id,
+                                        raster_size,
+                                        tag.node,
+                                        vector_image.svg_id,
+                                    )
+                                    .map(std::sync::Arc::new)
+                            },
+                        };
+                        if let Some(raster) = raster {
+                            let threshold =
+                                self.contents.base.style.get_box().shape_image_threshold;
+                            let rows = super::shape_outside::extract_alpha_rows(&raster, threshold);
+                            if !rows.is_empty() {
+                                result.fragment.shape_outside_image_rows =
+                                    Some(std::sync::Arc::new((
+                                        rows,
+                                        raster.frames.first().map(|frame| frame.width).unwrap_or(0),
+                                        raster
+                                            .frames
+                                            .first()
+                                            .map(|frame| frame.height)
+                                            .unwrap_or(0),
+                                    )));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        result
     }
 }
 
@@ -1199,6 +1265,109 @@ impl SequentialLayoutState {
                 .solve()
     }
 
+    /// Register the contour of a `shape-outside` image: the extracted alpha
+    /// rows scaled into the float's content box (per css-shapes the image is
+    /// "sized and positioned as if it were a replaced element whose specified
+    /// width and height are the same as the element's used content box size"),
+    /// converted into logical BFC coordinates.
+    fn register_image_contour(
+        &mut self,
+        style: &ComputedValues,
+        box_fragment: &BoxFragment,
+        margin_box_start_corner: LogicalVec2<Au>,
+        margin_box_size: LogicalVec2<Au>,
+        side: FloatSide,
+        writing_mode: WritingMode,
+    ) {
+        let Some(rows_data) = &box_fragment.shape_outside_image_rows else {
+            return;
+        };
+        let (pixel_rows, image_width, image_height) = &**rows_data;
+        if pixel_rows.is_empty() || *image_width == 0 || *image_height == 0 {
+            return;
+        }
+        // The content box in logical terms: margin box inset by margin, border
+        // and padding.
+        let margin = LogicalSides::from_physical(&box_fragment.margin(), writing_mode);
+        let border = LogicalSides::from_physical(&box_fragment.border(), writing_mode);
+        let padding = LogicalSides::from_physical(&box_fragment.padding(), writing_mode);
+        let inset_total_inline = margin.inline_start + margin.inline_end + border.inline_start +
+            border.inline_end + padding.inline_start + padding.inline_end;
+        let inset_total_block = margin.block_start + margin.block_end + border.block_start +
+            border.block_end + padding.block_start + padding.block_end;
+        let content_start = LogicalVec2 {
+            inline: margin_box_start_corner.inline + margin.inline_start +
+                border.inline_start + padding.inline_start,
+            block: margin_box_start_corner.block + margin.block_start +
+                border.block_start + padding.block_start,
+        };
+        let content_size = LogicalVec2 {
+            inline: margin_box_size.inline - inset_total_inline,
+            block: margin_box_size.block - inset_total_block,
+        };
+        if content_size.inline <= Au::zero() || content_size.block <= Au::zero() {
+            return;
+        }
+        // Scale image rows into the content box: rows are dense over the image
+        // height; after scaling they span the content block size uniformly.
+        // shape-margin expands the contour horizontally per row and extends
+        // the vertical influence by the margin on each side (approximate
+        // dilation; exact for the rectangular half-alpha test images).
+        let containing_block_inline_size =
+            self.floats.containing_block_info.inline_end - self.floats.containing_block_info.inline_start;
+        let shape_margin = Au::from_f32_px(
+            style
+                .get_box()
+                .shape_margin
+                .0
+                .resolve(Length::new(containing_block_inline_size.to_f32_px()))
+                .px(),
+        );
+        let inline_scale = content_size.inline.to_f32_px() / *image_width as f32;
+        let scaled_rows: Vec<Option<(Au, Au)>> = pixel_rows
+            .iter()
+            .map(|row| {
+                row.map(|(min_x, max_x)| {
+                    (
+                        content_start.inline +
+                            Au::from_f32_px(min_x * inline_scale) - shape_margin,
+                        content_start.inline +
+                            Au::from_f32_px(max_x * inline_scale) + shape_margin,
+                    )
+                })
+            })
+            .collect();
+        let row_block_start = content_start.block - shape_margin;
+        let row_block_end = content_start.block + content_size.block + shape_margin;
+        let contour = super::shape_outside::ShapeContour::AlphaRows {
+            rows: std::sync::Arc::new(scaled_rows),
+            row_block_start,
+            row_block_end,
+        };
+        // Match the clipping behavior of geometric contours: the contour's
+        // block influence never extends beyond the margin box.
+        let block_start = row_block_start.max(margin_box_start_corner.block);
+        let block_end = row_block_end.min(margin_box_start_corner.block + margin_box_size.block);
+        self.floats.shaped_floats.push(super::shape_outside::ShapedFloat {
+            block_start,
+            block_end,
+            side,
+            contour,
+            rect_block_start: margin_box_start_corner.block,
+            rect_block_end: margin_box_start_corner.block + margin_box_size.block,
+            rect_inline_start: margin_box_start_corner.inline,
+            rect_inline_end: margin_box_start_corner.inline + margin_box_size.inline,
+        });
+        for boundary in [block_start, block_end] {
+            let containing_band = self.floats.bands.find(boundary).unwrap();
+            if containing_band.top < boundary {
+                let mut split_band = containing_band;
+                split_band.top = boundary;
+                self.floats.bands = self.floats.bands.insert(split_band);
+            }
+        }
+    }
+
     /// Register the `shape-outside` contour of a freshly placed float in the float
     /// context, so that subsequent line fitting wraps inline content around the
     /// contour rather than the rectangular margin box.
@@ -1213,6 +1382,17 @@ impl SequentialLayoutState {
     ) {
         use style::values::computed::basic_shape::ShapeOutside;
         use style::values::generics::basic_shape::ShapeBox;
+        if let ShapeOutside::Image(_) = &style.get_box().shape_outside {
+            self.register_image_contour(
+                style,
+                box_fragment,
+                margin_box_start_corner,
+                margin_box_size,
+                side,
+                writing_mode,
+            );
+            return;
+        }
         let (basic_shape, reference_box) = match &style.get_box().shape_outside {
             ShapeOutside::Shape(basic_shape, reference_box) => (&**basic_shape, *reference_box),
             _ => return,
@@ -1290,6 +1470,11 @@ impl SequentialLayoutState {
                 block_end,
                 ..
             } => (*block_start, *block_end),
+            ShapeContour::AlphaRows {
+                row_block_start,
+                row_block_end,
+                ..
+            } => (*row_block_start, *row_block_end),
         };
         let block_start = contour_block_start.max(margin_box_start_corner.block);
         let block_end =
@@ -1364,6 +1549,9 @@ impl SequentialLayoutState {
                         style::values::computed::basic_shape::BasicShape::Polygon(_) |
                         style::values::computed::basic_shape::BasicShape::PathOrShape(_)
                 )
+            },
+            style::values::computed::basic_shape::ShapeOutside::Image(_) => {
+                box_fragment.shape_outside_image_rows.is_some()
             },
             _ => false,
         };

@@ -193,6 +193,14 @@ impl std::fmt::Debug for PhysicalBoxSides {
 
 #[derive(MallocSizeOf)]
 pub(crate) struct BoxFragment {
+    /// Extracted per-row alpha extents of a `shape-outside` image, in image
+    /// pixel coordinates with the image's intrinsic dimensions, extracted once
+    /// at float layout time. Registration scales and positions them into the
+    /// float-containing BFC. `None` for fragments without a shape-outside
+    /// image (nearly all fragments).
+    #[ignore_malloc_size_of = "image rows are not layout-owned memory"]
+    pub shape_outside_image_rows:
+        Option<std::sync::Arc<(Vec<Option<(f32, f32)>>, u32, u32)>>,
     pub base: BaseFragment,
 
     /// The style for this [`BoxFragment`].
@@ -281,6 +289,7 @@ impl BoxFragment {
         );
 
         Self {
+            shape_outside_image_rows: None,
             base: BaseFragment::new(base_fragment_info, content_size),
             style: style.into(),
             children,
