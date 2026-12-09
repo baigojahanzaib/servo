@@ -231,7 +231,7 @@ pub(crate) struct ResolvedAbsoluteStyle {
     /// the container's display list fragment id), for
     /// `position-visibility: anchors-visible` evaluation.
     pub(crate) anchor_visibility_info:
-        Option<(PhysicalRect<Au>, Option<(PhysicalRect<Au>, u64)>)>,
+        Option<(PhysicalRect<Au>, Option<(PhysicalRect<Au>, u64)>, bool)>,
 }
 
 /// Resolve the direct-sibling subset into a private style consumed only by
@@ -316,7 +316,11 @@ pub(crate) fn resolve_absolute_style(
             resolved_style
                 .mutate_inherited_box()
                 .set_visibility(VisibilityValue::Hidden);
-        } else if let Some((anchor_rect, Some((scrollport, fragment_id)))) = capture {
+        } else if let Some((anchor_rect, scroll_info, anchor_css_hidden)) = capture {
+            // An anchor whose own computed visibility is hidden is not
+            // visible for `anchors-visible` regardless of scroll occlusion.
+            let mut anchor_invisible = anchor_css_hidden;
+            if let Some((scrollport, fragment_id)) = scroll_info {
             scroll_dependent_visibility_observed.store(true, std::sync::atomic::Ordering::Relaxed);
             let scroll_offset = scroll_offsets
                 .iter()
@@ -333,6 +337,10 @@ pub(crate) fn resolve_absolute_style(
                 anchor_rect.min_y() < visible_window.max_y() &&
                 anchor_rect.max_y() > visible_window.min_y();
             if !visibly_intersects {
+                anchor_invisible = true;
+            }
+            }
+            if anchor_invisible {
                 resolved_style
                     .mutate_inherited_box()
                     .set_visibility(VisibilityValue::Hidden);
@@ -349,7 +357,7 @@ pub(crate) fn resolve_absolute_style(
 }
 
 enum AnchorScan {
-    Found(PhysicalRect<Au>),
+    Found(PhysicalRect<Au>, bool),
     /// A matching but unsupported or anonymous box blocks older same-name boxes.
     Blocked,
     Skip,
@@ -384,7 +392,11 @@ fn match_anchor_source(source: &crate::fragment_tree::BoxFragment, name: &Dashed
     {
         return AnchorScan::Blocked;
     }
-    AnchorScan::Found(source.border_rect())
+    AnchorScan::Found(
+        source.border_rect(),
+        style.get_inherited_box().visibility !=
+            style::properties::longhands::visibility::computed_value::T::Visible,
+    )
 }
 
 struct AnchorUnion {
@@ -394,6 +406,9 @@ struct AnchorUnion {
     /// A strong-hidden subtree recorded this anchor name when its fragments
     /// were dropped: the anchor exists but is invisible.
     hidden: bool,
+    /// The winning fragment's own computed visibility is hidden: the anchor
+    /// resolves geometrically but is not visible for `anchors-visible`.
+    css_hidden: bool,
 }
 
 /// If this fragment establishes a scroll container (overflow other than
@@ -438,7 +453,7 @@ fn scan_anchor_candidates(
     // union together.
     //
     // Returns true if a blocking (unsuitable) anchor source was found.
-    let merge = |tag: Option<crate::fragment_tree::Tag>, rect: crate::geom::PhysicalRect<Au>, union: &mut AnchorUnion, scroll: Option<(crate::geom::PhysicalRect<Au>, u64)>| {
+    let merge = |tag: Option<crate::fragment_tree::Tag>, rect: crate::geom::PhysicalRect<Au>, union: &mut AnchorUnion, scroll: Option<(crate::geom::PhysicalRect<Au>, u64)>, css_hidden: bool| {
         match union.owner {
             None => {
                 union.owner = tag;
@@ -447,6 +462,7 @@ fn scan_anchor_candidates(
                     None => rect,
                 });
                 union.scroll = scroll;
+                union.css_hidden = css_hidden;
             },
             Some(owner) if Some(owner) == tag => {
                 union.rect = Some(match union.rect {
@@ -474,8 +490,8 @@ fn scan_anchor_candidates(
                     return true;
                 }
                 match match_anchor_source(box_fragment, name, scope) {
-                    AnchorScan::Found(rect) => {
-                        merge(box_fragment.base.tag, rect.translate(offset), union, scroll);
+                    AnchorScan::Found(rect, css_hidden) => {
+                        merge(box_fragment.base.tag, rect.translate(offset), union, scroll, css_hidden);
                     },
                     AnchorScan::Blocked => return true,
                     AnchorScan::Skip => {},
@@ -506,8 +522,8 @@ fn scan_anchor_candidates(
                     return true;
                 }
                 match match_anchor_source(&inner, name, scope) {
-                    AnchorScan::Found(rect) => {
-                        merge(inner.base.tag, rect.translate(offset), union, scroll);
+                    AnchorScan::Found(rect, css_hidden) => {
+                        merge(inner.base.tag, rect.translate(offset), union, scroll, css_hidden);
                     },
                     AnchorScan::Blocked => return true,
                     AnchorScan::Skip => {},
@@ -534,6 +550,7 @@ struct Resolver<'a> {
         Option<(
             crate::geom::PhysicalRect<Au>,
             Option<(crate::geom::PhysicalRect<Au>, u64)>,
+            bool,
         )>,
     >,
     /// Set when the default anchor was referenced (implicitly or via
@@ -570,11 +587,11 @@ impl Resolver<'_> {
         // contexts are not direct children of the containing block, so the
         // scan descends through box children. Reverse document order keeps
         // the last matching name winning, as before.
-        let mut union = AnchorUnion { owner: None, rect: None, scroll: None, hidden: false };
+        let mut union = AnchorUnion { owner: None, rect: None, scroll: None, hidden: false, css_hidden: false };
         scan_anchor_candidates(self.candidates, name, scope, crate::geom::PhysicalVec::zero(), &mut union, None);
         if self.anchor_capture.get().is_none() {
             if let Some(rect) = union.rect {
-                self.anchor_capture.set(Some((rect, union.scroll)));
+                self.anchor_capture.set(Some((rect, union.scroll, union.css_hidden)));
             }
         }
         if is_default_reference && union.rect.is_none() {
