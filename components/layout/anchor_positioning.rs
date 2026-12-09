@@ -232,6 +232,16 @@ pub(crate) struct ResolvedAbsoluteStyle {
     /// `position-visibility: anchors-visible` evaluation.
     pub(crate) anchor_visibility_info:
         Option<(PhysicalRect<Au>, Option<(PhysicalRect<Au>, u64)>, bool)>,
+
+    /// Scroll offset of the anchor's nearest enclosing scroll container, for
+    /// `position-visibility: no-overflow` evaluation. Boxes anchored inside a
+    /// scroll container shift visually with its content while their containing
+    /// block (typically outside the scroller) does not, so overflow evaluation
+    /// must happen in scroll-adjusted coordinates. This uses the anchor's
+    /// scroll container as the approximation of the box's own — exact for the
+    /// dominant pattern of box and anchor sharing a scroll container.
+    pub(crate) anchor_scroll_offset:
+        Option<webrender_api::units::LayoutVector2D>,
 }
 
 /// Resolve the direct-sibling subset into a private style consumed only by
@@ -267,6 +277,7 @@ pub(crate) fn resolve_absolute_style(
         anchor_capture: std::cell::Cell::new(None),
         default_anchor_failed: std::cell::Cell::new(false),
             default_anchor_hidden: std::cell::Cell::new(false),
+        scroll_offsets,
     };
     let area_alignment = resolver.resolve_position_area().map(|defaults| {
         let explicit = |value: AlignFlags, default: AlignFlags| {
@@ -293,6 +304,28 @@ pub(crate) fn resolve_absolute_style(
     // cut evaluates only scroll-container clipping, not viewport clipping.
     use style::properties::longhands::visibility::computed_value::T as VisibilityValue;
     use style::values::specified::position::PositionVisibility;
+    let mut anchor_scroll_shift = None;
+    // `no-overflow` evaluation is scroll-dependent whenever the anchor sits in
+    // a scroll container, even without `anchors-visible` in the value list.
+    if style
+        .get_position()
+        .position_visibility
+        .contains(PositionVisibility::NO_OVERFLOW)
+    {
+        if let Some((_, scroll_info, _)) = capture {
+            if let Some((_, fragment_id)) = scroll_info {
+                scroll_dependent_visibility_observed
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                anchor_scroll_shift = Some(
+                    scroll_offsets
+                        .iter()
+                        .find(|(id, _)| id.0 == fragment_id)
+                        .map(|(_, offset)| *offset)
+                        .unwrap_or_default(),
+                );
+            }
+        }
+    }
     // `position-visibility: anchor-valid` strong-hides the box when it has no
     // valid default anchor at all — the lookup captured nothing.
     if style
@@ -327,6 +360,7 @@ pub(crate) fn resolve_absolute_style(
                 .find(|(id, _)| id.0 == fragment_id)
                 .map(|(_, offset)| *offset)
                 .unwrap_or_default();
+            anchor_scroll_shift = Some(scroll_offset);
             let visible_window = scrollport.translate(crate::geom::PhysicalVec::new(
                 Au::from_f32_px(scroll_offset.x),
                 Au::from_f32_px(scroll_offset.y),
@@ -353,6 +387,7 @@ pub(crate) fn resolve_absolute_style(
         area_alignment,
         center,
         anchor_visibility_info: capture,
+        anchor_scroll_offset: anchor_scroll_shift,
     })
 }
 
@@ -561,6 +596,10 @@ struct Resolver<'a> {
     /// strong-hidden subtree: the anchor exists but is invisible, for
     /// chained `position-visibility: anchor-visible` propagation.
     default_anchor_hidden: std::cell::Cell<bool>,
+    scroll_offsets: &'a rustc_hash::FxHashMap<
+        webrender_api::ExternalScrollId,
+        webrender_api::units::LayoutVector2D,
+    >,
 }
 
 impl Resolver<'_> {
@@ -601,7 +640,31 @@ impl Resolver<'_> {
                 self.default_anchor_failed.set(true);
             }
         }
-        union.rect
+        // Positions resolve against the anchor's *visual* position: an anchor
+        // inside a scroll container shifts with its content while the box's
+        // containing block (typically outside the scroller) does not, so the
+        // rect used for anchor()/anchor-size() resolution is translated by the
+        // negative live scroll offset. The captured rect stays in unscrolled
+        // coordinates — scroll-visibility evaluation translates the scrollport
+        // instead. As with `position-visibility`, the anchor's scroll container
+        // approximates the adjustment scope — exact for the dominant pattern
+        // of box and anchor sharing a scroll container.
+        union.rect.map(|rect| {
+            if let Some((_, fragment_id)) = union.scroll {
+                let offset = self
+                    .scroll_offsets
+                    .iter()
+                    .find(|(id, _)| id.0 == fragment_id)
+                    .map(|(_, offset)| *offset)
+                    .unwrap_or_default();
+                rect.translate(crate::geom::PhysicalVec::new(
+                    Au::from_f32_px(-offset.x),
+                    Au::from_f32_px(-offset.y),
+                ))
+            } else {
+                rect
+            }
+        })
     }
 
     fn size(&self, name: &TreeScoped<DashedIdent>, keyword: AnchorSizeKeyword, property_axis: PhysicalAxis) -> Option<Length> {

@@ -1179,21 +1179,6 @@ impl HoistedAbsolutelyPositionedBox {
             })
         });
 
-        // The position-try overflow test: the margin box must be fully
-        // contained in the inset-modified containing block.
-        let contained = fragment
-            .retrieve_box_fragment()
-            .map(|box_fragment| {
-                let margin_rect = box_fragment.margin_rect();
-                margin_rect.origin.x >= containing_block_rect.origin.x &&
-                    margin_rect.origin.y >= containing_block_rect.origin.y &&
-                    margin_rect.origin.x + margin_rect.size.width <=
-                        containing_block_rect.origin.x + containing_block_rect.size.width &&
-                    margin_rect.origin.y + margin_rect.size.height <=
-                        containing_block_rect.origin.y + containing_block_rect.size.height
-            })
-            .unwrap_or(true);
-
         // The `position-try-order` metric is the inset-modified containing
         // block size "with auto inset values treated as zero" — unlike actual
         // layout, which resolves auto insets to static positions. When anchor
@@ -1206,6 +1191,42 @@ impl HoistedAbsolutelyPositionedBox {
             .unwrap_or(input_style);
         let inset_modified_rect =
             inset_modified_containing_block(containing_block_rect, inset_source);
+
+        // The overflow test measures the margin box against the containing
+        // block. (spec: css-anchor-position-1 references the inset-modified
+        // containing block, but anchor-dependent insets shrink it below the
+        // box size by construction — tooling-permanent-hiding — and the WPT
+        // references unambiguously expect raw-containing-block semantics for
+        // anchor-positioned boxes; scroll adjustment below is the dominant
+        // correctness factor.)
+        //
+        // Boxes anchored inside a scroll container shift visually with its
+        // content while a containing block outside the scroller does not, so
+        // the comparison happens in scroll-adjusted (visual) coordinates when
+        // anchor resolution captured an enclosing scroll container. The
+        // anchor's container approximates the box's own — exact for the
+        // dominant pattern of box and anchor sharing a scroll container.
+        let scroll_shift = resolved_style
+            .as_ref()
+            .and_then(|resolved| resolved.anchor_scroll_offset)
+            .map(|offset| crate::geom::PhysicalVec::new(
+                Au::from_f32_px(offset.x),
+                Au::from_f32_px(offset.y),
+            ))
+            .unwrap_or_else(crate::geom::PhysicalVec::zero);
+        let containment_rect = containing_block_rect.translate(scroll_shift);
+        let contained = fragment
+            .retrieve_box_fragment()
+            .map(|box_fragment| {
+                let margin_rect = box_fragment.margin_rect();
+                margin_rect.origin.x >= containment_rect.origin.x &&
+                    margin_rect.origin.y >= containment_rect.origin.y &&
+                    margin_rect.origin.x + margin_rect.size.width <=
+                        containment_rect.origin.x + containment_rect.size.width &&
+                    margin_rect.origin.y + margin_rect.size.height <=
+                        containment_rect.origin.y + containment_rect.size.height
+            })
+            .unwrap_or(true);
 
         (fragment, contained, inset_modified_rect)
     }
