@@ -67,3 +67,29 @@ gap-capable layout modes. Property surface:
   render, per the arc's established methodology.
 - Legacy `column-rule` in multicol is unpainted today: PR4 therefore converts pre-existing
   css-multicol failures too — sweep that directory for conversions when PR4 lands.
+
+## Spec grammar extraction (drafts.csswg.org/css-gaps-1, fetched 2026-12-09)
+
+The property surface is larger than the test filenames suggest — per-axis variants of
+everything (~40 properties total): `column-rule-break`/`row-rule-break`, `rule-inset` with
+cap/junction decomposition (`column-rule-inset-cap-start/end`, `-junction-start/end`, plus
+slash shorthand `cap / junction`). Key grammars:
+
+- `column-rule-width` / `row-rule-width`: `<line-width-list> | <auto-line-width-list>`,
+  initial `medium` — comma-separated lists cycling across gaps, with an auto-repeat variant.
+  Same shape for `-style` (`<line-style-list>`, initial `none`) and `-color`
+  (`<line-color-list>`, initial `currentcolor`).
+- `rule-break` / per-axis: `none | normal | intersection`, initial `normal` — controls
+  interruption at item crossings.
+- `rule-overlap`: `row-over-column | column-over-row`, initial `row-over-column`.
+- `rule-visibility-items` / per-axis: `all | around | between | normal`, initial `normal`.
+- `rule-inset` family: `<inset-value>` lengths trimming segment endpoints; percentages
+  resolve against the crossing gap width. Junction insets control behavior at crossings.
+- `column-rule`/`row-rule` shorthands: `<gap-rule-list> | <auto-gap-rule-list>`.
+- Applies-to: grid/flex/multicol/grid-lanes containers. Not inherited.
+
+Implementation note for PR1: the list types are the work item — define list-valued longhand
+types (Vec of width/style/color values with repeat semantics) rather than scalars, with
+computed-value serialization that round-trips the comma grammar. The exact list grammar
+definitions (`<line-width-list>` etc.) live in the spec's repeating-values section — read
+them fresh when implementing.
