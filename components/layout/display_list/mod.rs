@@ -2820,19 +2820,23 @@ impl<'a> BuilderForBoxFragment<'a> {
             builder: &mut DisplayListBuilder,
             state: &TraversalState,
             border_rect: units::LayoutRect,
-            positions: &[taffy::Line<f32>],
+            gutters: &[LogicalGutter],
             extent: Option<(f32, f32)>,
             widths: Vec<app_units::Au>,
             styles: Vec<ComputedBorderStyle>,
             colors: Vec<style::values::computed::Color>,
+            visible: Vec<bool>,
             horizontal_rules: bool,
             style_for_wr: &ComputedValues,
         | {
             let Some((extent_start, extent_end)) = extent else {
                 return;
             };
-            let gap_count = positions.len().saturating_sub(1);
+            let gap_count = gutters.len();
             for index in 0..gap_count {
+                if !visible[index] {
+                    continue;
+                }
                 let rule = ResolvedRule {
                     width: widths[index].to_f32_px(),
                     style: styles[index],
@@ -2841,8 +2845,8 @@ impl<'a> BuilderForBoxFragment<'a> {
                 if rule.width <= 0.0 {
                     continue;
                 }
-                let gap_start = positions[index].end;
-                let gap_end = positions[index + 1].start;
+                let gap_start = gutters[index].span_start;
+                let gap_end = gutters[index].span_end;
                 let center = (gap_start + gap_end) / 2.0;
                 let rule_start = center - rule.width / 2.0;
                 let (origin, size) = if horizontal_rules {
@@ -2950,8 +2954,87 @@ impl<'a> BuilderForBoxFragment<'a> {
             }
         };
 
-        let column_gap_count = columns.len().saturating_sub(1);
-        let row_gap_count = rows.len().saturating_sub(1);
+        // Merge the gutters spanning runs of collapsed auto-fit tracks into
+        // single logical gutters, per spec: a set of collapsed gutters
+        // consumes exactly one gap decoration. Returns, per logical gutter,
+        // the index of the first physical gutter slot it covers, its span,
+        // and the tracks on either side.
+        struct LogicalGutter {
+            first_slot: usize,
+            span_start: f32,
+            span_end: f32,
+            start_track: Option<usize>,
+            end_track: Option<usize>,
+        }
+
+        let compute_gutters = |
+            positions: &[taffy::Line<f32>],
+            collapsed: &[std::ops::Range<usize>],
+        | -> Vec<LogicalGutter> {
+            let is_collapsed =
+                |track: usize| collapsed.iter().any(|range| range.contains(&track));
+            let mut gutters = Vec::new();
+            let slot_count = positions.len().saturating_sub(1);
+            let mut slot = 0;
+            while slot < slot_count {
+                // Gutters separated only by collapsed (zero-size) tracks
+                // overlap: they merge into a single logical gutter consuming
+                // one gap decoration.
+                let mut end_slot = slot;
+                while end_slot + 1 < positions.len() && is_collapsed(end_slot + 1) {
+                    end_slot += 1;
+                    if end_slot >= slot_count {
+                        break;
+                    }
+                }
+                let end_slot = end_slot.min(slot_count - 1);
+                gutters.push(LogicalGutter {
+                    first_slot: slot,
+                    span_start: positions[slot].end,
+                    span_end: positions[end_slot + 1].start,
+                    start_track: Some(slot),
+                    end_track: Some(end_slot + 1),
+                });
+                slot = end_slot + 1;
+            }
+            gutters
+        };
+
+        // Track occupancy per axis from the placed items, for
+        // rule-visibility-items. Tracks are 0-indexed; item lines are
+        // 1-indexed, so an item spanning lines [start, end) covers tracks
+        // start-1 ..= end-2.
+        let occupancy = |line_pairs: &[(u16, u16)], track_count: usize| -> Vec<bool> {
+            let mut occupied = vec![false; track_count];
+            for &(start, end) in line_pairs {
+                for track in (start as usize).saturating_sub(1)..(end as usize).saturating_sub(1) {
+                    if track < track_count {
+                        occupied[track] = true;
+                    }
+                }
+            }
+            occupied
+        };
+        let column_pairs: Vec<(u16, u16)> = grid_info
+            .info
+            .items
+            .iter()
+            .map(|item| (item.column_start, item.column_end))
+            .collect();
+        let row_pairs: Vec<(u16, u16)> = grid_info
+            .info
+            .items
+            .iter()
+            .map(|item| (item.row_start, item.row_end))
+            .collect();
+        let column_occupancy = occupancy(&column_pairs, columns.len());
+        let row_occupancy = occupancy(&row_pairs, rows.len());
+
+        let column_gutters = compute_gutters(columns, &grid_info.info.columns.collapsed_tracks);
+        let row_gutters = compute_gutters(rows, &grid_info.info.rows.collapsed_tracks);
+
+        let column_gap_count = column_gutters.len();
+        let row_gap_count = row_gutters.len();
 
         let col_widths = expand_gap_values(&column.column_rule_width, column_gap_count);
         let col_styles = expand_gap_values(&column.column_rule_style, column_gap_count);
@@ -2960,6 +3043,27 @@ impl<'a> BuilderForBoxFragment<'a> {
         let row_styles = expand_gap_values(&column.row_rule_style, row_gap_count);
         let row_colors = expand_gap_values(&column.row_rule_color, row_gap_count);
 
+        // rule-visibility-items filtering: `normal` behaves as `all` in
+        // grid containers, `around` requires at least one occupied adjacent
+        // track, `between` requires both.
+        let visibility_allows = |
+            visibility: style::values::computed::column::GapRuleVisibilityItems,
+            occupancy: &[bool],
+            gutter: &LogicalGutter,
+        | -> bool {
+            use style::values::computed::column::GapRuleVisibilityItems as Visibility;
+            let occupied = |track: Option<usize>| {
+                track.is_some_and(|index| occupancy.get(index).copied().unwrap_or(false))
+            };
+            let start_occupied = occupied(gutter.start_track);
+            let end_occupied = occupied(gutter.end_track);
+            match visibility {
+                Visibility::All | Visibility::Normal => true,
+                Visibility::Around => start_occupied || end_occupied,
+                Visibility::Between => start_occupied && end_occupied,
+            }
+        };
+
         // rule-overlap controls which axis' rules paint on top;
         // row-over-column (the initial value) paints rows last.
         let rows_on_top = column.rule_overlap ==
@@ -2967,20 +3071,29 @@ impl<'a> BuilderForBoxFragment<'a> {
         let _ = (origin_x, origin_y);
 
         let border_rect = self.border_rect;
+        let row_visible: Vec<bool> = row_gutters
+            .iter()
+            .map(|gutter| visibility_allows(column.row_rule_visibility_items, &row_occupancy, gutter))
+            .collect();
+        let col_visible: Vec<bool> = column_gutters
+            .iter()
+            .map(|gutter| visibility_allows(column.column_rule_visibility_items, &column_occupancy, gutter))
+            .collect();
         if !rows_on_top {
             paint_axis(
-                builder, state, border_rect, rows, row_rule_extent,
-                row_widths.clone(), row_styles.clone(), row_colors.clone(), true, style,
+                builder, state, border_rect, &row_gutters, row_rule_extent,
+                row_widths.clone(), row_styles.clone(), row_colors.clone(),
+                row_visible.clone(), true, style,
             );
         }
         paint_axis(
-            builder, state, border_rect, columns, column_rule_extent,
-            col_widths, col_styles, col_colors, false, style,
+            builder, state, border_rect, &column_gutters, column_rule_extent,
+            col_widths, col_styles, col_colors, col_visible, false, style,
         );
         if rows_on_top {
             paint_axis(
-                builder, state, border_rect, rows, row_rule_extent,
-                row_widths, row_styles, row_colors, true, style,
+                builder, state, border_rect, &row_gutters, row_rule_extent,
+                row_widths, row_styles, row_colors, row_visible, true, style,
             );
         }
     }
