@@ -1813,6 +1813,13 @@ impl Painter {
         transaction.set_display_list(epoch, (pipeline_id, built_display_list));
 
         self.update_transaction_with_all_scroll_offsets(&mut transaction);
+        // Generate the frame in the same transaction as the display list:
+        // screenshot capture keys on pending-frame drain, and a display list
+        // that arrives without a frame leaves a zero-pending window in which
+        // capture can fire before any rasterization of the new scene exists
+        // (the takeScreenshot-after-mutation reftest race). The flush path
+        // already does this; the immediate path mistakenly did not.
+        self.generate_frame(&mut transaction, RenderReasons::SCENE);
         self.send_transaction(transaction);
     }
 
