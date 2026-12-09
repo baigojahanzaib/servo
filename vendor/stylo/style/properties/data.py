@@ -553,6 +553,9 @@ class Longhand(Property):
             return False
         if self.predefined_type:
             return self.predefined_type in {
+                "column::GapRuleBreak",
+                "column::GapRuleOverlap",
+                "column::GapRuleVisibilityItems",
                 "BackgroundOrigin",
                 "WhiteSpaceCollapse",
                 "FontVariantCaps",
