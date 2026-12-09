@@ -18,6 +18,7 @@ pub mod box_;
 pub mod calc;
 pub mod color;
 pub mod column;
+pub mod gap_rule;
 pub mod counters;
 pub mod easing;
 pub mod effects;

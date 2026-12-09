@@ -586,28 +586,119 @@ servo_restyle_damage = "rebuild_box"
 affects = "layout"
 
 [column-rule-color]
-type = "Color"
-initial = "computed_value::T::currentcolor()"
+type = "column::GapRuleColorList"
+initial = "computed::column::initial_gap_rule_color_list()"
 struct = "column"
+animation_type = "discrete"
 ignored_when_colors_disabled = true
-spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-color"
+spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-color"
+affects = "paint"
+
+[row-rule-color]
+type = "column::GapRuleColorList"
+initial = "computed::column::initial_gap_rule_color_list()"
+struct = "column"
+animation_type = "discrete"
+ignored_when_colors_disabled = true
+spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-color"
 affects = "paint"
 
 [column-rule-style]
-type = "BorderStyle"
-initial = "computed::BorderStyle::None"
+type = "column::GapRuleStyleList"
+initial = "computed::column::initial_gap_rule_style_list()"
 struct = "column"
 animation_type = "discrete"
-spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-style"
+spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-style"
+affects = "paint"
+
+[row-rule-style]
+type = "column::GapRuleStyleList"
+initial = "computed::column::initial_gap_rule_style_list()"
+struct = "column"
+animation_type = "discrete"
+spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-style"
 affects = "paint"
 
 [column-rule-width]
-type = "BorderSideWidth"
-initial = "computed::BorderSideWidth::medium()"
+type = "column::GapRuleWidthList"
+initial = "computed::column::initial_gap_rule_width_list()"
 struct = "column"
-initial_specified_value = "specified::BorderSideWidth::medium()"
-spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-width"
+animation_type = "discrete"
+spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-width"
 affects = "layout"
+
+[row-rule-width]
+type = "column::GapRuleWidthList"
+initial = "computed::column::initial_gap_rule_width_list()"
+struct = "column"
+animation_type = "discrete"
+spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-width"
+affects = "layout"
+
+
+[rule-break]
+type = "column::GapRuleBreak"
+initial = "computed::column::GapRuleBreak::Normal"
+struct = "column"
+animation_type = "discrete"
+spec = "https://drafts.csswg.org/css-gaps-1/#propdef-rule-break"
+affects = "paint"
+
+[column-rule-break]
+type = "column::GapRuleBreak"
+initial = "computed::column::GapRuleBreak::Normal"
+struct = "column"
+animation_type = "discrete"
+spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-break"
+affects = "paint"
+
+[row-rule-break]
+type = "column::GapRuleBreak"
+initial = "computed::column::GapRuleBreak::Normal"
+struct = "column"
+animation_type = "discrete"
+spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-break"
+affects = "paint"
+
+[rule-overlap]
+type = "column::GapRuleOverlap"
+initial = "computed::column::GapRuleOverlap::RowOverColumn"
+struct = "column"
+animation_type = "discrete"
+spec = "https://drafts.csswg.org/css-gaps-1/#propdef-rule-overlap"
+affects = "paint"
+
+[rule-visibility-items]
+type = "column::GapRuleVisibilityItems"
+initial = "computed::column::GapRuleVisibilityItems::Normal"
+struct = "column"
+animation_type = "discrete"
+spec = "https://drafts.csswg.org/css-gaps-1/#propdef-rule-visibility-items"
+affects = "paint"
+
+[column-rule-visibility-items]
+type = "column::GapRuleVisibilityItems"
+initial = "computed::column::GapRuleVisibilityItems::Normal"
+struct = "column"
+animation_type = "discrete"
+spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-visibility-items"
+affects = "paint"
+
+[row-rule-visibility-items]
+type = "column::GapRuleVisibilityItems"
+initial = "computed::column::GapRuleVisibilityItems::Normal"
+struct = "column"
+animation_type = "discrete"
+spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-visibility-items"
+affects = "paint"
+
+[rule-inset]
+type = "column::GapRuleInsetValue"
+initial = "computed::column::GapRuleInsetValue::LengthPercentage(crate::values::computed::length::LengthPercentage::zero())"
+struct = "column"
+animation_type = "discrete"
+spec = "https://drafts.csswg.org/css-gaps-1/#propdef-rule-inset"
+affects = "paint"
 
 [column-width]
 type = "length::NonNegativeLengthOrAuto"
