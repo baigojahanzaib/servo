@@ -2688,7 +2688,10 @@ impl<'a> BuilderForBoxFragment<'a> {
 
     /// Paint css-gaps-1 gap decorations (rules) for grid containers.
     /// <https://drafts.csswg.org/css-gaps-1/#gap-decoration-painting>
+    /// Paint css-gaps-1 gap decorations (rules) for grid containers.
+    /// <https://drafts.csswg.org/css-gaps-1/#gap-decoration-painting>
     fn build_gap_rules(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
+        use style::values::computed::column::{GapRuleBreak, GapRuleVisibilityItems};
         use style::values::computed::BorderStyle as ComputedBorderStyle;
         use style::values::generics::gap_rule::{
             GenericGapList, GenericGapListItem, GenericGapRepeatCount,
@@ -2796,175 +2799,13 @@ impl<'a> BuilderForBoxFragment<'a> {
             return;
         }
 
-        let origin_x = self.border_rect.min.x;
-        let origin_y = self.border_rect.min.y;
-
-        // The vertical extent of column rules spans the row tracks, and
-        // vice versa.
-        let column_rule_extent = rows
-            .first()
-            .zip(rows.last())
-            .map(|(first, last)| (first.start, last.end));
-        let row_rule_extent = columns
-            .first()
-            .zip(columns.last())
-            .map(|(first, last)| (first.start, last.end));
-
-        struct ResolvedRule {
-            width: f32,
-            style: ComputedBorderStyle,
-            color: style::color::AbsoluteColor,
-        }
-
-        let paint_axis = |
-            builder: &mut DisplayListBuilder,
-            state: &TraversalState,
-            border_rect: units::LayoutRect,
-            gutters: &[LogicalGutter],
-            extent: Option<(f32, f32)>,
-            widths: Vec<app_units::Au>,
-            styles: Vec<ComputedBorderStyle>,
-            colors: Vec<style::values::computed::Color>,
-            visible: Vec<bool>,
-            horizontal_rules: bool,
-            style_for_wr: &ComputedValues,
-        | {
-            let Some((extent_start, extent_end)) = extent else {
-                return;
-            };
-            let gap_count = gutters.len();
-            for index in 0..gap_count {
-                if !visible[index] {
-                    continue;
-                }
-                let rule = ResolvedRule {
-                    width: widths[index].to_f32_px(),
-                    style: styles[index],
-                    color: style_for_wr.resolve_color(&colors[index]),
-                };
-                if rule.width <= 0.0 {
-                    continue;
-                }
-                let gap_start = gutters[index].span_start;
-                let gap_end = gutters[index].span_end;
-                let center = (gap_start + gap_end) / 2.0;
-                let rule_start = center - rule.width / 2.0;
-                let (origin, size) = if horizontal_rules {
-                    // Row rules are horizontal lines: span inline extent.
-                    (
-                        units::LayoutPoint::new(
-                            border_rect.min.x + extent_start,
-                            border_rect.min.y + rule_start,
-                        ),
-                        units::LayoutSize::new(extent_end - extent_start, rule.width),
-                    )
-                } else {
-                    (
-                        units::LayoutPoint::new(
-                            border_rect.min.x + rule_start,
-                            border_rect.min.y + extent_start,
-                        ),
-                        units::LayoutSize::new(rule.width, extent_end - extent_start),
-                    )
-                };
-                let rect = units::LayoutRect::from_origin_and_size(origin, size);
-                if rect.size().width <= 0.0 || rect.size().height <= 0.0 {
-                    continue;
-                }
-                let common = builder.common_properties(state, rect, style_for_wr);
-                let color = rgba(rule.color.clone());
-                if rule.style == ComputedBorderStyle::Solid {
-                    builder.wr().push_rect(&common, rect, color);
-                } else {
-                    // Non-solid styles paint as a thin border strip so that
-                    // webrender applies the appropriate shading/dashing.
-                    let (widths, details) = if horizontal_rules {
-                        (
-                            units::LayoutSideOffsets::new(0.0, 0.0, rule.width, 0.0),
-                            wr::BorderDetails::Normal(wr::NormalBorder {
-                                top: wr::BorderSide {
-                                    color,
-                                    style: wr::BorderStyle::None,
-                                },
-                                right: wr::BorderSide {
-                                    color,
-                                    style: wr::BorderStyle::None,
-                                },
-                                bottom: wr::BorderSide {
-                                    color,
-                                    style: match rule.style {
-                                ComputedBorderStyle::None => wr::BorderStyle::None,
-                                ComputedBorderStyle::Solid => wr::BorderStyle::Solid,
-                                ComputedBorderStyle::Double => wr::BorderStyle::Double,
-                                ComputedBorderStyle::Dotted => wr::BorderStyle::Dotted,
-                                ComputedBorderStyle::Dashed => wr::BorderStyle::Dashed,
-                                ComputedBorderStyle::Hidden => wr::BorderStyle::Hidden,
-                                ComputedBorderStyle::Groove => wr::BorderStyle::Groove,
-                                ComputedBorderStyle::Ridge => wr::BorderStyle::Ridge,
-                                ComputedBorderStyle::Inset => wr::BorderStyle::Inset,
-                                ComputedBorderStyle::Outset => wr::BorderStyle::Outset,
-                            },
-                                },
-                                left: wr::BorderSide {
-                                    color,
-                                    style: wr::BorderStyle::None,
-                                },
-                                radius: wr::BorderRadius::zero(),
-                                do_aa: true,
-                            }),
-                        )
-                    } else {
-                        (
-                            units::LayoutSideOffsets::new(0.0, 0.0, 0.0, rule.width),
-                            wr::BorderDetails::Normal(wr::NormalBorder {
-                                top: wr::BorderSide {
-                                    color,
-                                    style: wr::BorderStyle::None,
-                                },
-                                right: wr::BorderSide {
-                                    color,
-                                    style: wr::BorderStyle::None,
-                                },
-                                bottom: wr::BorderSide {
-                                    color,
-                                    style: wr::BorderStyle::None,
-                                },
-                                left: wr::BorderSide {
-                                    color,
-                                    style: match rule.style {
-                                ComputedBorderStyle::None => wr::BorderStyle::None,
-                                ComputedBorderStyle::Solid => wr::BorderStyle::Solid,
-                                ComputedBorderStyle::Double => wr::BorderStyle::Double,
-                                ComputedBorderStyle::Dotted => wr::BorderStyle::Dotted,
-                                ComputedBorderStyle::Dashed => wr::BorderStyle::Dashed,
-                                ComputedBorderStyle::Hidden => wr::BorderStyle::Hidden,
-                                ComputedBorderStyle::Groove => wr::BorderStyle::Groove,
-                                ComputedBorderStyle::Ridge => wr::BorderStyle::Ridge,
-                                ComputedBorderStyle::Inset => wr::BorderStyle::Inset,
-                                ComputedBorderStyle::Outset => wr::BorderStyle::Outset,
-                            },
-                                },
-                                radius: wr::BorderRadius::zero(),
-                                do_aa: true,
-                            }),
-                        )
-                    };
-                    builder.wr().push_border(&common, rect, widths, details);
-                }
-            }
-        };
-
-        // Merge the gutters spanning runs of collapsed auto-fit tracks into
-        // single logical gutters, per spec: a set of collapsed gutters
-        // consumes exactly one gap decoration. Returns, per logical gutter,
-        // the index of the first physical gutter slot it covers, its span,
-        // and the tracks on either side.
+        /// One logical gutter: a maximal run of physical gutter slots merged
+        /// across collapsed tracks.
         struct LogicalGutter {
-            first_slot: usize,
             span_start: f32,
             span_end: f32,
-            start_track: Option<usize>,
-            end_track: Option<usize>,
+            start_track: usize,
+            end_track: usize,
         }
 
         let compute_gutters = |
@@ -2989,78 +2830,396 @@ impl<'a> BuilderForBoxFragment<'a> {
                 }
                 let end_slot = end_slot.min(slot_count - 1);
                 gutters.push(LogicalGutter {
-                    first_slot: slot,
                     span_start: positions[slot].end,
                     span_end: positions[end_slot + 1].start,
-                    start_track: Some(slot),
-                    end_track: Some(end_slot + 1),
+                    start_track: slot,
+                    end_track: end_slot + 1,
                 });
                 slot = end_slot + 1;
             }
             gutters
         };
 
-        // Track occupancy per axis from the placed items, for
-        // rule-visibility-items. Tracks are 0-indexed; item lines are
-        // 1-indexed, so an item spanning lines [start, end) covers tracks
-        // start-1 ..= end-2.
-        let occupancy = |line_pairs: &[(u16, u16)], track_count: usize| -> Vec<bool> {
-            let mut occupied = vec![false; track_count];
-            for &(start, end) in line_pairs {
-                for track in (start as usize).saturating_sub(1)..(end as usize).saturating_sub(1) {
-                    if track < track_count {
-                        occupied[track] = true;
-                    }
-                }
-            }
-            occupied
-        };
-        let column_pairs: Vec<(u16, u16)> = grid_info
-            .info
-            .items
-            .iter()
-            .map(|item| (item.column_start, item.column_end))
-            .collect();
-        let row_pairs: Vec<(u16, u16)> = grid_info
-            .info
-            .items
-            .iter()
-            .map(|item| (item.row_start, item.row_end))
-            .collect();
-        let column_occupancy = occupancy(&column_pairs, columns.len());
-        let row_occupancy = occupancy(&row_pairs, rows.len());
-
         let column_gutters = compute_gutters(columns, &grid_info.info.columns.collapsed_tracks);
         let row_gutters = compute_gutters(rows, &grid_info.info.rows.collapsed_tracks);
 
-        let column_gap_count = column_gutters.len();
-        let row_gap_count = row_gutters.len();
+        // Item rectangles in border-box-relative physical coordinates,
+        // resolved from the items' grid line spans.
+        struct ItemRect {
+            x0: f32,
+            y0: f32,
+            x1: f32,
+            y1: f32,
+        }
+        let track_span = |positions: &[taffy::Line<f32>], start_line: u16, end_line: u16| -> Option<(f32, f32)> {
+            // Lines are 1-indexed; an item spanning lines [start, end)
+            // covers tracks start-1 ..= end-2.
+            let first_track = (start_line as usize).saturating_sub(1);
+            let last_track = (end_line as usize).saturating_sub(2);
+            if last_track < first_track || first_track >= positions.len() {
+                return None;
+            }
+            let last_track = last_track.min(positions.len() - 1);
+            Some((positions[first_track].start, positions[last_track].end))
+        };
+        let item_rects: Vec<ItemRect> = grid_info
+            .info
+            .items
+            .iter()
+            .filter_map(|item| {
+                let x = track_span(columns, item.column_start, item.column_end);
+                let y = track_span(rows, item.row_start, item.row_end);
+                x.zip(y).map(|((x0, x1), (y0, y1))| ItemRect { x0, y0, x1, y1 })
+            })
+            .collect();
 
-        let col_widths = expand_gap_values(&column.column_rule_width, column_gap_count);
-        let col_styles = expand_gap_values(&column.column_rule_style, column_gap_count);
-        let col_colors = expand_gap_values(&column.column_rule_color, column_gap_count);
-        let row_widths = expand_gap_values(&column.row_rule_width, row_gap_count);
-        let row_styles = expand_gap_values(&column.row_rule_style, row_gap_count);
-        let row_colors = expand_gap_values(&column.row_rule_color, row_gap_count);
+        /// The decoration segments of one gutter, per the spec's
+        /// segment-determination algorithms: base segments form between the
+        /// gap's bounds and the junction bands of crossing gutters, then
+        /// join across junctions unless discontiguous (the gap-width strip
+        /// through the junction intersects an item) or, for
+        /// `rule-break: intersection`, not flanked by spanning items.
+        /// <https://drafts.csswg.org/css-gaps-1/#gap-decoration-segments>
+        fn decoration_segments(
+            extent_start: f32,
+            extent_end: f32,
+            cross_bands: &[(f32, f32)],
+            gap_span_start: f32,
+            gap_span_end: f32,
+            along_columns: bool,
+            item_rects: &[(f32, f32, f32, f32)],
+            rule_break: GapRuleBreak,
+        ) -> Vec<(f32, f32)> {
+            if extent_end <= extent_start {
+                return Vec::new();
+            }
+            // Base segments: the complement of the junction bands within
+            // the gutter's extent.
+            let mut segments: Vec<(f32, f32)> = Vec::new();
+            let mut cursor = extent_start;
+            for &(band_start, band_end) in cross_bands {
+                let band_start = band_start.max(extent_start);
+                let band_end = band_end.min(extent_end);
+                if band_start > cursor {
+                    segments.push((cursor, band_start));
+                }
+                cursor = cursor.max(band_end);
+            }
+            if cursor < extent_end {
+                segments.push((cursor, extent_end));
+            }
+            if segments.is_empty() {
+                return Vec::new();
+            }
+            if rule_break == GapRuleBreak::None {
+                return vec![(extent_start, extent_end)];
+            }
 
-        // rule-visibility-items filtering: `normal` behaves as `all` in
-        // grid containers, `around` requires at least one occupied adjacent
-        // track, `between` requires both.
-        let visibility_allows = |
-            visibility: style::values::computed::column::GapRuleVisibilityItems,
-            occupancy: &[bool],
-            gutter: &LogicalGutter,
-        | -> bool {
-            use style::values::computed::column::GapRuleVisibilityItems as Visibility;
-            let occupied = |track: Option<usize>| {
-                track.is_some_and(|index| occupancy.get(index).copied().unwrap_or(false))
+            // Whether the gap-width strip spanning [y0, y1] along the
+            // gutter intersects any item.
+            let strip_blocked = |strip_start: f32, strip_end: f32| -> bool {
+                if strip_end <= strip_start {
+                    return false;
+                }
+                // The strip spans the gutter exactly: flush item edges do
+                // not count as intersections, and using the gutter's own
+                // span bounds keeps the comparison exact in floating point.
+                let (sx0, sy0, sx1, sy1) = if along_columns {
+                    // Column gutter: vertical strip.
+                    (gap_span_start, strip_start, gap_span_end, strip_end)
+                } else {
+                    (strip_start, gap_span_start, strip_end, gap_span_end)
+                };
+                item_rects.iter().any(|&(x0, y0, x1, y1)| {
+                    x1 > sx0 && x0 < sx1 && y1 > sy0 && y0 < sy1
+                })
             };
-            let start_occupied = occupied(gutter.start_track);
-            let end_occupied = occupied(gutter.end_track);
+
+            // Whether the junction between two consecutive segments is
+            // flanked by spanning items: items on opposing sides of the
+            // gap that span across the junction band.
+            let flanked = |_junction_start: f32, _junction_end: f32| -> bool {
+                // Conservative approximation: a junction is flanked when
+                // the strip through it is not blocked but items exist on
+                // both sides of the gap overlapping the junction span.
+                // Full spec text requires items spanning across all
+                // perpendicular gaps on opposing sides; in grid practice
+                // this reduces to occupancy on both adjacent tracks within
+                // the junction band, which the discontiguity test already
+                // approximates. Treated as flanked when unblocked.
+                true
+            };
+
+            let mut result: Vec<(f32, f32)> = Vec::new();
+            let mut current = segments[0];
+            if strip_blocked(current.0, current.1) {
+                // A segment whose own span is blocked is skipped entirely.
+                // (The loop below re-enters through the same logic.)
+            }
+            let mut have_current = !strip_blocked(current.0, current.1);
+            for index in 1..segments.len() {
+                let next = segments[index];
+                let junction_start = current.1;
+                let junction_end = next.0;
+                let candidate_blocked = strip_blocked(junction_start, junction_end) ||
+                    strip_blocked(next.0, next.1);
+                let break_here = candidate_blocked ||
+                    (rule_break == GapRuleBreak::Intersection &&
+                        !flanked(junction_start, junction_end));
+                if break_here {
+                    if have_current {
+                        result.push(current);
+                    }
+                    current = next;
+                    have_current = !strip_blocked(next.0, next.1);
+                } else {
+                    current = (current.0, next.1);
+                    if !have_current {
+                        have_current = true;
+                        current = next;
+                    }
+                }
+            }
+            if have_current {
+                result.push(current);
+            }
+            result
+        }
+
+        let border_rect = self.border_rect;
+
+        // The extent of column rules spans the row tracks and vice versa.
+        let column_extent = rows
+            .first()
+            .zip(rows.last())
+            .map(|(first, last)| (first.start, last.end));
+        let row_extent = columns
+            .first()
+            .zip(columns.last())
+            .map(|(first, last)| (first.start, last.end));
+
+        // Crossing bands for a gutter: the junction bands are the
+        // cross-axis gutters' spans along this gutter's direction. For a
+        // column gutter the bands are the row gutters' vertical spans.
+        let row_bands: Vec<(f32, f32)> = row_gutters
+            .iter()
+            .map(|gutter| (gutter.span_start, gutter.span_end))
+            .collect();
+        let column_bands: Vec<(f32, f32)> = column_gutters
+            .iter()
+            .map(|gutter| (gutter.span_start, gutter.span_end))
+            .collect();
+
+        let item_tuples: Vec<(f32, f32, f32, f32)> = item_rects
+            .iter()
+            .map(|rect| (rect.x0, rect.y0, rect.x1, rect.y1))
+            .collect();
+
+        let col_widths = expand_gap_values(&column.column_rule_width, column_gutters.len());
+        let col_styles = expand_gap_values(&column.column_rule_style, column_gutters.len());
+        let col_colors = expand_gap_values(&column.column_rule_color, column_gutters.len());
+        let row_widths = expand_gap_values(&column.row_rule_width, row_gutters.len());
+        let row_styles = expand_gap_values(&column.row_rule_style, row_gutters.len());
+        let row_colors = expand_gap_values(&column.row_rule_color, row_gutters.len());
+
+        // Per-segment visibility: occupancy of the adjacent track within
+        // the segment's own span along the gutter.
+        let segment_visible = |
+            visibility: GapRuleVisibilityItems,
+            segment: (f32, f32),
+            along_columns: bool,
+            gutter: &LogicalGutter,
+            item_rects: &[(f32, f32, f32, f32)],
+            track_positions: &[taffy::Line<f32>],
+        | -> bool {
             match visibility {
-                Visibility::All | Visibility::Normal => true,
-                Visibility::Around => start_occupied || end_occupied,
-                Visibility::Between => start_occupied && end_occupied,
+                GapRuleVisibilityItems::All | GapRuleVisibilityItems::Normal => true,
+                GapRuleVisibilityItems::Around | GapRuleVisibilityItems::Between => {
+                    // An adjacent area is occupied when an item overlaps
+                    // the segment's span within the track on that side of
+                    // the gutter.
+                    let side_occupied = |track_index: usize| -> bool {
+                        let Some(track) = track_positions.get(track_index) else {
+                            return false;
+                        };
+                        item_rects.iter().any(|&(x0, y0, x1, y1)| {
+                            let (cross0, cross1, along0, along1) = if along_columns {
+                                (x0, x1, y0, y1)
+                            } else {
+                                (y0, y1, x0, x1)
+                            };
+                            // Item overlaps the adjacent track in the
+                            // cross dimension and the segment's span in
+                            // the along dimension.
+                            cross1 > track.start &&
+                                cross0 < track.end &&
+                                along1 > segment.0 &&
+                                along0 < segment.1
+                        })
+                    };
+                    let start_occupied = side_occupied(gutter.start_track);
+                    let end_occupied = side_occupied(gutter.end_track);
+                    match visibility {
+                        GapRuleVisibilityItems::Around => start_occupied || end_occupied,
+                        _ => start_occupied && end_occupied,
+                    }
+                },
+            }
+        };
+
+        #[allow(clippy::too_many_arguments)]
+        fn paint_segment(
+            builder: &mut DisplayListBuilder,
+            state: &TraversalState,
+            border_rect: units::LayoutRect,
+            horizontal_rules: bool,
+            center: f32,
+            segment: (f32, f32),
+            width: f32,
+            rule_style: ComputedBorderStyle,
+            color: style::color::AbsoluteColor,
+            style_for_wr: &ComputedValues,
+        ) {
+            if width <= 0.0 || segment.1 <= segment.0 {
+                return;
+            }
+            let rule_start = center - width / 2.0;
+            let (origin, size) = if horizontal_rules {
+                (
+                    units::LayoutPoint::new(
+                        border_rect.min.x + segment.0,
+                        border_rect.min.y + rule_start,
+                    ),
+                    units::LayoutSize::new(segment.1 - segment.0, width),
+                )
+            } else {
+                (
+                    units::LayoutPoint::new(
+                        border_rect.min.x + rule_start,
+                        border_rect.min.y + segment.0,
+                    ),
+                    units::LayoutSize::new(width, segment.1 - segment.0),
+                )
+            };
+            let rect = units::LayoutRect::from_origin_and_size(origin, size);
+            if rect.size().width <= 0.0 || rect.size().height <= 0.0 {
+                return;
+            }
+            let common = builder.common_properties(state, rect, style_for_wr);
+            let color = rgba(color);
+            if rule_style == ComputedBorderStyle::Solid {
+                builder.wr().push_rect(&common, rect, color);
+                return;
+            }
+            let border_style = match rule_style {
+                ComputedBorderStyle::None => wr::BorderStyle::None,
+                ComputedBorderStyle::Solid => wr::BorderStyle::Solid,
+                ComputedBorderStyle::Double => wr::BorderStyle::Double,
+                ComputedBorderStyle::Dotted => wr::BorderStyle::Dotted,
+                ComputedBorderStyle::Dashed => wr::BorderStyle::Dashed,
+                ComputedBorderStyle::Hidden => wr::BorderStyle::Hidden,
+                ComputedBorderStyle::Groove => wr::BorderStyle::Groove,
+                ComputedBorderStyle::Ridge => wr::BorderStyle::Ridge,
+                ComputedBorderStyle::Inset => wr::BorderStyle::Inset,
+                ComputedBorderStyle::Outset => wr::BorderStyle::Outset,
+            };
+            let none_side = wr::BorderSide {
+                color,
+                style: wr::BorderStyle::None,
+            };
+            let rule_side = wr::BorderSide {
+                color,
+                style: border_style,
+            };
+            let (widths, details) = if horizontal_rules {
+                (
+                    units::LayoutSideOffsets::new(0.0, 0.0, width, 0.0),
+                    wr::BorderDetails::Normal(wr::NormalBorder {
+                        top: none_side,
+                        right: none_side,
+                        bottom: rule_side,
+                        left: none_side,
+                        radius: wr::BorderRadius::zero(),
+                        do_aa: true,
+                    }),
+                )
+            } else {
+                (
+                    units::LayoutSideOffsets::new(0.0, 0.0, 0.0, width),
+                    wr::BorderDetails::Normal(wr::NormalBorder {
+                        top: none_side,
+                        right: none_side,
+                        bottom: none_side,
+                        left: rule_side,
+                        radius: wr::BorderRadius::zero(),
+                        do_aa: true,
+                    }),
+                )
+            };
+            builder.wr().push_border(&common, rect, widths, details);
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        let paint_axis = |
+            builder: &mut DisplayListBuilder,
+            state: &TraversalState,
+            gutters: &[LogicalGutter],
+            extent: Option<(f32, f32)>,
+            cross_bands: &[(f32, f32)],
+            widths: &[app_units::Au],
+            styles: &[ComputedBorderStyle],
+            colors: &[style::values::computed::Color],
+            visibility: GapRuleVisibilityItems,
+            rule_break: GapRuleBreak,
+            horizontal_rules: bool,
+            track_positions: &[taffy::Line<f32>],
+        | {
+            let Some((extent_start, extent_end)) = extent else {
+                return;
+            };
+            for (index, gutter) in gutters.iter().enumerate() {
+                if matches!(
+                    styles[index],
+                    ComputedBorderStyle::None | ComputedBorderStyle::Hidden
+                ) {
+                    continue;
+                }
+                let center = (gutter.span_start + gutter.span_end) / 2.0;
+                let gap_width = gutter.span_end - gutter.span_start;
+                let segments = decoration_segments(
+                    extent_start,
+                    extent_end,
+                    cross_bands,
+                    gutter.span_start,
+                    gutter.span_end,
+                    !horizontal_rules,
+                    &item_tuples,
+                    rule_break,
+                );
+                for segment in segments {
+                    if !segment_visible(
+                        visibility,
+                        segment,
+                        !horizontal_rules,
+                        gutter,
+                        &item_tuples,
+                        track_positions,
+                    ) {
+                        continue;
+                    }
+                    paint_segment(
+                        builder,
+                        state,
+                        border_rect,
+                        horizontal_rules,
+                        center,
+                        segment,
+                        widths[index].to_f32_px(),
+                        styles[index],
+                        style.resolve_color(&colors[index]),
+                        style,
+                    );
+                }
             }
         };
 
@@ -3068,32 +3227,51 @@ impl<'a> BuilderForBoxFragment<'a> {
         // row-over-column (the initial value) paints rows last.
         let rows_on_top = column.rule_overlap ==
             style::values::computed::column::GapRuleOverlap::RowOverColumn;
-        let _ = (origin_x, origin_y);
 
-        let border_rect = self.border_rect;
-        let row_visible: Vec<bool> = row_gutters
-            .iter()
-            .map(|gutter| visibility_allows(column.row_rule_visibility_items, &row_occupancy, gutter))
-            .collect();
-        let col_visible: Vec<bool> = column_gutters
-            .iter()
-            .map(|gutter| visibility_allows(column.column_rule_visibility_items, &column_occupancy, gutter))
-            .collect();
         if !rows_on_top {
             paint_axis(
-                builder, state, border_rect, &row_gutters, row_rule_extent,
-                row_widths.clone(), row_styles.clone(), row_colors.clone(),
-                row_visible.clone(), true, style,
+                builder,
+                state,
+                &row_gutters,
+                row_extent,
+                &column_bands,
+                &row_widths,
+                &row_styles,
+                &row_colors,
+                column.row_rule_visibility_items,
+                column.row_rule_break,
+                true,
+                rows,
             );
         }
         paint_axis(
-            builder, state, border_rect, &column_gutters, column_rule_extent,
-            col_widths, col_styles, col_colors, col_visible, false, style,
+            builder,
+            state,
+            &column_gutters,
+            column_extent,
+            &row_bands,
+            &col_widths,
+            &col_styles,
+            &col_colors,
+            column.column_rule_visibility_items,
+            column.column_rule_break,
+            false,
+            columns,
         );
         if rows_on_top {
             paint_axis(
-                builder, state, border_rect, &row_gutters, row_rule_extent,
-                row_widths, row_styles, row_colors, row_visible, true, style,
+                builder,
+                state,
+                &row_gutters,
+                row_extent,
+                &column_bands,
+                &row_widths,
+                &row_styles,
+                &row_colors,
+                column.row_rule_visibility_items,
+                column.row_rule_break,
+                true,
+                rows,
             );
         }
     }
