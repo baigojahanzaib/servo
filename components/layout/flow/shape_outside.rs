@@ -346,6 +346,70 @@ fn basic_shape_geometry(
     Some((center_inline, center_block, radius_inline, radius_block))
 }
 
+/// Offset a polygon outward by `margin` using mitered joins, per css-shapes
+/// shape-margin semantics: each edge shifts outward parallel to itself by the
+/// margin, and vertices move along the angle bisector so adjacent offset edges
+/// meet. Works for both convex and concave vertices in simple polygons; the
+/// winding sign is computed from the signed area so outward is correct for
+/// either vertex order. Degenerate (straight-line) vertices fall back to the
+/// plain edge normal. `vertices` are in physical x/y pixels.
+fn offset_polygon_mitered(vertices: &[(f32, f32)], margin: f32) -> Vec<(f32, f32)> {
+    if margin == 0.0 || vertices.len() < 3 {
+        return vertices.to_vec();
+    }
+    // Signed area determines winding: positive means counterclockwise in
+    // standard math orientation, but screen coordinates are y-down, so the
+    // outward normal for a positive-area polygon rotates clockwise here.
+    let mut signed_area = 0.0f32;
+    for i in 0..vertices.len() {
+        let (x1, y1) = vertices[i];
+        let (x2, y2) = vertices[(i + 1) % vertices.len()];
+        signed_area += x1 * y2 - x2 * y1;
+    }
+    // In y-down screen coordinates a positive signed area means the polygon
+    // is wound clockwise visually, so outward normals rotate the edge
+    // direction counterclockwise (negative rotation) and vice versa.
+    let winding = if signed_area > 0.0 { 1.0f32 } else { -1.0f32 };
+    let n = vertices.len();
+    let mut result = Vec::with_capacity(n);
+    for i in 0..n {
+        let prev = vertices[(i + n - 1) % n];
+        let vertex = vertices[i];
+        let next = vertices[(i + 1) % n];
+        let edge_in = (vertex.0 - prev.0, vertex.1 - prev.1);
+        let edge_out = (next.0 - vertex.0, next.1 - vertex.1);
+        let normalize = |v: (f32, f32)| {
+            let len = v.0.hypot(v.1);
+            if len > 0.0 { (v.0 / len, v.1 / len) } else { (0.0, 0.0) }
+        };
+        let dir_in = normalize(edge_in);
+        let dir_out = normalize(edge_out);
+        // Outward normal of an edge in y-down coordinates: rotating the
+        // direction (dx, dy) by the winding-appropriate quarter turn.
+        let normal = |dir: (f32, f32)| (dir.1 * winding, -dir.0 * winding);
+        let n_in = normal(dir_in);
+        let n_out = normal(dir_out);
+        let bisector = (n_in.0 + n_out.0, n_in.1 + n_out.1);
+        let bisector_len = bisector.0.hypot(bisector.1);
+        if bisector_len < 1e-6 {
+            // Straight-line vertex (or zero-length edges): plain normal offset.
+            result.push((vertex.0 + n_out.0 * margin, vertex.1 + n_out.1 * margin));
+            continue;
+        }
+        let bisector_unit = (bisector.0 / bisector_len, bisector.1 / bisector_len);
+        // The miter length: margin / cos(angle between bisector and normal).
+        // dot(bisector_unit, n_in) is that cosine; clamp to avoid degenerate
+        // spikes on near-reversing vertices (interior angle approaching zero).
+        let cos_half = (bisector_unit.0 * n_in.0 + bisector_unit.1 * n_in.1).max(0.25);
+        let miter = margin / cos_half;
+        result.push((
+            vertex.0 + bisector_unit.0 * miter,
+            vertex.1 + bisector_unit.1 * miter,
+        ));
+    }
+    result
+}
+
 /// Flatten a sequence of path/shape commands into a polygon vertex list in
 /// reference-box coordinates (CSS pixels, physical x/y). Curves are flattened
 /// with fixed subdivision; arcs degrade to straight lines (not yet precise).
@@ -625,25 +689,36 @@ pub(crate) fn resolve_contour(
             })
         },
         BasicShape::Polygon(polygon) => {
-            // shape-margin requires polygon offsetting (mitered outlines), which
-            // is not yet implemented; the contour is the unexpanded polygon.
             let inline_basis = Length::new(reference_box_inline.to_f32_px());
             let block_basis = Length::new(reference_box_block.to_f32_px());
-            let mut vertices: Vec<(Au, Au)> = Vec::with_capacity(polygon.coordinates.len());
+            let mut raw_vertices: Vec<(f32, f32)> =
+                Vec::with_capacity(polygon.coordinates.len());
+            for coordinate in polygon.coordinates.iter() {
+                raw_vertices.push((
+                    coordinate.0.resolve(inline_basis).px(),
+                    coordinate.1.resolve(block_basis).px(),
+                ));
+            }
+            if raw_vertices.len() < 3 {
+                return None;
+            }
+            // shape-margin expands the polygon with mitered joins. Note the
+            // offset happens in physical space before mirroring so the
+            // geometry is winding-correct regardless of direction.
+            let raw_vertices = offset_polygon_mitered(
+                &raw_vertices,
+                shape_margin.to_f32_px(),
+            );
+            let mut vertices: Vec<(Au, Au)> = Vec::with_capacity(raw_vertices.len());
             let mut min_block = f32::INFINITY;
             let mut max_block = f32::NEG_INFINITY;
-            for coordinate in polygon.coordinates.iter() {
-                let x = coordinate.0.resolve(inline_basis).px();
-                let y = coordinate.1.resolve(block_basis).px();
+            for (x, y) in raw_vertices {
                 min_block = min_block.min(y);
                 max_block = max_block.max(y);
                 vertices.push((
                     reference_box_start_inline + Au::from_f32_px(mirror(x)),
                     reference_box_start_block + Au::from_f32_px(y),
                 ));
-            }
-            if vertices.len() < 3 {
-                return None;
             }
             Some(ShapeContour::Polygon {
                 vertices,
@@ -696,6 +771,8 @@ pub(crate) fn resolve_contour(
             if raw_vertices.len() < 3 {
                 return None;
             }
+            let raw_vertices =
+                offset_polygon_mitered(&raw_vertices, shape_margin.to_f32_px());
             let mut vertices: Vec<(Au, Au)> = Vec::with_capacity(raw_vertices.len());
             let mut min_block = f32::INFINITY;
             let mut max_block = f32::NEG_INFINITY;
