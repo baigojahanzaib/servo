@@ -1363,7 +1363,8 @@ impl SequentialLayoutState {
                     style::values::computed::basic_shape::BasicShape::Circle(_) |
                         style::values::computed::basic_shape::BasicShape::Ellipse(_) |
                         style::values::computed::basic_shape::BasicShape::Rect(_) |
-                        style::values::computed::basic_shape::BasicShape::Polygon(_)
+                        style::values::computed::basic_shape::BasicShape::Polygon(_) |
+                        style::values::computed::basic_shape::BasicShape::PathOrShape(_)
                 )
             },
             _ => false,

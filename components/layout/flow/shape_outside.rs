@@ -346,6 +346,199 @@ fn basic_shape_geometry(
     Some((center_inline, center_block, radius_inline, radius_block))
 }
 
+/// Flatten a sequence of path/shape commands into a polygon vertex list in
+/// reference-box coordinates (CSS pixels, physical x/y). Curves are flattened
+/// with fixed subdivision; arcs degrade to straight lines (not yet precise).
+/// `resolve_position` maps an absolute position to x/y, `resolve_coord_x` /
+/// `resolve_coord_y` resolve by-coordinate length-percentage-like values per
+/// axis. Returns vertices or `None` if degenerate.
+fn flatten_shape_commands<Angle, AxisPosition, Position, LP>(
+    commands: &[style::values::generics::basic_shape::GenericShapeCommand<
+        Angle,
+        AxisPosition,
+        Position,
+        LP,
+    >],
+    resolve_position: &dyn Fn(&Position) -> (f32, f32),
+    resolve_axis: &dyn Fn(&AxisPosition, bool) -> f32,
+    resolve_coord: &dyn Fn(&LP, bool) -> f32,
+) -> Vec<(f32, f32)> {
+    use style::values::generics::basic_shape::{
+        AxisEndPoint, CommandEndPoint, ControlPoint, GenericShapeCommand as ShapeCommand,
+    };
+    fn endpoint<Position, LP>(
+        endpoint: &CommandEndPoint<Position, LP>,
+        pos: (f32, f32),
+        resolve_position: &dyn Fn(&Position) -> (f32, f32),
+        resolve_coord: &dyn Fn(&LP, bool) -> f32,
+    ) -> (f32, f32) {
+        match endpoint {
+            CommandEndPoint::ToPosition(position) => resolve_position(position),
+            CommandEndPoint::ByCoordinate(coord) => (
+                pos.0 + resolve_coord(&coord.x, true),
+                pos.1 + resolve_coord(&coord.y, false),
+            ),
+        }
+    }
+    fn control<Position, LP>(
+        control: &ControlPoint<Position, LP>,
+        pos: (f32, f32),
+        end: (f32, f32),
+        resolve_position: &dyn Fn(&Position) -> (f32, f32),
+        resolve_coord: &dyn Fn(&LP, bool) -> f32,
+    ) -> (f32, f32) {
+        match control {
+            ControlPoint::Absolute(position) => resolve_position(position),
+            ControlPoint::Relative(relative) => {
+                let base = match relative.reference {
+                    style::values::generics::basic_shape::ControlReference::Start => pos,
+                    style::values::generics::basic_shape::ControlReference::End => end,
+                    style::values::generics::basic_shape::ControlReference::Origin => (0.0, 0.0),
+                };
+                (
+                    base.0 + resolve_coord(&relative.coord.x, true),
+                    base.1 + resolve_coord(&relative.coord.y, false),
+                )
+            },
+        }
+    }
+    fn flatten_cubic(
+        vertices: &mut Vec<(f32, f32)>,
+        p0: (f32, f32),
+        c1: (f32, f32),
+        c2: (f32, f32),
+        p1: (f32, f32),
+        segments: usize,
+    ) {
+        for i in 1..=segments {
+            let t = i as f32 / segments as f32;
+            let mt = 1.0 - t;
+            let x = mt * mt * mt * p0.0 + 3.0 * mt * mt * t * c1.0 +
+                3.0 * mt * t * t * c2.0 +
+                t * t * t * p1.0;
+            let y = mt * mt * mt * p0.1 + 3.0 * mt * mt * t * c1.1 +
+                3.0 * mt * t * t * c2.1 +
+                t * t * t * p1.1;
+            vertices.push((x, y));
+        }
+    }
+    let mut vertices: Vec<(f32, f32)> = Vec::new();
+    let mut pos = (0.0f32, 0.0f32);
+    let mut subpath_start = (0.0f32, 0.0f32);
+    let mut last_cubic_control: Option<(f32, f32)> = None;
+    let mut last_quad_control: Option<(f32, f32)> = None;
+    for command in commands {
+        match command {
+            ShapeCommand::Move { point } => {
+                pos = endpoint(point, pos, resolve_position, resolve_coord);
+                subpath_start = pos;
+                vertices.push(pos);
+                last_cubic_control = None;
+                last_quad_control = None;
+            },
+            ShapeCommand::Line { point } => {
+                pos = endpoint(point, pos, resolve_position, resolve_coord);
+                vertices.push(pos);
+                last_cubic_control = None;
+                last_quad_control = None;
+            },
+            ShapeCommand::HLine { x } => {
+                pos.0 = match x {
+                    AxisEndPoint::ToPosition(axis) => resolve_axis(axis, true),
+                    AxisEndPoint::ByCoordinate(lp) => pos.0 + resolve_coord(lp, true),
+                };
+                vertices.push(pos);
+                last_cubic_control = None;
+                last_quad_control = None;
+            },
+            ShapeCommand::VLine { y } => {
+                pos.1 = match y {
+                    AxisEndPoint::ToPosition(axis) => resolve_axis(axis, false),
+                    AxisEndPoint::ByCoordinate(lp) => pos.1 + resolve_coord(lp, false),
+                };
+                vertices.push(pos);
+                last_cubic_control = None;
+                last_quad_control = None;
+            },
+            ShapeCommand::CubicCurve {
+                point,
+                control1,
+                control2,
+            } => {
+                let end = endpoint(point, pos, resolve_position, resolve_coord);
+                let c1 = control(control1, pos, end, resolve_position, resolve_coord);
+                let c2 = control(control2, pos, end, resolve_position, resolve_coord);
+                flatten_cubic(&mut vertices, pos, c1, c2, end, 12);
+                last_cubic_control = Some(c2);
+                last_quad_control = None;
+                pos = end;
+            },
+            ShapeCommand::SmoothCubic { point, control2 } => {
+                let end = endpoint(point, pos, resolve_position, resolve_coord);
+                let c1 = match last_cubic_control {
+                    Some(prev) => (2.0 * pos.0 - prev.0, 2.0 * pos.1 - prev.1),
+                    None => pos,
+                };
+                let c2 = control(control2, pos, end, resolve_position, resolve_coord);
+                flatten_cubic(&mut vertices, pos, c1, c2, end, 12);
+                last_cubic_control = Some(c2);
+                last_quad_control = None;
+                pos = end;
+            },
+            ShapeCommand::QuadCurve { point, control1 } => {
+                let end = endpoint(point, pos, resolve_position, resolve_coord);
+                let c = control(control1, pos, end, resolve_position, resolve_coord);
+                // Degree-elevate the quadratic to a cubic and reuse the flattener.
+                let c1 = (
+                    pos.0 + 2.0 * (c.0 - pos.0) / 3.0,
+                    pos.1 + 2.0 * (c.1 - pos.1) / 3.0,
+                );
+                let c2 = (
+                    end.0 + 2.0 * (c.0 - end.0) / 3.0,
+                    end.1 + 2.0 * (c.1 - end.1) / 3.0,
+                );
+                flatten_cubic(&mut vertices, pos, c1, c2, end, 8);
+                last_quad_control = Some(c);
+                last_cubic_control = None;
+                pos = end;
+            },
+            ShapeCommand::SmoothQuad { point } => {
+                let end = endpoint(point, pos, resolve_position, resolve_coord);
+                let c = match last_quad_control {
+                    Some(prev) => (2.0 * pos.0 - prev.0, 2.0 * pos.1 - prev.1),
+                    None => pos,
+                };
+                let c1 = (
+                    pos.0 + 2.0 * (c.0 - pos.0) / 3.0,
+                    pos.1 + 2.0 * (c.1 - pos.1) / 3.0,
+                );
+                let c2 = (
+                    end.0 + 2.0 * (c.0 - end.0) / 3.0,
+                    end.1 + 2.0 * (c.1 - end.1) / 3.0,
+                );
+                flatten_cubic(&mut vertices, pos, c1, c2, end, 8);
+                last_quad_control = Some(c);
+                last_cubic_control = None;
+                pos = end;
+            },
+            ShapeCommand::Arc { point, .. } => {
+                // Arc flattening is not yet implemented; approximate with a
+                // straight line to the endpoint.
+                pos = endpoint(point, pos, resolve_position, resolve_coord);
+                vertices.push(pos);
+                last_cubic_control = None;
+                last_quad_control = None;
+            },
+            ShapeCommand::Close => {
+                pos = subpath_start;
+                last_cubic_control = None;
+                last_quad_control = None;
+            },
+        }
+    }
+    vertices
+}
+
 /// Resolve a `shape-outside` basic shape into a [`ShapeContour`] in BFC
 /// coordinates. `reference_box_start_inline`/`reference_box_start_block` are the
 /// position of the reference box's start corner in BFC coordinates and
@@ -451,6 +644,68 @@ pub(crate) fn resolve_contour(
             }
             if vertices.len() < 3 {
                 return None;
+            }
+            Some(ShapeContour::Polygon {
+                vertices,
+                block_start: reference_box_start_block + Au::from_f32_px(min_block),
+                block_end: reference_box_start_block + Au::from_f32_px(max_block),
+            })
+        },
+        BasicShape::PathOrShape(path_or_shape) => {
+            // shape-margin requires mitered offsetting of the flattened
+            // contour, which is not yet implemented (as for polygon()).
+            use style::values::computed::basic_shape::PathOrShapeFunction;
+            use style::values::generics::basic_shape::GenericPathOrShapeFunction;
+            let inline_basis = Length::new(reference_box_inline.to_f32_px());
+            let block_basis = Length::new(reference_box_block.to_f32_px());
+            let raw_vertices: Vec<(f32, f32)> = match path_or_shape {
+                GenericPathOrShapeFunction::Path(path) => {
+                    // SVG path coordinates are unitless numbers in px in the
+                    // reference box's coordinate space; normalize first to
+                    // make every command absolute.
+                    let normalized = path.path.normalize(false);
+                    flatten_shape_commands(
+                        normalized.commands(),
+                        &|position: &style::values::specified::svg_path::SVGPathPosition| {
+                            (position.horizontal, position.vertical)
+                        },
+                        &|axis: &f32, _is_x| *axis,
+                        &|coord: &f32, _is_x| *coord,
+                    )
+                },
+                GenericPathOrShapeFunction::Shape(shape) => {
+                    flatten_shape_commands(
+                        shape.commands(),
+                        &|position: &Position| {
+                            (
+                                position.horizontal.resolve(inline_basis).px(),
+                                position.vertical.resolve(block_basis).px(),
+                            )
+                        },
+                        &|axis: &style::values::computed::LengthPercentage, is_x| {
+                            let basis = if is_x { inline_basis } else { block_basis };
+                            axis.resolve(basis).px()
+                        },
+                        &|coord: &style::values::computed::LengthPercentage, is_x| {
+                            let basis = if is_x { inline_basis } else { block_basis };
+                            coord.resolve(basis).px()
+                        },
+                    )
+                },
+            };
+            if raw_vertices.len() < 3 {
+                return None;
+            }
+            let mut vertices: Vec<(Au, Au)> = Vec::with_capacity(raw_vertices.len());
+            let mut min_block = f32::INFINITY;
+            let mut max_block = f32::NEG_INFINITY;
+            for (x, y) in raw_vertices {
+                min_block = min_block.min(y);
+                max_block = max_block.max(y);
+                vertices.push((
+                    reference_box_start_inline + Au::from_f32_px(mirror(x)),
+                    reference_box_start_block + Au::from_f32_px(y),
+                ));
             }
             Some(ShapeContour::Polygon {
                 vertices,
