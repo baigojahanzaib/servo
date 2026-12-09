@@ -360,6 +360,7 @@ impl Arbitrary for FloatInput {
                     FloatSide::InlineEnd
                 },
                 clear: new_clear(clear),
+                has_shape_outside: false,
             },
             ceiling: Au::from_f32_px(ceiling as f32),
             containing_block_info: ContainingBlockPositionInfo::new_with_inline_offsets(
