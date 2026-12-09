@@ -1050,6 +1050,34 @@ impl FloatBox {
         if let style::values::computed::basic_shape::ShapeOutside::Image(image) =
             &self.contents.base.style.get_box().shape_outside
         {
+            if let style::values::computed::image::Image::Gradient(gradient) = image {
+                // Gradients have no intrinsic size: they render into the
+                // element's content box, so rasterize directly at content-box
+                // pixel resolution (capped to bound cost). Registration then
+                // scales by a factor of one.
+                let writing_mode = self.contents.base.style.writing_mode;
+                let border = LogicalSides::from_physical(&result.fragment.border(), writing_mode);
+                let padding = LogicalSides::from_physical(&result.fragment.padding(), writing_mode);
+                let content_inline = result.logical_rect.size.inline - border.inline_start -
+                    border.inline_end - padding.inline_start - padding.inline_end;
+                let content_block = result.logical_rect.size.block - border.block_start -
+                    border.block_end - padding.block_start - padding.block_end;
+                let raster_width = content_inline.to_f32_px().round().max(0.0).min(1024.0) as u32;
+                let raster_height = content_block.to_f32_px().round().max(0.0).min(1024.0) as u32;
+                if raster_width > 0 && raster_height > 0 {
+                    let threshold = self.contents.base.style.get_box().shape_image_threshold;
+                    let rows = super::shape_outside::rasterize_gradient_rows(
+                        gradient,
+                        raster_width,
+                        raster_height,
+                        threshold,
+                    );
+                    if !rows.is_empty() {
+                        result.fragment.shape_outside_image_rows =
+                            Some(std::sync::Arc::new((rows, raster_width, raster_height)));
+                    }
+                }
+            }
             if let style::values::computed::image::Image::Url(
                 style::values::computed::url::ComputedUrl::Valid(image_url),
             ) = image
@@ -1324,15 +1352,27 @@ impl SequentialLayoutState {
                 .px(),
         );
         let inline_scale = content_size.inline.to_f32_px() / *image_width as f32;
+        // Rows are extracted in physical image x-coordinates; in rtl (or
+        // vertical) writing modes the logical inline axis runs against
+        // physical x, so mirror the extents into logical-inline space.
+        // Only horizontal rtl mirrors x into the inline axis; vertical
+                    // modes (unsupported engine-wide) keep the legacy pass-through.
+                    let inline_reversed = !writing_mode.is_vertical() && !writing_mode.is_bidi_ltr();
+        let image_width_f32 = *image_width as f32;
         let scaled_rows: Vec<Option<(Au, Au)>> = pixel_rows
             .iter()
             .map(|row| {
                 row.map(|(min_x, max_x)| {
+                    let (logical_min, logical_max) = if inline_reversed {
+                        (image_width_f32 - max_x, image_width_f32 - min_x)
+                    } else {
+                        (min_x, max_x)
+                    };
                     (
                         content_start.inline +
-                            Au::from_f32_px(min_x * inline_scale) - shape_margin,
+                            Au::from_f32_px(logical_min * inline_scale) - shape_margin,
                         content_start.inline +
-                            Au::from_f32_px(max_x * inline_scale) + shape_margin,
+                            Au::from_f32_px(logical_max * inline_scale) + shape_margin,
                     )
                 })
             })

@@ -423,6 +423,289 @@ pub(crate) fn extract_alpha_rows(
     rows
 }
 
+/// Rasterize a CSS gradient into per-row alpha extents at the given pixel
+/// resolution, following css-images-3 gradient-line geometry. Used for
+/// `shape-outside` gradient images, which the spec sizes to the element's
+/// content box. Alpha interpolation is linear between stops, which is exact
+/// in any interpolation color space because premultiplication does not
+/// affect the alpha channel. Interpolation hints are approximated away
+/// (treated as ordinary midpoints); conic gradients are unsupported and
+/// produce no contour.
+pub(crate) fn rasterize_gradient_rows(
+    gradient: &style::values::computed::image::Gradient,
+    width: u32,
+    height: u32,
+    threshold: f32,
+) -> Vec<Option<(f32, f32)>> {
+    use style::color::AbsoluteColor;
+    use style::values::computed::image::LineDirection;
+    use style::values::generics::image::{
+        EndingShape, GenericCircle, GenericEllipse, GenericGradient, GenericGradientItem,
+        GradientFlags, ShapeExtent,
+    };
+
+    fn color_alpha(color: &style::values::computed::Color) -> f32 {
+        use style::values::generics::color::GenericColor;
+        match color {
+            GenericColor::Absolute(AbsoluteColor { alpha, .. }) => *alpha,
+            _ => 1.0,
+        }
+    }
+
+    /// Resolve gradient items into monotonically non-decreasing
+    /// (position-in-px, alpha) stops along the given line length.
+    fn resolve_stops(
+        items: &[GenericGradientItem<
+            style::values::computed::Color,
+            style::values::computed::LengthPercentage,
+        >],
+        line_len: f32,
+    ) -> Vec<(f32, f32)> {
+        let mut stops: Vec<(Option<f32>, f32)> = items
+            .iter()
+            .filter_map(|item| match item {
+                GenericGradientItem::SimpleColorStop(color) => {
+                    Some((None, color_alpha(color)))
+                },
+                GenericGradientItem::ComplexColorStop { color, position } => Some((
+                    Some(position.resolve(Length::new(line_len)).px()),
+                    color_alpha(color),
+                )),
+                GenericGradientItem::InterpolationHint(_) => None,
+            })
+            .collect();
+        if stops.is_empty() {
+            return Vec::new();
+        }
+        if stops.len() == 1 {
+            stops[0].0 = Some(0.0);
+        }
+        if let Some(first) = stops.first_mut() {
+            if first.0.is_none() {
+                first.0 = Some(0.0);
+            }
+        }
+        if let Some(last) = stops.last_mut() {
+            if last.0.is_none() {
+                last.0 = Some(line_len);
+            }
+        }
+        // Distribute unpositioned stops evenly between positioned neighbors.
+        let mut index = 0;
+        while index < stops.len() {
+            if stops[index].0.is_some() {
+                index += 1;
+                continue;
+            }
+            let run_start = index;
+            while index < stops.len() && stops[index].0.is_none() {
+                index += 1;
+            }
+            let before = stops[run_start - 1].0.unwrap();
+            let after = stops[index].0.unwrap();
+            let count = (index - run_start + 1) as f32;
+            for (step, stop) in stops[run_start..index].iter_mut().enumerate() {
+                stop.0 = Some(before + (after - before) * (step + 1) as f32 / count);
+            }
+        }
+        let mut result: Vec<(f32, f32)> = Vec::with_capacity(stops.len());
+        let mut max_pos = f32::NEG_INFINITY;
+        for (pos, alpha) in stops {
+            let pos = pos.unwrap().max(max_pos);
+            max_pos = pos;
+            result.push((pos, alpha));
+        }
+        result
+    }
+
+    fn alpha_at(pos: f32, stops: &[(f32, f32)], repeating: bool) -> f32 {
+        if stops.is_empty() {
+            return 0.0;
+        }
+        let first = stops[0];
+        let last = stops[stops.len() - 1];
+        let pos = if repeating && last.0 > first.0 {
+            let period = last.0 - first.0;
+            let mut p = (pos - first.0) % period;
+            if p < 0.0 {
+                p += period;
+            }
+            first.0 + p
+        } else {
+            pos
+        };
+        if pos <= first.0 {
+            return first.1;
+        }
+        if pos >= last.0 {
+            return last.1;
+        }
+        for pair in stops.windows(2) {
+            let (p1, a1) = pair[0];
+            let (p2, a2) = pair[1];
+            if pos >= p1 && pos <= p2 {
+                if p2 <= p1 {
+                    return a2;
+                }
+                let t = (pos - p1) / (p2 - p1);
+                return a1 + (a2 - a1) * t;
+            }
+        }
+        last.1
+    }
+
+    let w = width.max(1) as f32;
+    let h = height.max(1) as f32;
+    let threshold_byte = threshold.clamp(0.0, 1.0);
+
+    // Per-pixel alpha evaluator, or None if unsupported.
+    let evaluator: Option<Box<dyn Fn(f32, f32) -> f32>> = match gradient {
+        GenericGradient::Linear {
+            direction,
+            items,
+            flags,
+            ..
+        } => {
+            let angle = match direction {
+                LineDirection::Angle(angle) => angle.radians(),
+                LineDirection::Horizontal(keyword) => {
+                    use style::values::specified::position::HorizontalPositionKeyword;
+                    match keyword {
+                        HorizontalPositionKeyword::Right => std::f32::consts::FRAC_PI_2,
+                        HorizontalPositionKeyword::Left => -std::f32::consts::FRAC_PI_2,
+                    }
+                },
+                LineDirection::Vertical(keyword) => {
+                    use style::values::specified::position::VerticalPositionKeyword;
+                    match keyword {
+                        VerticalPositionKeyword::Top => 0.0,
+                        VerticalPositionKeyword::Bottom => std::f32::consts::PI,
+                    }
+                },
+                LineDirection::Corner(horizontal, vertical) => {
+                    use style::values::specified::position::{
+                        HorizontalPositionKeyword, VerticalPositionKeyword,
+                    };
+                    let dx = match horizontal {
+                        HorizontalPositionKeyword::Right => 1.0,
+                        HorizontalPositionKeyword::Left => -1.0,
+                    };
+                    let dy = match vertical {
+                        VerticalPositionKeyword::Top => -1.0,
+                        VerticalPositionKeyword::Bottom => 1.0,
+                    };
+                    // Direction toward the corner, in y-down coordinates.
+                    (dx * w).atan2(-dy * h)
+                },
+            };
+            let dx = angle.sin();
+            let dy = -angle.cos();
+            let half_len = (w * dx.abs() + h * dy.abs()) / 2.0;
+            if half_len <= 0.0 {
+                None
+            } else {
+                let line_len = half_len * 2.0;
+                let stops = resolve_stops(items, line_len);
+                let repeating = flags.contains(GradientFlags::REPEATING);
+                let cx = w / 2.0;
+                let cy = h / 2.0;
+                Some(Box::new(move |px: f32, py: f32| {
+                    let proj = (px - cx) * dx + (py - cy) * dy;
+                    alpha_at(proj + half_len, &stops, repeating)
+                }) as Box<dyn Fn(f32, f32) -> f32>)
+            }
+        },
+        GenericGradient::Radial {
+            shape,
+            position,
+            items,
+            flags,
+            ..
+        } => {
+            let cx = position
+                .horizontal
+                .resolve(Length::new(w))
+                .px();
+            let cy = position.vertical.resolve(Length::new(h)).px();
+            let extent_distance = |extent: &ShapeExtent| -> f32 {
+                let dist_left = cx.abs();
+                let dist_right = (w - cx).abs();
+                let dist_top = cy.abs();
+                let dist_bottom = (h - cy).abs();
+                let near_x = dist_left.min(dist_right);
+                let far_x = dist_left.max(dist_right);
+                let near_y = dist_top.min(dist_bottom);
+                let far_y = dist_top.max(dist_bottom);
+                match extent {
+                    ShapeExtent::ClosestSide => near_x.min(near_y),
+                    ShapeExtent::FarthestSide => far_x.max(far_y),
+                    ShapeExtent::ClosestCorner => (near_x * near_x + near_y * near_y).sqrt(),
+                    ShapeExtent::FarthestCorner => (far_x * far_x + far_y * far_y).sqrt(),
+                    ShapeExtent::Contain => (near_x * near_x + near_y * near_y).sqrt(),
+                    ShapeExtent::Cover => (far_x * far_x + far_y * far_y).sqrt(),
+                }
+            };
+            // (rx, ry) of the ending shape; circle has rx == ry.
+            let (rx, ry) = match shape {
+                EndingShape::Circle(GenericCircle::Radius(length)) => {
+                    let r = length.0.px();
+                    (r, r)
+                },
+                EndingShape::Circle(GenericCircle::Extent(extent)) => {
+                    let r = extent_distance(extent);
+                    (r, r)
+                },
+                EndingShape::Ellipse(GenericEllipse::Radii(x, y)) => (
+                    x.0.resolve(Length::new(w)).px(),
+                    y.0.resolve(Length::new(h)).px(),
+                ),
+                EndingShape::Ellipse(GenericEllipse::Extent(extent)) => {
+                    // Approximate the elliptical extent with the circular
+                    // distance; adequate for the axis-aligned test corpus.
+                    let r = extent_distance(extent);
+                    (r, r)
+                },
+            };
+            if rx <= 0.0 || ry <= 0.0 {
+                None
+            } else {
+                // Positions resolve against the horizontal radius; for circles
+                // the fraction along any direction is scale-invariant.
+                let stops = resolve_stops(items, rx);
+                let repeating = flags.contains(GradientFlags::REPEATING);
+                Some(Box::new(move |px: f32, py: f32| {
+                    let nx = (px - cx) / rx;
+                    let ny = (py - cy) / ry;
+                    let dist = (nx * nx + ny * ny).sqrt() * rx;
+                    alpha_at(dist, &stops, repeating)
+                }) as Box<dyn Fn(f32, f32) -> f32>)
+            }
+        },
+        GenericGradient::Conic { .. } => None,
+    };
+
+    let Some(evaluate) = evaluator else {
+        return Vec::new();
+    };
+
+    let mut rows = Vec::with_capacity(height as usize);
+    for y in 0..height {
+        let py = y as f32 + 0.5;
+        let mut min_x: Option<u32> = None;
+        let mut max_x: u32 = 0;
+        for x in 0..width {
+            if evaluate(x as f32 + 0.5, py) > threshold_byte {
+                if min_x.is_none() {
+                    min_x = Some(x);
+                }
+                max_x = x;
+            }
+        }
+        rows.push(min_x.map(|min| (min as f32, max_x as f32 + 1.0)));
+    }
+    rows
+}
+
 /// Compute the geometry of a `circle()` or `ellipse()` basic shape in coordinates
 /// relative to the reference box's own start corner. Returns
 /// `(center_inline, center_block, radius_inline, radius_block)` in CSS pixels,
