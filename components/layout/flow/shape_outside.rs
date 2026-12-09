@@ -47,6 +47,19 @@ pub(crate) struct ShapedFloat {
     pub side: FloatSide,
     /// The contour geometry in BFC coordinates.
     pub contour: ShapeContour,
+    /// The block start of the float's rectangular margin box, in BFC coordinates.
+    /// Other floats still place against the margin box per CSS 2.1, so the
+    /// rectangle is needed for float-vs-float placement even though inline
+    /// content wraps around the contour.
+    pub rect_block_start: Au,
+    /// The block end of the float's rectangular margin box, in BFC coordinates.
+    pub rect_block_end: Au,
+    /// The margin box inline-start edge position, measured from the BFC
+    /// inline-start edge.
+    pub rect_inline_start: Au,
+    /// The margin box inline-end edge position, measured from the BFC
+    /// inline-start edge.
+    pub rect_inline_end: Au,
 }
 
 impl ShapeContour {
@@ -85,6 +98,8 @@ impl ShapeContour {
         block_start: Au,
         block_end: Au,
         side: FloatSide,
+        rect_inline_start: Au,
+        rect_inline_end: Au,
     ) -> Option<Au> {
         let center_block = match *self {
             ShapeContour::Ellipse { center_block, .. } => center_block,
@@ -107,8 +122,10 @@ impl ShapeContour {
             }
         }
         max_half_width.map(|(center_inline, half_width)| match side {
-            FloatSide::InlineStart => center_inline + half_width,
-            FloatSide::InlineEnd => center_inline - half_width,
+            // The contour is clipped to the margin box, so its edges never
+            // extend beyond the rectangle's inline edges.
+            FloatSide::InlineStart => (center_inline + half_width).min(rect_inline_end),
+            FloatSide::InlineEnd => (center_inline - half_width).max(rect_inline_start),
         })
     }
 }
