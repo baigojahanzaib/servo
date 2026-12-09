@@ -4047,12 +4047,20 @@ impl Document {
             self.accessibility_data.borrow().has_pending_accessibility_damage();
         let (reflow_phases, statistics) = if layout_needed {
             let result = self.window().reflow(cx, ReflowGoal::UpdateTheRendering);
-            self.current_display_list_epoch.set(current_rendering_epoch);
-            self.window().paint_api().update_epoch(
-                self.webview_id(),
-                pipeline_id,
-                current_rendering_epoch,
-            );
+            // Publish the display list epoch only when this reflow actually
+            // built a display list: the epoch is a display list version, and
+            // publishing a listless epoch leaves screenshot readiness waiting
+            // for a list that will never arrive. Reflows can run without a
+            // display list build e.g. when a synchronous scroll reflow already
+            // rebuilt the tree for the same content.
+            if result.0.contains(ReflowPhasesRun::BuiltDisplayList) {
+                self.current_display_list_epoch.set(current_rendering_epoch);
+                self.window().paint_api().update_epoch(
+                    self.webview_id(),
+                    pipeline_id,
+                    current_rendering_epoch,
+                );
+            }
             result
         } else {
             Default::default()
