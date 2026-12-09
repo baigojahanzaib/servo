@@ -1483,6 +1483,20 @@ spec = "https://drafts.csswg.org/css-flexbox/#order-property"
 servo_restyle_damage = "rebuild_box"
 affects = "layout"
 
+[orphans]
+type = "PositiveInteger"
+initial = "computed::PositiveInteger::from(2)"
+struct = "inherited_box"
+spec = "https://drafts.csswg.org/css-break/#propdef-orphans"
+affects = "layout"
+
+[widows]
+type = "PositiveInteger"
+initial = "computed::PositiveInteger::from(2)"
+struct = "inherited_box"
+spec = "https://drafts.csswg.org/css-break/#propdef-widows"
+affects = "layout"
+
 [outline-color]
 type = "Color"
 initial = "computed_value::T::currentcolor()"
