@@ -381,6 +381,10 @@ flags = "SCROLL_LINKED_EFFECTIVE"
 sub_properties = ["background-position-x", "background-position-y"]
 spec = "https://drafts.csswg.org/css-backgrounds-4/#the-background-position"
 
+[mask-border]
+sub_properties = ["mask-border-outset", "mask-border-repeat", "mask-border-slice", "mask-border-source", "mask-border-width"]
+spec = "https://drafts.fxtf.org/css-masking-1/#propdef-mask-border"
+
 [mask]
 sub_properties = ["mask-mode", "mask-repeat", "mask-clip", "mask-origin", "mask-composite", "mask-position-x", "mask-position-y", "mask-size", "mask-image"]
 spec = "https://drafts.fxtf.org/css-masking/#propdef-mask"
