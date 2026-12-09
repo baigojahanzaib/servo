@@ -2192,6 +2192,7 @@ impl<'a> BuilderForBoxFragment<'a> {
         if !self.fragment.is_table_grid_with_collapsed_borders() {
             self.build_border(builder, state);
         }
+        self.build_gap_rules(builder, state);
         self.build_empty_editable_caret(builder, state);
 
         let overflow = self
@@ -2681,6 +2682,306 @@ impl<'a> BuilderForBoxFragment<'a> {
                 row_sum += *row_size;
             }
             column_sum += *column_size;
+        }
+    }
+
+
+    /// Paint css-gaps-1 gap decorations (rules) for grid containers.
+    /// <https://drafts.csswg.org/css-gaps-1/#gap-decoration-painting>
+    fn build_gap_rules(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
+        use style::values::computed::BorderStyle as ComputedBorderStyle;
+        use style::values::generics::gap_rule::{
+            GenericGapList, GenericGapListItem, GenericGapRepeatCount,
+        };
+
+        let style = self.fragment.style();
+        let column = style.get_column();
+
+        /// Expand a gap-decoration value list to exactly `gap_count` values
+        /// per the spec's assignment algorithm: integer repeaters expand,
+        /// a lone auto repeater fills the middle, and a list without an
+        /// auto repeater cycles over the gaps.
+        /// <https://drafts.csswg.org/css-gaps-1/#assigning-gap-decoration-values>
+        fn expand_gap_values<T: Clone>(
+            list: &GenericGapList<T, style::values::computed::PositiveInteger>,
+            gap_count: usize,
+        ) -> Vec<T> {
+            let mut leading: Vec<T> = Vec::new();
+            let mut trailing: Vec<T> = Vec::new();
+            let mut auto_values: Option<Vec<T>> = None;
+            for item in list.0.iter() {
+                let target = if auto_values.is_some() {
+                    &mut trailing
+                } else {
+                    &mut leading
+                };
+                match item {
+                    GenericGapListItem::Simple(value) => target.push(value.clone()),
+                    GenericGapListItem::Repeat { count, values } => match count {
+                        GenericGapRepeatCount::Auto => {
+                            auto_values = Some(values.iter().cloned().collect());
+                        },
+                        GenericGapRepeatCount::Count(count) => {
+                            for _ in 0..count.0 {
+                                target.extend(values.iter().cloned());
+                            }
+                        },
+                    },
+                }
+            }
+            let mut result = Vec::with_capacity(gap_count);
+            match auto_values {
+                None => {
+                    if leading.is_empty() {
+                        return result;
+                    }
+                    for index in 0..gap_count {
+                        result.push(leading[index % leading.len()].clone());
+                    }
+                },
+                Some(auto_values) => {
+                    let trailing_count = trailing.len();
+                    for value in leading.iter().take(gap_count) {
+                        result.push(value.clone());
+                    }
+                    let trailing_start = gap_count.saturating_sub(trailing_count);
+                    let auto_end = trailing_start.max(result.len());
+                    if !auto_values.is_empty() {
+                        for index in result.len()..auto_end {
+                            let cycle_index = index - leading.len().min(gap_count);
+                            result
+                                .push(auto_values[cycle_index % auto_values.len()].clone());
+                        }
+                    }
+                    for index in trailing_start..gap_count {
+                        result.push(trailing[index - trailing_start].clone());
+                    }
+                },
+            }
+            result
+        }
+
+        /// Whether every value in a style list is `none` (or the list is
+        /// empty), meaning no decoration is painted in that axis.
+        fn styles_all_none(
+            list: &GenericGapList<
+                ComputedBorderStyle,
+                style::values::computed::PositiveInteger,
+            >,
+        ) -> bool {
+            list.0.iter().all(|item| match item {
+                GenericGapListItem::Simple(style) => {
+                    *style == ComputedBorderStyle::None ||
+                        *style == ComputedBorderStyle::Hidden
+                },
+                GenericGapListItem::Repeat { values, .. } => values.iter().all(|style| {
+                    *style == ComputedBorderStyle::None ||
+                        *style == ComputedBorderStyle::Hidden
+                }),
+            })
+        }
+
+        let paint_columns = !styles_all_none(&column.column_rule_style);
+        let paint_rows = !styles_all_none(&column.row_rule_style);
+        if !paint_columns && !paint_rows {
+            return;
+        }
+
+        let Some(grid_info) = self.fragment.grid_info() else {
+            return;
+        };
+        let columns = &grid_info.info.columns.positions;
+        let rows = &grid_info.info.rows.positions;
+        if columns.len() < 2 && rows.len() < 2 {
+            return;
+        }
+
+        let origin_x = self.border_rect.min.x;
+        let origin_y = self.border_rect.min.y;
+
+        // The vertical extent of column rules spans the row tracks, and
+        // vice versa.
+        let column_rule_extent = rows
+            .first()
+            .zip(rows.last())
+            .map(|(first, last)| (first.start, last.end));
+        let row_rule_extent = columns
+            .first()
+            .zip(columns.last())
+            .map(|(first, last)| (first.start, last.end));
+
+        struct ResolvedRule {
+            width: f32,
+            style: ComputedBorderStyle,
+            color: style::color::AbsoluteColor,
+        }
+
+        let paint_axis = |
+            builder: &mut DisplayListBuilder,
+            state: &TraversalState,
+            border_rect: units::LayoutRect,
+            positions: &[taffy::Line<f32>],
+            extent: Option<(f32, f32)>,
+            widths: Vec<app_units::Au>,
+            styles: Vec<ComputedBorderStyle>,
+            colors: Vec<style::values::computed::Color>,
+            horizontal_rules: bool,
+            style_for_wr: &ComputedValues,
+        | {
+            let Some((extent_start, extent_end)) = extent else {
+                return;
+            };
+            let gap_count = positions.len().saturating_sub(1);
+            for index in 0..gap_count {
+                let rule = ResolvedRule {
+                    width: widths[index].to_f32_px(),
+                    style: styles[index],
+                    color: style_for_wr.resolve_color(&colors[index]),
+                };
+                if rule.width <= 0.0 {
+                    continue;
+                }
+                let gap_start = positions[index].end;
+                let gap_end = positions[index + 1].start;
+                let center = (gap_start + gap_end) / 2.0;
+                let rule_start = center - rule.width / 2.0;
+                let (origin, size) = if horizontal_rules {
+                    // Row rules are horizontal lines: span inline extent.
+                    (
+                        units::LayoutPoint::new(
+                            border_rect.min.x + extent_start,
+                            border_rect.min.y + rule_start,
+                        ),
+                        units::LayoutSize::new(extent_end - extent_start, rule.width),
+                    )
+                } else {
+                    (
+                        units::LayoutPoint::new(
+                            border_rect.min.x + rule_start,
+                            border_rect.min.y + extent_start,
+                        ),
+                        units::LayoutSize::new(rule.width, extent_end - extent_start),
+                    )
+                };
+                let rect = units::LayoutRect::from_origin_and_size(origin, size);
+                if rect.size().width <= 0.0 || rect.size().height <= 0.0 {
+                    continue;
+                }
+                let common = builder.common_properties(state, rect, style_for_wr);
+                let color = rgba(rule.color.clone());
+                if rule.style == ComputedBorderStyle::Solid {
+                    builder.wr().push_rect(&common, rect, color);
+                } else {
+                    // Non-solid styles paint as a thin border strip so that
+                    // webrender applies the appropriate shading/dashing.
+                    let (widths, details) = if horizontal_rules {
+                        (
+                            units::LayoutSideOffsets::new(0.0, 0.0, rule.width, 0.0),
+                            wr::BorderDetails::Normal(wr::NormalBorder {
+                                top: wr::BorderSide {
+                                    color,
+                                    style: wr::BorderStyle::None,
+                                },
+                                right: wr::BorderSide {
+                                    color,
+                                    style: wr::BorderStyle::None,
+                                },
+                                bottom: wr::BorderSide {
+                                    color,
+                                    style: match rule.style {
+                                ComputedBorderStyle::None => wr::BorderStyle::None,
+                                ComputedBorderStyle::Solid => wr::BorderStyle::Solid,
+                                ComputedBorderStyle::Double => wr::BorderStyle::Double,
+                                ComputedBorderStyle::Dotted => wr::BorderStyle::Dotted,
+                                ComputedBorderStyle::Dashed => wr::BorderStyle::Dashed,
+                                ComputedBorderStyle::Hidden => wr::BorderStyle::Hidden,
+                                ComputedBorderStyle::Groove => wr::BorderStyle::Groove,
+                                ComputedBorderStyle::Ridge => wr::BorderStyle::Ridge,
+                                ComputedBorderStyle::Inset => wr::BorderStyle::Inset,
+                                ComputedBorderStyle::Outset => wr::BorderStyle::Outset,
+                            },
+                                },
+                                left: wr::BorderSide {
+                                    color,
+                                    style: wr::BorderStyle::None,
+                                },
+                                radius: wr::BorderRadius::zero(),
+                                do_aa: true,
+                            }),
+                        )
+                    } else {
+                        (
+                            units::LayoutSideOffsets::new(0.0, 0.0, 0.0, rule.width),
+                            wr::BorderDetails::Normal(wr::NormalBorder {
+                                top: wr::BorderSide {
+                                    color,
+                                    style: wr::BorderStyle::None,
+                                },
+                                right: wr::BorderSide {
+                                    color,
+                                    style: wr::BorderStyle::None,
+                                },
+                                bottom: wr::BorderSide {
+                                    color,
+                                    style: wr::BorderStyle::None,
+                                },
+                                left: wr::BorderSide {
+                                    color,
+                                    style: match rule.style {
+                                ComputedBorderStyle::None => wr::BorderStyle::None,
+                                ComputedBorderStyle::Solid => wr::BorderStyle::Solid,
+                                ComputedBorderStyle::Double => wr::BorderStyle::Double,
+                                ComputedBorderStyle::Dotted => wr::BorderStyle::Dotted,
+                                ComputedBorderStyle::Dashed => wr::BorderStyle::Dashed,
+                                ComputedBorderStyle::Hidden => wr::BorderStyle::Hidden,
+                                ComputedBorderStyle::Groove => wr::BorderStyle::Groove,
+                                ComputedBorderStyle::Ridge => wr::BorderStyle::Ridge,
+                                ComputedBorderStyle::Inset => wr::BorderStyle::Inset,
+                                ComputedBorderStyle::Outset => wr::BorderStyle::Outset,
+                            },
+                                },
+                                radius: wr::BorderRadius::zero(),
+                                do_aa: true,
+                            }),
+                        )
+                    };
+                    builder.wr().push_border(&common, rect, widths, details);
+                }
+            }
+        };
+
+        let column_gap_count = columns.len().saturating_sub(1);
+        let row_gap_count = rows.len().saturating_sub(1);
+
+        let col_widths = expand_gap_values(&column.column_rule_width, column_gap_count);
+        let col_styles = expand_gap_values(&column.column_rule_style, column_gap_count);
+        let col_colors = expand_gap_values(&column.column_rule_color, column_gap_count);
+        let row_widths = expand_gap_values(&column.row_rule_width, row_gap_count);
+        let row_styles = expand_gap_values(&column.row_rule_style, row_gap_count);
+        let row_colors = expand_gap_values(&column.row_rule_color, row_gap_count);
+
+        // rule-overlap controls which axis' rules paint on top;
+        // row-over-column (the initial value) paints rows last.
+        let rows_on_top = column.rule_overlap ==
+            style::values::computed::column::GapRuleOverlap::RowOverColumn;
+        let _ = (origin_x, origin_y);
+
+        let border_rect = self.border_rect;
+        if !rows_on_top {
+            paint_axis(
+                builder, state, border_rect, rows, row_rule_extent,
+                row_widths.clone(), row_styles.clone(), row_colors.clone(), true, style,
+            );
+        }
+        paint_axis(
+            builder, state, border_rect, columns, column_rule_extent,
+            col_widths, col_styles, col_colors, false, style,
+        );
+        if rows_on_top {
+            paint_axis(
+                builder, state, border_rect, rows, row_rule_extent,
+                row_widths, row_styles, row_colors, true, style,
+            );
         }
     }
 
