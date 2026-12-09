@@ -441,11 +441,26 @@ impl FloatContext {
                 .max(self.clear_inline_end_position),
         };
 
-        // Find the first band this float fits in.
+        // Find the first band this float fits in. Floats with `shape-outside`
+        // contours do not appear in the bands (inline content wraps their contour
+        // rather than their rectangle), but other floats must still avoid their
+        // rectangular margin boxes per CSS 2.1 — so the band under consideration
+        // is tightened with the rectangular intrusion of any shaped floats that
+        // overlap the object's block range before the fit check.
         let mut first_band = self.bands.find(ceiling).unwrap();
-        while !first_band.object_fits(object, &self.containing_block_info) {
+        loop {
+            let effective_band =
+                self.band_with_shaped_rectangular_intrusion(first_band, object.size.block);
+            if effective_band.object_fits(object, &self.containing_block_info) {
+                first_band = effective_band;
+                break;
+            }
             let next_band = self.bands.find_next(first_band.top).unwrap();
             if next_band.top == MAX_AU {
+                first_band = self.band_with_shaped_rectangular_intrusion(
+                    first_band,
+                    object.size.block,
+                );
                 break;
             }
             first_band = next_band;
@@ -474,6 +489,46 @@ impl FloatContext {
                 }
             },
         }
+    }
+
+    /// Compute the effective band for object placement by tightening the band's
+    /// intrusion values with the rectangular margin boxes of any shaped floats
+    /// whose vertical extent overlaps an object of the given block size placed at
+    /// the top of the band.
+    fn band_with_shaped_rectangular_intrusion(
+        &self,
+        band: FloatBand,
+        object_block_size: Au,
+    ) -> FloatBand {
+        if self.shaped_floats.is_empty() {
+            return band;
+        }
+        let object_block_range = band.top..band.top + object_block_size;
+        let mut band = band;
+        for shaped_float in &self.shaped_floats {
+            if shaped_float.rect_block_end <= object_block_range.start ||
+                shaped_float.rect_block_start >= object_block_range.end
+            {
+                continue;
+            }
+            match shaped_float.side {
+                FloatSide::InlineStart => {
+                    let intrusion = shaped_float.rect_inline_end;
+                    band.inline_start = Some(match band.inline_start {
+                        Some(existing) => existing.max(intrusion),
+                        None => intrusion,
+                    });
+                },
+                FloatSide::InlineEnd => {
+                    let intrusion = shaped_float.rect_inline_start;
+                    band.inline_end = Some(match band.inline_end {
+                        Some(existing) => existing.min(intrusion),
+                        None => intrusion,
+                    });
+                },
+            }
+        }
+        band
     }
 
     /// Places a new float and adds it to the list. Returns the start corner of its margin box.
@@ -1210,11 +1265,27 @@ impl SequentialLayoutState {
                 ..
             } => (center_block - radius_block, center_block + radius_block),
         };
+        // Split the float bands at the contour's vertical boundaries. Even though
+        // shaped floats contribute no rectangular intrusion to the bands, the
+        // placement algorithm iterates over band boundaries when sliding objects
+        // downward — and the contour intrusion changes exactly at these positions,
+        // so objects must be able to stop there (for example full-width content
+        // that only fits below the contour but still beside the float).
+        for boundary in [block_start, block_end] {
+            let mut split_band = self.floats.bands.find(boundary).unwrap();
+            split_band.top = boundary;
+            self.floats.bands = self.floats.bands.insert(split_band);
+        }
+
         self.floats.shaped_floats.push(ShapedFloat {
             block_start,
             block_end,
             side,
             contour,
+            rect_block_start: margin_box_start_corner.block,
+            rect_block_end: margin_box_start_corner.block + margin_box_size.block,
+            rect_inline_start: margin_box_start_corner.inline,
+            rect_inline_end: margin_box_start_corner.inline + margin_box_size.inline,
         });
     }
 
