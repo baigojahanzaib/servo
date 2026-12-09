@@ -245,10 +245,6 @@ impl IntermediateComputedKeyframe {
         let guard = block.read_with(&guard);
         for declaration in guard.normal_declaration_iter() {
             if let PropertyDeclarationId::Longhand(id) = declaration.id() {
-                if id == LonghandId::Display {
-                    continue;
-                }
-
                 if !id.is_animatable() {
                     continue;
                 }
