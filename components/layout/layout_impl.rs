@@ -27,6 +27,7 @@ use layout_api::{
     LayoutConfig, LayoutDamage, LayoutElement, LayoutFactory, LayoutNode, NodeRenderingType,
     OffsetParentResponse, PhysicalSides, QueryMsg, ReflowGoal, ReflowPhasesRun, ReflowRequest,
     ReflowRequestAccessibility, ReflowRequestRestyle, ReflowResult, ReflowStatistics,
+    RestyleReason,
     ScrollContainerQueryFlags, ScrollContainerResponse, SegmentGranularity, TrustedNodeAddress,
     with_layout_state,
 };
@@ -1736,6 +1737,32 @@ impl LayoutThread {
             .restyle
             .as_ref()
             .is_some_and(|restyle| !restyle.pending_restyles.is_empty());
+        // Scroll-driven visibility re-evaluation requires the box tree
+        // rebuild below, but script scrolls never dirty styles: the reflow
+        // carries no restyle, the early return below would skip everything,
+        // and an empty traversal token would skip the rest. Synthesize a
+        // full-tree restyle with a subtree hint so the machinery reaches the
+        // rebuild path; the cascade re-runs but produces unchanged styles.
+        // This rare heavy path is gated on documents already known to be
+        // scroll-dependent.
+        let scroll_visibility_relayout = self.scroll_dependent_anchor_visibility.get() &&
+            matches!(reflow_request.reflow_goal, ReflowGoal::UpdateScrollNode(..));
+        if scroll_visibility_relayout {
+            if let Some(mut data) = unsafe { root_element.dangerous_style_element() }
+                .mutate_data()
+            {
+                data.hint.insert(RestyleHint::restyle_subtree());
+            }
+            if reflow_request.restyle.is_none() {
+                reflow_request.restyle = Some(ReflowRequestRestyle {
+                    reason: RestyleReason::DOMChanged,
+                    dirty_root: Some(root_element.as_node().trusted_node_address()),
+                    stylesheets_changed: false,
+                    stylesheets_force_invalidated: false,
+                    pending_restyles: Vec::new(),
+                });
+            }
+        }
         let mut snapshot_map = SnapshotMap::new();
         let _snapshot_setter = match reflow_request.restyle.as_mut() {
             Some(restyle) => SnapshotSetter::new(restyle, &mut snapshot_map),
@@ -1946,8 +1973,6 @@ impl LayoutThread {
         // as `@position-try` rule mutation, so drop and rebuild wholesale.
         // Script scrolls on anchor-dependent pages are the rare case this
         // heavy path is gated on.
-        let scroll_visibility_relayout = self.scroll_dependent_anchor_visibility.get() &&
-            matches!(reflow_request.reflow_goal, ReflowGoal::UpdateScrollNode(..));
         let mut box_tree = self.box_tree.borrow_mut();
         if (position_try_rules_changed || scroll_visibility_relayout) && box_tree.is_some() {
             // `position-try` fallback styles are resolved into the box tree when it is
