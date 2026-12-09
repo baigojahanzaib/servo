@@ -2923,10 +2923,24 @@ impl Window {
         //
         // TODO(mrobinson, #18709): Add smooth scrolling support to WebRender so that we
         // can properly process ScrollBehavior here.
+        // Scroll-driven reflows can rebuild the display list (e.g. for
+        // scroll-dependent anchor visibility). Advance the rendering epoch
+        // first so that a rebuilt display list carries a fresh epoch; when
+        // the reflow does build one, publish it as the current display list
+        // epoch so screenshot readiness waits for the new frame rather than
+        // racing it against the stale pre-scroll epoch.
+        let document = self.Document();
+        document.advance_rendering_epoch();
         let (reflow_phases_run, _) = self.reflow(
             cx,
             ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
         );
+        if reflow_phases_run.contains(ReflowPhasesRun::BuiltDisplayList) {
+            let epoch = document.current_rendering_epoch();
+            document.set_current_display_list_epoch(epoch);
+            self.paint_api()
+                .update_epoch(self.webview_id(), self.pipeline_id(), epoch);
+        }
         if reflow_phases_run.needs_frame() {
             self.paint_api()
                 .generate_frame(vec![self.webview_id().into()]);
