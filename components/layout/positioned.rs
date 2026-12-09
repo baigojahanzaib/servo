@@ -993,7 +993,10 @@ impl HoistedAbsolutelyPositionedBox {
         let resolved_style = if pref!(layout_css_anchor_positioning_enabled) &&
             !input_style.in_top_layer() &&
             !independent_formatting_context.layout_style().is_table() &&
-            input_style.get_box().position == Position::Absolute
+            matches!(
+                input_style.get_box().position,
+                Position::Absolute | Position::Fixed
+            )
         {
             anchor_positioning::resolve_absolute_style(
                 input_style,
@@ -1043,7 +1046,10 @@ impl HoistedAbsolutelyPositionedBox {
         let resolved_style = if pref!(layout_css_anchor_positioning_enabled) &&
             !input_style.in_top_layer() &&
             !independent_formatting_context.layout_style().is_table() &&
-            input_style.get_box().position == Position::Absolute
+            matches!(
+                input_style.get_box().position,
+                Position::Absolute | Position::Fixed
+            )
         {
             anchor_positioning::resolve_absolute_style(
                 input_style,
