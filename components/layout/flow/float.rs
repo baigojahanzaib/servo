@@ -1276,17 +1276,26 @@ impl SequentialLayoutState {
         // contour's vertical influence therefore never extends beyond the
         // margin box, even when the geometry (a circle centered on a corner,
         // or shape-margin inflation) bulges outside it.
-        let (block_start, block_end) = match contour {
+        let (contour_block_start, contour_block_end) = match &contour {
             ShapeContour::Ellipse {
                 center_block,
                 radius_block,
                 ..
-            } => (
-                (center_block - radius_block).max(margin_box_start_corner.block),
-                (center_block + radius_block)
-                    .min(margin_box_start_corner.block + margin_box_size.block),
-            ),
+            } => (*center_block - *radius_block, *center_block + *radius_block),
+            ShapeContour::Inset {
+                block_start,
+                block_end,
+                ..
+            } => (*block_start, *block_end),
+            ShapeContour::Polygon {
+                block_start,
+                block_end,
+                ..
+            } => (*block_start, *block_end),
         };
+        let block_start = contour_block_start.max(margin_box_start_corner.block);
+        let block_end =
+            contour_block_end.min(margin_box_start_corner.block + margin_box_size.block);
         // Split the float bands at the contour's vertical boundaries. Even though
         // shaped floats contribute no rectangular intrusion to the bands, the
         // placement algorithm iterates over band boundaries when sliding objects
@@ -1352,7 +1361,9 @@ impl SequentialLayoutState {
                 matches!(
                     **basic_shape,
                     style::values::computed::basic_shape::BasicShape::Circle(_) |
-                        style::values::computed::basic_shape::BasicShape::Ellipse(_)
+                        style::values::computed::basic_shape::BasicShape::Ellipse(_) |
+                        style::values::computed::basic_shape::BasicShape::Rect(_) |
+                        style::values::computed::basic_shape::BasicShape::Polygon(_)
                 )
             },
             _ => false,
