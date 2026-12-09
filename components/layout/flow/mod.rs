@@ -57,6 +57,7 @@ use crate::style_ext::{
 mod construct;
 pub mod float;
 pub mod inline;
+mod shape_outside;
 mod root;
 mod same_formatting_context_block;
 
