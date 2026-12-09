@@ -72,6 +72,10 @@ pub fn set(preferences: Preferences) {
         preferences.layout_css_motion_path_enabled
     );
     stylo_static_prefs::set_pref!(
+        "layout.css.display-animations.enabled",
+        preferences.layout_css_display_animations_enabled
+    );
+    stylo_static_prefs::set_pref!(
         "layout.css.backdrop-filter.enabled",
         preferences.layout_css_backdrop_filter_enabled
     );
@@ -426,6 +430,8 @@ pub struct Preferences {
     pub layout_css_anchor_positioning_enabled: bool,
     // feature: CSS Motion Path | Web/CSS/Guides/Motion_path
     pub layout_css_motion_path_enabled: bool,
+    // feature: CSS display animations (discrete display animation in keyframes/transitions)
+    pub layout_css_display_animations_enabled: bool,
     /// Enable support for `aspect-ratio` on non-replaced boxes.
     pub layout_css_aspect_ratio_enabled: bool,
     pub layout_css_backdrop_filter_enabled: bool,
@@ -726,6 +732,7 @@ impl Preferences {
             layout_compositor_transform_animations_enabled: false,
             layout_css_appearance_enabled: false,
             layout_css_anchor_positioning_enabled: false,
+            layout_css_display_animations_enabled: false,
             layout_css_motion_path_enabled: false,
             layout_css_aspect_ratio_enabled: false,
             layout_css_backdrop_filter_enabled: false,
