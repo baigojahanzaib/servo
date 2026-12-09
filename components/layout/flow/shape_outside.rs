@@ -98,6 +98,8 @@ impl ShapeContour {
         block_start: Au,
         block_end: Au,
         side: FloatSide,
+        rect_inline_start: Au,
+        rect_inline_end: Au,
     ) -> Option<Au> {
         let center_block = match *self {
             ShapeContour::Ellipse { center_block, .. } => center_block,
@@ -120,8 +122,10 @@ impl ShapeContour {
             }
         }
         max_half_width.map(|(center_inline, half_width)| match side {
-            FloatSide::InlineStart => center_inline + half_width,
-            FloatSide::InlineEnd => center_inline - half_width,
+            // The contour is clipped to the margin box, so its edges never
+            // extend beyond the rectangle's inline edges.
+            FloatSide::InlineStart => (center_inline + half_width).min(rect_inline_end),
+            FloatSide::InlineEnd => (center_inline - half_width).max(rect_inline_start),
         })
     }
 }

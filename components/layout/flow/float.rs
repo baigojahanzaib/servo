@@ -187,7 +187,13 @@ impl<'a> PlacementAmongFloats<'a> {
 
         if !self.float_context.shaped_floats.is_empty() {
             if let Some(object_top) = self.top_of_bands() {
-                let object_block_range = object_top..object_top + self.object_size.block;
+                // Line boxes can be zero-height (for example lines whose
+                // strut collapses or that only contain atomic inlines whose
+                // height is not yet reflected here). An empty range would
+                // never overlap any contour interval, so enforce a minimal
+                // non-empty range at the object's position.
+                let object_block_size = self.object_size.block.max(Au::from_px(1));
+                let object_block_range = object_top..object_top + object_block_size;
                 for shaped_float in &self.float_context.shaped_floats {
                     if shaped_float.block_end <= object_block_range.start ||
                         shaped_float.block_start >= object_block_range.end
@@ -198,6 +204,8 @@ impl<'a> PlacementAmongFloats<'a> {
                         object_block_range.start,
                         object_block_range.end,
                         shaped_float.side,
+                        shaped_float.rect_inline_start,
+                        shaped_float.rect_inline_end,
                     ) {
                         match shaped_float.side {
                             FloatSide::InlineStart => max_inline_start.max_assign(intrusion),
@@ -1258,12 +1266,21 @@ impl SequentialLayoutState {
         ) else {
             return;
         };
+        // Per css-shapes, the shape is clipped to the float's margin box: "a
+        // shape can only ever reduce a float area, not increase it". The
+        // contour's vertical influence therefore never extends beyond the
+        // margin box, even when the geometry (a circle centered on a corner,
+        // or shape-margin inflation) bulges outside it.
         let (block_start, block_end) = match contour {
             ShapeContour::Ellipse {
                 center_block,
                 radius_block,
                 ..
-            } => (center_block - radius_block, center_block + radius_block),
+            } => (
+                (center_block - radius_block).max(margin_box_start_corner.block),
+                (center_block + radius_block)
+                    .min(margin_box_start_corner.block + margin_box_size.block),
+            ),
         };
         // Split the float bands at the contour's vertical boundaries. Even though
         // shaped floats contribute no rectangular intrusion to the bands, the
@@ -1272,9 +1289,14 @@ impl SequentialLayoutState {
         // so objects must be able to stop there (for example full-width content
         // that only fits below the contour but still beside the float).
         for boundary in [block_start, block_end] {
-            let mut split_band = self.floats.bands.find(boundary).unwrap();
-            split_band.top = boundary;
-            self.floats.bands = self.floats.bands.insert(split_band);
+            let containing_band = self.floats.bands.find(boundary).unwrap();
+            // A split is only needed when the boundary falls strictly inside an
+            // existing band; inserting a duplicate band top corrupts the chain.
+            if containing_band.top < boundary {
+                let mut split_band = containing_band;
+                split_band.top = boundary;
+                self.floats.bands = self.floats.bands.insert(split_band);
+            }
         }
 
         self.floats.shaped_floats.push(ShapedFloat {
