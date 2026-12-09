@@ -24,7 +24,7 @@ use super::float::FloatSide;
 /// A shape contour resolved into the coordinate space of the independent block
 /// formatting context that floats are placed in. Currently only correct for
 /// horizontal writing modes where the logical and physical axes coincide.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum ShapeContour {
     /// A circle or ellipse: center position and radii in BFC coordinates,
     /// already inflated by `shape-margin`.
@@ -34,10 +34,25 @@ pub(crate) enum ShapeContour {
         radius_inline: Au,
         radius_block: Au,
     },
+    /// An unrounded inset rectangle in BFC coordinates, already inflated by
+    /// `shape-margin`. Rounded corners are not yet applied.
+    Inset {
+        inline_start: Au,
+        inline_end: Au,
+        block_start: Au,
+        block_end: Au,
+    },
+    /// A polygon in BFC coordinates: absolute vertex positions and the
+    /// vertical extent. `shape-margin` is not yet applied to polygons.
+    Polygon {
+        vertices: Vec<(Au, Au)>,
+        block_start: Au,
+        block_end: Au,
+    },
 }
 
 /// A float with a `shape-outside` contour, registered in the float context.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct ShapedFloat {
     /// The block start of the contour's influence, in BFC coordinates.
     pub block_start: Au,
@@ -63,26 +78,66 @@ pub(crate) struct ShapedFloat {
 }
 
 impl ShapeContour {
-    /// The center inline position and half-width of the contour at the given
-    /// block position, or `None` if the block position is outside the contour's
-    /// vertical extent.
-    fn center_and_half_width_at(&self, block: Au) -> Option<(Au, Au)> {
-        match *self {
+    /// The minimum and maximum inline positions the contour occupies at the
+    /// given block position, or `None` if the block position is outside the
+    /// contour's vertical extent.
+    fn extents_at(&self, block: Au) -> Option<(Au, Au)> {
+        match self {
             ShapeContour::Ellipse {
                 center_inline,
                 center_block,
                 radius_inline,
                 radius_block,
             } => {
-                if radius_block <= Au::zero() {
+                if *radius_block <= Au::zero() {
                     return None;
                 }
-                let dy = (block - center_block).to_f32_px() / radius_block.to_f32_px();
+                let dy = (block - *center_block).to_f32_px() / radius_block.to_f32_px();
                 if dy.abs() > 1.0 {
                     return None;
                 }
                 let half_width = radius_inline.to_f32_px() * (1.0 - dy * dy).max(0.0).sqrt();
-                Some((center_inline, Au::from_f32_px(half_width)))
+                let half_width = Au::from_f32_px(half_width);
+                Some((*center_inline - half_width, *center_inline + half_width))
+            },
+            ShapeContour::Inset {
+                inline_start,
+                inline_end,
+                block_start,
+                block_end,
+            } => {
+                if block < *block_start || block > *block_end {
+                    return None;
+                }
+                Some((*inline_start, *inline_end))
+            },
+            ShapeContour::Polygon { vertices, .. } => {
+                // Scanline intersection: collect the inline positions where the
+                // horizontal line at this block position crosses polygon edges,
+                // using the half-open crossing rule so vertices are counted once.
+                let y = block.to_f32_px();
+                let mut crossings: Vec<f32> = Vec::new();
+                let len = vertices.len();
+                if len < 3 {
+                    return None;
+                }
+                for i in 0..len {
+                    let (x1, y1) = (vertices[i].0.to_f32_px(), vertices[i].1.to_f32_px());
+                    let (x2, y2) = (
+                        vertices[(i + 1) % len].0.to_f32_px(),
+                        vertices[(i + 1) % len].1.to_f32_px(),
+                    );
+                    let crosses = (y1 <= y && y < y2) || (y2 <= y && y < y1);
+                    if crosses {
+                        crossings.push(x1 + (y - y1) * (x2 - x1) / (y2 - y1));
+                    }
+                }
+                if crossings.is_empty() {
+                    return None;
+                }
+                let min = crossings.iter().cloned().fold(f32::INFINITY, f32::min);
+                let max = crossings.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+                Some((Au::from_f32_px(min), Au::from_f32_px(max)))
             },
         }
     }
@@ -101,31 +156,60 @@ impl ShapeContour {
         rect_inline_start: Au,
         rect_inline_end: Au,
     ) -> Option<Au> {
-        let center_block = match *self {
-            ShapeContour::Ellipse { center_block, .. } => center_block,
+        // Collect the block positions at which the contour's inline extents can
+        // be extremal over the range. For an ellipse the half-width is maximal
+        // at the center, so the extremum is at the clamped center or an
+        // endpoint. For an inset the extents are constant. For a polygon the
+        // active edge set is constant within each slab between consecutive
+        // vertex block positions, and each edge's inline position is linear in
+        // block position — so the extremal extent over the range is attained at
+        // a range endpoint or at a vertex block position inside the range.
+        // Polygon extents are discontinuous at vertices and lines cover the
+        // half-open range [start, end), so raw endpoints are excluded there in
+        // favor of epsilon-sided evaluations; continuous shapes use them.
+        let mut evaluation_points: Vec<Au> = match self {
+            ShapeContour::Polygon { .. } => Vec::new(),
+            _ => vec![block_start, block_end],
         };
-        // The ellipse half-width is maximal at the center block position, so the
-        // extremal intrusion over the range happens either at the point in the
-        // range closest to the center or at the range endpoints (when the range
-        // partially overlaps the contour vertically).
-        let mut max_half_width: Option<(Au, Au)> = None;
-        let clamped_center = center_block.max(block_start).min(block_end);
-        for block in [clamped_center, block_start, block_end] {
-            if let Some(center_and_half_width) = self.center_and_half_width_at(block) {
-                let replace = match max_half_width {
-                    None => true,
-                    Some(existing) => center_and_half_width.1 > existing.1,
-                };
-                if replace {
-                    max_half_width = Some(center_and_half_width);
+        match self {
+            ShapeContour::Ellipse { center_block, .. } => {
+                evaluation_points.push((*center_block).max(block_start).min(block_end));
+            },
+            ShapeContour::Inset { .. } => {},
+            ShapeContour::Polygon { vertices, .. } => {
+                // Line boxes cover the half-open range [start, end), and polygon
+                // extents can jump discontinuously at vertices (a staircase step
+                // exactly at the range end must not constrain the line). Evaluate
+                // one-sided limits: epsilon inside each slab adjacent to a
+                // vertex or endpoint. The epsilon error is deeply subpixel.
+                let epsilon = Au::from_f32_px(0.02);
+                evaluation_points.push(block_start + epsilon);
+                evaluation_points.push(block_end - epsilon);
+                for vertex in vertices {
+                    if vertex.1 > block_start && vertex.1 < block_end {
+                        evaluation_points.push(vertex.1 - epsilon);
+                        evaluation_points.push(vertex.1 + epsilon);
+                    }
                 }
+            },
+        }
+
+        let mut extremal: Option<(Au, Au)> = None;
+        for block in evaluation_points {
+            if let Some((min_inline, max_inline)) = self.extents_at(block) {
+                extremal = Some(match extremal {
+                    None => (min_inline, max_inline),
+                    Some((existing_min, existing_max)) => {
+                        (existing_min.min(min_inline), existing_max.max(max_inline))
+                    },
+                });
             }
         }
-        max_half_width.map(|(center_inline, half_width)| match side {
+        extremal.map(|(min_inline, max_inline)| match side {
             // The contour is clipped to the margin box, so its edges never
             // extend beyond the rectangle's inline edges.
-            FloatSide::InlineStart => (center_inline + half_width).min(rect_inline_end),
-            FloatSide::InlineEnd => (center_inline - half_width).max(rect_inline_start),
+            FloatSide::InlineStart => max_inline.min(rect_inline_end),
+            FloatSide::InlineEnd => min_inline.max(rect_inline_start),
         })
     }
 }
@@ -225,26 +309,91 @@ pub(crate) fn resolve_contour(
     shape_margin: Au,
     inline_flipped: bool,
 ) -> Option<ShapeContour> {
-    let (center_inline, center_block, radius_inline, radius_block) = basic_shape_geometry(
-        shape,
-        reference_box_inline.to_f32_px(),
-        reference_box_block.to_f32_px(),
-    )?;
-    // css-shapes positions are physical (the `right` keyword means physical
-    // right), so the resolved center is a physical-x offset from the reference
-    // box's left edge. Logical inline coordinates run opposite to physical x
-    // when the inline axis is flipped (rtl): the logical start corner is the
-    // inline-start (physical right) edge, so a physical offset of `x` from the
-    // box's left edge is a logical offset of `inline_size - x` from its start.
-    let center_inline = if inline_flipped {
-        reference_box_inline.to_f32_px() - center_inline
-    } else {
-        center_inline
+    // css-shapes positions and offsets are physical (the `right` keyword and
+    // inset's physical side order mean physical sides regardless of direction).
+    // Logical inline coordinates run opposite to physical x when the inline
+    // axis is flipped (rtl): the logical start corner is the inline-start
+    // (physical right) edge, so a physical offset of `x` from the box's left
+    // edge is a logical offset of `inline_size - x` from its start.
+    let mirror = |physical_x: f32| {
+        if inline_flipped {
+            reference_box_inline.to_f32_px() - physical_x
+        } else {
+            physical_x
+        }
     };
-    Some(ShapeContour::Ellipse {
-        center_inline: reference_box_start_inline + Au::from_f32_px(center_inline),
-        center_block: reference_box_start_block + Au::from_f32_px(center_block),
-        radius_inline: Au::from_f32_px(radius_inline) + shape_margin,
-        radius_block: Au::from_f32_px(radius_block) + shape_margin,
-    })
+    match shape {
+        BasicShape::Circle(_) | BasicShape::Ellipse(_) => {
+            let (center_inline, center_block, radius_inline, radius_block) = basic_shape_geometry(
+                shape,
+                reference_box_inline.to_f32_px(),
+                reference_box_block.to_f32_px(),
+            )?;
+            let center_inline = mirror(center_inline);
+            Some(ShapeContour::Ellipse {
+                center_inline: reference_box_start_inline + Au::from_f32_px(center_inline),
+                center_block: reference_box_start_block + Au::from_f32_px(center_block),
+                radius_inline: Au::from_f32_px(radius_inline) + shape_margin,
+                radius_block: Au::from_f32_px(radius_block) + shape_margin,
+            })
+        },
+        BasicShape::Rect(inset) => {
+            let inline_basis = Length::new(reference_box_inline.to_f32_px());
+            let block_basis = Length::new(reference_box_block.to_f32_px());
+            let top = inset.rect.0.resolve(block_basis).px();
+            let right = inset.rect.1.resolve(inline_basis).px();
+            let bottom = inset.rect.2.resolve(block_basis).px();
+            let left = inset.rect.3.resolve(inline_basis).px();
+            // shape-margin expands the shape outward, reducing the insets.
+            let margin = shape_margin.to_f32_px();
+            let physical_start = left - margin;
+            let physical_end = reference_box_inline.to_f32_px() - right + margin;
+            // Mirroring swaps the physical edges in logical space.
+            let logical_start = mirror(physical_end);
+            let logical_end = mirror(physical_start);
+            let (inline_start, inline_end) = if inline_flipped {
+                (logical_start, logical_end)
+            } else {
+                (physical_start, physical_end)
+            };
+            Some(ShapeContour::Inset {
+                inline_start: reference_box_start_inline + Au::from_f32_px(inline_start),
+                inline_end: reference_box_start_inline + Au::from_f32_px(inline_end),
+                block_start: reference_box_start_block + Au::from_f32_px(top - margin),
+                block_end: reference_box_start_block + Au::from_f32_px(bottom_margin_end(bottom, margin, reference_box_block.to_f32_px())),
+            })
+        },
+        BasicShape::Polygon(polygon) => {
+            // shape-margin requires polygon offsetting (mitered outlines), which
+            // is not yet implemented; the contour is the unexpanded polygon.
+            let inline_basis = Length::new(reference_box_inline.to_f32_px());
+            let block_basis = Length::new(reference_box_block.to_f32_px());
+            let mut vertices: Vec<(Au, Au)> = Vec::with_capacity(polygon.coordinates.len());
+            let mut min_block = f32::INFINITY;
+            let mut max_block = f32::NEG_INFINITY;
+            for coordinate in polygon.coordinates.iter() {
+                let x = coordinate.0.resolve(inline_basis).px();
+                let y = coordinate.1.resolve(block_basis).px();
+                min_block = min_block.min(y);
+                max_block = max_block.max(y);
+                vertices.push((
+                    reference_box_start_inline + Au::from_f32_px(mirror(x)),
+                    reference_box_start_block + Au::from_f32_px(y),
+                ));
+            }
+            if vertices.len() < 3 {
+                return None;
+            }
+            Some(ShapeContour::Polygon {
+                vertices,
+                block_start: reference_box_start_block + Au::from_f32_px(min_block),
+                block_end: reference_box_start_block + Au::from_f32_px(max_block),
+            })
+        },
+        _ => None,
+    }
+}
+
+fn bottom_margin_end(bottom: f32, margin: f32, box_block: f32) -> f32 {
+    box_block - bottom + margin
 }
