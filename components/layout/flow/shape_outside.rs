@@ -34,13 +34,16 @@ pub(crate) enum ShapeContour {
         radius_inline: Au,
         radius_block: Au,
     },
-    /// An unrounded inset rectangle in BFC coordinates, already inflated by
-    /// `shape-margin`. Rounded corners are not yet applied.
+    /// An inset rectangle in BFC coordinates, already inflated by
+    /// `shape-margin`. `corners` are the (horizontal, vertical) corner radii
+    /// in top-left, top-right, bottom-right, bottom-left order; zero radii
+    /// mean square corners.
     Inset {
         inline_start: Au,
         inline_end: Au,
         block_start: Au,
         block_end: Au,
+        corners: [(Au, Au); 4],
     },
     /// A polygon in BFC coordinates: absolute vertex positions and the
     /// vertical extent. `shape-margin` is not yet applied to polygons.
@@ -105,11 +108,40 @@ impl ShapeContour {
                 inline_end,
                 block_start,
                 block_end,
+                corners,
             } => {
                 if block < *block_start || block > *block_end {
                     return None;
                 }
-                Some((*inline_start, *inline_end))
+                let y = block.to_f32_px();
+                let mut left = inline_start.to_f32_px();
+                let mut right = inline_end.to_f32_px();
+                // Each corner is a quarter ellipse centered one radius inside
+                // the rectangle corner; within the corner's vertical band the
+                // shape edge follows the arc. Corners are ordered top-left,
+                // top-right, bottom-right, bottom-left.
+                for (index, (rx, ry)) in corners.iter().enumerate() {
+                    let (rx, ry) = (rx.to_f32_px(), ry.to_f32_px());
+                    if rx <= 0.0 || ry <= 0.0 {
+                        continue;
+                    }
+                    let (center_x, center_y) = match index {
+                        0 => (inline_start.to_f32_px() + rx, block_start.to_f32_px() + ry),
+                        1 => (inline_end.to_f32_px() - rx, block_start.to_f32_px() + ry),
+                        2 => (inline_end.to_f32_px() - rx, block_end.to_f32_px() - ry),
+                        _ => (inline_start.to_f32_px() + rx, block_end.to_f32_px() - ry),
+                    };
+                    let dy = (y - center_y) / ry;
+                    if dy.abs() > 1.0 {
+                        continue;
+                    }
+                    let dx = rx * (1.0 - dy * dy).max(0.0).sqrt();
+                    match index {
+                        0 | 3 => left = left.max(center_x - dx),
+                        _ => right = right.min(center_x + dx),
+                    }
+                }
+                Some((Au::from_f32_px(left), Au::from_f32_px(right)))
             },
             ShapeContour::Polygon { vertices, .. } => {
                 // Scanline intersection: collect the inline positions where the
@@ -175,7 +207,26 @@ impl ShapeContour {
             ShapeContour::Ellipse { center_block, .. } => {
                 evaluation_points.push((*center_block).max(block_start).min(block_end));
             },
-            ShapeContour::Inset { .. } => {},
+            ShapeContour::Inset {
+                block_start: shape_block_start,
+                block_end: shape_block_end,
+                corners,
+                ..
+            } => {
+                // Corner arcs are monotonic in block position within each
+                // corner band and the extents are constant in between, so the
+                // extremum over the range is at an endpoint or a corner band
+                // boundary.
+                for (index, (_, ry)) in corners.iter().enumerate() {
+                    let boundary = match index {
+                        0 | 1 => *shape_block_start + *ry,
+                        _ => *shape_block_end - *ry,
+                    };
+                    if boundary > block_start && boundary < block_end {
+                        evaluation_points.push(boundary);
+                    }
+                }
+            },
             ShapeContour::Polygon { vertices, .. } => {
                 // Line boxes cover the half-open range [start, end), and polygon
                 // extents can jump discontinuously at vertices (a staircase step
@@ -356,11 +407,28 @@ pub(crate) fn resolve_contour(
             } else {
                 (physical_start, physical_end)
             };
+            // Corner radii are physical horizontal/vertical pairs per corner,
+            // resolved against the reference box dimensions. shape-margin
+            // expands the shape and effectively grows the radii by the margin.
+            let radius_inline_basis = Length::new(reference_box_inline.to_f32_px());
+            let radius_block_basis = Length::new(reference_box_block.to_f32_px());
+            let mut resolve_corner = |corner: &style::values::generics::border::GenericBorderCornerRadius<style::values::computed::NonNegativeLengthPercentage>| {
+                let rx = corner.0.width.0.resolve(radius_inline_basis).px() + margin;
+                let ry = corner.0.height.0.resolve(radius_block_basis).px() + margin;
+                (Au::from_f32_px(rx.max(0.0)), Au::from_f32_px(ry.max(0.0)))
+            };
+            let corners = [
+                resolve_corner(&inset.round.top_left),
+                resolve_corner(&inset.round.top_right),
+                resolve_corner(&inset.round.bottom_right),
+                resolve_corner(&inset.round.bottom_left),
+            ];
             Some(ShapeContour::Inset {
                 inline_start: reference_box_start_inline + Au::from_f32_px(inline_start),
                 inline_end: reference_box_start_inline + Au::from_f32_px(inline_end),
                 block_start: reference_box_start_block + Au::from_f32_px(top - margin),
                 block_end: reference_box_start_block + Au::from_f32_px(bottom_margin_end(bottom, margin, reference_box_block.to_f32_px())),
+                corners,
             })
         },
         BasicShape::Polygon(polygon) => {
