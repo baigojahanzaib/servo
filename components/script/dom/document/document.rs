@@ -1244,6 +1244,21 @@ impl Document {
         self.current_rendering_epoch.get()
     }
 
+    /// Advance the rendering epoch outside of the update-the-rendering
+    /// tick. Synchronous scroll reflows build their display list outside
+    /// that tick; without a fresh epoch the rebuilt display list carries
+    /// the same epoch as the pre-scroll one and the screenshot readiness
+    /// machinery cannot tell them apart.
+    pub(crate) fn advance_rendering_epoch(&self) -> Epoch {
+        self.current_rendering_epoch
+            .set(self.current_rendering_epoch.get().next());
+        self.current_rendering_epoch.get()
+    }
+
+    pub(crate) fn set_current_display_list_epoch(&self, epoch: Epoch) {
+        self.current_display_list_epoch.set(epoch);
+    }
+
     #[inline]
     pub(crate) fn current_display_list_epoch(&self) -> Epoch {
         self.current_display_list_epoch.get()
