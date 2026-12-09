@@ -1245,11 +1245,20 @@ impl SequentialLayoutState {
             &box_fragment.padding_border_margin(),
             container_writing_mode,
         );
-        let shape_outside = &style.get_box().shape_outside;
-        let has_shape_outside = !matches!(
-            shape_outside,
-            style::values::computed::basic_shape::ShapeOutside::None
-        );
+        // Only shape types this layout implementation can resolve into contours
+        // (currently circle and ellipse) drop the rectangular band constraint.
+        // Unsupported shape types keep the rectangular fallback rather than
+        // imposing no constraint at all.
+        let has_shape_outside = match &style.get_box().shape_outside {
+            style::values::computed::basic_shape::ShapeOutside::Shape(basic_shape, _) => {
+                matches!(
+                    **basic_shape,
+                    style::values::computed::basic_shape::BasicShape::Circle(_) |
+                        style::values::computed::basic_shape::BasicShape::Ellipse(_)
+                )
+            },
+            _ => false,
+        };
         let margin_box_size = logical_rect.size + pbm_sums.sum();
         let margin_box_start_corner = self.floats.add_float(&PlacementInfo {
             size: margin_box_size,
