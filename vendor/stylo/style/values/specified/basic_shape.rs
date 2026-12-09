@@ -191,14 +191,16 @@ bitflags! {
             Self::PATH.bits() |
             Self::SHAPE.bits();
 
-        /// For shape-outside.
+        /// For shape-outside. Includes path() and shape() per css-shapes-2.
         const SHAPE_OUTSIDE =
             Self::INSET.bits() |
             Self::XYWH.bits() |
             Self::RECT.bits() |
             Self::CIRCLE.bits() |
             Self::ELLIPSE.bits() |
-            Self::POLYGON.bits();
+            Self::POLYGON.bits() |
+            Self::PATH.bits() |
+            Self::SHAPE.bits();
     }
 }
 
