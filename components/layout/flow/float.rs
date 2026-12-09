@@ -1263,11 +1263,9 @@ impl SequentialLayoutState {
             size.inline,
             size.block,
             shape_margin,
-            // css-shapes positions are physical; the horizontal resolution is
-            // mirrored into logical-inline space when direction is rtl (the
-            // inline axis then runs opposite to physical x). Vertical writing
-            // modes are not yet supported for shape-outside.
-            writing_mode.is_horizontal() && !writing_mode.is_bidi_ltr(),
+            // css-shapes positions are physical; resolve_contour converts
+            // them into logical space for the container's writing mode.
+            writing_mode,
         ) else {
             return;
         };
