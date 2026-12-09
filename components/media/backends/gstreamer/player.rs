@@ -1633,6 +1633,29 @@ fn arm_decode_output_queue_cap(bin: &gstreamer::Bin) {
             .unwrap_or(false);
         if is_multiqueue {
             element.set_property("max-size-time", 500_000_000u64);
+            // Time-based caps are resolution-proportional in bytes: 500ms of
+            // decoded NV12 is ~8MB at 360p but ~46MB at 1080p30 per stream.
+            // Bound the frame COUNT instead — jitter slack is what the queue
+            // exists for, and 3 frames (~100ms at 30fps) absorbs decode jitter
+            // with margin on any machine that presents realtime at all, while
+            // the presentation path downstream already holds ~6 frames of
+            // lookahead (measured liveframes=6). The byte cap stays at the
+            // 10MB default: a single oversized frame always passes a gst
+            // queue regardless of caps, so there is no deadlock risk at 4K.
+            element.set_property("max-size-buffers", 3u32);
+        }
+        // Plain queue elements inside decodebin3/uridecodebin buffer decoded
+        // frames too, and were never touched by the multiqueue caps: their
+        // defaults are 200 buffers / 1s / 10MB, so each one pinned up to 10MB
+        // of decoded video per stream — with several per pipeline the mass
+        // adds up to tens of MB per video. Same 3-frame jitter-slack logic.
+        let is_plain_queue = element
+            .factory()
+            .map(|factory| factory.name() == "queue")
+            .unwrap_or(false);
+        if is_plain_queue {
+            element.set_property("max-size-buffers", 3u32);
+            element.set_property("max-size-time", 300_000_000u64);
         }
         let is_avdec = element
             .factory()
