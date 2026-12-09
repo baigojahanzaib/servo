@@ -4757,6 +4757,18 @@ impl MicrotaskRunnable for MediaElementMicrotask {
                 }
                 // Step 3. ⌛ Run the internal pause steps for the media element.
                 elem.internal_pause_steps();
+                // After the spec-mandated pause the element can never produce
+                // output again unless script re-attaches and re-plays it, at
+                // which point the player is rebuilt through the resource
+                // selection algorithm (the same machinery the offscreen
+                // eviction path already uses). Tearing the player down here
+                // releases the decoder pipeline deterministically instead of
+                // depending on the JS collector finalizing the element — GC
+                // may not run for arbitrarily long on an idle page, and every
+                // paused-detached player otherwise retains its full pipeline
+                // (measured: ~35MB per churned 320x180 video element).
+                let no_gc = cx.no_gc();
+                elem.reset_media_player(no_gc);
             },
             &MediaElementMicrotask::Seeked {
                 ref elem,
