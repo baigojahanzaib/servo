@@ -26,6 +26,19 @@ use super::float::FloatSide;
 /// horizontal writing modes where the logical and physical axes coincide.
 #[derive(Clone, Debug)]
 pub(crate) enum ShapeContour {
+    /// Per-scanline alpha extents extracted from a shape-outside image, in
+    /// BFC coordinates. `rows` is a dense list of (min_inline, max_inline)
+    /// covering rows `[row_block_start + row_index * row_block_step)`, in
+    /// logical inline/block units. Rows where no pixel exceeds the threshold
+    /// contribute no intrusion. shape-margin expands the contour per side.
+    AlphaRows {
+        /// Dense per-row (min_inline, max_inline) in BFC coordinates, already
+        /// scaled and positioned; `None` rows contribute no intrusion. Rows
+        /// uniformly span `row_block_start..row_block_end`.
+        rows: std::sync::Arc<Vec<Option<(Au, Au)>>>,
+        row_block_start: Au,
+        row_block_end: Au,
+    },
     /// A circle or ellipse: center position and radii in BFC coordinates,
     /// already inflated by `shape-margin`.
     Ellipse {
@@ -171,6 +184,22 @@ impl ShapeContour {
                 let max = crossings.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
                 Some((Au::from_f32_px(min), Au::from_f32_px(max)))
             },
+            ShapeContour::AlphaRows {
+                rows,
+                row_block_start,
+                row_block_end,
+            } => {
+                if block < *row_block_start || block >= *row_block_end {
+                    return None;
+                }
+                let row_height = (*row_block_end - *row_block_start).to_f32_px() /
+                    rows.len().max(1) as f32;
+                if row_height <= 0.0 {
+                    return None;
+                }
+                let index = ((block - *row_block_start).to_f32_px() / row_height) as usize;
+                rows.get(index).copied().flatten()
+            },
         }
     }
 
@@ -199,6 +228,40 @@ impl ShapeContour {
         // Polygon extents are discontinuous at vertices and lines cover the
         // half-open range [start, end), so raw endpoints are excluded there in
         // favor of epsilon-sided evaluations; continuous shapes use them.
+        // Alpha rows are piecewise constant per row, so extremal evaluation
+        // iterates the overlapping rows exactly rather than sampling.
+        if let ShapeContour::AlphaRows {
+            rows,
+            row_block_start,
+            row_block_end,
+        } = self
+        {
+            let row_height = (*row_block_end - *row_block_start).to_f32_px() /
+                rows.len().max(1) as f32;
+            if row_height <= 0.0 {
+                return None;
+            }
+            let first = (((block_start - *row_block_start).to_f32_px() / row_height).floor() as isize)
+                .max(0) as usize;
+            let last = (((block_end - *row_block_start).to_f32_px() / row_height).ceil() as isize)
+                .min(rows.len() as isize)
+                .max(0) as usize;
+            let mut extremal: Option<(Au, Au)> = None;
+            for row in rows.iter().skip(first).take(last.saturating_sub(first)) {
+                if let Some((min_inline, max_inline)) = row {
+                    extremal = Some(match extremal {
+                        None => (*min_inline, *max_inline),
+                        Some((existing_min, existing_max)) => {
+                            (existing_min.min(*min_inline), existing_max.max(*max_inline))
+                        },
+                    });
+                }
+            }
+            return extremal.map(|(min_inline, max_inline)| match side {
+                FloatSide::InlineStart => max_inline.min(rect_inline_end),
+                FloatSide::InlineEnd => min_inline.max(rect_inline_start),
+            });
+        }
         let mut evaluation_points: Vec<Au> = match self {
             ShapeContour::Polygon { .. } => Vec::new(),
             _ => vec![block_start, block_end],
@@ -206,6 +269,9 @@ impl ShapeContour {
         match self {
             ShapeContour::Ellipse { center_block, .. } => {
                 evaluation_points.push((*center_block).max(block_start).min(block_end));
+            },
+            ShapeContour::AlphaRows { .. } => {
+                // Unreachable: alpha rows are evaluated exactly per row above.
             },
             ShapeContour::Inset {
                 block_start: shape_block_start,
@@ -302,6 +368,59 @@ fn resolve_shape_radius(
             length.0.resolve(Length::new(basis)).px()
         },
     }
+}
+
+/// Extract per-row alpha extents from the first frame of a raster image, in
+/// image pixel coordinates. Each entry is `Some((min_x, max_x))` in pixels for
+/// rows containing at least one pixel whose alpha is strictly greater than
+/// `threshold` (css-shapes: "the area(s) where the opacity of the specified
+/// image is greater than the shape-image-threshold value"), or `None` for
+/// fully transparent rows. Opaque formats count as alpha 1.0 everywhere.
+pub(crate) fn extract_alpha_rows(
+    image: &pixels::RasterImage,
+    threshold: f32,
+) -> Vec<Option<(f32, f32)>> {
+    use pixels::PixelFormat;
+    let Some(frame) = image.frames.first() else {
+        return Vec::new();
+    };
+    let (width, height) = (frame.width as usize, frame.height as usize);
+    if width == 0 || height == 0 {
+        return Vec::new();
+    }
+    let decoded = image.materialize_decoded();
+    let all_bytes: &[u8] = decoded.as_slice();
+    let range = frame.byte_range.clone();
+    if range.end > all_bytes.len() {
+        return Vec::new();
+    }
+    let pixels = &all_bytes[range];
+    let (stride, alpha_offset, opaque) = match image.format {
+        PixelFormat::RGBA8 | PixelFormat::BGRA8 => (4usize, 3usize, false),
+        PixelFormat::KA8 => (2, 1, false),
+        PixelFormat::RGB8 | PixelFormat::K8 => (0, 0, true),
+    };
+    let threshold_byte = threshold.clamp(0.0, 1.0) * 255.0;
+    let mut rows = Vec::with_capacity(height);
+    for y in 0..height {
+        let mut min_x: Option<usize> = None;
+        let mut max_x = 0usize;
+        if opaque {
+            rows.push(Some((0.0, width as f32)));
+            continue;
+        }
+        for x in 0..width {
+            let offset = (y * width + x) * stride + alpha_offset;
+            if offset < pixels.len() && (pixels[offset] as f32) > threshold_byte {
+                if min_x.is_none() {
+                    min_x = Some(x);
+                }
+                max_x = x;
+            }
+        }
+        rows.push(min_x.map(|min| (min as f32, max_x as f32 + 1.0)));
+    }
+    rows
 }
 
 /// Compute the geometry of a `circle()` or `ellipse()` basic shape in coordinates
