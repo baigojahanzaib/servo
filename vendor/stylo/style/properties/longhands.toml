@@ -636,14 +636,6 @@ spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-width"
 affects = "layout"
 
 
-[rule-break]
-type = "column::GapRuleBreak"
-initial = "computed::column::GapRuleBreak::Normal"
-struct = "column"
-animation_type = "discrete"
-spec = "https://drafts.csswg.org/css-gaps-1/#propdef-rule-break"
-affects = "paint"
-
 [column-rule-break]
 type = "column::GapRuleBreak"
 initial = "computed::column::GapRuleBreak::Normal"
@@ -668,14 +660,6 @@ animation_type = "discrete"
 spec = "https://drafts.csswg.org/css-gaps-1/#propdef-rule-overlap"
 affects = "paint"
 
-[rule-visibility-items]
-type = "column::GapRuleVisibilityItems"
-initial = "computed::column::GapRuleVisibilityItems::Normal"
-struct = "column"
-animation_type = "discrete"
-spec = "https://drafts.csswg.org/css-gaps-1/#propdef-rule-visibility-items"
-affects = "paint"
-
 [column-rule-visibility-items]
 type = "column::GapRuleVisibilityItems"
 initial = "computed::column::GapRuleVisibilityItems::Normal"
@@ -692,12 +676,20 @@ animation_type = "discrete"
 spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-visibility-items"
 affects = "paint"
 
-[rule-inset]
+[column-rule-inset]
 type = "column::GapRuleInsetValue"
-initial = "computed::column::GapRuleInsetValue::LengthPercentage(crate::values::computed::length::LengthPercentage::zero())"
+initial = "computed::column::GapRuleInsetValue::LengthPercentage(crate::values::computed::LengthPercentage::zero_percent())"
 struct = "column"
 animation_type = "discrete"
-spec = "https://drafts.csswg.org/css-gaps-1/#propdef-rule-inset"
+spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-inset"
+affects = "paint"
+
+[row-rule-inset]
+type = "column::GapRuleInsetValue"
+initial = "computed::column::GapRuleInsetValue::LengthPercentage(crate::values::computed::LengthPercentage::zero_percent())"
+struct = "column"
+animation_type = "discrete"
+spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-inset"
 affects = "paint"
 
 [column-width]

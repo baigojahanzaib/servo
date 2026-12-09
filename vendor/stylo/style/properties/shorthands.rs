@@ -930,40 +930,445 @@ pub mod columns {
     }
 }
 
-#[cfg(feature = "gecko")]
+/// Parse a single gap-rule list value and expand it into both the column
+/// and row longhands (the bidirectional shorthand pattern).
+macro_rules! bidirectional_gap_rule_shorthand {
+    ($mod_name:ident, $parse_ty:ty, ($longhand_a:ident, $longhand_b:ident)) => {
+        pub mod $mod_name {
+            pub use crate::properties::generated::shorthands::$mod_name::*;
+
+            use super::*;
+
+            pub fn parse_value(
+                context: &ParserContext,
+                input: &mut Parser,
+            ) -> Result<Longhands, ParseError> {
+                let value = <$parse_ty as crate::parser::Parse>::parse(context, input)?;
+                Ok(expanded! {
+                    $longhand_a: value.clone(),
+                    $longhand_b: value,
+                })
+            }
+
+            impl<'a> ToCss for LonghandsToSerialize<'a> {
+                fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+                where
+                    W: fmt::Write,
+                {
+                    // The bidirectional shorthand can only be represented
+                    // when both axes share the same value.
+                    if self.$longhand_a != self.$longhand_b {
+                        return Ok(());
+                    }
+                    self.$longhand_a.to_css(dest)
+                }
+            }
+        }
+    };
+}
+
+bidirectional_gap_rule_shorthand!(
+    rule_width,
+    crate::values::specified::column::GapRuleWidthList,
+    (column_rule_width, row_rule_width)
+);
+bidirectional_gap_rule_shorthand!(
+    rule_style,
+    crate::values::specified::column::GapRuleStyleList,
+    (column_rule_style, row_rule_style)
+);
+bidirectional_gap_rule_shorthand!(
+    rule_color,
+    crate::values::specified::column::GapRuleColorList,
+    (column_rule_color, row_rule_color)
+);
+bidirectional_gap_rule_shorthand!(
+    rule_break,
+    crate::values::specified::column::GapRuleBreak,
+    (column_rule_break, row_rule_break)
+);
+bidirectional_gap_rule_shorthand!(
+    rule_visibility_items,
+    crate::values::specified::column::GapRuleVisibilityItems,
+    (column_rule_visibility_items, row_rule_visibility_items)
+);
+bidirectional_gap_rule_shorthand!(
+    rule_inset,
+    crate::values::specified::column::GapRuleInsetValue,
+    (column_rule_inset, row_rule_inset)
+);
+
+
+/// Shared parsing for the `column-rule` / `row-rule` / `rule` shorthand
+/// grammars: a comma-separated list of gap rules, where each rule is any
+/// combination of width, style and color in any order, or a repeat()
+/// segment of such rules. Returns the parsed items as per-position
+/// (width, style, color) triples mirroring the list structure.
+pub mod gap_rule_zip {
+    use super::*;
+    use crate::values::generics::gap_rule::{
+        GapRepeatCount, GenericGapList, GenericGapListItem, GenericGapRepeatCount,
+    };
+    use crate::values::specified::border::{BorderStyle, LineWidth};
+    use crate::values::specified::Color;
+    use crate::values::specified::PositiveInteger;
+
+    /// One parsed gap-rule item: the components found, any of which may be
+    /// missing (in which case the longhand initial fills the position).
+    pub struct ZipItem {
+        pub width: Option<LineWidth>,
+        pub style: Option<BorderStyle>,
+        pub color: Option<Color>,
+    }
+
+    pub enum ZipNode {
+        Simple(ZipItem),
+        Repeat {
+            count: GapRepeatCount<PositiveInteger>,
+            items: Vec<ZipItem>,
+        },
+    }
+
+    fn parse_one_rule(
+        context: &ParserContext,
+        input: &mut Parser,
+    ) -> Result<ZipItem, ParseError> {
+        let mut width = None;
+        let mut style = None;
+        let mut color = None;
+        let mut any = false;
+        loop {
+            if width.is_none() {
+                if let Ok(value) = input.try_parse(|input| LineWidth::parse(context, input)) {
+                    width = Some(value);
+                    any = true;
+                    continue;
+                }
+            }
+            if style.is_none() {
+                if let Ok(value) = input.try_parse(|input| <BorderStyle as crate::parser::Parse>::parse(context, input)) {
+                    style = Some(value);
+                    any = true;
+                    continue;
+                }
+            }
+            if color.is_none() {
+                if let Ok(value) = input.try_parse(|input| Color::parse(context, input)) {
+                    color = Some(value);
+                    any = true;
+                    continue;
+                }
+            }
+            break;
+        }
+        if !any {
+            return Err(input.new_error_for_next_token());
+        }
+        Ok(ZipItem { width, style, color })
+    }
+
+    /// Parse the full list grammar shared by all three zip shorthands.
+    pub fn parse_zip_list(
+        context: &ParserContext,
+        input: &mut Parser,
+    ) -> Result<Vec<ZipNode>, ParseError> {
+        let mut nodes = Vec::new();
+        let mut saw_auto = false;
+        loop {
+            let node = input.try_parse(|input| -> Result<_, ParseError> {
+                if let Ok((count, items)) = input.try_parse(|input| {
+                    input.expect_function_matching("repeat")?;
+                    input.parse_nested_block(|input| {
+                        let count = if input
+                            .try_parse(|input| input.expect_ident_matching("auto"))
+                            .is_ok()
+                        {
+                            GapRepeatCount::Auto
+                        } else {
+                            GapRepeatCount::Count(PositiveInteger::parse(context, input)?)
+                        };
+                        input.expect_comma()?;
+                        let mut items = Vec::new();
+                        loop {
+                            items.push(parse_one_rule(context, input)?);
+                            if input.try_parse(|input| input.expect_comma()).is_err() {
+                                break;
+                            }
+                        }
+                        Ok::<_, ParseError>((count, items))
+                    })
+                }) {
+                    if items.is_empty() {
+                        return Err(input.new_error_for_next_token());
+                    }
+                    if count == GapRepeatCount::Auto {
+                        if saw_auto {
+                            return Err(input.new_error_for_next_token());
+                        }
+                        saw_auto = true;
+                    }
+                    Ok(ZipNode::Repeat { count, items })
+                } else {
+                    Ok(ZipNode::Simple(parse_one_rule(context, input)?))
+                }
+            })?;
+            nodes.push(node);
+            if input.try_parse(|input| input.expect_comma()).is_err() {
+                break;
+            }
+        }
+        if nodes.is_empty() {
+            return Err(input.new_error_for_next_token());
+        }
+        Ok(nodes)
+    }
+
+    /// Project the parsed nodes into one component list, filling defaults.
+    pub fn project<T: Clone>(
+        nodes: &[ZipNode],
+        component: fn(&ZipItem) -> Option<T>,
+        initial: T,
+    ) -> GenericGapList<T, PositiveInteger> {
+        let items: Vec<GenericGapListItem<T, PositiveInteger>> = nodes
+            .iter()
+            .map(|node| match node {
+                ZipNode::Simple(item) => GenericGapListItem::Simple(
+                    component(item).unwrap_or_else(|| initial.clone()),
+                ),
+                ZipNode::Repeat { count, items } => GenericGapListItem::Repeat {
+                    count: count.clone(),
+                    values: items
+                        .iter()
+                        .map(|item| component(item).unwrap_or_else(|| initial.clone()))
+                        .collect::<Vec<_>>()
+                        .into(),
+                },
+            })
+            .collect();
+        GenericGapList(items.into())
+    }
+
+    /// Serialize parallel component lists back into zipped gap rules.
+    /// Emits nothing when the lists don't share structure (per shorthand
+    /// representability rules).
+    pub fn zip_to_css<W, LW, LS, LC>(
+        widths: &GenericGapList<LW, PositiveInteger>,
+        styles: &GenericGapList<LS, PositiveInteger>,
+        colors: &GenericGapList<LC, PositiveInteger>,
+        dest: &mut CssWriter<W>,
+    ) -> fmt::Result
+    where
+        W: fmt::Write,
+        LW: ToCss,
+        LS: ToCss,
+        LC: ToCss,
+    {
+        use fmt::Write as _;
+        let (widths, styles, colors) = (&widths.0, &styles.0, &colors.0);
+        if widths.len() != styles.len() || widths.len() != colors.len() {
+            return Ok(());
+        }
+        for (index, width) in widths.iter().enumerate() {
+            let style = &styles[index];
+            let color = &colors[index];
+            // The three lists must be structurally aligned to zip.
+            let aligned = match (width, style, color) {
+                (
+                    GenericGapListItem::Simple(_),
+                    GenericGapListItem::Simple(_),
+                    GenericGapListItem::Simple(_),
+                ) => true,
+                (
+                    GenericGapListItem::Repeat {
+                        count: count_w,
+                        values: values_w,
+                    },
+                    GenericGapListItem::Repeat {
+                        count: count_s,
+                        values: values_s,
+                    },
+                    GenericGapListItem::Repeat {
+                        count: count_c,
+                        values: values_c,
+                    },
+                ) => {
+                    count_w == count_s
+                        && count_w == count_c
+                        && values_w.len() == values_s.len()
+                        && values_w.len() == values_c.len()
+                },
+                _ => false,
+            };
+            if !aligned {
+                return Ok(());
+            }
+            if index > 0 {
+                dest.write_str(", ")?;
+            }
+            match (width, style, color) {
+                (
+                    GenericGapListItem::Simple(width),
+                    GenericGapListItem::Simple(style),
+                    GenericGapListItem::Simple(color),
+                ) => {
+                    width.to_css(dest)?;
+                    dest.write_char(' ')?;
+                    style.to_css(dest)?;
+                    dest.write_char(' ')?;
+                    color.to_css(dest)?;
+                },
+                (
+                    GenericGapListItem::Repeat {
+                        count,
+                        values: values_w,
+                    },
+                    GenericGapListItem::Repeat {
+                        values: values_s, ..
+                    },
+                    GenericGapListItem::Repeat {
+                        values: values_c, ..
+                    },
+                ) => {
+                    dest.write_str("repeat(")?;
+                    match count {
+                        GenericGapRepeatCount::Auto => dest.write_str("auto")?,
+                        GenericGapRepeatCount::Count(count) => count.to_css(dest)?,
+                    }
+                    for value_index in 0..values_w.len() {
+                        dest.write_str(", ")?;
+                        values_w[value_index].to_css(dest)?;
+                        dest.write_char(' ')?;
+                        values_s[value_index].to_css(dest)?;
+                        dest.write_char(' ')?;
+                        values_c[value_index].to_css(dest)?;
+                    }
+                    dest.write_char(')')?;
+                },
+                _ => unreachable!(),
+            }
+        }
+        Ok(())
+    }
+}
+
+
 pub mod column_rule {
     pub use crate::properties::generated::shorthands::column_rule::*;
 
     use super::*;
-    use crate::properties::longhands::column_rule_color;
-    use crate::properties::longhands::{column_rule_style, column_rule_width};
+    use crate::properties::longhands::{column_rule_color, column_rule_style, column_rule_width};
 
     pub fn parse_value(
         context: &ParserContext,
         input: &mut Parser,
     ) -> Result<Longhands, ParseError> {
-        let mut column_rule_width = None;
-        let mut column_rule_style = None;
-        let mut column_rule_color = None;
-        let mut parsed = 0;
-        loop {
-            parsed += 1;
-            try_parse_one!(context, input, column_rule_width, column_rule_width::parse);
-            try_parse_one!(context, input, column_rule_style, column_rule_style::parse);
-            try_parse_one!(context, input, column_rule_color, column_rule_color::parse);
-            parsed -= 1;
-            break;
-        }
-        if parsed == 0 {
-            return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
-        }
+        let nodes = super::gap_rule_zip::parse_zip_list(context, input)?;
         Ok(expanded! {
-            column_rule_width: unwrap_or_initial!(column_rule_width),
-            column_rule_style: unwrap_or_initial!(column_rule_style),
-            column_rule_color: unwrap_or_initial!(column_rule_color),
+            column_rule_width: super::gap_rule_zip::project(&nodes, |item| item.width.clone(), crate::values::specified::border::LineWidth::Medium),
+            column_rule_style: super::gap_rule_zip::project(&nodes, |item| item.style.clone(), crate::values::specified::border::BorderStyle::None),
+            column_rule_color: super::gap_rule_zip::project(&nodes, |item| item.color.clone(), crate::values::specified::Color::currentcolor()),
         })
     }
+
+    impl<'a> ToCss for LonghandsToSerialize<'a> {
+        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+        where
+            W: fmt::Write,
+        {
+            super::gap_rule_zip::zip_to_css(
+                self.column_rule_width,
+                self.column_rule_style,
+                self.column_rule_color,
+                dest,
+            )
+        }
+    }
 }
+
+
+pub mod row_rule {
+    pub use crate::properties::generated::shorthands::row_rule::*;
+
+    use super::*;
+    use crate::properties::longhands::{row_rule_color, row_rule_style, row_rule_width};
+
+    pub fn parse_value(
+        context: &ParserContext,
+        input: &mut Parser,
+    ) -> Result<Longhands, ParseError> {
+        let nodes = super::gap_rule_zip::parse_zip_list(context, input)?;
+        Ok(expanded! {
+            row_rule_width: super::gap_rule_zip::project(&nodes, |item| item.width.clone(), crate::values::specified::border::LineWidth::Medium),
+            row_rule_style: super::gap_rule_zip::project(&nodes, |item| item.style.clone(), crate::values::specified::border::BorderStyle::None),
+            row_rule_color: super::gap_rule_zip::project(&nodes, |item| item.color.clone(), crate::values::specified::Color::currentcolor()),
+        })
+    }
+
+    impl<'a> ToCss for LonghandsToSerialize<'a> {
+        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+        where
+            W: fmt::Write,
+        {
+            super::gap_rule_zip::zip_to_css(
+                self.row_rule_width,
+                self.row_rule_style,
+                self.row_rule_color,
+                dest,
+            )
+        }
+    }
+}
+
+
+pub mod rule {
+    pub use crate::properties::generated::shorthands::rule::*;
+
+    use super::*;
+    use crate::properties::longhands::{
+        column_rule_color, column_rule_style, column_rule_width, row_rule_color, row_rule_style,
+        row_rule_width,
+    };
+
+    pub fn parse_value(
+        context: &ParserContext,
+        input: &mut Parser,
+    ) -> Result<Longhands, ParseError> {
+        let nodes = super::gap_rule_zip::parse_zip_list(context, input)?;
+        let width = super::gap_rule_zip::project(&nodes, |item| item.width.clone(), crate::values::specified::border::LineWidth::Medium);
+        let style = super::gap_rule_zip::project(&nodes, |item| item.style.clone(), crate::values::specified::border::BorderStyle::None);
+        let color = super::gap_rule_zip::project(&nodes, |item| item.color.clone(), crate::values::specified::Color::currentcolor());
+        Ok(expanded! {
+            column_rule_width: width.clone(),
+            row_rule_width: width,
+            column_rule_style: style.clone(),
+            row_rule_style: style,
+            column_rule_color: color.clone(),
+            row_rule_color: color,
+        })
+    }
+
+    impl<'a> ToCss for LonghandsToSerialize<'a> {
+        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+        where
+            W: fmt::Write,
+        {
+            // The shorthand can only be represented when both axes agree.
+            if self.column_rule_width != self.row_rule_width
+                || self.column_rule_style != self.row_rule_style
+                || self.column_rule_color != self.row_rule_color
+            {
+                return Ok(());
+            }
+            super::gap_rule_zip::zip_to_css(
+                self.column_rule_width,
+                self.column_rule_style,
+                self.column_rule_color,
+                dest,
+            )
+        }
+    }
+}
+
 
 pub mod text_wrap {
     pub use crate::properties::generated::shorthands::text_wrap::*;
