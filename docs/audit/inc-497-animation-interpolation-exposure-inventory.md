@@ -80,3 +80,7 @@ The interpolation pipeline in `vendor/stylo/style/servo/animation.rs` is more co
 - Separately confirmed non-conformant: cubic-bezier output clamping (legitimate overshoot is spec-correct for in-segment samples).
 
 This validation makes cause-2 a precisely-scoped implementation item: ~1 function's selection logic plus easing extrapolation, with the WPT interpolation files as direct validation.
+
+## Addendum 2 — cause-3 sharpening: transition-behavior parses, only wiring missing
+
+`transition-behavior` parsing already passes 28/28 — the property computes. The behavior test (css-transitions/transition-behavior.html) is 1/6: the parsed value is not wired into the transition machinery. Cause-3 is therefore smaller than feared: no parsing work, only (a) discrete animation-type support in the transition/animation pipeline and (b) fallback-to-discrete when continuous interpolation fails.
