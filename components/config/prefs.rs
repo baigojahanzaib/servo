@@ -84,6 +84,10 @@ pub fn set(preferences: Preferences) {
         preferences.layout_css_hyphens_enabled
     );
     stylo_static_prefs::set_pref!(
+        "layout.css.basic-shape-shape.enabled",
+        preferences.layout_css_basic_shape_shape_enabled
+    );
+    stylo_static_prefs::set_pref!(
         "layout.css.masking.enabled",
         preferences.layout_css_masking_enabled
     );
@@ -440,6 +444,7 @@ pub struct Preferences {
     pub layout_css_hyphens_enabled: bool,
     pub layout_css_has_selector_enabled: bool,
     pub layout_css_word_break_break_word_enabled: bool,
+    pub layout_css_basic_shape_shape_enabled: bool,
     pub layout_css_masking_enabled: bool,
     pub layout_css_svg_properties_enabled: bool,
     pub layout_css_scroll_behavior_enabled: bool,
@@ -740,6 +745,7 @@ impl Preferences {
             layout_css_hyphens_enabled: false,
             layout_css_has_selector_enabled: false,
             layout_css_word_break_break_word_enabled: false,
+            layout_css_basic_shape_shape_enabled: true,
             layout_css_masking_enabled: true,
             layout_css_svg_properties_enabled: true,
             layout_css_scroll_behavior_enabled: false,
