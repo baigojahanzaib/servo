@@ -3171,6 +3171,7 @@ impl<'a> BuilderForBoxFragment<'a> {
             colors: &[style::values::computed::Color],
             visibility: GapRuleVisibilityItems,
             rule_break: GapRuleBreak,
+            inset_value: &style::values::computed::column::GapRuleInsetValue,
             horizontal_rules: bool,
             track_positions: &[taffy::Line<f32>],
         | {
@@ -3207,6 +3208,32 @@ impl<'a> BuilderForBoxFragment<'a> {
                     ) {
                         continue;
                     }
+                    // Apply rule-inset offsets: positive values inset the
+                    // decoration's endpoints inward (shrinking it), negative
+                    // values extend them outward into junctions. Percentages
+                    // resolve against the crossing gap width at junction
+                    // endpoints and zero at cap (container-edge) endpoints.
+                    let resolve_inset = |inset: &style::values::computed::column::GapRuleInsetValue,
+                                         at_cap: bool|
+                     -> f32 {
+                        use style::values::generics::gap_rule::GenericGapRuleInsetValue;
+                        match inset {
+                            GenericGapRuleInsetValue::OverlapJoin => 0.0,
+                            GenericGapRuleInsetValue::LengthPercentage(lp) => {
+                                let basis = if at_cap { 0.0 } else { gap_width };
+                                lp.resolve(style::values::computed::CSSPixelLength::new(basis)).px()
+                            },
+                        }
+                    };
+                    let start_inset = resolve_inset(inset_value, segment.0 <= extent_start);
+                    let end_inset = resolve_inset(inset_value, segment.1 >= extent_end);
+                    let segment = (
+                        segment.0 + start_inset,
+                        segment.1 - end_inset,
+                    );
+                    if segment.1 <= segment.0 {
+                        continue;
+                    }
                     paint_segment(
                         builder,
                         state,
@@ -3240,6 +3267,7 @@ impl<'a> BuilderForBoxFragment<'a> {
                 &row_colors,
                 column.row_rule_visibility_items,
                 column.row_rule_break,
+                &column.row_rule_inset,
                 true,
                 rows,
             );
@@ -3255,6 +3283,7 @@ impl<'a> BuilderForBoxFragment<'a> {
             &col_colors,
             column.column_rule_visibility_items,
             column.column_rule_break,
+            &column.column_rule_inset,
             false,
             columns,
         );
@@ -3270,6 +3299,7 @@ impl<'a> BuilderForBoxFragment<'a> {
                 &row_colors,
                 column.row_rule_visibility_items,
                 column.row_rule_break,
+                &column.row_rule_inset,
                 true,
                 rows,
             );
