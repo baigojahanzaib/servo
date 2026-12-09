@@ -69,3 +69,14 @@ Worklist item: **transform list interpolation correctness** in `vendor/stylo/sty
 ## Validation method
 
 For each item: run the relevant interpolation test file with the correct-invocation harness (`python3 tests/wpt/tests/wpt run --install-fonts ...`, NOT `./mach test-wpt` — the latter produces false timeouts), compare subtest counts against the figures in this document, then metadata regen. Note in-tree `.ini` metadata already expects most of these failures — improvements surface as unexpected-pass conversions.
+
+## Addendum — extrapolation mechanism precisely located (validation dig)
+
+The interpolation pipeline in `vendor/stylo/style/servo/animation.rs` is more correct than expected: `progress_between_keyframes` is computed unclamped and per-property keyframe search exists. The failure is in **keyframe pair selection**, not the math:
+
+- WPT interpolation tests sample outside [0,1] by using keyframes at fractional offsets (e.g. 0.25/0.75) and sampling at progress 0 or 1 — requiring extrapolation from the nearest keyframe pair.
+- When progress falls before the first keyframe containing a property (or after the last), the current selection yields prev==next keyframe → early-return pins the single keyframe's value (line ~1165-1171, "Prevent division by zero" path), or the "not started yet"/"finished animating" branches skip/pin.
+- Fix shape: when no bracketing pair exists, select the nearest two keyframes containing the property in the direction of the sample and let `progress_between_keyframes` go negative or >1. `calculate_value` and the per-keyframe easing application must then handle out-of-range input per css-easing spec (extrapolate linearly along endpoint tangents — the current "clamped to keyframe range" comment at line ~1094 acknowledges non-conformance).
+- Separately confirmed non-conformant: cubic-bezier output clamping (legitimate overshoot is spec-correct for in-segment samples).
+
+This validation makes cause-2 a precisely-scoped implementation item: ~1 function's selection logic plus easing extrapolation, with the WPT interpolation files as direct validation.
