@@ -1822,11 +1822,13 @@ impl ElementAnimationSet {
             None => return,
         };
 
-        // If the style of this element is display:none, then cancel all active transitions.
-        if after_change_style.get_box().get_display().is_none() {
-            self.cancel_active_transitions();
-            return;
-        }
+        // If the style of this element is display:none, then cancel all active
+        // transitions - unless display itself transitions, in which case the
+        // animated display value keeps the element rendered through the end of
+        // the transition (css-display-4 #display-animation). Determining whether
+        // the display transition actually starts requires running the transition
+        // logic first, so the cancellation happens below instead of here.
+        let is_display_none_after_change = after_change_style.get_box().get_display().is_none();
 
         if !might_need_transitions_update {
             return;
@@ -1867,6 +1869,20 @@ impl ElementAnimationSet {
             }
             transition.state = AnimationState::Canceled;
             self.dirty = true;
+        }
+
+        if is_display_none_after_change {
+            let has_running_display_transition = self.transitions.iter().any(|transition| {
+                transition.state != AnimationState::Finished &&
+                    transition.state != AnimationState::Canceled &&
+                    matches!(
+                        transition.property_animation.property_id(),
+                        PropertyDeclarationId::Longhand(LonghandId::Display)
+                    )
+            });
+            if !has_running_display_transition {
+                self.cancel_active_transitions();
+            }
         }
     }
 
