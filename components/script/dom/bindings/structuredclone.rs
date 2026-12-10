@@ -707,6 +707,7 @@ pub(crate) fn write(
 ) -> Fallible<StructuredSerializedData> {
     unsafe {
         rooted!(&in(cx) let mut val = UndefinedValue());
+        let has_transfer = transfer.as_ref().is_some_and(|transfer| !transfer.is_empty());
         if let Some(transfer) = transfer {
             transfer.to_jsval(cx, val.handle_mut());
         }
@@ -745,7 +746,52 @@ pub(crate) fn write(
             // forgotten so the buffer survives for its future reader.
             let key = park_sm_buffer(scbuf.as_raw_ptr());
             std::mem::forget(scbuf);
-            (Vec::new(), Some(key))
+            // <inc-506 dual-write> the key only resolves in this process, so
+            // a cross-process reader previously had no correct deserialization
+            // at all. For messages without a transfer list, additionally
+            // serialize a plain DifferentProcess byte stream as the fallback:
+            // in-process readers still get the zero-copy SM buffer, readers in
+            // other processes deserialize the bytes. Transferred objects can
+            // only be written once, so transfer-bearing messages stay key-only
+            // (in-process correct, cross-process degrades as before). When the
+            // payload contains shared memory the byte write fails — also
+            // key-only then, no regression.
+            let fallback_bytes = if has_transfer {
+                Vec::new()
+            } else {
+                let mut sc_writer_fallback = StructuredDataWriter::default();
+                let scbuf_fallback = JSAutoStructuredCloneBufferWrapper::new(
+                    StructuredCloneScope::DifferentProcess,
+                    &STRUCTURED_CLONE_CALLBACKS,
+                );
+                let scdata_fallback = &mut ((*scbuf_fallback.as_raw_ptr()).data_);
+                let wrote = JS_WriteStructuredClone(
+                    cx,
+                    message,
+                    scdata_fallback,
+                    StructuredCloneScope::DifferentProcess,
+                    &CloneDataPolicy {
+                        allowIntraClusterClonableSharedObjects_: false,
+                        allowSharedMemoryObjects_: false,
+                    },
+                    &STRUCTURED_CLONE_CALLBACKS,
+                    &mut sc_writer_fallback as *mut _ as *mut raw::c_void,
+                    val.handle(),
+                );
+                if std::env::var("SERVO_DEBUG_SC").is_ok() {
+                    eprintln!("sc-dualwrite wrote={}", wrote);
+                }
+                if wrote {
+                    let nbytes = GetLengthOfJSStructuredCloneData(scdata_fallback);
+                    let mut bytes = Vec::with_capacity(nbytes);
+                    CopyJSStructuredCloneData(scdata_fallback, bytes.as_mut_ptr());
+                    bytes.set_len(nbytes);
+                    bytes
+                } else {
+                    Vec::new()
+                }
+            };
+            (fallback_bytes, Some(key))
         } else {
             let nbytes = GetLengthOfJSStructuredCloneData(scdata);
             let mut data = Vec::with_capacity(nbytes);
@@ -815,33 +861,52 @@ pub(crate) fn read(
     };
     let sc_reader_ptr = &mut sc_reader as *mut _;
     unsafe {
-        let (scope, scbuf_ptr) = if let Some(key) = data.sm_buffer_key {
-            // A missing key means the buffer was parked in another process
-            // (cross-process delivery of a SameProcess-scope stream) or was
-            // already consumed — either way no correct read is possible, so
-            // degrade to a deserialization failure instead of panicking the
-            // script thread.
-            let Some(ptr) = take_sm_buffer(key) else {
-                return Err(Error::DataClone(Some(
-                    "structured clone buffer unavailable in this process".to_string(),
-                )));
-            };
-            (StructuredCloneScope::SameProcess, ptr)
-        } else {
+        let byte_buffer = |bytes: &mut Vec<u8>| {
             let scbuf = JSAutoStructuredCloneBufferWrapper::new(
                 StructuredCloneScope::DifferentProcess,
                 &STRUCTURED_CLONE_CALLBACKS,
             );
             WriteBytesToJSStructuredCloneData(
-                data.serialized.as_mut_ptr() as *const u8,
-                data.serialized.len(),
+                bytes.as_mut_ptr() as *const u8,
+                bytes.len(),
                 &mut ((*scbuf.as_raw_ptr()).data_),
             );
             let ptr = scbuf.as_raw_ptr();
             // Ownership unified below: the byte path buffer is deleted
             // manually after the read, same as the carried one.
             std::mem::forget(scbuf);
-            (StructuredCloneScope::DifferentProcess, ptr)
+            ptr
+        };
+        let (scope, scbuf_ptr) = if let Some(key) = data.sm_buffer_key {
+            match take_sm_buffer(key) {
+                Some(ptr) => (StructuredCloneScope::SameProcess, ptr),
+                // A missing key means the buffer was parked in another
+                // process (cross-process delivery of a SameProcess-scope
+                // stream) or was already consumed. The dual-written byte
+                // stream is the correct cross-process deserialization; only
+                // when it is absent (transfer-bearing or shared-memory
+                // payloads, or pre-dual-write writers) degrade to a
+                // deserialization failure instead of panicking.
+                None if !data.serialized.is_empty() => {
+                    if std::env::var("SERVO_DEBUG_SC").is_ok() {
+                        eprintln!("sc-fallback-bytes key={} len={}", key, data.serialized.len());
+                    }
+                    (
+                        StructuredCloneScope::DifferentProcess,
+                        byte_buffer(&mut data.serialized),
+                    )
+                },
+                None => {
+                    return Err(Error::DataClone(Some(
+                        "structured clone buffer unavailable in this process".to_string(),
+                    )));
+                },
+            }
+        } else {
+            (
+                StructuredCloneScope::DifferentProcess,
+                byte_buffer(&mut data.serialized),
+            )
         };
         let scdata = &mut ((*scbuf_ptr).data_);
         let same_process = matches!(scope, StructuredCloneScope::SameProcess);
