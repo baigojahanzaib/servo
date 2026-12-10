@@ -705,9 +705,30 @@ impl LineItemLayout<'_, '_> {
         };
 
         let font = text_item.info.font_info.font.clone();
-        let font_key = font.key(
+        // For sideways writing modes, glyphs are rotated ninety degrees. Rather
+        // than a display list transform, this uses the glyph orientation flags
+        // baked into the WebRender font instance: TRANSPOSE swaps the glyph axes,
+        // with FLIP_X/FLIP_Y selecting the rotation direction. `sideways-rl`
+        // rotates clockwise; `sideways-lr` counter-clockwise.
+        let sideways_flags = {
+            use webrender_api::FontInstanceFlags;
+            let writing_mode = self.containing_block().style.writing_mode;
+            if writing_mode.is_sideways() {
+                if writing_mode.is_vertical_lr() {
+                    // `sideways-lr` rotates glyphs ninety degrees counter-clockwise.
+                    FontInstanceFlags::TRANSPOSE | FontInstanceFlags::FLIP_Y
+                } else {
+                    // `sideways-rl` rotates glyphs ninety degrees clockwise.
+                    FontInstanceFlags::TRANSPOSE | FontInstanceFlags::FLIP_X
+                }
+            } else {
+                FontInstanceFlags::empty()
+            }
+        };
+        let font_key = font.key_with_extra_flags(
             self.layout.layout_context.painter_id,
             &self.layout.layout_context.font_context,
+            sideways_flags,
         );
 
         self.current_state.inline_advance += inline_advance;
