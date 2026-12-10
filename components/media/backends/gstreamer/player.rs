@@ -3331,6 +3331,11 @@ offset + elapsed
                         PlayerSource::Stream(media_stream_src)
                     },
                     StreamType::MediaSource => {
+                        eprintln!(
+                            "[mse-lifecycle] source-setup fired inst={:x} thread={:?}",
+                            source.as_ptr() as usize,
+                            std::thread::current().id()
+                        );
                         let mse = source
                             .dynamic_cast::<ServoMse>()
                             .expect("Source element is expected to be a ServoMse!");
