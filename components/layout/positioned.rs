@@ -1448,11 +1448,31 @@ impl IndependentFormattingContext {
             || None, /* ratio_dependent_block_size */
         );
 
+        // <https://drafts.csswg.org/css-writing-modes/#orthogonal-flows>
+        // In an orthogonal flow the children's inline axis is the box's
+        // physical vertical axis, so the containing block handed to the
+        // children must transpose the axes — mirroring the in-flow solver's
+        // handling (servo#1245). This covers the definite case; an indefinite
+        // block size depending on content needs the multi-pass shrink-to-fit
+        // rules for orthogonal flows and is left untransposed for now.
+        let is_orthogonal = style.writing_mode.is_horizontal() !=
+            containing_block_writing_mode.is_horizontal();
+        let transpose_for_orthogonal = is_orthogonal && tentative_block_size.is_definite();
+        let (children_inline_size, children_block_size) = if transpose_for_orthogonal {
+            (
+                tentative_block_size
+                    .to_definite()
+                    .expect("checked to be definite above"),
+                SizeConstraint::Definite(inline_size),
+            )
+        } else {
+            (inline_size, tentative_block_size)
+        };
+
         let containing_block_for_children = ContainingBlock {
-            size: ContainingBlockSize::new(inline_size, tentative_block_size),
+            size: ContainingBlockSize::new(children_inline_size, children_block_size),
             style: &style,
         };
-        // TODO: https://drafts.csswg.org/css-writing-modes/#orthogonal-flows
 
         let mut positioning_context = PositioningContext::default();
         let lazy_block_size = LazySize::new(
