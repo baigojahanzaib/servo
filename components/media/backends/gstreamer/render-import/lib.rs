@@ -1023,8 +1023,13 @@ impl Render for RenderImport {
             unsafe {
                 cgl::CGLSetCurrentContext(self.cgl_context);
             }
-            let frame = unsafe { macos::extract_frame(&sample) }?;
-            let out = unsafe { self.convert_frame_cgl(&frame) };
+            // The vacate below must run on every path: extraction failure
+            // (common — unregistered meta API or non-vtdec formats) previously
+            // early-returned via `?` with the context still current on this
+            // gst callback thread, violating single-thread currency for the
+            // next conversion on any other thread.
+            let frame = unsafe { macos::extract_frame(&sample) };
+            let out = frame.and_then(|frame| unsafe { self.convert_frame_cgl(&frame) });
             // Vacate the context before releasing the lock — the same
             // discipline the Windows path follows. A GL context may be
             // current on only one thread at a time, and the driver's
