@@ -22,6 +22,7 @@ use std::cmp;
 pub mod color;
 pub mod effects;
 mod font;
+mod gap_rule;
 mod grid;
 pub mod lists;
 mod svg;
