@@ -1477,17 +1477,39 @@ impl Fragment {
         // NB: The order of painting text components (CSS Text Decoration Module Level 3) is:
         // shadows, underline, overline, text, text-emphasis, and then line-through.
         let rect = fragment.base.rect().translate(state.origin.to_vector());
+        let sideways = fragment.style().writing_mode.is_sideways();
+        let clockwise = sideways && !fragment.style().writing_mode.is_vertical_lr();
         let mut baseline_origin = rect.origin;
-        baseline_origin.y += fragment.font.horizontal_metrics().ascent;
+        if sideways {
+            // The baseline rotates with the writing mode. For `sideways-rl` the
+            // inline progression goes downwards: the first glyph is at the fragment
+            // top and the ascent direction points right. For `sideways-lr` the
+            // inline progression goes upwards: the first glyph is at the fragment
+            // bottom and the ascent direction points left.
+            if clockwise {
+                baseline_origin.x += fragment.font.horizontal_metrics().descent;
+            } else {
+                baseline_origin.x += rect.size.width - fragment.font.horizontal_metrics().descent;
+                baseline_origin.y += rect.size.height;
+            }
+        } else {
+            baseline_origin.y += fragment.font.horizontal_metrics().ascent;
+        }
 
+        let orientation = match (sideways, clockwise) {
+            (false, _) => SidewaysOrientation::None,
+            (true, true) => SidewaysOrientation::Clockwise,
+            (true, false) => SidewaysOrientation::CounterClockwise,
+        };
         let shaped_text_slice = fragment.shaped_text_slice.as_ref();
         let largest_advance = shaped_text_slice
             .map(|shaped_text_slice| {
-                collect_glyphs(
+                collect_glyphs_oriented(
                     &mut builder.glyph_buffer,
                     shaped_text_slice,
                     baseline_origin,
                     fragment.justification_adjustment,
+                    orientation,
                 )
             })
             .unwrap_or_default();
@@ -4356,13 +4378,59 @@ fn collect_glyphs(
     mut baseline_origin: PhysicalPoint<Au>,
     justification_adjustment: Au,
 ) -> Au {
+    collect_glyphs_oriented(
+        glyphs,
+        shaped_text_slice,
+        baseline_origin,
+        justification_adjustment,
+        SidewaysOrientation::None,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum SidewaysOrientation {
+    None,
+    /// `sideways-rl`: glyphs advance downwards, rotated ninety degrees clockwise.
+    Clockwise,
+    /// `sideways-lr`: glyphs advance upwards, rotated ninety degrees counter-clockwise.
+    CounterClockwise,
+}
+
+/// Collect glyphs for a text run. In sideways writing modes the glyph bitmaps are
+/// rotated by the font instance TRANSPOSE/FLIP flags, so the positions must advance
+/// along the vertical axis rather than the horizontal one, and per-glyph offsets
+/// rotate with the glyphs.
+fn collect_glyphs_oriented(
+    glyphs: &mut Vec<GlyphInstance>,
+    shaped_text_slice: &ShapedTextSlice,
+    mut baseline_origin: PhysicalPoint<Au>,
+    justification_adjustment: Au,
+    orientation: SidewaysOrientation,
+) -> Au {
     glyphs.clear();
+    let sideways = orientation != SidewaysOrientation::None;
+    let direction = match orientation {
+        SidewaysOrientation::Clockwise => 1.0,
+        SidewaysOrientation::CounterClockwise => -1.0,
+        SidewaysOrientation::None => 0.0,
+    };
     let mut largest_advance = Au::zero();
     for glyph in shaped_text_slice.glyphs() {
         let glyph_offset = glyph.offset().unwrap_or(Point2D::zero());
+        let (offset_x, offset_y) = if sideways {
+            // The glyph offsets rotate with the glyph: the horizontal component of
+            // the offset advances the glyph along the baseline (now vertical) and
+            // the vertical component shifts it across the baseline (now horizontal).
+            (
+                -glyph_offset.y.to_f32_px(),
+                direction * glyph_offset.x.to_f32_px(),
+            )
+        } else {
+            (glyph_offset.x.to_f32_px(), glyph_offset.y.to_f32_px())
+        };
         let point = LayoutPoint::new(
-            baseline_origin.x.to_f32_px() + glyph_offset.x.to_f32_px(),
-            baseline_origin.y.to_f32_px() + glyph_offset.y.to_f32_px(),
+            baseline_origin.x.to_f32_px() + offset_x,
+            baseline_origin.y.to_f32_px() + offset_y,
         );
         let glyph_instance = GlyphInstance {
             index: glyph.id(),
@@ -4370,12 +4438,27 @@ fn collect_glyphs(
         };
         glyphs.push(glyph_instance);
 
+        let signed = |length: Au| {
+            if direction < 0.0 {
+                -length
+            } else {
+                length
+            }
+        };
         if glyph.char_is_word_separator() {
-            baseline_origin.x += justification_adjustment;
+            if sideways {
+                baseline_origin.y += signed(justification_adjustment);
+            } else {
+                baseline_origin.x += justification_adjustment;
+            }
         }
 
         let advance = glyph.advance();
-        baseline_origin.x += advance;
+        if sideways {
+            baseline_origin.y += signed(advance);
+        } else {
+            baseline_origin.x += advance;
+        }
         largest_advance.max_assign(advance);
     }
     largest_advance

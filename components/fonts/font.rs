@@ -258,7 +258,7 @@ pub struct Font {
 
     shaper: OnceLock<Shaper>,
     cached_shape_data: RwLock<CachedShapeData>,
-    font_instance_key: RwLock<FxHashMap<PainterId, FontInstanceKey>>,
+    font_instance_key: RwLock<FxHashMap<(PainterId, FontInstanceFlags), FontInstanceKey>>,
 
     /// If this is a synthesized small caps font, then this font reference is for
     /// the version of the font used to replace lowercase ASCII letters. It's up
@@ -568,14 +568,34 @@ impl Font {
     }
 
     pub fn key(&self, painter_id: PainterId, font_context: &FontContext) -> FontInstanceKey {
-        if let Some(key) = self.font_instance_key.read().get(&painter_id) {
+        self.key_with_extra_flags(painter_id, font_context, FontInstanceFlags::empty())
+    }
+
+    /// Like [`Self::key`], but with additional [`FontInstanceFlags`] merged into the
+    /// font instance, used for instance for the glyph orientation transforms of
+    /// sideways writing modes. Instances with different extra flags are cached
+    /// separately, as the flags are baked into the WebRender font instance.
+    pub fn key_with_extra_flags(
+        &self,
+        painter_id: PainterId,
+        font_context: &FontContext,
+        extra_flags: FontInstanceFlags,
+    ) -> FontInstanceKey {
+        let cache_key = (painter_id, extra_flags);
+        if let Some(key) = self.font_instance_key.read().get(&cache_key) {
             return *key;
         }
         *self
             .font_instance_key
             .write()
-            .entry(painter_id)
-            .or_insert_with(|| font_context.create_font_instance_key(self, painter_id))
+            .entry(cache_key)
+            .or_insert_with(|| {
+                font_context.create_font_instance_key_with_extra_flags(
+                    self,
+                    painter_id,
+                    extra_flags,
+                )
+            })
     }
 
     /// Return the data for this `Font`. Note that this is currently highly inefficient for system
