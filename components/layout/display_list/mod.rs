@@ -2899,7 +2899,7 @@ impl<'a> BuilderForBoxFragment<'a> {
             colors: &[style::values::computed::Color],
             visibility: GapRuleVisibilityItems,
             rule_break: GapRuleBreak,
-            inset_value: &style::values::computed::column::GapRuleInsetValue,
+            insets: &gap_rule_painting::GapRuleInsets,
             horizontal_rules: bool,
             track_positions: &[taffy::Line<f32>],
         | {
@@ -2953,8 +2953,16 @@ impl<'a> BuilderForBoxFragment<'a> {
                             },
                         }
                     };
-                    let start_inset = resolve_inset(inset_value, segment.0 <= extent_start);
-                    let end_inset = resolve_inset(inset_value, segment.1 >= extent_end);
+                    let start_at_cap = segment.0 <= extent_start;
+                    let end_at_cap = segment.1 >= extent_end;
+                    let start_inset = resolve_inset(
+                        if start_at_cap { insets.cap_start } else { insets.junction_start },
+                        start_at_cap,
+                    );
+                    let end_inset = resolve_inset(
+                        if end_at_cap { insets.cap_end } else { insets.junction_end },
+                        end_at_cap,
+                    );
                     let segment = (
                         segment.0 + start_inset,
                         segment.1 - end_inset,
@@ -2995,7 +3003,12 @@ impl<'a> BuilderForBoxFragment<'a> {
                 &row_colors,
                 column.row_rule_visibility_items,
                 column.row_rule_break,
-                &column.row_rule_inset,
+                &gap_rule_painting::GapRuleInsets {
+                    cap_start: &column.row_rule_inset_cap_start,
+                    cap_end: &column.row_rule_inset_cap_end,
+                    junction_start: &column.row_rule_inset_junction_start,
+                    junction_end: &column.row_rule_inset_junction_end,
+                },
                 true,
                 rows,
             );
@@ -3011,7 +3024,12 @@ impl<'a> BuilderForBoxFragment<'a> {
             &col_colors,
             column.column_rule_visibility_items,
             column.column_rule_break,
-            &column.column_rule_inset,
+            &gap_rule_painting::GapRuleInsets {
+                cap_start: &column.column_rule_inset_cap_start,
+                cap_end: &column.column_rule_inset_cap_end,
+                junction_start: &column.column_rule_inset_junction_start,
+                junction_end: &column.column_rule_inset_junction_end,
+            },
             false,
             columns,
         );
@@ -3027,7 +3045,12 @@ impl<'a> BuilderForBoxFragment<'a> {
                 &row_colors,
                 column.row_rule_visibility_items,
                 column.row_rule_break,
-                &column.row_rule_inset,
+                &gap_rule_painting::GapRuleInsets {
+                    cap_start: &column.row_rule_inset_cap_start,
+                    cap_end: &column.row_rule_inset_cap_end,
+                    junction_start: &column.row_rule_inset_junction_start,
+                    junction_end: &column.row_rule_inset_junction_end,
+                },
                 true,
                 rows,
             );
@@ -3141,6 +3164,11 @@ impl<'a> BuilderForBoxFragment<'a> {
             content_width
         } else {
             content_height
+        };
+        let content_cross_size = if row_direction {
+            content_height
+        } else {
+            content_width
         };
 
         /// A gutter in oriented space: positioned across [span_start,
@@ -3281,7 +3309,7 @@ impl<'a> BuilderForBoxFragment<'a> {
             widths: &[app_units::Au],
             styles: &[ComputedBorderStyle],
             colors: &[style::values::computed::Color],
-            inset_value: &style::values::computed::column::GapRuleInsetValue,
+            insets: &gap_rule_painting::GapRuleInsets,
             column_rules: bool,
         | {
             for (index, gutter) in gutters.iter().enumerate() {
@@ -3308,8 +3336,25 @@ impl<'a> BuilderForBoxFragment<'a> {
                             .px(),
                     }
                 };
-                let start_inset = resolve_inset(inset_value);
-                let end_inset = resolve_inset(inset_value);
+                // Endpoint classification: between-line gutters span the
+                // full content main extent, so their endpoints are always
+                // caps at the container edges. Within-line gutter endpoints
+                // are caps at the container's cross edges and junctions
+                // where they abut a crossing gutter interiorly.
+                let (start_at_cap, end_at_cap) = if column_rules {
+                    (
+                        gutter.extent_start <= 0.0,
+                        gutter.extent_end >= content_cross_size - 0.5,
+                    )
+                } else {
+                    (true, true)
+                };
+                let start_inset = resolve_inset(
+                    if start_at_cap { insets.cap_start } else { insets.junction_start },
+                );
+                let end_inset = resolve_inset(
+                    if end_at_cap { insets.cap_end } else { insets.junction_end },
+                );
                 let segment = (
                     gutter.extent_start + start_inset,
                     gutter.extent_end - end_inset,
@@ -3420,17 +3465,32 @@ impl<'a> BuilderForBoxFragment<'a> {
         if !rows_on_top {
             paint_flex_axis(
                 builder, state, row_gutters, &row_widths, &row_styles, &row_colors,
-                &column.row_rule_inset, false,
+                &gap_rule_painting::GapRuleInsets {
+                    cap_start: &column.row_rule_inset_cap_start,
+                    cap_end: &column.row_rule_inset_cap_end,
+                    junction_start: &column.row_rule_inset_junction_start,
+                    junction_end: &column.row_rule_inset_junction_end,
+                }, false,
             );
         }
         paint_flex_axis(
             builder, state, column_gutters, &col_widths, &col_styles, &col_colors,
-            &column.column_rule_inset, true,
+            &gap_rule_painting::GapRuleInsets {
+                cap_start: &column.column_rule_inset_cap_start,
+                cap_end: &column.column_rule_inset_cap_end,
+                junction_start: &column.column_rule_inset_junction_start,
+                junction_end: &column.column_rule_inset_junction_end,
+            }, true,
         );
         if rows_on_top {
             paint_flex_axis(
                 builder, state, row_gutters, &row_widths, &row_styles, &row_colors,
-                &column.row_rule_inset, false,
+                &gap_rule_painting::GapRuleInsets {
+                    cap_start: &column.row_rule_inset_cap_start,
+                    cap_end: &column.row_rule_inset_cap_end,
+                    junction_start: &column.row_rule_inset_junction_start,
+                    junction_end: &column.row_rule_inset_junction_end,
+                }, false,
             );
         }
     }
@@ -3843,6 +3903,18 @@ mod gap_rule_painting {
     pub(crate) use super::{rgba, DisplayListBuilder};
     pub(crate) use super::paint_traversal::TraversalState;
     pub(crate) use style::properties::ComputedValues;
+
+    /// The four resolved rule-inset values of one axis, selected per
+    /// segment endpoint: cap values apply at endpoints where no other
+    /// painted decoration touches the junction, junction values where
+    /// they do.
+    pub(crate) struct GapRuleInsets<'a> {
+        pub cap_start: &'a style::values::computed::column::GapRuleInsetValue,
+        pub cap_end: &'a style::values::computed::column::GapRuleInsetValue,
+        pub junction_start: &'a style::values::computed::column::GapRuleInsetValue,
+        pub junction_end: &'a style::values::computed::column::GapRuleInsetValue,
+    }
+
     pub(crate) use webrender_api as wr;
     pub(crate) use webrender_api::units::{
         LayoutPoint, LayoutRect, LayoutSideOffsets, LayoutSize,
