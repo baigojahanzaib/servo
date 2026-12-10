@@ -17,6 +17,7 @@ use layout_api::SVGElementData;
 use servo_url::ServoUrl;
 use style::attr::{AttrValue, parse_double};
 use style::parser::ParserContext;
+use style::properties::PropertyId;
 use style::str::char_is_whitespace;
 use style::stylesheets::Origin;
 use style::values::specified::LengthPercentage;
@@ -240,19 +241,63 @@ impl SVGSVGElement {
             }
             let computed = window.GetComputedStyle(cx, original_element, None);
             let mut style = String::new();
+            // Parser-style attribute insertion does not overwrite an existing
+            // style attribute. Preserve the authored declarations that are not
+            // being baked, but replace the baked ones with their resolved
+            // values (including values that previously came from !important
+            // rules or custom properties). Work on a private copy; never
+            // mutate the source element's declaration block.
+            let mut remaining_declarations = if clone_element.namespace() == &ns!(svg) {
+                let attribute = original_element.style_attribute().borrow();
+                attribute.as_ref().map(|block| {
+                    let document = original_element.owner_document();
+                    let guard = document.style_shared_author_lock().read();
+                    block.read_with(&guard).clone()
+                })
+            } else {
+                None
+            };
             for property in INLINED_PROPERTIES {
                 let value = computed
                     .upcast::<CSSStyleDeclaration>()
                     .GetPropertyValue(cx.no_gc(), DOMString::from(*property));
                 let value = value.str();
                 if !value.is_empty() {
+                    if let Some(declarations) = remaining_declarations.as_mut() &&
+                        let Ok(id) = PropertyId::parse_enabled_for_all_content(property) &&
+                        let Some(first) = declarations.first_declaration_to_remove(&id)
+                    {
+                        declarations.remove_property(&id, first);
+                    }
                     style.push_str(property);
                     style.push_str(": ");
                     style.push_str(&value);
                     style.push_str("; ");
                 }
             }
-            if !style.is_empty() {
+            if style.is_empty() {
+                continue;
+            }
+            if clone_element.namespace() == &ns!(svg) {
+                if let Some(declarations) = remaining_declarations {
+                    let mut merged = String::new();
+                    declarations.to_css(&mut merged).unwrap();
+                    // Serialize parsed declarations rather than concatenate raw
+                    // authored text, which can end in an unclosed CSS token.
+                    if !merged.is_empty() {
+                        merged.push_str("; ");
+                    }
+                    merged.push_str(&style);
+                    style = merged;
+                }
+                let name = local_name!("style");
+                let value =
+                    clone_element.parse_attribute(&ns!(), &name, DOMString::from(style));
+                clone_element.set_attribute_with_namespace(
+                    cx, name.clone(), value, name, ns!(), None,
+                );
+            } else {
+                // Leave the existing behavior for non-SVG foreign content.
                 clone_element.set_attribute_from_parser(
                     cx,
                     QualName::new(None, ns!(), local_name!("style")),

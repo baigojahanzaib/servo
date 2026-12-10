@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>SVG rasterization preserves the cascade on elements with inline styles</title>
+<link rel="match" href="feather-svg-inline-style-cascade-ref.html">
+<style>
+  html, body { margin: 0; }
+  svg { display: block; --ink: #008000; }
+  #partial { fill: lime; stroke: blue; stroke-width: 4px; }
+  #priority { fill: lime !important; }
+  #transform { fill: green; }
+</style>
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="60">
+  <rect id="partial" x="5" y="10" width="30" height="30" style="opacity: 1"/>
+  <rect id="priority" x="55" y="10" width="30" height="30" style="fill: red; stroke: black; stroke-width: 2px"/>
+  <rect x="105" y="10" width="30" height="30" style="fill: var(--ink) !important; stroke: blue; stroke-width: 2px"/>
+  <rect id="transform" x="150" y="10" width="30" height="30" style="transform: translateX(5px)"/>
+</svg>
