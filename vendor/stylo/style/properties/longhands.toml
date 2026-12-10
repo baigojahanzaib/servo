@@ -589,7 +589,6 @@ affects = "layout"
 type = "column::GapRuleColorList"
 initial = "computed::column::initial_gap_rule_color_list()"
 struct = "column"
-animation_type = "discrete"
 ignored_when_colors_disabled = true
 spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-color"
 affects = "paint"
@@ -598,7 +597,6 @@ affects = "paint"
 type = "column::GapRuleColorList"
 initial = "computed::column::initial_gap_rule_color_list()"
 struct = "column"
-animation_type = "discrete"
 ignored_when_colors_disabled = true
 spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-color"
 affects = "paint"
@@ -623,7 +621,6 @@ affects = "paint"
 type = "column::GapRuleWidthList"
 initial = "computed::column::initial_gap_rule_width_list()"
 struct = "column"
-animation_type = "discrete"
 spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-width"
 affects = "layout"
 
@@ -631,7 +628,6 @@ affects = "layout"
 type = "column::GapRuleWidthList"
 initial = "computed::column::initial_gap_rule_width_list()"
 struct = "column"
-animation_type = "discrete"
 spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-width"
 affects = "layout"
 
@@ -678,65 +674,57 @@ affects = "paint"
 
 [column-rule-inset-cap-start]
 type = "column::GapRuleInsetValue"
-initial = "computed::column::GapRuleInsetValue::LengthPercentage(crate::values::computed::LengthPercentage::zero_percent())"
+initial = "computed::column::GapRuleInsetValue::LengthPercentage(crate::values::computed::LengthPercentage::new_length(crate::values::computed::CSSPixelLength::new(0.)))"
 struct = "column"
-animation_type = "discrete"
 spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-inset-cap-start"
 affects = "paint"
 
 [column-rule-inset-cap-end]
 type = "column::GapRuleInsetValue"
-initial = "computed::column::GapRuleInsetValue::LengthPercentage(crate::values::computed::LengthPercentage::zero_percent())"
+initial = "computed::column::GapRuleInsetValue::LengthPercentage(crate::values::computed::LengthPercentage::new_length(crate::values::computed::CSSPixelLength::new(0.)))"
 struct = "column"
-animation_type = "discrete"
 spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-inset-cap-end"
 affects = "paint"
 
 [column-rule-inset-junction-start]
 type = "column::GapRuleInsetValue"
-initial = "computed::column::GapRuleInsetValue::LengthPercentage(crate::values::computed::LengthPercentage::zero_percent())"
+initial = "computed::column::GapRuleInsetValue::LengthPercentage(crate::values::computed::LengthPercentage::new_length(crate::values::computed::CSSPixelLength::new(0.)))"
 struct = "column"
-animation_type = "discrete"
 spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-inset-junction-start"
 affects = "paint"
 
 [column-rule-inset-junction-end]
 type = "column::GapRuleInsetValue"
-initial = "computed::column::GapRuleInsetValue::LengthPercentage(crate::values::computed::LengthPercentage::zero_percent())"
+initial = "computed::column::GapRuleInsetValue::LengthPercentage(crate::values::computed::LengthPercentage::new_length(crate::values::computed::CSSPixelLength::new(0.)))"
 struct = "column"
-animation_type = "discrete"
 spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-inset-junction-end"
 affects = "paint"
 
 [row-rule-inset-cap-start]
 type = "column::GapRuleInsetValue"
-initial = "computed::column::GapRuleInsetValue::LengthPercentage(crate::values::computed::LengthPercentage::zero_percent())"
+initial = "computed::column::GapRuleInsetValue::LengthPercentage(crate::values::computed::LengthPercentage::new_length(crate::values::computed::CSSPixelLength::new(0.)))"
 struct = "column"
-animation_type = "discrete"
 spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-inset-cap-start"
 affects = "paint"
 
 [row-rule-inset-cap-end]
 type = "column::GapRuleInsetValue"
-initial = "computed::column::GapRuleInsetValue::LengthPercentage(crate::values::computed::LengthPercentage::zero_percent())"
+initial = "computed::column::GapRuleInsetValue::LengthPercentage(crate::values::computed::LengthPercentage::new_length(crate::values::computed::CSSPixelLength::new(0.)))"
 struct = "column"
-animation_type = "discrete"
 spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-inset-cap-end"
 affects = "paint"
 
 [row-rule-inset-junction-start]
 type = "column::GapRuleInsetValue"
-initial = "computed::column::GapRuleInsetValue::LengthPercentage(crate::values::computed::LengthPercentage::zero_percent())"
+initial = "computed::column::GapRuleInsetValue::LengthPercentage(crate::values::computed::LengthPercentage::new_length(crate::values::computed::CSSPixelLength::new(0.)))"
 struct = "column"
-animation_type = "discrete"
 spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-inset-junction-start"
 affects = "paint"
 
 [row-rule-inset-junction-end]
 type = "column::GapRuleInsetValue"
-initial = "computed::column::GapRuleInsetValue::LengthPercentage(crate::values::computed::LengthPercentage::zero_percent())"
+initial = "computed::column::GapRuleInsetValue::LengthPercentage(crate::values::computed::LengthPercentage::new_length(crate::values::computed::CSSPixelLength::new(0.)))"
 struct = "column"
-animation_type = "discrete"
 spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-inset-junction-end"
 affects = "paint"
 
