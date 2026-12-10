@@ -8,7 +8,6 @@ use std::ops::Deref;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use atomic_refcell::AtomicRefCell;
 use bytes::Bytes;
 use content_security_policy::sandboxing_directive::SandboxingFlagSet;
 use dom_struct::dom_struct;
@@ -202,7 +201,7 @@ pub(crate) struct HTMLMediaElement {
     src_object: DomRefCell<Option<SrcObject>>,
     /// <https://html.spec.whatwg.org/multipage/#dom-media-currentsrc>
     #[no_trace]
-    current_src: AtomicRefCell<String>,
+    current_src: Mutex<String>,
     /// Incremented whenever tasks associated with this element are cancelled.
     generation_id: Cell<u32>,
     /// <https://html.spec.whatwg.org/multipage/#fire-loadeddata>
@@ -1419,7 +1418,7 @@ impl HTMLMediaElement {
         self.load_state.set(LoadState::LoadingFromSrcObject);
 
         // Step 9.object.1. Set the currentSrc attribute to the empty string.
-        "".clone_into(&mut self.current_src.safe_borrow_mut(cx.no_gc()));
+        self.current_src.lock().unwrap().clear();
 
         // Step 9.object.3. Run the resource fetch algorithm with the assigned media
         // provider object. If that algorithm returns without aborting this one, then the
@@ -1453,7 +1452,7 @@ impl HTMLMediaElement {
 
         // Step 9.attribute.3. If urlRecord is not failure, then set the currentSrc
         // attribute to the result of applying the URL serializer to urlRecord.
-        *self.current_src.safe_borrow_mut(cx.no_gc()) = url_record.as_str().into();
+        *self.current_src.lock().unwrap() = url_record.as_str().into();
 
         // Step 9.attribute.5. If urlRecord is not failure, then run the resource fetch
         // algorithm with urlRecord. If that algorithm returns without aborting this one,
@@ -1527,7 +1526,7 @@ impl HTMLMediaElement {
 
         // Step 9.children.7. Set the currentSrc attribute to the result of applying the URL
         // serializer to urlRecord.
-        *self.current_src.safe_borrow_mut(cx.no_gc()) = url_record.as_str().into();
+        *self.current_src.lock().unwrap() = url_record.as_str().into();
 
         // Step 9.children.9. Run the resource fetch algorithm with urlRecord. If that
         // algorithm returns without aborting this one, then the load failed.
@@ -3935,7 +3934,13 @@ impl HTMLMediaElement {
     }
 
     pub(crate) fn current_src_url(&self) -> Option<ServoUrl> {
-        ServoUrl::parse(&self.current_src.borrow()).ok()
+        // This is read from the layout thread (HTMLMediaData construction)
+        // while the script thread can write it concurrently. A std Mutex
+        // serializes the two instead of panicking, which is what the previous
+        // AtomicRefCell did on contention — the ebay-class
+        // `atomic_refcell: already immutably borrowed` crash.
+        let src = self.current_src.lock().unwrap().clone();
+        ServoUrl::parse(&src).ok()
     }
 
     /// By default the audio is rendered through the audio sink automatically
@@ -4264,7 +4269,7 @@ impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
 
     /// <https://html.spec.whatwg.org/multipage/#dom-media-currentsrc>
     fn CurrentSrc(&self) -> USVString {
-        USVString(self.current_src.borrow().clone())
+        USVString(self.current_src.lock().unwrap().clone())
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-media-load>
