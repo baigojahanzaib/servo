@@ -8,18 +8,29 @@ use embedder_traits::Cursor;
 use euclid::Point2D;
 use js::context::JSContext;
 use js::rust::HandleObject;
+use script_bindings::cell::DomRefCell;
 use script_bindings::domstring::TracedDOMString;
 use script_bindings::reflector::reflect_dom_object_with_proto;
 use style::Atom;
 use style_traits::CSSPixel;
 
+use crate::dom::abstractrange::AbstractRange;
+use crate::dom::bindings::codegen::Bindings::AbstractRangeBinding::AbstractRangeMethods;
+use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
 use crate::dom::bindings::codegen::Bindings::InputEventBinding::{self, InputEventMethods};
+use crate::dom::bindings::codegen::Bindings::NodeBinding::{GetRootNodeOptions, NodeMethods};
+use crate::dom::bindings::codegen::Bindings::RangeBinding::RangeMethods;
+use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 use crate::dom::bindings::codegen::Bindings::UIEventBinding::UIEvent_Binding::UIEventMethods;
 use crate::dom::bindings::error::Fallible;
-use crate::dom::bindings::root::DomRoot;
+use crate::dom::bindings::inheritance::Castable;
+use crate::dom::bindings::reflector::DomGlobal;
+use crate::dom::bindings::root::{Dom, DomRoot};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::datatransfer::DataTransfer;
+use crate::dom::event::Event;
 use crate::dom::node::Node;
+use crate::dom::range::Range;
 use crate::dom::selection_range::RootedSelectionBoundary;
 use crate::dom::staticrange::StaticRange;
 use crate::dom::uievent::UIEvent;
@@ -31,6 +42,9 @@ pub(crate) struct InputEvent {
     data: Option<TracedDOMString>,
     is_composing: bool,
     input_type: TracedDOMString,
+    // Keep live ranges internally; each getter produces immutable snapshots of
+    // the current boundary points, including DOM mutations during propagation.
+    target_ranges: DomRefCell<Vec<Dom<Range>>>,
 }
 
 impl InputEvent {
@@ -53,6 +67,7 @@ impl InputEvent {
                 data: data.map(|domstring| domstring.traced()),
                 is_composing: flags.intersects(InputEventFlags::COMPOSING),
                 input_type: input_type.traced(),
+                target_ranges: Default::default(),
             }),
             window,
             proto,
@@ -65,6 +80,16 @@ impl InputEvent {
             detail,
         );
         event
+    }
+
+    /// Capture an independent live range, not the selection's mutable Range.
+    pub(crate) fn set_target_range(&self, cx: &mut JSContext, range: &Range) {
+        let range = range.CloneRange(cx);
+        *self.target_ranges.borrow_mut() = vec![Dom::from_ref(&*range)];
+    }
+
+    pub(crate) fn clear_target_ranges(&self) {
+        self.target_ranges.borrow_mut().clear();
     }
 }
 
@@ -98,6 +123,17 @@ impl InputEventMethods<crate::DomTypeHolder> for InputEvent {
             init.data.clone(),
             init.inputType.clone(),
         );
+        event.upcast::<Event>().set_composed(init.parent.parent.composed);
+        let document = window.Document();
+        for static_range in &init.targetRanges {
+            let range = static_range.upcast::<AbstractRange>();
+            // Use the normal live Range boundary setters so invalid offsets
+            // propagate DOM exceptions rather than installing invalid points.
+            let live_range = Range::new_with_doc(cx, &document, None);
+            live_range.SetStart(cx.no_gc(), &range.StartContainer(), range.StartOffset())?;
+            live_range.SetEnd(cx.no_gc(), &range.EndContainer(), range.EndOffset())?;
+            event.target_ranges.borrow_mut().push(Dom::from_ref(&*live_range));
+        }
         Ok(event)
     }
 
@@ -123,9 +159,44 @@ impl InputEventMethods<crate::DomTypeHolder> for InputEvent {
     }
 
     /// <https://w3c.github.io/input-events/#dom-inputevent-gettargetranges>
-    fn GetTargetRanges(&self) -> Vec<DomRoot<StaticRange>> {
-        // TODO: Populate targetRanges for contenteditable
-        Vec::new()
+    fn GetTargetRanges(&self, cx: &mut JSContext) -> Vec<DomRoot<StaticRange>> {
+        let event = self.upcast::<Event>();
+        // A composed event may be observed outside its original shadow tree.
+        // Only expose ranges in the current listener's own DOM tree.
+        let listener_root = if event.dispatching() {
+            let Some(target) = event.GetCurrentTarget() else {
+                return Vec::new();
+            };
+            if let Some(node) = target.downcast::<Node>() {
+                Some(node.GetRootNode(&GetRootNodeOptions::empty()))
+            } else if let Some(window) = target.downcast::<Window>() {
+                Some(DomRoot::from_ref(window.Document().upcast::<Node>()))
+            } else {
+                return Vec::new();
+            }
+        } else {
+            None
+        };
+        // Root the ranges before allocating any new JS objects.
+        let ranges: Vec<_> = self.target_ranges.borrow().iter()
+            .map(|range| range.as_rooted()).collect();
+        if ranges.is_empty() {
+            return Vec::new();
+        }
+        let document = self.global().as_window().Document();
+        ranges.into_iter().filter_map(|range| {
+            let start = range.start_container();
+            let end = range.end_container();
+            if let Some(root) = &listener_root {
+                let options = GetRootNodeOptions::empty();
+                if start.GetRootNode(&options) != *root || end.GetRootNode(&options) != *root {
+                    return None;
+                }
+            }
+            Some(StaticRange::new(
+                cx, &document, &start, range.start_offset(), &end, range.end_offset(),
+            ))
+        }).collect()
     }
 
     /// <https://dom.spec.whatwg.org/#dom-event-istrusted>

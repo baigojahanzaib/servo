@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>InputEvent target ranges: live storage and dispatch lifetime</title>
+<link rel="help" href="https://w3c.github.io/input-events/#dom-inputevent-gettargetranges">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<script src="/resources/testdriver.js"></script>
+<script src="/resources/testdriver-vendor.js"></script>
+<div id="editor" contenteditable>abcdef</div>
+<script>
+function makeRange(node, start, end) {
+  return new StaticRange({startContainer: node, startOffset: start,
+                          endContainer: node, endOffset: end});
+}
+
+test(() => {
+  const text = document.createTextNode("abcdef");
+  const event = new InputEvent("beforeinput", {targetRanges: [makeRange(text, 1, 4)]});
+  const snapshot = event.getTargetRanges()[0];
+  assert_true(snapshot instanceof StaticRange);
+  text.replaceData(2, 1, "xyz");
+  assert_equals(snapshot.endOffset, 4, "previous snapshot is immutable");
+  assert_equals(event.getTargetRanges()[0].endOffset, 6, "internal range tracks mutation");
+  assert_throws_dom("IndexSizeError", () => new InputEvent("beforeinput", {
+    targetRanges: [makeRange(text, 0, 100)]
+  }));
+}, "Constructor ranges follow live DOM boundaries and reject invalid offsets");
+
+test(() => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = host.attachShadow({mode: "closed"});
+  const text = root.appendChild(document.createTextNode("abc"));
+  const event = new InputEvent("beforeinput", {
+    bubbles: true, composed: true, targetRanges: [makeRange(text, 0, 2)]
+  });
+  let inside, outside;
+  root.addEventListener("beforeinput", e => inside = e.getTargetRanges().length);
+  host.addEventListener("beforeinput", e => outside = e.getTargetRanges().length);
+  text.dispatchEvent(event);
+  assert_equals(inside, 1);
+  assert_equals(outside, 0);
+  assert_equals(event.getTargetRanges().length, 0);
+  host.remove();
+}, "Target ranges do not cross shadow roots and are cleared after dispatch");
+
+promise_test(async t => {
+  const editor = document.querySelector("#editor");
+  editor.focus();
+  const text = editor.firstChild;
+  getSelection().setBaseAndExtent(text, 1, text, 4);
+  let before;
+  let snapshot;
+  editor.addEventListener("beforeinput", t.step_func(e => {
+    before = e;
+    snapshot = e.getTargetRanges();
+    e.preventDefault();
+  }), {once: true});
+  await test_driver.send_keys(editor, "z");
+  assert_true(!!before);
+  assert_equals(snapshot.length, 1);
+  assert_equals(snapshot[0].startContainer, text);
+  assert_equals(snapshot[0].startOffset, 1);
+  assert_equals(snapshot[0].endOffset, 4);
+  assert_equals(editor.textContent, "abcdef");
+  assert_equals(before.getTargetRanges().length, 0);
+}, "Trusted replacement exposes the pre-edit selection and respects cancellation");
+</script>
