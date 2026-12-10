@@ -992,12 +992,425 @@ bidirectional_gap_rule_shorthand!(
     crate::values::specified::column::GapRuleVisibilityItems,
     (column_rule_visibility_items, row_rule_visibility_items)
 );
-bidirectional_gap_rule_shorthand!(
-    rule_inset,
-    crate::values::specified::column::GapRuleInsetValue,
-    (column_rule_inset, row_rule_inset)
+
+
+
+/// Shared machinery for the css-gaps-1 rule-inset shorthand lattice:
+/// `<inset-value>` is `<length-percentage> | overlap-join`, and the
+/// shorthands distribute values across the cap/junction × start/end
+/// longhands of one or both axes.
+pub mod gap_rule_inset {
+    use super::*;
+    use crate::values::specified::column::GapRuleInsetValue;
+
+    /// Parse a single `<inset-value>`.
+    pub fn parse_inset_value(
+        context: &ParserContext,
+        input: &mut Parser,
+    ) -> Result<GapRuleInsetValue, ParseError> {
+        use crate::parser::Parse;
+        GapRuleInsetValue::parse(context, input)
+    }
+
+    /// The four values of one axis in (cap-start, cap-end, junction-start,
+    /// junction-end) order.
+    #[derive(Clone)]
+    pub struct AxisInsets {
+        pub cap_start: GapRuleInsetValue,
+        pub cap_end: GapRuleInsetValue,
+        pub junction_start: GapRuleInsetValue,
+        pub junction_end: GapRuleInsetValue,
+    }
+
+    /// Parse the per-axis `*-rule-inset` grammar:
+    /// `cap-start cap-end? [/ junction-start junction-end?]?`, where omitted
+    /// junction values copy the cap values and omitted end values copy the
+    /// corresponding start values.
+    pub fn parse_axis_inset(
+        context: &ParserContext,
+        input: &mut Parser,
+    ) -> Result<AxisInsets, ParseError> {
+        let cap_start = parse_inset_value(context, input)?;
+        let cap_end = input
+            .try_parse(|input| parse_inset_value(context, input))
+            .unwrap_or_else(|_| cap_start.clone());
+        let (junction_start, junction_end) = input
+            .try_parse(|input| {
+                input.expect_delim('/')?;
+                let junction_start = parse_inset_value(context, input)?;
+                let junction_end = input
+                    .try_parse(|input| parse_inset_value(context, input))
+                    .unwrap_or_else(|_| junction_start.clone());
+                Ok::<_, ParseError>((junction_start, junction_end))
+            })
+            .unwrap_or_else(|_| (cap_start.clone(), cap_end.clone()));
+        Ok(AxisInsets {
+            cap_start,
+            cap_end,
+            junction_start,
+            junction_end,
+        })
+    }
+
+    /// Serialize an inset-value pair omitting the end when it matches the
+    /// start. Returns true if anything was written.
+    pub fn pair_to_css<W>(
+        start: &GapRuleInsetValue,
+        end: &GapRuleInsetValue,
+        dest: &mut CssWriter<W>,
+    ) -> fmt::Result
+    where
+        W: fmt::Write,
+    {
+        start.to_css(dest)?;
+        if end != start {
+            dest.write_str(" ")?;
+            end.to_css(dest)?;
+        }
+        Ok(())
+    }
+
+    /// Serialize the full per-axis grammar.
+    pub fn axis_to_css<W>(
+        cap_start: &GapRuleInsetValue,
+        cap_end: &GapRuleInsetValue,
+        junction_start: &GapRuleInsetValue,
+        junction_end: &GapRuleInsetValue,
+        dest: &mut CssWriter<W>,
+    ) -> fmt::Result
+    where
+        W: fmt::Write,
+    {
+        pair_to_css(cap_start, cap_end, dest)?;
+        if junction_start != cap_start || junction_end != cap_end {
+            dest.write_str(" / ")?;
+            pair_to_css(junction_start, junction_end, dest)?;
+        }
+        Ok(())
+    }
+}
+
+macro_rules! inset_position_shorthand {
+    ($mod_name:ident, $longhand_mod_a:ident, $longhand_mod_b:ident) => {
+        pub mod $mod_name {
+            pub use crate::properties::generated::shorthands::$mod_name::*;
+
+            use super::*;
+
+            pub fn parse_value(
+                context: &ParserContext,
+                input: &mut Parser,
+            ) -> Result<Longhands, ParseError> {
+                let value = super::gap_rule_inset::parse_inset_value(context, input)?;
+                Ok(expanded! {
+                    $longhand_mod_a: value.clone(),
+                    $longhand_mod_b: value,
+                })
+            }
+
+            impl<'a> ToCss for LonghandsToSerialize<'a> {
+                fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+                where
+                    W: fmt::Write,
+                {
+                    if self.$longhand_mod_a != self.$longhand_mod_b {
+                        return Err(fmt::Error);
+                    }
+                    self.$longhand_mod_a.to_css(dest)
+                }
+            }
+        }
+    };
+}
+
+macro_rules! inset_kind_shorthand {
+    ($mod_name:ident, $longhand_mod_start:ident, $longhand_mod_end:ident) => {
+        pub mod $mod_name {
+            pub use crate::properties::generated::shorthands::$mod_name::*;
+
+            use super::*;
+
+            pub fn parse_value(
+                context: &ParserContext,
+                input: &mut Parser,
+            ) -> Result<Longhands, ParseError> {
+                let start = super::gap_rule_inset::parse_inset_value(context, input)?;
+                let end = input
+                    .try_parse(|input| super::gap_rule_inset::parse_inset_value(context, input))
+                    .unwrap_or_else(|_| start.clone());
+                Ok(expanded! {
+                    $longhand_mod_start: start,
+                    $longhand_mod_end: end,
+                })
+            }
+
+            impl<'a> ToCss for LonghandsToSerialize<'a> {
+                fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+                where
+                    W: fmt::Write,
+                {
+                    super::gap_rule_inset::pair_to_css(
+                        self.$longhand_mod_start,
+                        self.$longhand_mod_end,
+                        dest,
+                    )
+                }
+            }
+        }
+    };
+}
+
+macro_rules! inset_axis_shorthand {
+    ($mod_name:ident, $cap_start:ident, $cap_end:ident, $junction_start:ident, $junction_end:ident) => {
+        pub mod $mod_name {
+            pub use crate::properties::generated::shorthands::$mod_name::*;
+
+            use super::*;
+
+            pub fn parse_value(
+                context: &ParserContext,
+                input: &mut Parser,
+            ) -> Result<Longhands, ParseError> {
+                let insets = super::gap_rule_inset::parse_axis_inset(context, input)?;
+                Ok(expanded! {
+                    $cap_start: insets.cap_start,
+                    $cap_end: insets.cap_end,
+                    $junction_start: insets.junction_start,
+                    $junction_end: insets.junction_end,
+                })
+            }
+
+            impl<'a> ToCss for LonghandsToSerialize<'a> {
+                fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+                where
+                    W: fmt::Write,
+                {
+                    super::gap_rule_inset::axis_to_css(
+                        self.$cap_start,
+                        self.$cap_end,
+                        self.$junction_start,
+                        self.$junction_end,
+                        dest,
+                    )
+                }
+            }
+        }
+    };
+}
+
+// Per-axis -start/-end shorthands: set both the cap and junction longhands
+// of the corresponding position.
+inset_position_shorthand!(
+    column_rule_inset_start,
+    column_rule_inset_cap_start,
+    column_rule_inset_junction_start
+);
+inset_position_shorthand!(
+    column_rule_inset_end,
+    column_rule_inset_cap_end,
+    column_rule_inset_junction_end
+);
+inset_position_shorthand!(
+    row_rule_inset_start,
+    row_rule_inset_cap_start,
+    row_rule_inset_junction_start
+);
+inset_position_shorthand!(
+    row_rule_inset_end,
+    row_rule_inset_cap_end,
+    row_rule_inset_junction_end
 );
 
+// Per-axis -cap/-junction shorthands: set the start and end longhands of
+// the corresponding kind.
+inset_kind_shorthand!(
+    column_rule_inset_cap,
+    column_rule_inset_cap_start,
+    column_rule_inset_cap_end
+);
+inset_kind_shorthand!(
+    column_rule_inset_junction,
+    column_rule_inset_junction_start,
+    column_rule_inset_junction_end
+);
+inset_kind_shorthand!(
+    row_rule_inset_cap,
+    row_rule_inset_cap_start,
+    row_rule_inset_cap_end
+);
+inset_kind_shorthand!(
+    row_rule_inset_junction,
+    row_rule_inset_junction_start,
+    row_rule_inset_junction_end
+);
+
+// Per-axis universal shorthands.
+inset_axis_shorthand!(
+    column_rule_inset,
+    column_rule_inset_cap_start,
+    column_rule_inset_cap_end,
+    column_rule_inset_junction_start,
+    column_rule_inset_junction_end
+);
+inset_axis_shorthand!(
+    row_rule_inset,
+    row_rule_inset_cap_start,
+    row_rule_inset_cap_end,
+    row_rule_inset_junction_start,
+    row_rule_inset_junction_end
+);
+
+// Bidirectional -start/-end shorthands: set both axes' cap and junction
+// longhands of the corresponding position.
+macro_rules! inset_bidi_position_shorthand {
+    ($mod_name:ident, $col_a:ident, $col_b:ident, $row_a:ident, $row_b:ident) => {
+        pub mod $mod_name {
+            pub use crate::properties::generated::shorthands::$mod_name::*;
+
+            use super::*;
+
+            pub fn parse_value(
+                context: &ParserContext,
+                input: &mut Parser,
+            ) -> Result<Longhands, ParseError> {
+                let value = super::gap_rule_inset::parse_inset_value(context, input)?;
+                Ok(expanded! {
+                    $col_a: value.clone(),
+                    $col_b: value.clone(),
+                    $row_a: value.clone(),
+                    $row_b: value,
+                })
+            }
+
+            impl<'a> ToCss for LonghandsToSerialize<'a> {
+                fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+                where
+                    W: fmt::Write,
+                {
+                    if self.$col_a != self.$row_a || self.$col_b != self.$row_b ||
+                        self.$col_a != self.$col_b
+                    {
+                        return Err(fmt::Error);
+                    }
+                    self.$col_a.to_css(dest)
+                }
+            }
+        }
+    };
+}
+
+macro_rules! inset_bidi_kind_shorthand {
+    ($mod_name:ident, $col_start:ident, $col_end:ident, $row_start:ident, $row_end:ident) => {
+        pub mod $mod_name {
+            pub use crate::properties::generated::shorthands::$mod_name::*;
+
+            use super::*;
+
+            pub fn parse_value(
+                context: &ParserContext,
+                input: &mut Parser,
+            ) -> Result<Longhands, ParseError> {
+                let start = super::gap_rule_inset::parse_inset_value(context, input)?;
+                let end = input
+                    .try_parse(|input| super::gap_rule_inset::parse_inset_value(context, input))
+                    .unwrap_or_else(|_| start.clone());
+                Ok(expanded! {
+                    $col_start: start.clone(),
+                    $col_end: end.clone(),
+                    $row_start: start,
+                    $row_end: end,
+                })
+            }
+
+            impl<'a> ToCss for LonghandsToSerialize<'a> {
+                fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+                where
+                    W: fmt::Write,
+                {
+                    if self.$col_start != self.$row_start || self.$col_end != self.$row_end {
+                        return Err(fmt::Error);
+                    }
+                    super::gap_rule_inset::pair_to_css(self.$col_start, self.$col_end, dest)
+                }
+            }
+        }
+    };
+}
+
+inset_bidi_position_shorthand!(
+    rule_inset_start,
+    column_rule_inset_cap_start,
+    column_rule_inset_junction_start,
+    row_rule_inset_cap_start,
+    row_rule_inset_junction_start
+);
+inset_bidi_position_shorthand!(
+    rule_inset_end,
+    column_rule_inset_cap_end,
+    column_rule_inset_junction_end,
+    row_rule_inset_cap_end,
+    row_rule_inset_junction_end
+);
+inset_bidi_kind_shorthand!(
+    rule_inset_cap,
+    column_rule_inset_cap_start,
+    column_rule_inset_cap_end,
+    row_rule_inset_cap_start,
+    row_rule_inset_cap_end
+);
+inset_bidi_kind_shorthand!(
+    rule_inset_junction,
+    column_rule_inset_junction_start,
+    column_rule_inset_junction_end,
+    row_rule_inset_junction_start,
+    row_rule_inset_junction_end
+);
+
+// The universal bidirectional shorthand.
+pub mod rule_inset {
+    pub use crate::properties::generated::shorthands::rule_inset::*;
+
+    use super::*;
+
+    pub fn parse_value(
+        context: &ParserContext,
+        input: &mut Parser,
+    ) -> Result<Longhands, ParseError> {
+        let insets = super::gap_rule_inset::parse_axis_inset(context, input)?;
+        Ok(expanded! {
+            column_rule_inset_cap_start: insets.cap_start.clone(),
+            column_rule_inset_cap_end: insets.cap_end.clone(),
+            column_rule_inset_junction_start: insets.junction_start.clone(),
+            column_rule_inset_junction_end: insets.junction_end.clone(),
+            row_rule_inset_cap_start: insets.cap_start,
+            row_rule_inset_cap_end: insets.cap_end,
+            row_rule_inset_junction_start: insets.junction_start,
+            row_rule_inset_junction_end: insets.junction_end,
+        })
+    }
+
+    impl<'a> ToCss for LonghandsToSerialize<'a> {
+        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+        where
+            W: fmt::Write,
+        {
+            if self.column_rule_inset_cap_start != self.row_rule_inset_cap_start ||
+                self.column_rule_inset_cap_end != self.row_rule_inset_cap_end ||
+                self.column_rule_inset_junction_start != self.row_rule_inset_junction_start ||
+                self.column_rule_inset_junction_end != self.row_rule_inset_junction_end
+            {
+                return Err(fmt::Error);
+            }
+            super::gap_rule_inset::axis_to_css(
+                self.column_rule_inset_cap_start,
+                self.column_rule_inset_cap_end,
+                self.column_rule_inset_junction_start,
+                self.column_rule_inset_junction_end,
+                dest,
+            )
+        }
+    }
+}
 
 /// Shared parsing for the `column-rule` / `row-rule` / `rule` shorthand
 /// grammars: a comma-separated list of gap rules, where each rule is any

@@ -189,7 +189,6 @@ where
 #[repr(C, u8)]
 pub enum GenericGapRuleInsetValue<LP> {
     OverlapJoin,
-    #[css(skip)]
     LengthPercentage(LP),
 }
 
