@@ -197,18 +197,21 @@ impl RenderImport {
         // crash class lives; the CPU-copy fallback costs nothing on a
         // GPU-less machine anyway since there is no copy to avoid.
         // Hardware macs keep zero-copy.
-        unsafe {
-            cgl::CGLSetCurrentContext(cgl_context);
-            let renderer_ptr = cgl::glGetString(cgl::GL_RENDERER);
-            cgl::CGLSetCurrentContext(std::ptr::null_mut());
-            if !renderer_ptr.is_null() {
-                let renderer = std::ffi::CStr::from_ptr(renderer_ptr).to_string_lossy().to_string();
-                eprintln!("[video-import] probe: GL renderer: {renderer}");
-                if renderer.contains("Software") {
-                    eprintln!("[video-import] software renderer — zero-copy disabled, CPU path (no GPU copy to avoid anyway)");
-                    return None;
-                }
-            }
+        //
+        // The probe result is process-invariant, so it is computed once
+        // and cached: the first RenderImport construction necessarily
+        // precedes any conversion blit (no instance exists yet), which
+        // makes the one uncached probe trivially race-free, and every
+        // later construction then touches no GL at all. Before this
+        // caching, every constructor made the media-dedicated context
+        // current on the script thread *without* holding
+        // CONVERSION_LOCK — on multi-video pages the construction of
+        // player N+1 raced the conversion blits of player N, putting
+        // one CGL context current on two threads simultaneously, which
+        // corrupts the driver state and crashes inside the probe
+        // (the RenderImport::new construction-time death class).
+        if !Self::macos_zero_copy_probe(cgl_context) {
+            return None;
         }
 
         eprintln!("[video-import] ACTIVATED: zero-copy IOSurface import path live");
@@ -222,6 +225,42 @@ impl RenderImport {
             vao: std::cell::Cell::new(0),
             cgl_context,
             destruction_queue: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        })
+    }
+
+    /// The process-invariant software-renderer probe, computed at most
+    /// once per process. Returns true when zero-copy IOSurface import
+    /// may activate. See the construction comment for why the result
+    /// is cached: re-probing per player put the shared CGL context
+    /// current on the script thread concurrently with conversion
+    /// blits on player threads — a single-thread currency violation.
+    #[cfg(target_os = "macos")]
+    fn macos_zero_copy_probe(cgl_context: *mut std::ffi::c_void) -> bool {
+        static PROBE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *PROBE.get_or_init(|| {
+            let _conversion_guard = CONVERSION_LOCK.lock().unwrap();
+            unsafe {
+                if cgl::CGLSetCurrentContext(cgl_context) != 0 {
+                    eprintln!(
+                        "[video-import] probe: CGLSetCurrentContext failed — CPU path"
+                    );
+                    return false;
+                }
+                let renderer_ptr = cgl::glGetString(cgl::GL_RENDERER);
+                cgl::CGLSetCurrentContext(std::ptr::null_mut());
+                if renderer_ptr.is_null() {
+                    // No renderer string: preserve the original
+                    // behavior of skipping the software check.
+                    return true;
+                }
+                let renderer = std::ffi::CStr::from_ptr(renderer_ptr).to_string_lossy().to_string();
+                eprintln!("[video-import] probe: GL renderer: {renderer}");
+                if renderer.contains("Software") {
+                    eprintln!("[video-import] software renderer — zero-copy disabled, CPU path (no GPU copy to avoid anyway)");
+                    return false;
+                }
+                true
+            }
         })
     }
 
