@@ -1109,8 +1109,41 @@ impl HoistedAbsolutelyPositionedBox {
             containing_block_writing_mode,
             containing_block_size,
         );
+        // <https://drafts.csswg.org/css-align-3/#abspos-safety>
+        // The overflow limit rect is the bounding rectangle of the
+        // (inset-modified) containing block and the original, pre-reduction
+        // containing block. For grid containers the grid area is a reduction
+        // of the padding box, so take the bounding rect of both.
+        let padding_box_logical_rect = LogicalRect::from_physical(
+            absolute_containing_block.padding_box_rect(),
+            containing_block_writing_mode,
+            containing_block_size,
+        );
         let mut overflow_rect = original_logical_rect;
         overflow_rect.start_corner -= logical_containing_block_rect.start_corner;
+        // The bounding rect feeds only the safe-alignment overflow geometry; the
+        // non-safe alignment clamping above uses the reduced rect as before.
+        let mut safe_overflow_rect = {
+            let mut a = overflow_rect;
+            let mut b = padding_box_logical_rect;
+            b.start_corner -= logical_containing_block_rect.start_corner;
+            let start_inline = a.start_corner.inline.min(b.start_corner.inline);
+            let start_block = a.start_corner.block.min(b.start_corner.block);
+            let end_inline = (a.start_corner.inline + a.size.inline)
+                .max(b.start_corner.inline + b.size.inline);
+            let end_block = (a.start_corner.block + a.size.block)
+                .max(b.start_corner.block + b.size.block);
+            LogicalRect {
+                start_corner: LogicalVec2 {
+                    inline: start_inline,
+                    block: start_block,
+                },
+                size: LogicalVec2 {
+                    inline: end_inline - start_inline,
+                    block: end_block - start_block,
+                },
+            }
+        };
 
         let mut fully_adjusted_static_position_rect = static_position_rect.rect;
         fully_adjusted_static_position_rect.start_corner -=
@@ -1126,6 +1159,7 @@ impl HoistedAbsolutelyPositionedBox {
                 self.original_parent_writing_mode,
                 resolved_style.as_ref(),
                 overflow_rect,
+                safe_overflow_rect,
             );
 
         // An absolutely-positioned box can be a layout root if it does not hoist any
@@ -1258,6 +1292,7 @@ impl IndependentFormattingContext {
         original_parent_writing_mode: WritingMode,
         resolved_style: Option<&anchor_positioning::ResolvedAbsoluteStyle>,
         overflow_rect: LogicalRect<Au>,
+        safe_overflow_rect: LogicalRect<Au>,
     ) -> (Arc<BoxFragment>, LogicalRect<Au>, PositioningContext) {
         let cbis = containing_block.size.inline;
         let cbbs = containing_block.size.block;
@@ -1324,6 +1359,7 @@ impl IndependentFormattingContext {
             alignment: inline_alignment,
             anchor_center: anchor_center.inline,
             overflow_axis: overflow_rect.get_axis(LogicalAxis::Inline),
+            safe_overflow_axis: safe_overflow_rect.get_axis(LogicalAxis::Inline),
             flip_anchor: original_parent_writing_mode.is_bidi_ltr() !=
                 containing_block_writing_mode.is_bidi_ltr(),
             is_table_or_replaced,
@@ -1362,6 +1398,7 @@ impl IndependentFormattingContext {
             alignment: block_alignment,
             anchor_center: anchor_center.block,
             overflow_axis: overflow_rect.get_axis(LogicalAxis::Block),
+            safe_overflow_axis: safe_overflow_rect.get_axis(LogicalAxis::Block),
             flip_anchor: false,
             is_table_or_replaced,
         };
@@ -1615,7 +1652,7 @@ struct AbsoluteAxisSolver {
     alignment: AlignFlags,
     anchor_center: Option<Au>,
     overflow_axis: RectAxis,
-    flip_anchor: bool,
+    safe_overflow_axis: RectAxis,    flip_anchor: bool,
     is_table_or_replaced: bool,
 }
 
@@ -1841,17 +1878,41 @@ impl AbsoluteAxisSolver {
 
         let free_space = alignment_container.length - size;
         let flags = self.alignment.flags();
-        let alignment = if flags == AlignFlags::SAFE && free_space < Au::zero() {
-            AlignFlags::START
-        } else {
-            alignment
-        };
 
-        let origin = match alignment {
+        let specified_origin = match alignment {
             AlignFlags::START => alignment_container.origin,
             AlignFlags::CENTER => alignment_container.origin + free_space / 2,
             AlignFlags::END => alignment_container.origin + free_space,
             _ => unreachable!(),
+        };
+
+        // <https://drafts.csswg.org/css-align-3/#abspos-safety>
+        // For absolutely positioned boxes, `safe` overflow alignment is a
+        // three-step algorithm rather than a plain fallback to start:
+        // 1. If the subject fits in the alignment container, align as specified.
+        // 2. Else if it fits in the overflow limit rect, align as specified to
+        //    the extent possible without overflowing that rect.
+        // 3. Otherwise, start-align within the overflow limit rect.
+        // `safe start` never repositions: a start-aligned box only overflows
+        // towards the end edge, which remains reachable by scrolling
+        // (csswg-drafts#11934), so overflowing start alignment behaves as `start`.
+        let origin = if flags == AlignFlags::SAFE && free_space < Au::zero() &&
+            alignment != AlignFlags::START
+        {
+            let limit_min = self.safe_overflow_axis.origin;
+            let limit_length = self.safe_overflow_axis.length;
+            if size <= limit_length {
+                // Align as specified to the extent possible without overflowing
+                // the overflow limit rect. Only the start edge is clamped:
+                // overflowing the end edge remains reachable by scrolling, so
+                // constraining it would needlessly move the box away from its
+                // specified alignment (csswg-drafts#11934).
+                specified_origin.clamp_between_extremums(limit_min, None)
+            } else {
+                limit_min
+            }
+        } else {
+            specified_origin
         };
         if matches!(flags, AlignFlags::SAFE | AlignFlags::UNSAFE) ||
             matches!(
@@ -1966,6 +2027,7 @@ impl LayoutRootLayoutInputs {
             self.original_parent_writing_mode,
             None,
             LogicalRect { start_corner: LogicalVec2::zero(), size: containing_block.size },
+            LogicalRect { start_corner: LogicalVec2::zero(), size: containing_block.size },
         );
 
         if !positioning_context.is_empty() {
@@ -2012,6 +2074,23 @@ impl<'a> AbsoluteContainingBlock<'a> {
         match self {
             AbsoluteContainingBlock::Fragment(box_fragment) => box_fragment.content_rect().size,
             AbsoluteContainingBlock::InitialContainingBlock(size, ..) => *size,
+        }
+    }
+
+    /// The padding box of the box establishing the containing block, in the same
+    /// coordinate space as [`Self::rect_for_item`]. Unlike `rect_for_item` this
+    /// never resolves to a grid area: for grid containers the grid area is a
+    /// reduction of the containing block, while the overflow limit rect of
+    /// css-align-3 needs the pre-reduction rectangle.
+    fn padding_box_rect(&self) -> PhysicalRect<Au> {
+        match self {
+            AbsoluteContainingBlock::Fragment(box_fragment) => {
+                PhysicalRect::new(PhysicalPoint::origin(), box_fragment.content_rect().size)
+                    .outer_rect(box_fragment.padding())
+            },
+            AbsoluteContainingBlock::InitialContainingBlock(size, _) => {
+                PhysicalRect::new(PhysicalPoint::zero(), *size)
+            },
         }
     }
 
