@@ -227,6 +227,33 @@ impl MediaSource {
         self.core.end_of_stream();
     }
 
+    /// Re-signal end-of-stream after a seek refeed completes. The refeed
+    /// machinery re-pushes retained media into a pipeline whose EOS
+    /// terminality was flush-reset by the first post-EOS push, so a stream
+    /// that declared endOfStream before the seek otherwise never re-receives
+    /// it: the tail never drains, playback_end never fires, and the element
+    /// starves frozen near the end with paused=false — fatally, loop
+    /// restarts never chain past the first iteration (measured on an 8s
+    /// looping fmp4 clip: iteration two stalls at t=7.9, rs drops to 2).
+    /// The eos_marker job serializes through the same worker queue as the
+    /// refeed pushes, so ordering is preserved. Multi-buffer sources gate on
+    /// every buffer's queue having drained.
+    pub(crate) fn resignal_eos_if_refeeds_complete(&self) {
+        if self.ready_state.get() != MediaSourceReadyState::Ended {
+            return;
+        }
+        let mut any_pending = false;
+        self.source_buffers.for_each_buffer(|sb| {
+            if sb.refeed_pending() {
+                any_pending = true;
+            }
+        });
+        if !any_pending {
+            eprintln!("[mse] re-signalling EOS after seek refeed completion");
+            self.signal_end_of_stream();
+        }
+    }
+
     /// Merged buffered ranges across all source buffers (union).
     /// Seek fan-out: every SourceBuffer clears its buffered index and arms
     /// init re-feed. See SourceBuffer::handle_seek.

@@ -267,6 +267,15 @@ pub(crate) struct HTMLMediaElement {
     /// timeout") and cascade into the terminal wedge. One reset per 15s
     /// bounds the damage; legit rewinds are singular user events.
     last_backward_reset: std::cell::Cell<Option<std::time::Instant>>,
+    /// Set for the duration of a spec-mandated loop-restart seek so the MSE
+    /// script-side seek gates do not suppress it. Those gates exist for
+    /// player.js latency-management noise — live-edge catch-up and boot
+    /// priming rewinds — but a loop restart is neither: it is the playback
+    /// semantic itself (html spec, "reaches the end" step 1), and the
+    /// boot-priming-rewind heuristic matches it exactly on any short clip
+    /// (`time < 2.0 && duration < 60`), structurally breaking `loop` on
+    /// MSE-backed media. Consumed-and-cleared at the top of `seek()`.
+    loop_restart_seek: Cell<bool>,
     /// <https://html.spec.whatwg.org/multipage/#current-playback-position>
     current_playback_position: Cell<f64>,
     /// Absolute file offset of the next byte the demuxer expects: the fetch
@@ -503,6 +512,7 @@ impl HTMLMediaElement {
             duration: Cell::new(f64::NAN),
             duration_growth_count: Cell::new(0),
             last_backward_reset: std::cell::Cell::new(None),
+            loop_restart_seek: Cell::new(false),
             current_playback_position: Cell::new(0.),
             bytes_fed: Cell::new(0),
             need_data_edge_consumed: Cell::new(false),
@@ -2418,6 +2428,10 @@ impl HTMLMediaElement {
 
     /// <https://html.spec.whatwg.org/multipage/#dom-media-seek>
     fn seek(&self, time: f64, _approximate_for_speed: bool) {
+        // Consume the loop-restart marker first thing: it must not leak into
+        // a later unrelated seek even when this one returns early.
+        let is_loop_restart = self.loop_restart_seek.replace(false);
+
         // Step 1. Set the media element's show poster flag to false.
         self.show_poster.set(false);
 
@@ -2517,7 +2531,12 @@ impl HTMLMediaElement {
         // bytes only duplicates already-consumed media into the live stream.
         let delta_is_forward = time - self.current_playback_position.get() >= 0.0;
         let mut backward_suppressed = false;
-        let microseek_passthrough = is_mse && {
+        // Loop restarts bypass every suppression gate: they are the spec's
+        // playback semantic, not player noise, and suppressing one freezes
+        // the element at the stream end with paused=false forever (measured:
+        // an 8s looping clip stuck at t=8.0, rs=4, frozen — the backward
+        // seek to 0 declared an unsatisfiable boot-priming rewind).
+        let microseek_passthrough = is_mse && !is_loop_restart && {
             if delta_is_forward {
                 // Forward-leap refeed (sec-win23): micro forward seeks ride
                 // the passthrough — decode chews the small gap at 11x — but
@@ -3130,6 +3149,7 @@ impl HTMLMediaElement {
         // Step 1. If the media element has a loop attribute specified, then seek to the earliest
         // posible position of the media resource and return.
         if self.Loop() {
+            self.loop_restart_seek.set(true);
             self.seek(
                 self.earliest_possible_position(),
                 /* approximate_for_speed */ false,
