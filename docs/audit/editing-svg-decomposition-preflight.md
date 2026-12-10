@@ -38,7 +38,7 @@ Dependency order (proposed, not a quantified conversion promise):
 
 ## SVG lane
 
-Correction to the original premise: SVG is not DOM-absent. components/script/dom/svg has 28 Rust source files (including mod.rs). SVGSVGElement provides createSVGPoint, createSVGMatrix, createSVGRect and getElementById. SVGElement provides style, dataset and ownerSVGElement among other interfaces; SVGUseElement and SVGScriptElement also exist. Standalone SVG use-href reftests have prior native passes recorded in svg-use-href-native-acceptance.md. This does not establish full inline/document SVG conformance.
+Correction to the original premise: SVG is not DOM-absent. components/script/dom/svg has 29 Rust source files (including mod.rs). SVGSVGElement provides createSVGPoint, createSVGMatrix, createSVGRect and getElementById. SVGElement provides style, dataset and ownerSVGElement among other interfaces; SVGUseElement and SVGScriptElement also exist. Standalone SVG use-href reftests have prior native passes recorded in svg-use-href-native-acceptance.md. This does not establish full inline/document SVG conformance.
 
 Concrete missing interfaces at the snapshot:
 - SVGGraphicsElement.webidl comments out transform, getBBox, getCTM, getScreenCTM and SVGBoundingBoxOptions. The Rust graphics class presently supplies inheritance, not these methods.
