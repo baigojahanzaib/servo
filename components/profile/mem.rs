@@ -152,8 +152,14 @@ impl Profiler {
         let mut pending = Vec::new();
         for (name, reporter) in self.reporters.iter() {
             let (chan, port) = generic_channel::channel().unwrap();
-            reporter.collect_reports(ReportsChan(chan));
-            pending.push((name.clone(), port));
+            // A reporter whose event loop is mid-teardown fails the send —
+            // that is a normal lifecycle race, not an error worth even a
+            // timeout wait: skip it entirely. (Historically this was an
+            // unwrap that panicked the profiler thread and killed the
+            // hosting process.)
+            if reporter.collect_reports(ReportsChan(chan)) {
+                pending.push((name.clone(), port));
+            }
         }
         for (name, port) in pending {
             match port.try_recv_timeout(std::time::Duration::from_secs(20)) {
