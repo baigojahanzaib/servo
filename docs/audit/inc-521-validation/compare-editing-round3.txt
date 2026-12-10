@@ -1,0 +1,108 @@
+before revision: 71d19f542480893effe6ddb28a698e88d2afefcb
+after revision:  44e5d39023fcac505604f86e57fdd4683798265c
+revision match: NO (expected — cross-commit comparison; comparing by test path + subtest name)
+
+== subtest status counts ==
+  CRASH: before=100 after=104 delta=+4
+  ERROR: before=5 after=5 delta=+0
+  FAIL: before=13818 after=13124 delta=-694
+  NOTRUN: before=6 after=6 delta=+0
+  PASS: before=35024 after=31761 delta=-3263
+  TIMEOUT: before=4 after=4 delta=+0
+  target-range-related messages: before=0 after=0
+
+== transitions (subtest status before->after) ==
+  PASS->MISSING: 6253
+  MISSING->PASS: 3004
+  FAIL->MISSING: 767
+  MISSING->FAIL: 60
+  PASS->FAIL: 20
+  FAIL->PASS: 8
+  harness:PASS->CRASH: 1
+  harness:PASS->FAIL: 1
+
+== fixes (3072) ==
+  FAIL->PASS  /editing/other/delete-in-child-of-head.tentative.html?designMode=off&method=backspace :: delete at boundary of <div> and <title> in <head> should not join them
+  FAIL->PASS  /editing/other/delete-in-child-of-head.tentative.html?designMode=off&method=backspace :: delete in visible <title> elements in <head> should not join them
+  FAIL->PASS  /editing/other/delete-in-child-of-head.tentative.html?designMode=off&method=forwarddelete :: forwarddelete at boundary of <div> and <title> in <head> should not join them
+  FAIL->PASS  /editing/other/delete-in-child-of-head.tentative.html?designMode=off&method=forwarddelete :: forwarddelete in visible <title> elements in <head> should not join them
+  FAIL->PASS  /editing/other/delete-without-unwrapping-first-line-of-child-block.html?method=BackspaceKey&lineBreak=br :: getTargetRanges() for Typing "X" at <br>[abc<br><div id="child">]def<br>ghi</div> should return a ra
+  FAIL->PASS  /editing/other/delete-without-unwrapping-first-line-of-child-block.html?method=BackspaceKey&lineBreak=br :: getTargetRanges() for Typing "X" at abc<br>{<br><div id="child">]def<br>ghi</div> should return a ra
+  FAIL->PASS  /editing/other/delete-without-unwrapping-first-line-of-child-block.html?method=DeleteKey&lineBreak=br :: getTargetRanges() for Typing "X" at <br>[abc<br><div id="child">]def<br>ghi</div> should return a ra
+  FAIL->PASS  /editing/other/delete-without-unwrapping-first-line-of-child-block.html?method=DeleteKey&lineBreak=br :: getTargetRanges() for Typing "X" at abc<br>{<br><div id="child">]def<br>ghi</div> should return a ra
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span contenteditable=\"false\">ab[c</span>d]ef" checks for 
+  MISSING->FAIL  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span contenteditable=\"false\">ab[c</span>d]ef" compare inn
+  MISSING->FAIL  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span contenteditable=\"false\">ab[c</span>d]ef": execComman
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span contenteditable=\"false\">ab[c</span>d]ef": execComman
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span contenteditable=\"false\">ab[c</span>def<span contente
+  MISSING->FAIL  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span contenteditable=\"false\">ab[c</span>def<span contente
+  MISSING->FAIL  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span contenteditable=\"false\">ab[c</span>def<span contente
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span contenteditable=\"false\">ab[c</span>def<span contente
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span style=font-weight:100>fo[o</span><span style=font-weig
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span style=font-weight:100>fo[o</span><span style=font-weig
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span style=font-weight:100>fo[o</span><span style=font-weig
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span style=font-weight:100>fo[o</span><span style=font-weig
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span style=font-weight:100>fo[o</span><span style=font-weig
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span style=font-weight:100>fo[o</span><span style=font-weig
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span style=font-weight:100>fo[o</span><span style=font-weig
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span style=font-weight:100>fo[o</span><span style=font-weig
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span style=font-weight:100>fo[o</span><span style=font-weig
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span style=font-weight:100>fo[o</span><span style=font-weig
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span style=font-weight:100>fo[o</span><span style=font-weig
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span style=font-weight:100>fo[o</span><span style=font-weig
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "ab[c<span contenteditable=\"false\">d]ef</span>" checks for 
+  MISSING->FAIL  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "ab[c<span contenteditable=\"false\">d]ef</span>" compare inn
+  MISSING->FAIL  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "ab[c<span contenteditable=\"false\">d]ef</span>": execComman
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "ab[c<span contenteditable=\"false\">d]ef</span>": execComman
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "ab[c<span contenteditable=\"false\">def</span>g]hi" checks f
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "ab[c<span contenteditable=\"false\">def</span>g]hi" compare 
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "ab[c<span contenteditable=\"false\">def</span>g]hi": execCom
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "ab[c<span contenteditable=\"false\">def</span>g]hi": execCom
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "abc<b>[d<span contenteditable=\"false\"><b>e</b></span>f]</b
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "abc<b>[d<span contenteditable=\"false\"><b>e</b></span>f]</b
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "abc<b>[d<span contenteditable=\"false\"><b>e</b></span>f]</b
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "abc<b>[d<span contenteditable=\"false\"><b>e</b></span>f]</b
+  ... and 3032 more
+
+== regressions (7040) ==
+  PASS->FAIL  /editing/other/delete-in-child-of-head.tentative.html?designMode=off&method=backspace :: delete in <div> elements in <head> should join them
+  PASS->FAIL  /editing/other/delete-in-child-of-head.tentative.html?designMode=off&method=forwarddelete :: forwarddelete in <div> elements in <head> should join them
+  PASS->FAIL  /editing/other/delete-in-child-of-html.tentative.html?designMode=off&method=backspace :: delete from <div> following visible <head> element should be merged with the <div> in the <head>
+  PASS->FAIL  /editing/other/delete-in-child-of-html.tentative.html?designMode=off&method=backspace :: delete in <div> elements after <body> should join them
+  PASS->FAIL  /editing/other/delete-in-child-of-html.tentative.html?designMode=off&method=backspace :: delete should merge <div> after <body> into the <body>
+  PASS->FAIL  /editing/other/delete-in-child-of-html.tentative.html?designMode=off&method=backspace :: delete should merge <div> after <body> into the <div> in the <body>
+  PASS->FAIL  /editing/other/delete-in-child-of-html.tentative.html?designMode=off&method=backspace :: delete should merge <div> after <body> into the empty <body>
+  PASS->FAIL  /editing/other/delete-in-child-of-html.tentative.html?designMode=off&method=forwarddelete :: forwarddelete from <div> following visible <head> element should be merged with the <div> in the <he
+  PASS->FAIL  /editing/other/delete-in-child-of-html.tentative.html?designMode=off&method=forwarddelete :: forwarddelete in <div> elements after <body> should join them
+  PASS->FAIL  /editing/other/delete-in-child-of-html.tentative.html?designMode=off&method=forwarddelete :: forwarddelete should merge <div> after <body> into the <body>
+  PASS->FAIL  /editing/other/delete-in-child-of-html.tentative.html?designMode=off&method=forwarddelete :: forwarddelete should merge <div> after <body> into the <div> in the <body>
+  PASS->FAIL  /editing/other/delete-in-child-of-html.tentative.html?designMode=off&method=forwarddelete :: forwarddelete should merge <div> after <body> into the empty <body>
+  PASS->FAIL  /editing/other/insert-space-at-beginning-of-wrapped-line.html :: Typing space at "12345        |XY" should insert a space in plaintext
+  PASS->FAIL  /editing/other/insert-space-at-beginning-of-wrapped-line.html :: Typing space at "12345        |XY" should insert a space in richedit
+  PASS->FAIL  /editing/other/insert-space-at-beginning-of-wrapped-line.html :: Typing space at "12345     |XY" should insert a space in plaintext
+  PASS->FAIL  /editing/other/insert-space-at-beginning-of-wrapped-line.html :: Typing space at "12345     |XY" should insert a space in richedit
+  PASS->FAIL  /editing/other/insert-space-at-beginning-of-wrapped-line.html :: Typing space at "123456789 |XY" should insert a space in plaintext
+  PASS->FAIL  /editing/other/insert-space-at-beginning-of-wrapped-line.html :: Typing space at "123456789 |XY" should insert a space in richedit
+  PASS->FAIL  /editing/other/insert-space-at-beginning-of-wrapped-line.html :: Typing space at "123456789-|XY" should insert a space in plaintext
+  PASS->FAIL  /editing/other/insert-space-at-beginning-of-wrapped-line.html :: Typing space at "123456789-|XY" should insert a space in richedit
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo</b>[bar]<strong>baz</strong>" checks for modifications to non-editable content
+  FAIL->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo</b>[bar]<strong>baz</strong>" compare innerHTML
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo</b>[bar]<strong>baz</strong>" queryCommandIndeterm("bold") after
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo</b>[bar]<strong>baz</strong>" queryCommandIndeterm("bold") before
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo</b>[bar]<strong>baz</strong>" queryCommandState("bold") after
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo</b>[bar]<strong>baz</strong>" queryCommandState("bold") before
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo</b>[bar]<strong>baz</strong>" queryCommandValue("bold") after
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo</b>[bar]<strong>baz</strong>" queryCommandValue("bold") before
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo</b>[bar]<strong>baz</strong>": execCommand("bold", false, "") return value
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo[]bar</b>" checks for modifications to non-editable content
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo[]bar</b>" compare innerHTML
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo[]bar</b>" queryCommandIndeterm("bold") after
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo[]bar</b>" queryCommandIndeterm("bold") before
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo[]bar</b>" queryCommandState("bold") after
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo[]bar</b>" queryCommandState("bold") before
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo[]bar</b>" queryCommandValue("bold") after
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo[]bar</b>" queryCommandValue("bold") before
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo[]bar</b>": execCommand("bold", false, "") return value
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<i>foo[]bar</i>" checks for modifications to non-editable content
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<i>foo[]bar</i>" compare innerHTML
+  ... and 7000 more
