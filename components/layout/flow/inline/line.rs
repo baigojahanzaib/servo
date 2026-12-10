@@ -607,6 +607,17 @@ impl LineItemLayout<'_, '_> {
             let writing_mode = self.containing_block().style.writing_mode;
             writing_mode.is_vertical() && !writing_mode.is_sideways()
         };
+        // In vertical writing modes, runs in horizontal-only scripts are
+        // rotated ninety degrees clockwise per `text-orientation`; they keep
+        // their horizontal advances and render with rotated glyph bitmaps
+        // exactly like sideways text. Upright runs instead advance by the
+        // font's vertical advance.
+        let rotates_in_vertical = vertical_writing_mode &&
+            super::text_run_rotates_in_vertical(
+                text_item.info.script,
+                self.containing_block().style.writing_mode,
+                *self.containing_block().style.get_text_orientation(),
+            );
         let (mut inline_advance, number_of_justification_opportunities) = text_item
             .shaped_text_slice
             .as_ref()
@@ -623,7 +634,7 @@ impl LineItemLayout<'_, '_> {
         // advance (see the matching paint-time handling in the display list
         // builder). Size the fragment by the same uniform per-glyph vertical
         // advance so that layout and paint agree.
-        if vertical_writing_mode {
+        if vertical_writing_mode && !rotates_in_vertical {
             let vertical_advance = text_item
                 .info
                 .font_info
@@ -746,6 +757,12 @@ impl LineItemLayout<'_, '_> {
                     // `sideways-rl` rotates glyphs ninety degrees clockwise.
                     FontInstanceFlags::TRANSPOSE | FontInstanceFlags::FLIP_X
                 }
+            } else if rotates_in_vertical {
+                // Runs in horizontal-only scripts rotate ninety degrees
+                // clockwise in vertical writing modes (`text-orientation:
+                // mixed` / `sideways`) — the same bitmap rotation as
+                // `sideways-rl`.
+                FontInstanceFlags::TRANSPOSE | FontInstanceFlags::FLIP_X
             } else {
                 FontInstanceFlags::empty()
             }
@@ -788,6 +805,7 @@ impl LineItemLayout<'_, '_> {
                         justification_adjustment: self.justification_adjustment,
                         character_range_in_dom_node: character_range,
                         is_empty_for_text_cursor: text_item.is_empty_for_text_cursor,
+                        rotates_in_vertical,
                     })),
                     fragment_rect,
                 ));

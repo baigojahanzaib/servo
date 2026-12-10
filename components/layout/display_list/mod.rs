@@ -1478,8 +1478,13 @@ impl Fragment {
         // shadows, underline, overline, text, text-emphasis, and then line-through.
         let rect = fragment.base.rect().translate(state.origin.to_vector());
         let sideways = fragment.style().writing_mode.is_sideways();
-        let upright_vertical = !sideways && fragment.style().writing_mode.is_vertical();
-        let clockwise = sideways && !fragment.style().writing_mode.is_vertical_lr();
+        // Runs rotated by `text-orientation` in vertical writing modes position
+        // exactly like `sideways-rl` text: the bitmaps carry the rotation in
+        // the font instance and the advances progress downwards.
+        let rotated = sideways || fragment.rotates_in_vertical;
+        let upright_vertical = !rotated && fragment.style().writing_mode.is_vertical();
+        let clockwise = rotated &&
+            (fragment.rotates_in_vertical || !fragment.style().writing_mode.is_vertical_lr());
         let mut baseline_origin = rect.origin;
         if upright_vertical {
             // Upright vertical text: the central baseline runs down the middle
@@ -1489,7 +1494,7 @@ impl Fragment {
             // fragment's inline-start (its physical top).
             baseline_origin.x += rect.size.width / 2;
             baseline_origin.y += fragment.font.horizontal_metrics().ascent;
-        } else if sideways {
+        } else if rotated {
             // The baseline rotates with the writing mode. For `sideways-rl` the
             // inline progression goes downwards: the first glyph is at the fragment
             // top and the ascent direction points right. For `sideways-lr` the
@@ -1505,7 +1510,7 @@ impl Fragment {
             baseline_origin.y += fragment.font.horizontal_metrics().ascent;
         }
 
-        let orientation = match (sideways, clockwise, upright_vertical) {
+        let orientation = match (rotated, clockwise, upright_vertical) {
             (_, _, true) => SidewaysOrientation::Upright,
             (false, _, false) => SidewaysOrientation::None,
             (true, true, false) => SidewaysOrientation::Clockwise,
