@@ -32,6 +32,8 @@ use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{DomRoot, LayoutDom};
 use crate::dom::bindings::str::DOMString;
+use crate::dom::bindings::weakref::WeakRef;
+use script_bindings::cell::DomRefCell;
 use crate::dom::console::Console;
 use crate::dom::css::cssstyledeclaration::CSSStyleDeclaration;
 use crate::dom::document::Document;
@@ -60,6 +62,15 @@ thread_local! {
     static RE_RESOLUTION_IN_PROGRESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The rasterizer imports definitions from other SVG roots. Keep weak edges
+/// in both directions so a mutation can dirty only the importing roots, and
+/// the importer can unregister obsolete edges when its serialized data changes.
+#[derive(Default, MallocSizeOf)]
+struct RasterUseDependencies {
+    sources: Vec<WeakRef<SVGSVGElement>>,
+    consumers: Vec<WeakRef<SVGSVGElement>>,
+}
+
 #[dom_struct]
 pub(crate) struct SVGSVGElement {
     svggraphicselement: SVGGraphicsElement,
@@ -79,6 +90,10 @@ pub(crate) struct SVGSVGElement {
     /// Reentrancy guard: serialization reads computed styles, which can flush
     /// layout synchronously and re-enter serialization for the same element.
     serialization_in_progress: Cell<bool>,
+    // Neither side of a sprite dependency owns the other DOM tree.
+    // Most SVGs need neither list, so allocate the sidecar lazily.
+    #[no_trace]
+    raster_use_dependencies: DomRefCell<Option<Box<RasterUseDependencies>>>,
 }
 
 impl SVGSVGElement {
@@ -94,6 +109,7 @@ impl SVGSVGElement {
             cached_serialized_data_url: Default::default(),
             needs_reserialization: Cell::new(true),
             serialization_in_progress: Cell::new(false),
+            raster_use_dependencies: Default::default(),
         }
     }
 
@@ -127,6 +143,7 @@ impl SVGSVGElement {
 
     fn serialize_and_cache_subtree_inner(&self, cx: &mut js::context::JSContext) -> bool {
         self.needs_reserialization.set(false);
+        self.clear_raster_sources();
         let document_fragment = self.owner_document().CreateDocumentFragment(cx);
         let cloned_node = Node::clone(
             cx,
@@ -312,6 +329,16 @@ impl SVGSVGElement {
             return;
         };
 
+        // Register the nearest source root. Mutations of descendants already
+        // invalidate every enclosing root, including this source. Avoid
+        // scanning the document's entire SVG population on ordinary changes.
+        let source = referenced_node
+            .inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::No)
+            .find_map(|ancestor| ancestor.downcast::<SVGSVGElement>().map(DomRoot::from_ref));
+        if let Some(source) = source {
+            self.track_raster_source(&source);
+        }
+
         let cloned_node = Node::clone(
             cx,
             referenced_node,
@@ -405,6 +432,93 @@ impl SVGSVGElement {
         self.cached_serialized_data_url.borrow().is_some()
     }
 
+    fn track_raster_source(&self, source: &SVGSVGElement) {
+        if std::ptr::eq(self, source) ||
+            !self.upcast::<Node>().is_connected() ||
+            !source.upcast::<Node>().is_connected()
+        {
+            return;
+        }
+        let source_ref = WeakRef::new(source);
+        let consumer_ref = WeakRef::new(self);
+        {
+            let mut deps = self.raster_use_dependencies.borrow_mut();
+            let deps = deps.get_or_insert_with(Default::default);
+            deps.sources.retain(WeakRef::is_alive);
+            if deps.sources.contains(&source_ref) {
+                return;
+            }
+            deps.sources.push(source_ref);
+        }
+        let mut deps = source.raster_use_dependencies.borrow_mut();
+        let deps = deps.get_or_insert_with(Default::default);
+        deps.consumers.retain(WeakRef::is_alive);
+        if !deps.consumers.contains(&consumer_ref) {
+            deps.consumers.push(consumer_ref);
+        }
+    }
+
+    fn clear_raster_sources(&self) {
+        let sources = {
+            let mut deps = self.raster_use_dependencies.borrow_mut();
+            let Some(edges) = deps.as_mut() else {
+                return;
+            };
+            let sources = std::mem::take(&mut edges.sources);
+            if edges.consumers.is_empty() {
+                *deps = None;
+            }
+            sources
+        };
+        if sources.is_empty() {
+            return;
+        }
+        let consumer_ref = WeakRef::new(self);
+        for source in sources.iter().filter_map(WeakRef::root) {
+            let mut deps = source.raster_use_dependencies.borrow_mut();
+            if let Some(edges) = deps.as_mut() {
+                edges.consumers.retain(|edge| edge.is_alive() && edge != &consumer_ref);
+                if edges.sources.is_empty() && edges.consumers.is_empty() {
+                    *deps = None;
+                }
+            }
+        }
+    }
+
+    fn invalidate_raster_consumers(&self, no_gc: &NoGC) {
+        let consumers: Vec<DomRoot<SVGSVGElement>> = {
+            let mut deps = self.raster_use_dependencies.borrow_mut();
+            let Some(edges) = deps.as_mut() else {
+                return;
+            };
+            let mut consumers = Vec::new();
+            edges.consumers.retain(|edge| {
+                if let Some(root) = edge.root() {
+                    if root.upcast::<Node>().is_connected() {
+                        consumers.push(root);
+                        return true;
+                    }
+                }
+                false
+            });
+            if edges.sources.is_empty() && edges.consumers.is_empty() {
+                *deps = None;
+            }
+            consumers
+        };
+        // Only direct imports are supported by the current rasterizer.
+        // Do not recursively propagate this notification: A and B may
+        // reference each other, and dirtying is not an instance expansion.
+        for consumer in consumers {
+            consumer.mark_serialization_dirty(no_gc);
+        }
+    }
+
+    fn mark_serialization_dirty(&self, no_gc: &NoGC) {
+        self.needs_reserialization.set(true);
+        self.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
+    }
+
     pub(crate) fn invalidate_cached_serialized_subtree_and_rasterization_result(
         &self,
         no_gc: &NoGC,
@@ -413,8 +527,8 @@ impl SVGSVGElement {
         // re-serialization produces a different URL and the replacement's
         // WebRender key is live, preventing blank-icon frames on hover or
         // ancestor attribute mutations.
-        self.needs_reserialization.set(true);
-        self.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
+        self.mark_serialization_dirty(no_gc);
+        self.invalidate_raster_consumers(no_gc);
     }
 
     /// <https://www.w3.org/TR/SVG11/coords.html#ViewBoxAttribute>
@@ -669,6 +783,12 @@ impl VirtualMethods for SVGSVGElement {
             s.unbind_from_tree(cx, context);
         }
 
+        // A disconnected source can no longer satisfy its consumers' ID
+        // lookups. Discard our own imports too, even if we remain JS-reachable.
+        if context.tree_connected {
+            self.invalidate_raster_consumers(cx.no_gc());
+        }
+        self.clear_raster_sources();
         let owner_window = self.owner_window();
         if let Some(Ok(url)) = self.cached_serialized_data_url.borrow_mut().take() {
             owner_window.layout_mut().remove_cached_image(&url);
