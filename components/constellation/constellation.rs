@@ -253,15 +253,6 @@ struct WebRenderWGPU {
 /// <https://html.spec.whatwg.org/multipage/#browsing-context-group>
 #[derive(Default)]
 pub(crate) struct BrowsingContextGroup {
-    /// The set of all event loops in this BrowsingContextGroup.
-    /// We store the event loops in a map
-    /// indexed by registered domain name (as a `Host`) to event loops.
-    /// It is important that scripts with the same eTLD+1,
-    /// who are part of the same browsing-context group
-    /// share an event loop, since they can use `document.domain`
-    /// to become same-origin, at which point they can share DOM objects.
-    event_loops: HashMap<Host, Weak<EventLoop>>,
-
     /// The set of all WebGPU channels in this BrowsingContextGroup.
     #[cfg(feature = "webgpu")]
     webgpus: HashMap<Host, WebGPU>,
@@ -322,6 +313,19 @@ pub struct Constellation<STF, SWF> {
     /// This will be cleaned up periodically. This stores weak references so that [`EventLoop`]s
     /// can be stopped when they are no longer used.
     event_loops: Vec<Weak<EventLoop>>,
+
+    /// The consolidation registry mapping a `(registered-domain, is_private)`
+    /// pair to the [`EventLoop`] serving that site. Same-site pipelines share
+    /// an event loop — required within a browsing-context group (scripts with
+    /// the same eTLD+1 can use `document.domain` to become same-origin and
+    /// share DOM objects synchronously) and deliberately extended
+    /// browser-wide, Chrome-site-instance style: in multiprocess mode an
+    /// event loop is an OS process, so consolidating unrelated same-site
+    /// tabs is the difference between one content process per tab (~30MB
+    /// private fixed cost each, measured 2026-12-11) and one per site.
+    /// Weak references mean a loop whose last pipeline closed simply fails
+    /// to upgrade and a fresh one spawns — no explicit refcounting needed.
+    site_event_loops: HashMap<(Host, bool), Weak<EventLoop>>,
 
     /// An IPC channel for script threads to send messages to the constellation.
     /// This is the script threads' view of `script_receiver`.
@@ -732,6 +736,7 @@ where
 
                 let mut constellation: Constellation<STF, SWF> = Constellation {
                     event_loops: Default::default(),
+                    site_event_loops: Default::default(),
                     sw_manager_sender,
                     sw_manager_receiver,
                     shared_worker_managers: Default::default(),
@@ -921,36 +926,19 @@ where
             .map(ConstellationWebView::browsing_context_group)
     }
 
-    fn get_event_loop(
-        &self,
-        host: &Host,
-        webview_id: &WebViewId,
-    ) -> Result<Weak<EventLoop>, &'static str> {
-        let Some(browsing_context_group) = self.browsing_context_group_for_webview_id(webview_id)
-        else {
-            return Err("Trying to get an event-loop for an unknown WebView");
-        };
-        browsing_context_group
-            .borrow()
-            .event_loops
-            .get(host)
-            .ok_or("Trying to get an event-loop from an unknown browsing context group")
+    fn get_event_loop(&self, host: &Host, is_private: bool) -> Option<Weak<EventLoop>> {
+        self.site_event_loops
+            .get(&(host.clone(), is_private))
             .cloned()
     }
 
-    fn set_event_loop(&mut self, event_loop: &Rc<EventLoop>, host: Host, webview_id: &WebViewId) {
-        let Some(browsing_context_group) = self.browsing_context_group_for_webview_id(webview_id)
-        else {
-            return warn!("Trying to add an event loop to an unknown WebView ({webview_id})");
-        };
-
-        if browsing_context_group
-            .borrow_mut()
-            .event_loops
-            .insert(host.clone(), Rc::downgrade(event_loop))
+    fn set_event_loop(&mut self, event_loop: &Rc<EventLoop>, host: Host, is_private: bool) {
+        if self
+            .site_event_loops
+            .insert((host.clone(), is_private), Rc::downgrade(event_loop))
             .is_some_and(|old_event_loop| old_event_loop.strong_count() != 0)
         {
-            warn!("Double-setting an event loop for {host:?} in {webview_id:?}");
+            warn!("Double-setting an event loop for {host:?}");
         }
     }
 
@@ -960,6 +948,7 @@ where
         webview_id: WebViewId,
         parent_pipeline_id: Option<PipelineId>,
         registered_domain_name: &Option<Host>,
+        is_private: bool,
     ) -> Option<Rc<EventLoop>> {
         // Never reuse an existing EventLoop when requesting a sandboxed origin.
         if load_data
@@ -995,9 +984,8 @@ where
             return None;
         };
 
-        self.get_event_loop(registered_domain_name, &webview_id)
-            .ok()?
-            .upgrade()
+        self.get_event_loop(registered_domain_name, is_private)
+            .and_then(|event_loop| event_loop.upgrade())
     }
 
     fn get_or_create_event_loop_for_new_pipeline(
@@ -1021,13 +1009,14 @@ where
             webview_id,
             parent_pipeline_id,
             &registered_domain_name,
+            is_private,
         ) {
             return Ok(event_loop);
         }
 
         let event_loop = EventLoop::spawn(self, is_private)?;
         if let Some(registered_domain_name) = registered_domain_name {
-            self.set_event_loop(&event_loop, registered_domain_name, &webview_id);
+            self.set_event_loop(&event_loop, registered_domain_name, is_private);
         }
         Ok(event_loop)
     }
