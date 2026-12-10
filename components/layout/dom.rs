@@ -49,11 +49,33 @@ pub struct PseudoLayoutData {
     data: ArcRefCell<InnerDOMLayoutData>,
 }
 
+/// Pseudo-element storage is absent on ordinary nodes. Keep the existing
+/// inline capacity of two *inside* the optional allocation for nodes that
+/// actually generate pseudos, so the common node pays only a pointer.
+#[derive(Default, MallocSizeOf)]
+pub(super) struct PseudoBoxes(Option<Box<SmallVec<[PseudoLayoutData; 2]>>>);
+
+impl PseudoBoxes {
+    fn iter(&self) -> std::slice::Iter<'_, PseudoLayoutData> {
+        self.0.as_deref().map_or(&[][..], |entries| entries.as_slice()).iter()
+    }
+
+    fn push(&mut self, entry: PseudoLayoutData) {
+        self.0.get_or_insert_with(Default::default).push(entry);
+    }
+
+    fn clear(&mut self) {
+        // A restyled node that no longer generates pseudos should return
+        // to the same compact representation as an ordinary node.
+        self.0 = None;
+    }
+}
+
 /// The data that is stored in each DOM node that is used by layout.
 #[derive(Default, MallocSizeOf)]
 pub struct InnerDOMLayoutData {
     pub(super) self_box: ArcRefCell<Option<LayoutBox>>,
-    pub(super) pseudo_boxes: SmallVec<[PseudoLayoutData; 2]>,
+    pub(super) pseudo_boxes: PseudoBoxes,
 }
 
 impl InnerDOMLayoutData {
@@ -1216,5 +1238,56 @@ impl<'dom> NodeExt<'dom> for ServoLayoutNode<'dom> {
                 .position
                 .is_absolutely_positioned()
         })
+    }
+}
+
+
+#[cfg(test)]
+mod compact_pseudo_layout_tests {
+    use super::*;
+
+    #[test]
+    fn compact_pseudo_layout_reduces_common_node_inline_storage() {
+        use std::mem::size_of;
+        let old = size_of::<SmallVec<[PseudoLayoutData; 2]>>();
+        let new = size_of::<PseudoBoxes>();
+        assert_eq!(new, size_of::<usize>());
+        assert!(new < old, "pseudo storage should shrink: {old} -> {new}");
+        let data = InnerDOMLayoutData::default();
+        assert!(data.pseudo_boxes.0.is_none());
+        assert_eq!(data.pseudo_boxes.iter().len(), 0);
+        eprintln!(
+            "pseudo storage: {old} -> {new} bytes; InnerDOMLayoutData={} bytes; DOMLayoutData={} bytes",
+            size_of::<InnerDOMLayoutData>(), size_of::<DOMLayoutData>(),
+        );
+    }
+
+    #[test]
+    fn compact_pseudo_layout_preserves_lookup_order_and_nested_data() {
+        let mut data = InnerDOMLayoutData::default();
+        let before = data.create_pseudo_layout_data(PseudoElement::Before);
+        let after = data.create_pseudo_layout_data(PseudoElement::After);
+        let nested = before.borrow_mut().create_pseudo_layout_data(PseudoElement::Marker);
+        assert!(data.pseudo_layout_data(PseudoElement::Before).unwrap().ptr_eq(&before));
+        assert!(data.pseudo_layout_data(PseudoElement::After).unwrap().ptr_eq(&after));
+        assert!(before.borrow().pseudo_layout_data(PseudoElement::Marker).unwrap().ptr_eq(&nested));
+        assert!(data.pseudo_layout_data(PseudoElement::Marker).is_none());
+        assert_eq!(data.pseudo_boxes.iter().map(|entry| entry.pseudo).collect::<Vec<_>>(),
+                   vec![PseudoElement::Before, PseudoElement::After]);
+        data.create_pseudo_layout_data(PseudoElement::FirstLetter);
+        assert_eq!(data.pseudo_boxes.iter().len(), 3);
+        assert!(data.pseudo_layout_data(PseudoElement::Before).unwrap().ptr_eq(&before));
+
+        data.pseudo_boxes.clear();
+        assert!(data.pseudo_boxes.0.is_none());
+        assert!(data.pseudo_layout_data(PseudoElement::Before).is_none());
+        // Cloned layout slots remain alive across clearing exactly as before.
+        assert!(before.borrow().pseudo_layout_data(PseudoElement::Marker).unwrap().ptr_eq(&nested));
+        let replacement = data.create_pseudo_layout_data(PseudoElement::Before);
+        assert!(!before.ptr_eq(&replacement));
+        assert_eq!(data.pseudo_boxes.iter().len(), 1);
+        data.pseudo_boxes.clear();
+        data.pseudo_boxes.clear();
+        assert!(data.pseudo_boxes.0.is_none());
     }
 }
