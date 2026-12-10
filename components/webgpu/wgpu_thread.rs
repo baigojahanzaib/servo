@@ -539,7 +539,7 @@ impl WGPU {
                             .request_adapter(
                                 &options,
                                 wgpu_types::Backends::all(),
-                                Some(adapter_id),
+                                None,
                             )
                             .map(|adapter_id| {
                                 // TODO: can we do this lazily
