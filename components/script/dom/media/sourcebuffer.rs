@@ -650,6 +650,9 @@ impl SourceBuffer {
             self.refeed_queue.borrow_mut().push_front(bytes);
         }
         if self.refeed_queue.borrow().is_empty() && pushed {
+            if let Some(ref ms) = *self.media_source.borrow() {
+                ms.resignal_eos_if_refeeds_complete();
+            }
             return;
         }
         let next_retries = if pushed { 90 } else { retries + 1 };
@@ -661,6 +664,10 @@ impl SourceBuffer {
                 let this = this.root();
                 this.refeed_retained(seek_target, 1, next_retries);
             }));
+    }
+
+    pub(crate) fn refeed_pending(&self) -> bool {
+        !self.refeed_queue.borrow().is_empty()
     }
 
     pub(crate) fn buffered_ranges(&self) -> Vec<(f64, f64)> {
