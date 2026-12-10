@@ -3166,11 +3166,19 @@ impl HTMLMediaElement {
                 self.internal_play_steps(cx);
                 return;
             }
-            self.loop_restart_seek.set(true);
-            self.seek(
-                self.earliest_possible_position(),
-                /* approximate_for_speed */ false,
-            );
+            // Progressive loop restart through the same rebuild: the cheap
+            // in-place seek is measured dead here too — the loop-restart seek
+            // reaches the player and is forwarded to gstplay verbatim
+            // (instrumented: seek_directed time=0.00 backward=true once per
+            // iteration), but a pipeline that reached terminal EOS silently
+            // never executes it. The watchdog re-play then visibly loops the
+            // decode while the byte stream never repositions, leaving every
+            // position truth ill-defined — currentTime pins at zero forever
+            // on any looping progressive video. The rebuild is heavier per
+            // iteration (the resource is re-fetched into a fresh pipeline)
+            // but correct, and looping progressive clips are short by nature.
+            self.media_element_load_algorithm(cx);
+            self.internal_play_steps(cx);
             return;
         }
 

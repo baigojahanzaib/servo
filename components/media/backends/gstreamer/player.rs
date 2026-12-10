@@ -860,6 +860,9 @@ struct PlayerInner {
     /// and seek decisions subtract it.
     mse_stream_shift: Cell<f64>,
     mse_last_reported: Cell<f64>,
+    /// Last time a gstplay position-update signal arrived — the watchdog
+    /// poller only compensates when the signal source is dead.
+    last_pos_signal: Cell<std::time::Instant>,
     /// Media time (stream pts minus shift) of the most recently PRESENTED
     /// video frame — the only position truth the user can actually see.
     /// NaN until the first frame presents.
@@ -2248,6 +2251,7 @@ impl GStreamerPlayer {
             mse_position_offset: Cell::new(0.0),
             mse_stream_shift: Cell::new(0.0),
             mse_last_reported: Cell::new(0.0),
+            last_pos_signal: Cell::new(std::time::Instant::now()),
             mse_present_pos: Cell::new(f64::NAN),
             mse_position_anchor: Cell::new(f64::NAN),
             mse_seek_serial: Arc::new(Mutex::new(())),
@@ -2271,6 +2275,7 @@ impl GStreamerPlayer {
                 let borrow = self.inner.borrow();
                 Arc::downgrade(borrow.as_ref().unwrap())
             };
+            let observer_wd = self.observer.clone();
             std::thread::Builder::new()
                 .name("media-pause-watchdog".into())
                 .spawn(move || {
@@ -2320,6 +2325,33 @@ impl GStreamerPlayer {
                             paused_while_playing_ticks = 0;
                             eprintln!("[player] pause watchdog: pipeline PAUSED while playing — re-issuing play()");
                             inner.player.play();
+                        }
+                        // Position poller: gstplay's position-update signal
+                        // emission dies permanently when the pipeline hits
+                        // terminal EOS — playback can resume (the watchdog
+                        // above re-issues play, frames decode and present in a
+                        // correct loop) yet not one further signal ever fires,
+                        // so the element's currentTime pins at zero forever on
+                        // every looping progressive video (measured on an 8s
+                        // faststart mp4: signals climb 0.5→8.0 through the
+                        // first iteration, then nothing). When the signal has
+                        // been silent for longer than its emission cadence
+                        // while playback should be advancing, query the
+                        // pipeline directly and report that — for seekable
+                        // progressive streams the raw pipeline position is the
+                        // honest media time (gst rebase-segments handle seeks;
+                        // none of the MSE continuation machinery applies).
+                        if !inner.paused.get() &&
+                            inner.last_pos_signal.get().elapsed().as_millis() > 1600
+                        {
+                            if let Some(position) = inner
+                                .player
+                                .pipeline()
+                                .query_position::<gstreamer::ClockTime>()
+                                .map(|p| p.seconds_f64())
+                            {
+                                let _ = notify!(observer_wd, PlayerEvent::PositionChanged(position));
+                            }
                         }
                     }
                 })
@@ -2500,6 +2532,11 @@ impl GStreamerPlayer {
         // Handle `position-update` signal.
         signal_adapter.connect_position_updated(move |_, position| {
             run_callback_guarded(|| {
+                if let Some(inner) = weak_inner_pos.upgrade() {
+                    if let Ok(i) = inner.try_lock() {
+                        i.last_pos_signal.set(std::time::Instant::now());
+                    }
+                }
                 if let Some(seconds) = position.map(|p| p.seconds_f64()) {
                     // Post-seek the pipeline stream-time restarts at zero, so
                     // the raw position reports time-since-seek. The seek target
