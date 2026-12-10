@@ -670,14 +670,13 @@ fn park_sm_buffer(ptr: *mut js::jsapi::JSAutoStructuredCloneBuffer) -> u64 {
     key
 }
 
-fn take_sm_buffer(key: u64) -> *mut js::jsapi::JSAutoStructuredCloneBuffer {
+fn take_sm_buffer(key: u64) -> Option<*mut js::jsapi::JSAutoStructuredCloneBuffer> {
     SM_BUFFER_REGISTRY
         .lock()
         .unwrap()
         .1
         .remove(&key)
-        .expect("SM clone buffer key missing — buffer already consumed or never parked")
-        as *mut js::jsapi::JSAutoStructuredCloneBuffer
+        .map(|ptr| ptr as *mut js::jsapi::JSAutoStructuredCloneBuffer)
 }
 
 /// Writes a structured clone. Returns a `DataClone` error if that fails.
@@ -804,7 +803,17 @@ pub(crate) fn read(
     let sc_reader_ptr = &mut sc_reader as *mut _;
     unsafe {
         let (scope, scbuf_ptr) = if let Some(key) = data.sm_buffer_key {
-            (StructuredCloneScope::SameProcess, take_sm_buffer(key))
+            // A missing key means the buffer was parked in another process
+            // (cross-process delivery of a SameProcess-scope stream) or was
+            // already consumed — either way no correct read is possible, so
+            // degrade to a deserialization failure instead of panicking the
+            // script thread.
+            let Some(ptr) = take_sm_buffer(key) else {
+                return Err(Error::DataClone(Some(
+                    "structured clone buffer unavailable in this process".to_string(),
+                )));
+            };
+            (StructuredCloneScope::SameProcess, ptr)
         } else {
             let scbuf = JSAutoStructuredCloneBufferWrapper::new(
                 StructuredCloneScope::DifferentProcess,
