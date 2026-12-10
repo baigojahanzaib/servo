@@ -3153,6 +3153,19 @@ impl<'a> BuilderForBoxFragment<'a> {
             extent_end: f32,
         }
 
+        // Decoration values are assigned in placement order rather than
+        // visual order, so reversed directions iterate the geometrically
+        // sorted gutters backwards.
+        let direction_reversed = matches!(
+            style.get_position().flex_direction.clone(),
+            style::values::computed::position::FlexDirection::RowReverse |
+                style::values::computed::position::FlexDirection::ColumnReverse
+        );
+        let wrap_reversed =
+            style.get_position().flex_wrap.contains(
+                style::values::computed::FlexWrap::WRAP_REVERSE,
+            );
+
         // Gutters between line bands run along the main axis.
         let mut between_line_gutters: Vec<OrientedGutter> = Vec::new();
         for index in 0..bands.len().saturating_sub(1) {
@@ -3169,16 +3182,29 @@ impl<'a> BuilderForBoxFragment<'a> {
             });
         }
 
+        if wrap_reversed {
+            between_line_gutters.reverse();
+        }
+
         // Gutters between adjacent items within a line run along the cross
-        // axis, spanning their line's band.
+        // axis, spanning their line's band. Lines are visited in placement
+        // order and items within each line in main-axis placement order.
         let mut within_line_gutters: Vec<OrientedGutter> = Vec::new();
-        for band in &bands {
+        let band_order: Vec<&Band> = if wrap_reversed {
+            bands.iter().rev().collect()
+        } else {
+            bands.iter().collect()
+        };
+        for band in band_order {
             let mut line_items = band.items.clone();
             line_items
                 .sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            if direction_reversed {
+                line_items.reverse();
+            }
             for pair in line_items.windows(2) {
-                let span_start = pair[0].2;
-                let span_end = pair[1].0;
+                let span_start = pair[0].2.min(pair[1].2);
+                let span_end = pair[0].0.max(pair[1].0);
                 if span_end < span_start {
                     continue;
                 }
