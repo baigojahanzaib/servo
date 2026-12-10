@@ -1478,9 +1478,18 @@ impl Fragment {
         // shadows, underline, overline, text, text-emphasis, and then line-through.
         let rect = fragment.base.rect().translate(state.origin.to_vector());
         let sideways = fragment.style().writing_mode.is_sideways();
+        let upright_vertical = !sideways && fragment.style().writing_mode.is_vertical();
         let clockwise = sideways && !fragment.style().writing_mode.is_vertical_lr();
         let mut baseline_origin = rect.origin;
-        if sideways {
+        if upright_vertical {
+            // Upright vertical text: the central baseline runs down the middle
+            // of the fragment's cross size. Glyphs are drawn unrotated and
+            // centered on it per-glyph in `collect_glyphs_oriented`; the first
+            // glyph's alphabetic baseline sits one horizontal ascent below the
+            // fragment's inline-start (its physical top).
+            baseline_origin.x += rect.size.width / 2;
+            baseline_origin.y += fragment.font.horizontal_metrics().ascent;
+        } else if sideways {
             // The baseline rotates with the writing mode. For `sideways-rl` the
             // inline progression goes downwards: the first glyph is at the fragment
             // top and the ascent direction points right. For `sideways-lr` the
@@ -1496,10 +1505,16 @@ impl Fragment {
             baseline_origin.y += fragment.font.horizontal_metrics().ascent;
         }
 
-        let orientation = match (sideways, clockwise) {
-            (false, _) => SidewaysOrientation::None,
-            (true, true) => SidewaysOrientation::Clockwise,
-            (true, false) => SidewaysOrientation::CounterClockwise,
+        let orientation = match (sideways, clockwise, upright_vertical) {
+            (_, _, true) => SidewaysOrientation::Upright,
+            (false, _, false) => SidewaysOrientation::None,
+            (true, true, false) => SidewaysOrientation::Clockwise,
+            (true, false, false) => SidewaysOrientation::CounterClockwise,
+        };
+        let vertical_advance = if upright_vertical {
+            fragment.font.vertical_metrics().average_advance
+        } else {
+            Au::zero()
         };
         let shaped_text_slice = fragment.shaped_text_slice.as_ref();
         let largest_advance = shaped_text_slice
@@ -1510,6 +1525,7 @@ impl Fragment {
                     baseline_origin,
                     fragment.justification_adjustment,
                     orientation,
+                    vertical_advance,
                 )
             })
             .unwrap_or_default();
@@ -1527,7 +1543,15 @@ impl Fragment {
         // contain the inked portion of the glyphs. We assume that the descent and
         // ascent are big enough and then just expand the advance-based boundaries by
         // twice the size of the biggest advance in the advance dimention.
-        let glyph_bounds = rect.inflate(largest_advance * 2, Au::zero()).to_webrender();
+        // Upright vertical glyphs advance downwards by their vertical advance,
+        // which the horizontal-advance-sized fragment does not yet account for,
+        // so inflate the ink bounds along the vertical axis as well.
+        let glyph_bounds = if upright_vertical {
+            rect.inflate(largest_advance * 2, vertical_advance * 2)
+        } else {
+            rect.inflate(largest_advance * 2, Au::zero())
+        }
+        .to_webrender();
         let common = builder.common_properties(state, glyph_bounds, &parent_style);
 
         // Shadows. According to CSS-BACKGROUNDS, text shadows render in *reverse* order (front to
@@ -4384,6 +4408,7 @@ fn collect_glyphs(
         baseline_origin,
         justification_adjustment,
         SidewaysOrientation::None,
+        Au::zero(),
     )
 }
 
@@ -4394,6 +4419,10 @@ enum SidewaysOrientation {
     Clockwise,
     /// `sideways-lr`: glyphs advance upwards, rotated ninety degrees counter-clockwise.
     CounterClockwise,
+    /// Upright glyphs in a vertical writing mode (`vertical-rl` / `vertical-lr`
+    /// without `sideways`): bitmaps are not rotated, but advances progress
+    /// downwards along the vertical inline axis.
+    Upright,
 }
 
 /// Collect glyphs for a text run. In sideways writing modes the glyph bitmaps are
@@ -4406,16 +4435,20 @@ fn collect_glyphs_oriented(
     mut baseline_origin: PhysicalPoint<Au>,
     justification_adjustment: Au,
     orientation: SidewaysOrientation,
+    vertical_advance: Au,
 ) -> Au {
     glyphs.clear();
-    let sideways = orientation != SidewaysOrientation::None;
+    let sideways = orientation == SidewaysOrientation::Clockwise ||
+        orientation == SidewaysOrientation::CounterClockwise;
+    let upright = orientation == SidewaysOrientation::Upright;
     let direction = match orientation {
         SidewaysOrientation::Clockwise => 1.0,
         SidewaysOrientation::CounterClockwise => -1.0,
-        SidewaysOrientation::None => 0.0,
+        _ => 0.0,
     };
     let mut largest_advance = Au::zero();
     for glyph in shaped_text_slice.glyphs() {
+        let advance = glyph.advance();
         let glyph_offset = glyph.offset().unwrap_or(Point2D::zero());
         let (offset_x, offset_y) = if sideways {
             // The glyph offsets rotate with the glyph: the horizontal component of
@@ -4428,8 +4461,16 @@ fn collect_glyphs_oriented(
         } else {
             (glyph_offset.x.to_f32_px(), glyph_offset.y.to_f32_px())
         };
+        // For upright vertical text the unrotated glyph is centered on the
+        // vertical central baseline of the line: shift it back by half its
+        // horizontal advance.
+        let upright_centering = if upright {
+            advance.to_f32_px() / 2.0
+        } else {
+            0.0
+        };
         let point = LayoutPoint::new(
-            baseline_origin.x.to_f32_px() + offset_x,
+            baseline_origin.x.to_f32_px() + offset_x - upright_centering,
             baseline_origin.y.to_f32_px() + offset_y,
         );
         let glyph_instance = GlyphInstance {
@@ -4446,16 +4487,17 @@ fn collect_glyphs_oriented(
             }
         };
         if glyph.char_is_word_separator() {
-            if sideways {
+            if sideways || upright {
                 baseline_origin.y += signed(justification_adjustment);
             } else {
                 baseline_origin.x += justification_adjustment;
             }
         }
 
-        let advance = glyph.advance();
         if sideways {
             baseline_origin.y += signed(advance);
+        } else if upright {
+            baseline_origin.y += vertical_advance;
         } else {
             baseline_origin.x += advance;
         }
