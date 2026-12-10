@@ -11,7 +11,8 @@
 use crate::derives::*;
 use crate::parser::{Parse, ParserContext};
 use cssparser::Parser;
-use style_traits::ParseError;
+use std::fmt::{self, Write};
+use style_traits::{CssWriter, ParseError, ToCss};
 
 /// The repeat count of a `repeat()` segment: either a positive integer or
 /// the `auto` keyword (at most one auto-repeat per list).
@@ -46,7 +47,6 @@ pub use self::GenericGapRepeatCount as GapRepeatCount;
     PartialEq,
     SpecifiedValueInfo,
     ToComputedValue,
-    ToCss,
     ToResolvedValue,
     ToShmem,
     ToTyped,
@@ -66,6 +66,30 @@ pub enum GenericGapListItem<T, I> {
 }
 
 pub use self::GenericGapListItem as GapListItem;
+
+impl<T, I> ToCss for GenericGapListItem<T, I>
+where
+    T: ToCss,
+    I: ToCss,
+{
+    fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+    where
+        W: fmt::Write,
+    {
+        match self {
+            GenericGapListItem::Simple(value) => value.to_css(dest),
+            GenericGapListItem::Repeat { count, values } => {
+                dest.write_str("repeat(")?;
+                count.to_css(dest)?;
+                for value in values.iter() {
+                    dest.write_str(", ")?;
+                    value.to_css(dest)?;
+                }
+                dest.write_str(")")
+            },
+        }
+    }
+}
 
 /// A comma-separated list of gap-rule values and repeat segments.
 #[derive(
