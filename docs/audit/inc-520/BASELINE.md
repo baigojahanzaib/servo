@@ -15,7 +15,9 @@ Captured for the editing/svg implementation arc (Dots). Measurement-only infrast
 | selection | 235 | 171 | 55 | 6 | 1 | 2 |
 | input-events | 35 | 33 | 1 | 0 | 0 | 1 |
 | svg | 1615 | 543 | 329 | 426 | 253 | 64 |
-| editing | rerun in progress — initial capture hit the 20min timeout at ~190MB raw log; rerun with a 50min window, artifacts land in this directory when complete | | | | | |
+| editing | 898 | 621 | 154 | 1 | 7 (+100 CRASH) | 15 |
+
+Note on editing: 100 CRASH harness statuses — content-process deaths during the run; the sites/memory pressure of the editing suite. Dots should treat crash-adjacent tests as unstable baseline. Subtest detail in the JSON.
 
 Note: wptreport `results[].status` is the harness-level test status (OK = harness completed; PASS/FAIL apply to reftest/testharness assertions). Subtest-level detail is in the JSON reports; per-test comparator output is in the gzipped raw mozlog streams.
 
