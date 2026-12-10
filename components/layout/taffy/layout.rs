@@ -206,8 +206,13 @@ impl taffy::LayoutPartialTree for TaffyContainerContext<'_> {
 
                 // Compute inline size
                 let inline_size = content_box_known_dimensions.width.unwrap_or_else(|| {
-                    let constraint_space =
+                    let mut constraint_space =
                         ConstraintSpace::new(tentative_block_size, style, preferred_aspect_ratio);
+                    constraint_space.containing_block_inline_size = inputs
+                        .available_space
+                        .width
+                        .into_option()
+                        .map(Au::from_f32_px);
 
                     // TODO: pass min- and max- size
                     let result = independent_context
@@ -387,9 +392,18 @@ impl ComputeInlineContentSizes for TaffyContainer {
     fn compute_inline_content_sizes(
         &self,
         layout_context: &LayoutContext,
-        _constraint_space: &ConstraintSpace,
+        constraint_space: &ConstraintSpace,
     ) -> InlineContentSizesResult {
         let style = &self.style;
+
+        // Percentages in the container's own sizing properties (and anything
+        // else Taffy resolves against the parent size) use the containing
+        // block's inline size when it is definite. This matters for example
+        // for `min-width` percentages, which feed the auto-repeat repetition
+        // count computation in the track sizing algorithm.
+        let parent_inline_size = constraint_space
+            .containing_block_inline_size
+            .map(|size| size.to_f32_px());
 
         let max_content_inputs = taffy::LayoutInput {
             run_mode: taffy::RunMode::ComputeSize,
@@ -402,7 +416,10 @@ impl ComputeInlineContentSizes for TaffyContainer {
                 height: true,
             },
             known_dimensions: taffy::Size::NONE,
-            parent_size: taffy::Size::NONE,
+            parent_size: taffy::Size {
+                width: parent_inline_size,
+                height: None,
+            },
             available_space: taffy::Size::MAX_CONTENT,
         };
 
