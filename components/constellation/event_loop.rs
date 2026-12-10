@@ -108,7 +108,29 @@ impl EventLoop {
 
         #[cfg(feature = "multiprocess")]
         let event_loop = if opts::get().multiprocess {
-            Self::spawn_in_process(constellation, initial_script_state, is_private)?
+            // The media GL context handle inside `player_context` is a
+            // process-local pointer (a CGLContextObj on macOS, an EGLContext
+            // elsewhere) registered by the shell in ITS OWN process. The
+            // initial script state is serialized into the freshly spawned
+            // content process, where the copied pointer value references
+            // nothing — every GL call through it is undefined behavior.
+            // This was the macOS zero-copy death class: the first
+            // CGLSetCurrentContext on the foreign handle crashed inside the
+            // GL call before any diagnostic could print (sweep-026: no probe
+            // output ever survives). Strip the context so media playback in
+            // content processes takes the CPU path; zero-copy texture sharing
+            // with the compositor is architecturally impossible across a
+            // process boundary in any case (CGL sharegroups are
+            // process-local) and needs an IOSurface-passing redesign before
+            // it can be re-enabled multiprocess.
+            let mut cross_process_state = initial_script_state;
+            if !matches!(
+                cross_process_state.player_context.context,
+                media::GlContext::Unknown
+            ) {
+                cross_process_state.player_context = WindowGLContext::inactive();
+            }
+            Self::spawn_in_process(constellation, cross_process_state, is_private)?
         } else {
             Self::spawn_in_thread(constellation, initial_script_state, is_private)
         };
