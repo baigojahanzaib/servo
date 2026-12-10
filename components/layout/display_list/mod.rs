@@ -3179,6 +3179,10 @@ impl<'a> BuilderForBoxFragment<'a> {
             span_end: f32,
             extent_start: f32,
             extent_end: f32,
+            /// Bands along the gutter's extent where perpendicular gutters
+            /// abut it, forming visible T-intersections. Decorations break
+            /// at these bands under rule-break: intersection.
+            junctions: Vec<(f32, f32)>,
         }
 
         // Decoration values are assigned in placement order rather than
@@ -3201,7 +3205,32 @@ impl<'a> BuilderForBoxFragment<'a> {
                 style::values::computed::FlexWrap::WRAP_REVERSE,
             );
 
-        // Gutters between line bands run along the main axis.
+        // Compute the within-line gutter spans of each band first, in
+        // geometric order, so the between-line gutters can derive their
+        // T-intersection junction bands from the abutting gutters of both
+        // adjacent lines.
+        let per_band_spans: Vec<Vec<(f32, f32)>> = bands
+            .iter()
+            .map(|band| {
+                let mut line_items = band.items.clone();
+                line_items.sort_by(|a, b| {
+                    a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
+                });
+                let mut spans = Vec::new();
+                for pair in line_items.windows(2) {
+                    let span_start = pair[0].2.min(pair[1].2);
+                    let span_end = pair[0].0.max(pair[1].0);
+                    if span_end >= span_start {
+                        spans.push((span_start, span_end));
+                    }
+                }
+                spans
+            })
+            .collect();
+
+        // Gutters between line bands run along the main axis. Their
+        // junction bands are the merged spans of the within-line gutters
+        // abutting them from either adjacent line.
         let mut between_line_gutters: Vec<OrientedGutter> = Vec::new();
         for index in 0..bands.len().saturating_sub(1) {
             let span_start = bands[index].cross_end;
@@ -3209,11 +3238,28 @@ impl<'a> BuilderForBoxFragment<'a> {
             if span_end < span_start {
                 continue;
             }
+            let mut junctions: Vec<(f32, f32)> = per_band_spans[index]
+                .iter()
+                .chain(per_band_spans[index + 1].iter())
+                .cloned()
+                .collect();
+            junctions.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            let mut merged: Vec<(f32, f32)> = Vec::new();
+            for span in junctions {
+                if let Some(last) = merged.last_mut() {
+                    if span.0 <= last.1 {
+                        last.1 = last.1.max(span.1);
+                        continue;
+                    }
+                }
+                merged.push(span);
+            }
             between_line_gutters.push(OrientedGutter {
                 span_start,
                 span_end,
                 extent_start: 0.0,
                 extent_end: content_main_size,
+                junctions: merged,
             });
         }
 
@@ -3225,29 +3271,24 @@ impl<'a> BuilderForBoxFragment<'a> {
         // axis, spanning their line's band. Lines are visited in placement
         // order and items within each line in main-axis placement order.
         let mut within_line_gutters: Vec<OrientedGutter> = Vec::new();
-        let band_order: Vec<&Band> = if wrap_reversed {
-            bands.iter().rev().collect()
+        let band_order: Vec<usize> = if wrap_reversed {
+            (0..bands.len()).rev().collect()
         } else {
-            bands.iter().collect()
+            (0..bands.len()).collect()
         };
-        for band in band_order {
-            let mut line_items = band.items.clone();
-            line_items
-                .sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        for band_index in band_order {
+            let band = &bands[band_index];
+            let mut spans = per_band_spans[band_index].clone();
             if direction_reversed {
-                line_items.reverse();
+                spans.reverse();
             }
-            for pair in line_items.windows(2) {
-                let span_start = pair[0].2.min(pair[1].2);
-                let span_end = pair[0].0.max(pair[1].0);
-                if span_end < span_start {
-                    continue;
-                }
+            for (span_start, span_end) in spans {
                 within_line_gutters.push(OrientedGutter {
                     span_start,
                     span_end,
                     extent_start: band.cross_start,
                     extent_end: band.cross_end,
+                    junctions: Vec::new(),
                 });
             }
         }
@@ -3310,6 +3351,7 @@ impl<'a> BuilderForBoxFragment<'a> {
             styles: &[ComputedBorderStyle],
             colors: &[style::values::computed::Color],
             insets: &gap_rule_painting::GapRuleInsets,
+            rule_break: style::values::computed::column::GapRuleBreak,
             column_rules: bool,
         | {
             for (index, gutter) in gutters.iter().enumerate() {
@@ -3336,127 +3378,107 @@ impl<'a> BuilderForBoxFragment<'a> {
                             .px(),
                     }
                 };
-                // Endpoint classification: between-line gutters span the
-                // full content main extent, so their endpoints are always
-                // caps at the container edges. Within-line gutter endpoints
-                // are caps at the container's cross edges and junctions
-                // where they abut a crossing gutter interiorly.
-                let (start_at_cap, end_at_cap) = if column_rules {
-                    (
-                        gutter.extent_start <= 0.0,
-                        gutter.extent_end >= content_cross_size - 0.5,
-                    )
-                } else {
-                    (true, true)
-                };
-                let start_inset = resolve_inset(
-                    if start_at_cap { insets.cap_start } else { insets.junction_start },
-                );
-                let end_inset = resolve_inset(
-                    if end_at_cap { insets.cap_end } else { insets.junction_end },
-                );
-                let segment = (
-                    gutter.extent_start + start_inset,
-                    gutter.extent_end - end_inset,
-                );
-                if segment.1 <= segment.0 {
-                    continue;
-                }
-
-                // Convert oriented geometry to physical coordinates. In
-                // row-direction containers the main axis is physical x and
-                // cross is y; in column-direction they swap.
-                //
-                // The gutter is always painted as a line running along its
-                // extent: column rules are vertical lines, row rules
-                // horizontal, in physical space — but the oriented values
-                // themselves are in main/cross space. For row-direction:
-                //   column gutters (within-line): extent along cross (y),
-                //     span across main (x) — already physical-vertical.
-                //   row gutters (between-line): extent along main (x),
-                //     span across cross (y) — already physical-horizontal.
-                // For column-direction the oriented axes are swapped, so
-                //   the physical conversion transposes x and y.
-                let horizontal_rule = !column_rules;
-                let (phys_center, phys_seg_start, phys_seg_end) = if row_direction {
-                    (center, segment.0, segment.1)
-                } else {
-                    (center, segment.0, segment.1)
-                };
-                let _ = (phys_center, phys_seg_start, phys_seg_end);
-
-                // Physical painting: for a vertical rule the centerline is
-                // an x position and the segment runs in y; horizontal is
-                // transposed. Oriented values map directly in row-direction
-                // and transpose in column-direction.
-                let (center_x, center_y, seg) = if row_direction {
-                    if column_rules {
-                        // vertical line: x = center, y-span = segment
-                        (center, 0.0, segment)
-                    } else {
-                        (0.0, center, segment)
+                // Segmentation: under rule-break: intersection the
+                // decoration breaks at every visible T-intersection —
+                // in flex these are the bands where perpendicular gutters
+                // abut, interior to this gutter's extent. Otherwise the
+                // decoration is a single continuous segment.
+                let base_segments: Vec<(f32, f32)> = if rule_break ==
+                    style::values::computed::column::GapRuleBreak::Intersection &&
+                    !gutter.junctions.is_empty()
+                {
+                    let mut segments = Vec::new();
+                    let mut cursor = gutter.extent_start;
+                    for &(band_start, band_end) in &gutter.junctions {
+                        let band_start = band_start.max(gutter.extent_start);
+                        let band_end = band_end.min(gutter.extent_end);
+                        if band_start > cursor {
+                            segments.push((cursor, band_start));
+                        }
+                        cursor = cursor.max(band_end);
                     }
-                } else {
-                    // column-direction: oriented main = physical y,
-                    // oriented cross = physical x.
-                    if column_rules {
-                        // vertical line physically: x = center of the
-                        // oriented cross position... the between-line
-                        // gutters span across the cross axis physically.
-                        (center, 0.0, segment)
-                    } else {
-                        (0.0, center, segment)
+                    if cursor < gutter.extent_end {
+                        segments.push((cursor, gutter.extent_end));
                     }
+                    segments
+                } else {
+                    vec![(gutter.extent_start, gutter.extent_end)]
                 };
-                let _ = (center_x, center_y, seg);
 
-                let rule_start = center - width / 2.0;
-                let (origin, size) = if !horizontal_rule {
-                    (
-                        units::LayoutPoint::new(
-                            border_rect.min.x + content_offset_x + rule_start,
-                            border_rect.min.y + content_offset_y + segment.0,
-                        ),
-                        units::LayoutSize::new(width, segment.1 - segment.0),
-                    )
-                } else {
-                    (
-                        units::LayoutPoint::new(
-                            border_rect.min.x + content_offset_x + segment.0,
-                            border_rect.min.y + content_offset_y + rule_start,
-                        ),
-                        units::LayoutSize::new(segment.1 - segment.0, width),
-                    )
-                };
-                let rect = units::LayoutRect::from_origin_and_size(origin, size);
-                if rect.size().width <= 0.0 || rect.size().height <= 0.0 {
-                    continue;
+                for base_segment in base_segments {
+                    // Endpoint classification: an endpoint at the gutter's
+                    // extent edge is a cap (container edge or line edge);
+                    // an interior endpoint sits at a junction. Within-line
+                    // gutter endpoints are junctions where they abut a
+                    // crossing gutter interiorly and caps at the
+                    // container's cross edges.
+                    // Whether this gutter sits within a line: in
+                    // row-direction containers the within-line gutters
+                    // take column-rules, in column-direction the
+                    // assignment transposes.
+                    let within_line = column_rules == row_direction;
+                    let (start_at_cap, end_at_cap) = if within_line {
+                        // Within-line gutters: caps at the container's
+                        // cross edges, junctions where they abut crossing
+                        // gutters interiorly.
+                        (
+                            base_segment.0 <= 0.0,
+                            base_segment.1 >= content_cross_size - 0.5,
+                        )
+                    } else {
+                        // Between-line gutters: caps at their extent edges
+                        // (the container's main edges), junctions at
+                        // interior segment breaks.
+                        (
+                            base_segment.0 <= gutter.extent_start,
+                            base_segment.1 >= gutter.extent_end,
+                        )
+                    };
+                    let start_inset = resolve_inset(
+                        if start_at_cap { insets.cap_start } else { insets.junction_start },
+                    );
+                    let end_inset = resolve_inset(
+                        if end_at_cap { insets.cap_end } else { insets.junction_end },
+                    );
+                    let segment = (
+                        base_segment.0 + start_inset,
+                        base_segment.1 - end_inset,
+                    );
+                    if segment.1 <= segment.0 {
+                        continue;
+                    }
+
+                    // Column rules always paint as vertical lines and
+                    // row rules as horizontal ones: the gutter-set
+                    // assignment transposes for column-direction
+                    // containers, so the oriented coordinates map
+                    // uniformly — a vertical line takes its center as x
+                    // and its segment as a y-span, transposed otherwise.
+                    let horizontal_rule = !column_rules;
+                    let (phys_center, phys_segment) = if !horizontal_rule {
+                        (
+                            center + content_offset_x,
+                            (segment.0 + content_offset_y, segment.1 + content_offset_y),
+                        )
+                    } else {
+                        (
+                            center + content_offset_y,
+                            (segment.0 + content_offset_x, segment.1 + content_offset_x),
+                        )
+                    };
+                    gap_rule_painting::paint_segment(
+                        builder,
+                        state,
+                        border_rect,
+                        horizontal_rule,
+                        phys_center,
+                        phys_segment,
+                        width,
+                        styles[index],
+                        style.resolve_color(&colors[index]),
+                        style,
+                    );
                 }
-                // paint_segment works in border-box coordinates; pass the
-                // already-offset center and segment.
-                let (phys_center, phys_segment) = if !horizontal_rule {
-                    (
-                        center + content_offset_x,
-                        (segment.0 + content_offset_y, segment.1 + content_offset_y),
-                    )
-                } else {
-                    (
-                        center + content_offset_y,
-                        (segment.0 + content_offset_x, segment.1 + content_offset_x),
-                    )
-                };
-                gap_rule_painting::paint_segment(
-                    builder,
-                    state,
-                    border_rect,
-                    horizontal_rule,
-                    phys_center,
-                    phys_segment,
-                    width,
-                    styles[index],
-                    style.resolve_color(&colors[index]),
-                    style,
-                );
             }
         };
 
@@ -3470,7 +3492,7 @@ impl<'a> BuilderForBoxFragment<'a> {
                     cap_end: &column.row_rule_inset_cap_end,
                     junction_start: &column.row_rule_inset_junction_start,
                     junction_end: &column.row_rule_inset_junction_end,
-                }, false,
+                }, column.row_rule_break, false,
             );
         }
         paint_flex_axis(
@@ -3480,7 +3502,7 @@ impl<'a> BuilderForBoxFragment<'a> {
                 cap_end: &column.column_rule_inset_cap_end,
                 junction_start: &column.column_rule_inset_junction_start,
                 junction_end: &column.column_rule_inset_junction_end,
-            }, true,
+            }, column.column_rule_break, true,
         );
         if rows_on_top {
             paint_flex_axis(
@@ -3490,7 +3512,7 @@ impl<'a> BuilderForBoxFragment<'a> {
                     cap_end: &column.row_rule_inset_cap_end,
                     junction_start: &column.row_rule_inset_junction_start,
                     junction_end: &column.row_rule_inset_junction_end,
-                }, false,
+                }, column.row_rule_break, false,
             );
         }
     }
