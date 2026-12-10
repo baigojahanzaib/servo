@@ -238,6 +238,10 @@ impl MediaSource {
     /// The eos_marker job serializes through the same worker queue as the
     /// refeed pushes, so ordering is preserved. Multi-buffer sources gate on
     /// every buffer's queue having drained.
+    pub(crate) fn is_ended(&self) -> bool {
+        self.ready_state.get() == MediaSourceReadyState::Ended
+    }
+
     pub(crate) fn resignal_eos_if_refeeds_complete(&self) {
         if self.ready_state.get() != MediaSourceReadyState::Ended {
             return;

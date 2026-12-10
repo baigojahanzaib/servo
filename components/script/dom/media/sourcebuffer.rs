@@ -551,8 +551,25 @@ impl SourceBuffer {
         // specific and unaffected.
         let is_fmp4 = fmp4_init_len(&stream).is_some() ||
             stream.windows(4).any(|w| w == b"moof");
+        // Post-EOS exception to the no-fmp4-init rule (sec-media-loop): the
+        // design assumption "the pipeline demuxer never resets" is violated
+        // exactly when the stream declared endOfStream — the first refed
+        // push flush-resets the appsrc EOS terminality and the flush wipes
+        // qtdemux's push-mode parse state, after which bare moof/mdat bytes
+        // are unparseable and every refed frame is discarded (measured on an
+        // 8s looping fmp4 clip: zero video samples post-seek, playback
+        // starving at the tail of iteration two). When the MediaSource is
+        // Ended the init MUST ride ahead — the demuxer genuinely needs
+        // headers — and the mid-stream-moov hazard does not apply because
+        // the flush already reset the track table.
+        let fmp4_post_eos = is_fmp4 &&
+            self.media_source
+                .borrow()
+                .as_ref()
+                .map(|ms| ms.is_ended())
+                .unwrap_or(false);
         let init = self.init_cache.borrow().clone();
-        if !init.is_empty() && !is_fmp4 {
+        if !init.is_empty() && (!is_fmp4 || fmp4_post_eos) {
             let already = chunks
                 .front()
                 .map(|first| first.len() >= init.len() && first[..init.len()] == init[..])
