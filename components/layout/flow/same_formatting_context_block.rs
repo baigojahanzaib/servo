@@ -178,6 +178,7 @@ impl SameFormattingContextBlock {
         };
         let ContainingBlockPaddingAndBorder {
             containing_block: containing_block_for_children,
+            containing_block_axis_inline_size,
             pbm,
             block_sizes,
             depends_on_block_constraints,
@@ -202,7 +203,7 @@ impl SameFormattingContextBlock {
         } = solve_margins(
             containing_block,
             &pbm,
-            containing_block_for_children.inline_size(),
+            containing_block_axis_inline_size,
             justify_self,
         );
 
@@ -350,7 +351,7 @@ impl SameFormattingContextBlock {
         // instead of content. `Sizes::resolve` only consults the intrinsic
         // value when the block size is automatic, so the substitution is inert
         // for fixed block sizes.
-        let inline_content_size = containing_block_for_children.inline_size();
+        let inline_content_size = containing_block_axis_inline_size;
         let block_size = block_sizes.resolve(
             LogicalAxis::Block,
             automatic_block_size,
@@ -367,7 +368,7 @@ impl SameFormattingContextBlock {
             || {
                 compute_ratio_dependent_block_size(
                     preferred_aspect_ratio,
-                    containing_block_for_children.inline_size(),
+                    containing_block_axis_inline_size,
                 )
             },
         );
@@ -423,7 +424,7 @@ impl SameFormattingContextBlock {
 
         let content_size = LogicalVec2 {
             block: block_size,
-            inline: containing_block_for_children.inline_size(),
+            inline: containing_block_axis_inline_size,
         };
         let content_rect = LogicalRect {
             start_corner: LogicalVec2 {

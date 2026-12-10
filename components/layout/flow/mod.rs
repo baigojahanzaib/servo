@@ -1378,6 +1378,7 @@ impl IndependentFormattingContext {
         let layout_style = self.layout_style();
         let ContainingBlockPaddingAndBorder {
             containing_block: containing_block_for_children,
+            containing_block_axis_inline_size,
             pbm,
             block_sizes,
             depends_on_block_constraints,
@@ -1406,7 +1407,7 @@ impl IndependentFormattingContext {
             layout_style.is_table(),
             compute_ratio_dependent_block_size(
                 preferred_aspect_ratio,
-                containing_block_for_children.inline_size(),
+                containing_block_axis_inline_size,
             ),
         );
 
@@ -1421,7 +1422,7 @@ impl IndependentFormattingContext {
 
         let inline_size = layout
             .content_inline_size_for_table
-            .unwrap_or(containing_block_for_children.inline_size());
+            .unwrap_or(containing_block_axis_inline_size);
         // Non-replaced aspect-ratio transfer: when the inline size is definite
         // (it always is at this point in normal flow) and the block size is
         // automatic, the preferred aspect ratio determines the block size
@@ -1864,6 +1865,12 @@ impl IndependentFormattingContext {
 
 struct ContainingBlockPaddingAndBorder<'a> {
     containing_block: ContainingBlock<'a>,
+    /// The resolved inline size in the axis of the box's own containing block.
+    /// In an orthogonal flow this differs from `containing_block.inline_size()`,
+    /// which is transposed into the box's own writing mode for its children;
+    /// the box's own fragment geometry is expressed in the containing block's
+    /// axis instead.
+    containing_block_axis_inline_size: Au,
     pbm: PaddingBorderMargin,
     block_sizes: Sizes,
     depends_on_block_constraints: bool,
@@ -1908,6 +1915,7 @@ fn solve_containing_block_padding_and_border_for_in_flow_box<'a>(
         // <https://drafts.csswg.org/css2/#anonymous-block-level>
         // > Anonymous block boxes are ignored when resolving percentage values that would
         // > refer to it: the closest non-anonymous ancestor box is used instead.
+        let containing_block_axis_inline_size = containing_block.inline_size();
         let containing_block_for_children = ContainingBlock {
             size: containing_block.size.clone(),
             style,
@@ -1916,6 +1924,7 @@ fn solve_containing_block_padding_and_border_for_in_flow_box<'a>(
         // > Non-inherited properties have their initial value.
         return ContainingBlockPaddingAndBorder {
             containing_block: containing_block_for_children,
+            containing_block_axis_inline_size,
             pbm: PaddingBorderMargin::zero(),
             block_sizes: Sizes::default(),
             depends_on_block_constraints: false,
@@ -2044,17 +2053,36 @@ fn solve_containing_block_padding_and_border_for_in_flow_box<'a>(
         has_quirky_block_size = false;
     }
 
+    // <https://drafts.csswg.org/css-writing-modes/#orthogonal-flows>
+    // In an orthogonal flow the children's inline axis is the box's physical
+    // vertical axis, so the containing block handed to the children must
+    // transpose the axes: the child-mode inline size is the physical height
+    // (the parent-mode block size) and vice versa. This covers the definite
+    // case; an indefinite physical height depending on content needs the
+    // multi-pass shrink-to-fit rules for orthogonal flows and is left
+    // untransposed for now.
+    let transpose_for_orthogonal = is_orthogonal && block_size_for_children.is_definite();
+    let (children_inline_size, children_block_size) = if transpose_for_orthogonal {
+        (
+            block_size_for_children
+                .to_definite()
+                .expect("checked to be definite above"),
+            SizeConstraint::Definite(inline_size),
+        )
+    } else {
+        (inline_size, block_size_for_children)
+    };
     let containing_block_for_children = ContainingBlock {
         size: if has_quirky_block_size {
-            ContainingBlockSize::new_quirky(inline_size, block_size_for_children)
+            ContainingBlockSize::new_quirky(children_inline_size, children_block_size)
         } else {
-            ContainingBlockSize::new(inline_size, block_size_for_children)
+            ContainingBlockSize::new(children_inline_size, children_block_size)
         },
         style,
     };
-    // TODO: https://drafts.csswg.org/css-writing-modes/#orthogonal-flows
     ContainingBlockPaddingAndBorder {
         containing_block: containing_block_for_children,
+        containing_block_axis_inline_size: inline_size,
         pbm,
         block_sizes: content_box_sizes.block,
         depends_on_block_constraints,
