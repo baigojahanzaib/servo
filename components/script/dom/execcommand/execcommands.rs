@@ -364,6 +364,16 @@ impl DocumentExecCommandSupport for Document {
                 input_data,
                 mapped_value_of_command(command),
             );
+            // For replacement of an existing selection, and for non-deletion
+            // commands, the current range describes the proposed edit. A
+            // collapsed deletion needs a separately computed deletion extent.
+            if let Some(range) = selection.active_range(cx) &&
+                (!range.collapsed() || !matches!(command, CommandName::Delete | CommandName::ForwardDelete | CommandName::Cut)) &&
+                affected_editing_host.is_inclusive_ancestor_of(&range.start_container()) &&
+                affected_editing_host.is_inclusive_ancestor_of(&range.end_container())
+            {
+                event.set_target_range(cx, &range);
+            }
             let event = event.upcast::<Event>();
             event.set_composed(true);
             // Step 4.3. If the value returned by the previous step is false, return false.

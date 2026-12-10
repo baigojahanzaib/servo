@@ -41,6 +41,7 @@ use crate::dom::bindings::root::{Dom, DomRoot, MutNullableDom};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::document::Document;
 use crate::dom::element::Element;
+use crate::dom::event::inputevent::InputEvent;
 use crate::dom::eventtarget::{EventListeners, EventTarget, ListenerPhase};
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::html::form_controls::htmlinputelement::InputActivationState;
@@ -719,6 +720,9 @@ impl Event {
         self.unset_flags(EventFlags::Dispatch);
         self.unset_flags(EventFlags::StopPropagation);
         self.unset_flags(EventFlags::StopImmediatePropagation);
+        if let Some(input_event) = self.downcast::<InputEvent>() {
+            input_event.clear_target_ranges();
+        }
 
         // Step 11. If clearTargets is true:
         if clear_targets {

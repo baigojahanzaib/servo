@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>InputEvent target ranges: live storage and dispatch lifetime</title>
+<link rel="help" href="https://w3c.github.io/input-events/#dom-inputevent-gettargetranges">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<script src="/resources/testdriver.js"></script>
+<script src="/resources/testdriver-vendor.js"></script>
+<script src="/resources/testdriver-actions.js"></script>
+<div id="editor" contenteditable>abcdef</div>
+<script>
+function makeRange(node, start, end) {
+  return new StaticRange({startContainer: node, startOffset: start,
+                          endContainer: node, endOffset: end});
+}
+
+test(() => {
+  const text = document.createTextNode("abcdef");
+  const event = new InputEvent("beforeinput", {targetRanges: [makeRange(text, 1, 4)]});
+  const snapshot = event.getTargetRanges()[0];
+  assert_true(snapshot instanceof StaticRange);
+  text.replaceData(2, 1, "xyz");
+  assert_equals(snapshot.endOffset, 4, "previous snapshot is immutable");
+  assert_equals(event.getTargetRanges()[0].endOffset, 6, "internal range tracks mutation");
+  assert_throws_dom("IndexSizeError", () => new InputEvent("beforeinput", {
+    targetRanges: [makeRange(text, 0, 100)]
+  }));
+}, "Constructor ranges follow live DOM boundaries and reject invalid offsets");
+
+test(() => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = host.attachShadow({mode: "closed"});
+  const text = root.appendChild(document.createTextNode("abc"));
+  const event = new InputEvent("beforeinput", {
+    bubbles: true, composed: true, targetRanges: [makeRange(text, 0, 2)]
+  });
+  let inside, outside;
+  root.addEventListener("beforeinput", e => inside = e.getTargetRanges().length);
+  host.addEventListener("beforeinput", e => outside = e.getTargetRanges().length);
+  text.dispatchEvent(event);
+  assert_equals(inside, 1);
+  assert_equals(outside, 0);
+  assert_equals(event.getTargetRanges().length, 0);
+  host.remove();
+}, "Target ranges do not cross shadow roots and are cleared after dispatch");
+
+promise_test(async t => {
+  const editor = document.querySelector("#editor");
+  editor.focus();
+  const text = editor.firstChild;
+  getSelection().setBaseAndExtent(text, 1, text, 4);
+  let before;
+  let snapshot;
+  editor.addEventListener("beforeinput", t.step_func(e => {
+    before = e;
+    snapshot = e.getTargetRanges();
+    e.preventDefault();
+  }), {once: true});
+  await test_driver.send_keys(editor, "z");
+  assert_true(!!before);
+  assert_equals(snapshot.length, 1);
+  assert_equals(snapshot[0].startContainer, text);
+  assert_equals(snapshot[0].startOffset, 1);
+  assert_equals(snapshot[0].endOffset, 4);
+  assert_equals(editor.textContent, "abcdef");
+  assert_equals(before.getTargetRanges().length, 0);
+}, "Trusted replacement exposes the pre-edit selection and respects cancellation");
+const boldModifier = navigator.platform.includes("Mac") ? "\uE03D" : "\uE009";
+
+function pressBold() {
+  return new test_driver.Actions()
+    .keyDown(boldModifier).keyDown("b").keyUp("b").keyUp(boldModifier).send();
+}
+
+function createBoldEditor(t, mode = "true") {
+  const editor = document.createElement("div");
+  editor.contentEditable = mode;
+  editor.textContent = "abc";
+  document.body.append(editor);
+  t.add_cleanup(() => editor.remove());
+  editor.focus();
+  const text = editor.firstChild;
+  getSelection().setBaseAndExtent(text, 0, text, 3);
+  return editor;
+}
+
+promise_test(async t => {
+  const editor = createBoldEditor(t);
+  const text = editor.firstChild;
+  const events = [];
+  let before;
+  let ranges;
+  editor.addEventListener("beforeinput", t.step_func(e => {
+    events.push(e.type + ":" + e.inputType);
+    before = e;
+    ranges = e.getTargetRanges();
+  }));
+  editor.addEventListener("input", t.step_func(e => {
+    events.push(e.type + ":" + e.inputType);
+    assert_equals(e.getTargetRanges().length, 0);
+  }));
+  // No unbounded requestAnimationFrame wait: a missing event fails immediately.
+  await pressBold();
+  assert_array_equals(events, ["beforeinput:formatBold", "input:formatBold"]);
+  assert_equals(ranges.length, 1);
+  assert_equals(ranges[0].startContainer, text);
+  assert_equals(ranges[0].endContainer, text);
+  assert_equals(ranges[0].startOffset, 0);
+  assert_equals(ranges[0].endOffset, 3);
+  assert_equals(before.getTargetRanges().length, 0);
+  assert_equals(editor.textContent, "abc");
+  assert_true(document.queryCommandState("bold"), "formatting must actually be applied");
+}, "Keyboard bold dispatches the real formatting command with a selected target range");
+
+promise_test(async t => {
+  const editor = createBoldEditor(t);
+  let before = 0;
+  let input = 0;
+  editor.addEventListener("beforeinput", t.step_func(e => {
+    ++before;
+    assert_equals(e.inputType, "formatBold");
+    assert_equals(e.getTargetRanges().length, 1);
+    e.preventDefault();
+  }));
+  editor.addEventListener("input", () => ++input);
+  await pressBold();
+  assert_equals(before, 1);
+  assert_equals(input, 0);
+  assert_equals(editor.innerHTML, "abc");
+}, "Canceling formatting beforeinput prevents mutation and input");
+
+promise_test(async t => {
+  const editor = createBoldEditor(t);
+  let before = 0;
+  editor.addEventListener("keydown", e => {
+    if (e.key.toLowerCase() === "b") e.preventDefault();
+  });
+  editor.addEventListener("beforeinput", () => ++before);
+  await pressBold();
+  assert_equals(before, 0);
+  assert_equals(editor.innerHTML, "abc");
+}, "Canceling keydown prevents the formatting action");
+
+promise_test(async t => {
+  const editor = createBoldEditor(t, "plaintext-only");
+  let before = 0;
+  editor.addEventListener("beforeinput", () => ++before);
+  await pressBold();
+  assert_equals(before, 0);
+  assert_equals(editor.innerHTML, "abc");
+}, "Plaintext-only editing hosts do not execute rich-text formatting shortcuts");
+
+promise_test(async t => {
+  const outer = createBoldEditor(t);
+  const input = document.createElement("textarea");
+  input.value = "abc";
+  outer.append(input);
+  input.focus();
+  input.setSelectionRange(0, 3);
+  let before = 0;
+  outer.addEventListener("beforeinput", () => ++before);
+  const original = outer.innerHTML;
+  await pressBold();
+  assert_equals(before, 0);
+  assert_equals(input.value, "abc");
+  assert_equals(outer.innerHTML, original);
+}, "A focused textarea inside an editing host does not format the document selection");
+</script>
