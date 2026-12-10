@@ -756,7 +756,32 @@ pub(crate) fn write(
             // (in-process correct, cross-process degrades as before). When the
             // payload contains shared memory the byte write fails — also
             // key-only then, no regression.
-            let fallback_bytes = if has_transfer {
+            let sidecar_empty = sc_writer.ports.is_none() &&
+                sc_writer.transform_streams_port.is_none() &&
+                sc_writer.points.is_none() &&
+                sc_writer.rects.is_none() &&
+                sc_writer.media_source_handles.is_none() &&
+                sc_writer.quads.is_none() &&
+                sc_writer.matrices.is_none() &&
+                sc_writer.exceptions.is_none() &&
+                sc_writer.quota_exceeded_errors.is_none() &&
+                sc_writer.blobs.is_none() &&
+                sc_writer.files.is_none() &&
+                sc_writer.file_lists.is_none() &&
+                sc_writer.image_bitmaps.is_none() &&
+                sc_writer.transferred_image_bitmaps.is_none() &&
+                sc_writer.offscreen_canvases.is_none() &&
+                sc_writer.image_data.is_none() &&
+                sc_writer.crypto_keys.is_none();
+            // The byte fallback is only valid for payloads that produced no
+            // sidecar serialization: serializable objects (blobs, exceptions,
+            // image bitmaps, ...) mint FRESH namespace ids on every
+            // serialize() call, so the fallback stream's indices can never
+            // match the travelling sidecar keyed by the first write — a
+            // cross-process reader would panic on missing storage. Messages
+            // with sidecar content stay key-only and degrade cross-process
+            // exactly as before the dual-write.
+            let fallback_bytes = if has_transfer || !sidecar_empty {
                 Vec::new()
             } else {
                 let mut sc_writer_fallback = StructuredDataWriter::default();
