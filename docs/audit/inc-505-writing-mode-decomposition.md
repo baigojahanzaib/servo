@@ -88,3 +88,29 @@ is bimodal (small if root-caused to wrong-basis bugs, large if glyph shaping is 
 Run the phase-0 dig as a measurement continuation before committing to the arc: instrument
 the probe case, root-cause the overlap, report whether vertical glyph shaping exists at all.
 That single data point collapses the bimodal estimate.
+
+## Phase-0 verdict (2026-12-10, measurement-grade — no implementation)
+
+**The bimodal question is settled: vertical glyph shaping is STRUCTURALLY ABSENT, not
+wrong-basis bugs.** Evidence chain:
+
+1. Both shaping backends only ever request horizontal directions: harfbuzz.rs:253-258 sets
+   HB_DIRECTION_RTL/LTR only — HB_DIRECTION_TTB is never requested anywhere in the crate.
+   harfrust.rs:124-126 same — Direction::RightToLeft/LeftToRight only.
+2. glyph.rs stores a single advance per glyph (GlyphEntry::simple(id, advance)) — horizontal
+   advance semantics; no vertical origin/advance storage exists.
+3. The font layer IS partially ready: FontMetricsType::Vertical exists with synthesis
+   (font.rs:74/241/413) and the IFC already selects metrics by writing mode
+   (line.rs:686-692, inline/mod.rs:1880/2716) — the wiring downstream of shaping partially
+   exists, which is exactly why the probe renders active-but-broken rather than blank:
+   the IFC positions runs using vertical-aware logic, but the shaped advances it positions
+   them by are horizontal-shaped garbage in that context. The overlap artifact is the
+   signature of horizontal advances consumed as vertical ones.
+
+**Arc sizing consequence**: full vertical-rl is the large branch — but bounded machinery,
+not research. Harfbuzz fully supports TTB shaping; the work is (1) request TTB direction by
+writing-mode/text-orientation, (2) wire vertical font funcs (vmtx/vhea or the synthesis that
+already exists in font.rs), (3) carry vertical origins through glyph runs, (4) correct the
+IFC positioning math. No new science; weeks-scale. **sideways-lr/rl needs none of it** —
+horizontal shaping then whole-line rotation — confirming it as the independently-shippable
+small increment and the correct phase-1 target.
