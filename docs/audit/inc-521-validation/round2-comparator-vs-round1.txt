@@ -1,0 +1,20 @@
+before revision: 37f48d3a3758e666a91f77f5a7e90f3178f50258
+after revision:  fbd23c48065b68118ba88e06b3db84616f6f48fd
+revision match: NO (expected — cross-commit comparison; comparing by test path + subtest name)
+
+== subtest status counts ==
+  FAIL: before=1040 after=1041 delta=+1
+  NOTRUN: before=1 after=0 delta=-1
+  PASS: before=2266 after=2267 delta=+1
+  TIMEOUT: before=2 after=1 delta=-1
+  target-range-related messages: before=526 after=526
+
+== transitions (subtest status before->after) ==
+  TIMEOUT->FAIL: 1
+  NOTRUN->PASS: 1
+
+== fixes (2) ==
+  TIMEOUT->FAIL  /input-events/input-events-get-target-ranges.html :: Actions other than deletion should have current selection as target ranges.
+  NOTRUN->PASS  /input-events/input-events-get-target-ranges.html :: Textarea should have empty target range.
+
+== regressions (0) ==

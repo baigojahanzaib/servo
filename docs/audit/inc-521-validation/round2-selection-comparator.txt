@@ -1,0 +1,27 @@
+before revision: 71d19f542480893effe6ddb28a698e88d2afefcb
+after revision:  fbd23c48065b68118ba88e06b3db84616f6f48fd
+revision match: NO (expected — cross-commit comparison; comparing by test path + subtest name)
+
+== subtest status counts ==
+  CRASH: before=0 after=1 delta=+1
+  FAIL: before=382 after=377 delta=-5
+  NOTRUN: before=5 after=5 delta=+0
+  PASS: before=34192 after=34190 delta=-2
+  TIMEOUT: before=3 after=3 delta=+0
+  target-range-related messages: before=0 after=0
+
+== transitions (subtest status before->after) ==
+  FAIL->MISSING: 4
+  PASS->MISSING: 3
+  harness:FAIL->PASS: 1
+
+== fixes (0) ==
+
+== regressions (7) ==
+  FAIL->MISSING  /selection/contenteditable/modifying-selection-with-non-primary-mouse-button.tentative.html?middle :: Shift + middle click in a link shouldn't extend the selection
+  FAIL->MISSING  /selection/contenteditable/modifying-selection-with-non-primary-mouse-button.tentative.html?middle :: Shift + middle click should extend the selection
+  FAIL->MISSING  /selection/contenteditable/modifying-selection-with-non-primary-mouse-button.tentative.html?middle :: middle click should move caret in an editable element
+  PASS->MISSING  /selection/contenteditable/modifying-selection-with-non-primary-mouse-button.tentative.html?middle :: middle click should set focus to clicked editable element and collapse selection around the clicked 
+  PASS->MISSING  /selection/contenteditable/modifying-selection-with-non-primary-mouse-button.tentative.html?middle :: middle click shouldn't move caret in an editable element if the default of mousedown event is preven
+  PASS->MISSING  /selection/contenteditable/modifying-selection-with-non-primary-mouse-button.tentative.html?middle :: middle click shouldn't move caret in an editable element if the default of pointerdown event is prev
+  FAIL->MISSING  /selection/contenteditable/modifying-selection-with-non-primary-mouse-button.tentative.html?middle :: middle mouse button down should move caret, but its button up shouldn't move caret
