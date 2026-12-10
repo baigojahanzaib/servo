@@ -34,6 +34,11 @@ use std::sync::Arc;
 pub(crate) struct MediaSource {
     eventtarget: EventTarget,
     ready_state: Cell<MediaSourceReadyState>,
+    /// Ended-ness survives the detach/attach of a rebuild-driven re-attach:
+    /// detaching resets the state to Closed, which would otherwise erase the
+    /// page's endOfStream declaration before the re-attach replay can
+    /// re-signal EOS into the fresh pipeline (loop iteration two starves).
+    ended_through_detach: Cell<bool>,
     source_buffers: Dom<SourceBufferList>,
     active_source_buffers: Dom<SourceBufferList>,
     duration: Cell<f64>,
@@ -130,6 +135,7 @@ impl MediaSource {
         MediaSource {
             eventtarget: EventTarget::new_inherited(),
             ready_state: Cell::new(MediaSourceReadyState::Closed),
+            ended_through_detach: Cell::new(false),
             source_buffers: Dom::from_ref(source_buffers),
             active_source_buffers: Dom::from_ref(active_source_buffers),
             duration: Cell::new(f64::NAN),
@@ -238,6 +244,10 @@ impl MediaSource {
     /// The eos_marker job serializes through the same worker queue as the
     /// refeed pushes, so ordering is preserved. Multi-buffer sources gate on
     /// every buffer's queue having drained.
+    pub(crate) fn is_ended(&self) -> bool {
+        self.ready_state.get() == MediaSourceReadyState::Ended
+    }
+
     pub(crate) fn resignal_eos_if_refeeds_complete(&self) {
         if self.ready_state.get() != MediaSourceReadyState::Ended {
             return;
@@ -312,14 +322,45 @@ impl MediaSource {
         if self.ready_state.get() == MediaSourceReadyState::Open {
             return;
         }
+        let was_ended = self.ready_state.get() == MediaSourceReadyState::Ended ||
+            self.ended_through_detach.replace(false);
         self.ready_state.set(MediaSourceReadyState::Open);
         self.queue_simple_event(Atom::from("sourceopen"));
+        // Re-attach replay (sec-media-loop): when the media element rebuilds
+        // its pipeline (the MSE loop-restart path), the source buffers still
+        // retain every fragment script-side but the fresh demuxer has nothing.
+        // Re-running the refeed machinery replays the retained stream into the
+        // new pipeline — a fresh qtdemux parses init+media cleanly by
+        // construction, which none of the in-place seek resets can achieve in
+        // a post-terminal-EOS pipeline. First attach is a no-op: nothing
+        // retained yet.
+        let mut replayed = false;
+        self.source_buffers.for_each_buffer(|sb| {
+            if !sb.retained_is_empty() {
+                eprintln!("[mse] re-attach replay: refeeding retained fragments");
+                sb.force_init_refeed();
+                sb.handle_seek_from(0.0, 0.0);
+                replayed = true;
+            }
+        });
+        // The rebuild re-attachment above re-opens the source, but a loop
+        // restart must preserve the ended-ness the page declared: without it
+        // the refeed completion never re-signals EOS (the resignal gates on
+        // the Ended state), playback_end never refires, and iteration two
+        // starves frozen at the tail. The internal refeed pushes do not gate
+        // on readyState, so restoring Ended here is safe for them.
+        if replayed && was_ended {
+            self.ready_state.set(MediaSourceReadyState::Ended);
+        }
     }
 
     /// Detachment steps: readyState transitions to closed, sourceclose is queued.
     pub(crate) fn detach_from_media_element(&self) {
         if self.ready_state.get() == MediaSourceReadyState::Closed {
             return;
+        }
+        if self.ready_state.get() == MediaSourceReadyState::Ended {
+            self.ended_through_detach.set(true);
         }
         self.ready_state.set(MediaSourceReadyState::Closed);
         self.queue_simple_event(Atom::from("sourceclose"));

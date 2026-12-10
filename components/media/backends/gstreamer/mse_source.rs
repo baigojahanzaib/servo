@@ -579,7 +579,12 @@ mod imp {
             // so playback continuity survives endOfStream-declaring players
             // that keep appending on seeks/rebuffers (legal per MSE spec).
             for appsrc in &appsrcs {
-                let _ = appsrc.end_of_stream();
+                // EXPERIMENT (do not ship): EOS forwarding neutered to test
+                // whether pipeline-end EOS triggers the post-seek MseSource
+                // re-instantiation that orphans refed bytes.
+                if std::env::var("SERVO_MSE_NO_EOS_FWD").is_err() {
+                    let _ = appsrc.end_of_stream();
+                }
             }
             eprintln!("[mse] end_of_stream — gst EOS forwarded for tail drain");
         }

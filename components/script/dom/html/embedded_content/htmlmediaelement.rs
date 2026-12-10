@@ -3149,6 +3149,23 @@ impl HTMLMediaElement {
         // Step 1. If the media element has a loop attribute specified, then seek to the earliest
         // posible position of the media resource and return.
         if self.Loop() {
+            if self.is_mse_backed() {
+                // MSE loop restart through full pipeline rebuild (sec-media-loop):
+                // every in-place backward-seek mechanism is measured dead in a
+                // pipeline that reached terminal EOS — plain continuation dies
+                // to the demuxer wipe, resequence injection is non-adoptable,
+                // appsrc recreation is not-linked, and resuming playback
+                // re-instantiates the source element losing every pushed byte
+                // (probe-verified across four independent harness runs). The
+                // rebuild path is the proven progressive-loop recovery: fresh
+                // pipeline, fresh demuxer, clean parse by construction. The
+                // source buffers retain every fragment script-side; the
+                // re-attach refeed machinery replays them into the new
+                // pipeline, and playback restarts through the normal steps.
+                self.media_element_load_algorithm(cx);
+                self.internal_play_steps(cx);
+                return;
+            }
             self.loop_restart_seek.set(true);
             self.seek(
                 self.earliest_possible_position(),

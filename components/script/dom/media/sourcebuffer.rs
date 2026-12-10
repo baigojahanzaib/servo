@@ -58,6 +58,8 @@ pub(crate) struct SourceBuffer {
     append_tail: script_bindings::cell::DomRefCell<Vec<u8>>,
     /// Set by seek: the next append must re-feed the cached init first.
     needs_init_refeed: std::cell::Cell<bool>,
+    /// Set when a re-attach replay targets a never-initialized pipeline.
+    force_init_refeed_flag: std::cell::Cell<bool>,
     /// fmp4 contiguity bridging: start of the most recently indexed fragment.
     /// A fragment's true end is only known when the NEXT fragment's tfdt
     /// arrives (single-fragment appends otherwise fall back to a fixed 1s
@@ -206,6 +208,7 @@ impl SourceBuffer {
             recent_append_fingerprints: script_bindings::cell::DomRefCell::new(VecDeque::new()),
             append_tail: script_bindings::cell::DomRefCell::new(Vec::new()),
             needs_init_refeed: std::cell::Cell::new(false),
+            force_init_refeed_flag: std::cell::Cell::new(false),
             last_fmp4_start: std::cell::Cell::new(0.0),
             last_append_end: std::cell::Cell::new(0.0),
             container_kind: std::cell::Cell::new(0),
@@ -551,8 +554,26 @@ impl SourceBuffer {
         // specific and unaffected.
         let is_fmp4 = fmp4_init_len(&stream).is_some() ||
             stream.windows(4).any(|w| w == b"moof");
+        // Post-EOS exception to the no-fmp4-init rule (sec-media-loop): the
+        // design assumption "the pipeline demuxer never resets" is violated
+        // exactly when the stream declared endOfStream — the first refed
+        // push flush-resets the appsrc EOS terminality and the flush wipes
+        // qtdemux's push-mode parse state, after which bare moof/mdat bytes
+        // are unparseable and every refed frame is discarded (measured on an
+        // 8s looping fmp4 clip: zero video samples post-seek, playback
+        // starving at the tail of iteration two). When the MediaSource is
+        // Ended the init MUST ride ahead — the demuxer genuinely needs
+        // headers — and the mid-stream-moov hazard does not apply because
+        // the flush already reset the track table.
+        let fmp4_post_eos = is_fmp4 &&
+            (self.force_init_refeed_flag.replace(false) ||
+                self.media_source
+                    .borrow()
+                    .as_ref()
+                    .map(|ms| ms.is_ended())
+                    .unwrap_or(false));
         let init = self.init_cache.borrow().clone();
-        if !init.is_empty() && !is_fmp4 {
+        if !init.is_empty() && (!is_fmp4 || fmp4_post_eos) {
             let already = chunks
                 .front()
                 .map(|first| first.len() >= init.len() && first[..init.len()] == init[..])
@@ -664,6 +685,14 @@ impl SourceBuffer {
                 let this = this.root();
                 this.refeed_retained(seek_target, 1, next_retries);
             }));
+    }
+
+    pub(crate) fn force_init_refeed(&self) {
+        self.force_init_refeed_flag.set(true);
+    }
+
+    pub(crate) fn retained_is_empty(&self) -> bool {
+        self.retained.borrow().is_empty()
     }
 
     pub(crate) fn refeed_pending(&self) -> bool {
