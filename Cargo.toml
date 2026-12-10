@@ -484,6 +484,11 @@ accesskit_atspi_common = { path = "vendor/accesskit_atspi_common" }
 accesskit_unix = { path = "vendor/accesskit_unix" }
 accesskit_windows = { path = "vendor/accesskit_windows" }
 vello_cpu = { path = "vendor/vello_cpu" }
+webrender = { path = "vendor/webrender" }
+webrender_api = { path = "vendor/webrender_api" }
+webrender_build = { path = "vendor/webrender_build" }
+wr_glyph_rasterizer = { path = "vendor/wr_glyph_rasterizer" }
+wr_malloc_size_of = { path = "vendor/wr_malloc_size_of" }
 # If you need to temporarily test Servo with a local fork of some upstream
 # crate, add that here. Use the form:
 #
