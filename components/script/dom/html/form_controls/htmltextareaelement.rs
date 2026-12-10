@@ -6,7 +6,7 @@ use std::cell::{Cell, Ref, RefCell};
 use std::default::Default;
 use std::rc::Rc;
 
-use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
+use std::sync::{Mutex, MutexGuard};
 use dom_struct::dom_struct;
 use embedder_traits::{EmbedderControlRequest, InputMethodRequest, InputMethodType};
 use html5ever::{LocalName, Prefix, local_name, ns};
@@ -21,7 +21,6 @@ use servo_base::text::{RangeAny, Utf16CodeUnits, Utf32CodeUnits};
 use style::attr::AttrValue;
 use stylo_dom::ElementState;
 
-use crate::dom::bindings::cell::AtomicSafeBorrowMut;
 use crate::dom::bindings::codegen::Bindings::HTMLFormElementBinding::SelectionMode;
 use crate::dom::bindings::codegen::Bindings::HTMLTextAreaElementBinding::HTMLTextAreaElementMethods;
 use crate::dom::bindings::error::ErrorResult;
@@ -56,7 +55,7 @@ use crate::dom::validitystate::{ValidationFlags, ValidityState};
 pub(crate) struct HTMLTextAreaElement {
     htmlelement: HTMLElement,
     #[no_trace]
-    text_input: AtomicRefCell<TextInput<EmbedderClipboardProvider>>,
+    text_input: Mutex<TextInput<EmbedderClipboardProvider>>,
     placeholder: RefCell<TracedDOMString>,
     // https://html.spec.whatwg.org/multipage/#concept-textarea-dirty
     value_dirty: Cell<bool>,
@@ -76,7 +75,7 @@ pub(crate) struct HTMLTextAreaElement {
 impl LayoutDom<'_, HTMLTextAreaElement> {
     pub(crate) fn selection_for_layout(self) -> Option<RangeAny<Utf32CodeUnits>> {
         let element = self.unsafe_get();
-        let selection = element.text_input.borrow().selection_for_layout;
+        let selection = element.text_input.lock().unwrap().selection_for_layout;
         selection.map(|selection| {
             let state = self.upcast::<Element>().get_state_for_layout();
             if state.contains(ElementState::PLACEHOLDER_SHOWN) {
@@ -88,7 +87,7 @@ impl LayoutDom<'_, HTMLTextAreaElement> {
     }
 
     pub(crate) fn value_for_layout(self) -> String {
-        self.unsafe_get().text_input.borrow().get_content().into()
+        self.unsafe_get().text_input.lock().unwrap().get_content().into()
     }
 
     pub(crate) fn get_cols(self) -> u32 {
@@ -132,7 +131,7 @@ impl HTMLTextAreaElement {
                 document,
             ),
             placeholder: Default::default(),
-            text_input: AtomicRefCell::new(TextInput::new(
+            text_input: Mutex::new(TextInput::new(
                 Lines::Multiple,
                 DOMString::new(),
                 EmbedderClipboardProvider {
@@ -278,12 +277,12 @@ impl TextControlElement for HTMLTextAreaElement {
         self.upcast()
     }
 
-    fn text_input(&self) -> AtomicRef<'_, TextInput<EmbedderClipboardProvider>> {
-        self.text_input.borrow()
+    fn text_input(&self) -> MutexGuard<'_, TextInput<EmbedderClipboardProvider>> {
+        self.text_input.lock().unwrap()
     }
 
-    fn text_input_mut(&self) -> AtomicRefMut<'_, TextInput<EmbedderClipboardProvider>> {
-        self.text_input.borrow_mut()
+    fn text_input_mut(&self) -> MutexGuard<'_, TextInput<EmbedderClipboardProvider>> {
+        self.text_input.lock().unwrap()
     }
 
     fn selection_api_applies(&self) -> bool {
@@ -291,15 +290,15 @@ impl TextControlElement for HTMLTextAreaElement {
     }
 
     fn has_active_composition(&self) -> bool {
-        self.text_input.borrow().has_active_composition()
+        self.text_input.lock().unwrap().has_active_composition()
     }
 
     fn has_selectable_text(&self) -> bool {
-        !self.text_input.borrow().get_content().is_empty()
+        !self.text_input.lock().unwrap().get_content().is_empty()
     }
 
     fn has_uncollapsed_selection(&self) -> bool {
-        self.text_input.borrow().has_uncollapsed_selection()
+        self.text_input.lock().unwrap().has_uncollapsed_selection()
     }
 
     fn set_dirty_value_flag(&self, value: bool) {
@@ -307,13 +306,13 @@ impl TextControlElement for HTMLTextAreaElement {
     }
 
     fn select_all(&self) {
-        self.text_input.borrow_mut().select_all();
+        self.text_input.lock().unwrap().select_all();
         self.maybe_update_shared_selection();
     }
 
     fn maybe_update_shared_selection(&self) {
         let selection = {
-            let mut text_input = self.text_input.borrow_mut();
+            let mut text_input = self.text_input.lock().unwrap();
             let selection_range = text_input.selection_start()..text_input.selection_end();
             let enabled = self.upcast::<Element>().focus_state();
 
@@ -367,7 +366,7 @@ impl TextControlElement for HTMLTextAreaElement {
         self.update_related_validity_states(cx);
 
         let placeholder_shown =
-            self.text_input.borrow().is_empty() && !self.placeholder.borrow().is_empty();
+            self.text_input.lock().unwrap().is_empty() && !self.placeholder.borrow().is_empty();
         self.upcast::<Element>()
             .set_placeholder_shown_state(cx.no_gc(), placeholder_shown);
 
@@ -498,7 +497,7 @@ impl HTMLTextAreaElementMethods<crate::DomTypeHolder> for HTMLTextAreaElement {
 
     /// <https://html.spec.whatwg.org/multipage/#dom-textarea-value>
     fn Value(&self) -> DOMString {
-        self.text_input.borrow().get_content()
+        self.text_input.lock().unwrap().get_content()
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-textarea-value>
@@ -508,7 +507,7 @@ impl HTMLTextAreaElementMethods<crate::DomTypeHolder> for HTMLTextAreaElement {
 
         // Step 2:  Set this element's raw value to the new value.
         self.text_input
-            .safe_borrow_mut(cx.no_gc())
+            .lock().unwrap()
             .set_content(value);
 
         // Step 3: Set this element's dirty value flag to true.
@@ -520,7 +519,7 @@ impl HTMLTextAreaElementMethods<crate::DomTypeHolder> for HTMLTextAreaElement {
         // "none".
         if old_api_value != self.Value() {
             self.text_input
-                .safe_borrow_mut(cx.no_gc())
+                .lock().unwrap()
                 .clear_selection_to_end();
             self.handle_text_content_changed(cx);
         }
@@ -528,7 +527,7 @@ impl HTMLTextAreaElementMethods<crate::DomTypeHolder> for HTMLTextAreaElement {
 
     /// <https://html.spec.whatwg.org/multipage/#dom-textarea-textlength>
     fn TextLength(&self) -> u32 {
-        self.text_input.borrow().len_utf16().0
+        self.text_input.lock().unwrap().len_utf16().0
     }
 
     // https://html.spec.whatwg.org/multipage/#dom-lfe-labels
@@ -641,7 +640,7 @@ impl HTMLTextAreaElement {
     /// Used by WebDriver to clear the textarea element.
     pub(crate) fn clear(&self) {
         self.value_dirty.set(false);
-        self.text_input.borrow_mut().set_content(DOMString::new());
+        self.text_input.lock().unwrap().set_content(DOMString::new());
         self.maybe_queue_compositionend_event_for_interrupted_composition();
     }
 
@@ -674,7 +673,7 @@ impl HTMLTextAreaElement {
         self.set_user_validity(cx, false);
         self.value_dirty.set(false);
         self.text_input
-            .safe_borrow_mut(cx.no_gc())
+            .lock().unwrap()
             .set_content(self.DefaultValue());
         self.handle_text_content_changed(cx);
     }
@@ -697,7 +696,7 @@ impl VirtualMethods for HTMLTextAreaElement {
         match *attr.local_name() {
             local_name!("maxlength") => match *attr.value() {
                 AttrValue::Int(_, value) => {
-                    let mut text_input = self.text_input.safe_borrow_mut(cx.no_gc());
+                    let mut text_input = self.text_input.lock().unwrap();
 
                     if value < 0 {
                         text_input.set_max_length(None);
@@ -709,7 +708,7 @@ impl VirtualMethods for HTMLTextAreaElement {
             },
             local_name!("minlength") => match *attr.value() {
                 AttrValue::Int(_, value) => {
-                    let mut text_input = self.text_input.safe_borrow_mut(cx.no_gc());
+                    let mut text_input = self.text_input.lock().unwrap();
 
                     if value < 0 {
                         text_input.set_min_length(None);
@@ -821,8 +820,8 @@ impl VirtualMethods for HTMLTextAreaElement {
         let el = copy.downcast::<HTMLTextAreaElement>().unwrap();
         el.value_dirty.set(self.value_dirty.get());
         el.text_input
-            .safe_borrow_mut(cx.no_gc())
-            .clone_content_from(&self.text_input.borrow());
+            .lock().unwrap()
+            .clone_content_from(&self.text_input.lock().unwrap());
         el.update_related_validity_states(cx);
     }
 
@@ -910,7 +909,7 @@ impl Validatable for HTMLTextAreaElement {
     ) -> ValidationFlags {
         let mut failed_flags = ValidationFlags::empty();
 
-        let text_input = self.text_input.borrow();
+        let text_input = self.text_input.lock().unwrap();
         let Utf16CodeUnits(value_len) = text_input.len_utf16();
         let last_edit_by_user = !text_input.was_last_change_by_set_content();
         let value_dirty = self.value_dirty.get();
