@@ -239,6 +239,11 @@ impl PipelineNamespace {
         PIPELINE_NAMESPACE_INSTALLER.lock().install_namespace();
     }
 
+    /// The namespace id — globally unique per thread across all processes.
+    pub fn id(&self) -> PipelineNamespaceId {
+        self.id
+    }
+
     fn next_index(&mut self) -> NonZeroU32 {
         self.index += 1;
         NonZeroU32::new(self.index).expect("pipeline id index wrapped!")
