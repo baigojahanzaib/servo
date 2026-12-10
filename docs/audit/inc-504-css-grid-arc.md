@@ -35,11 +35,11 @@ Ini-file counts; a file typically holds several subtests. Ordered by implementab
 - Two separable pieces: (B1) computed-value resolution — stylo-side, parsing tests; (B2) layout-time auto-fill/fit track expansion — integration-side, definition/layout tests.
 - Classification: **missing machinery, but bounded and well-specified.** High leverage: auto-fit/auto-fill is *the* idiomatic responsive-grid pattern on the modern web — arguably the highest user-facing-impact single cluster in the arc despite moderate file count.
 
-### Cluster C — positioned-grid-item alignment (~61 files in alignment/ + 36 in abspos/)
+### Cluster C — positioned-grid-item alignment (~61 files in alignment/ + 36 in abspos/) — CORRECTED by measurement
 
-- `grid-column/row-axis-alignment-positioned-items-*` (~34), `grid-alignment-positioned-with-margin-border-padding` (15), `non-static-positioned` (12), `grid-abspos-staticpos-align/justify-self-*` (abspos/).
-- **Machinery status: partially present.** Grid area as containing block exists; what's missing/incorrect is alignment *within* that area — the static position computation honoring align/justify-self (including `safe`/`unsafe` variants), margin-border-padding interactions.
-- Classification: **incremental gaps on present machinery**, concentrated in one well-defined function (static position resolution). High conversion-per-effort.
+- **Measured correction (post-decomposition triage, 2026-12-10):** the entire `grid-column/row-axis-alignment-positioned-items-*` family (18 files probed exhaustively) fails **only on `.grid 3`/`.grid 4` — the vertical writing-mode variants**. Horizontal positioned alignment already passes: taffy computes `candidate.static_position`, the integration consumes it (layout.rs:679) and threads align/justify-self flags into the hoisted box correctly. The abspos/ cluster decomposes the same way: 16 vertWM files + 15 orthogonal-writing-mode files are deferred-class; `positioned-grid-items-should-not-take-up-space` failures are subtests 7-12 (implicit-track interactions, genuine but small).
+- **Residual implementable mass: small** — the `safe`/`outer-cb` alignment-safety variants (3 files, whole-file horizontal FAILs) and margin-border-padding positioned variants. Cluster C is effectively a minor tail cluster, not a first-class arc piece.
+- Classification: mostly deferred-class (vertical) or already-passing; small horizontal residue.
 - Dependency: independent of A/B.
 
 ### Cluster D — subgrid phases 2+ (~80 files in subgrid/)
@@ -79,12 +79,12 @@ Ini-file counts; a file typically holds several subtests. Ordered by implementab
 
 ## 3. PR sequence (dependency order, per cadence rule — sequence or batch, no stacking)
 
-1. **PR1 — Cluster A baseline values.** Largest incremental mass on existing machinery. Entry: enumerate the failing baseline subtests by box type; fix baseline production (first/last/synthesized) in the fragment pipeline. Expected conversion: majority of ~199 files' horizontal variants.
-2. **PR2 — Cluster C static-position alignment.** Concentrated in one mechanism; high conversion-per-effort. Independent.
-3. **PR3 — Cluster B auto-repeat machinery.** B1 stylo computed-value resolution then B2 layout-time expansion — same concern, batch in one PR. The highest-impact single feature.
-4. **PR4 — Cluster E auto margins + content-distribution second pass.** Bounded missing mechanisms.
-5. **PR5 — Cluster D subgrid phases 2+.** Depends on B (intrinsic parent tracks) and benefits from A (baseline-in-subgrid). Largest single machinery piece — evaluate splitting when scoped.
-6. **Tail PRs — F/G/H heterogeneous clusters**, opportunistic per-file conversions as they decode.
+0. **CRATE-LIMIT DISCOVERY (measured post-decomposition):** taffy 0.16.1 itself lacks last-baseline alignment — `grid_item.rs` carries the verbatim TODO "Support last baseline and vertical text baselines" — and `align-items: last baseline` dominates the baseline corpus. Taffy is a crates.io dependency, not vendored. **Decision (coordinator-approved 2026-12-10): defer vendoring; implement servo-side clusters first, decide the fork's carry requirements once they land.** Cluster A therefore splits: first-baseline horizontal mass is servo-side implementable (baseline *value* production), last-baseline mass is crate-blocked.
+1. **PR1 — Cluster B auto-repeat machinery** (promoted after the cluster-C correction). B1 stylo computed-value resolution then B2 layout-time expansion — same concern, batch in one PR. Fully servo-side: the integration pre-expands fixed repeats manually at taffy/mod.rs:351; the missing seam is servo's own code. The highest-impact single feature.
+2. **PR2 — Cluster E auto margins + content-distribution second pass.** Bounded missing mechanisms, servo-side.
+3. **PR3 — Cluster A first-baseline horizontal values.** Baseline production across box types; enumerate first-vs-last split per file at implementation time. Note the box-type dependencies inside the family: baseline-of-multicol and baseline-of-line-clamp are blocked on nonexistent features (deferred), fieldset/flex/grid/table baselines are implementable.
+4. **PR4 — Cluster D subgrid phases 2+.** Servo-side (the adoption mechanism is servo's own); depends on B (intrinsic parent tracks) and benefits from A (baseline-in-subgrid). Largest single machinery piece — evaluate splitting when scoped.
+5. **Tail PRs — C-residue (safe/outer-cb variants), F/G/H heterogeneous clusters**, opportunistic per-file conversions as they decode.
 
 ## 4. Calibration estimate
 
