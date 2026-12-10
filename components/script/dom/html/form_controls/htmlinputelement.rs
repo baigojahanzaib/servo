@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::ptr;
 use std::rc::Rc;
 
-use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
+use std::sync::{Mutex, MutexGuard};
 use dom_struct::dom_struct;
 use embedder_traits::{
     EmbedderControlRequest, InputMethodRequest, InputMethodType, RgbColor, SelectedFile,
@@ -42,7 +42,6 @@ use xml5ever::ns;
 
 use crate::dom::MoveContext;
 use crate::dom::activation::Activatable;
-use crate::dom::bindings::cell::AtomicSafeBorrowMut;
 use crate::dom::bindings::codegen::Bindings::ElementBinding::ElementMethods;
 use crate::dom::bindings::codegen::Bindings::FileListBinding::FileListMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLElementBinding::HTMLElementMethods;
@@ -139,7 +138,7 @@ pub(crate) struct HTMLInputElement {
     /// groupo is checked, which is fully independent of the interminateness of the input element.
     indeterminateness: Cell<bool>,
     #[no_trace]
-    text_input: AtomicRefCell<TextInput<EmbedderClipboardProvider>>,
+    text_input: Mutex<TextInput<EmbedderClipboardProvider>>,
     form_owner: MutNullableDom<HTMLFormElement>,
     labels_node_list: MutNullableDom<NodeList>,
     validity_state: MutNullableDom<ValidityState>,
@@ -203,7 +202,7 @@ impl HTMLInputElement {
             maxlength: Cell::new(DEFAULT_MAX_LENGTH),
             minlength: Cell::new(DEFAULT_MIN_LENGTH),
             size: Cell::new(DEFAULT_INPUT_SIZE),
-            text_input: AtomicRefCell::new(TextInput::new(
+            text_input: Mutex::new(TextInput::new(
                 Lines::Single,
                 DOMString::new(),
                 EmbedderClipboardProvider {
@@ -923,7 +922,7 @@ impl HTMLInputElement {
         // https://html.spec.whatwg.org/multipage/#limiting-user-input-length%3A-the-maxlength-attribute%3Asuffering-from-being-too-long
         // https://html.spec.whatwg.org/multipage/#setting-minimum-input-length-requirements%3A-the-minlength-attribute%3Asuffering-from-being-too-short
         let value_dirty = self.value_dirty.get();
-        let text_input = self.text_input.borrow();
+        let text_input = self.text_input.lock().unwrap();
         let edit_by_user = !text_input.was_last_change_by_set_content();
 
         if value.is_empty() || !value_dirty || !edit_by_user || !self.does_minmaxlength_apply() {
@@ -1105,7 +1104,7 @@ impl HTMLInputElement {
                     // move the text entry cursor position to the end of the text control,
                     // unselecting any selected text and resetting the selection direction to "none".
                     let is_different = old_value != value;
-                    let mut text_input = self.text_input.safe_borrow_mut(cx.no_gc());
+                    let mut text_input = self.text_input.lock().unwrap();
                     text_input.set_content(value);
                     if is_different {
                         text_input.clear_selection_to_end();
@@ -1155,7 +1154,7 @@ impl HTMLInputElement {
     }
 
     pub(crate) fn original_user_input(&self) -> DOMString {
-        self.text_input.borrow().get_content()
+        self.text_input.lock().unwrap().get_content()
     }
 }
 
@@ -1190,7 +1189,7 @@ impl<'dom> LayoutDom<'dom, HTMLInputElement> {
         if !element.is_textual_or_password.get() {
             return None;
         }
-        let text_input = element.text_input.borrow();
+        let text_input = element.text_input.lock().unwrap();
         text_input.selection_for_layout
     }
 
@@ -1223,7 +1222,7 @@ impl<'dom> LayoutDom<'dom, HTMLInputElement> {
             return None;
         }
         if element.is_textual_or_password.get() {
-            return Some(element.text_input.borrow().get_content().into());
+            return Some(element.text_input.lock().unwrap().get_content().into());
         }
         let value = unsafe { element.internal_value.borrow_for_layout() }.clone();
         Some(value.into())
@@ -1338,12 +1337,12 @@ impl TextControlElement for HTMLInputElement {
         self.upcast()
     }
 
-    fn text_input(&self) -> AtomicRef<'_, TextInput<EmbedderClipboardProvider>> {
-        self.text_input.borrow()
+    fn text_input(&self) -> MutexGuard<'_, TextInput<EmbedderClipboardProvider>> {
+        self.text_input.lock().unwrap()
     }
 
-    fn text_input_mut(&self) -> AtomicRefMut<'_, TextInput<EmbedderClipboardProvider>> {
-        self.text_input.borrow_mut()
+    fn text_input_mut(&self) -> MutexGuard<'_, TextInput<EmbedderClipboardProvider>> {
+        self.text_input.lock().unwrap()
     }
 
     /// <https://html.spec.whatwg.org/multipage/#concept-input-apply>
@@ -1359,7 +1358,7 @@ impl TextControlElement for HTMLInputElement {
     }
 
     fn has_active_composition(&self) -> bool {
-        self.is_textual_or_password() && self.text_input.borrow().has_active_composition()
+        self.is_textual_or_password() && self.text_input.lock().unwrap().has_active_composition()
     }
 
     // https://html.spec.whatwg.org/multipage/#concept-input-apply
@@ -1374,7 +1373,7 @@ impl TextControlElement for HTMLInputElement {
     }
 
     fn has_uncollapsed_selection(&self) -> bool {
-        self.text_input.borrow().has_uncollapsed_selection()
+        self.text_input.lock().unwrap().has_uncollapsed_selection()
     }
 
     fn set_dirty_value_flag(&self, value: bool) {
@@ -1382,13 +1381,13 @@ impl TextControlElement for HTMLInputElement {
     }
 
     fn select_all(&self) {
-        self.text_input.borrow_mut().select_all();
+        self.text_input.lock().unwrap().select_all();
         self.maybe_update_shared_selection();
     }
 
     fn maybe_update_shared_selection(&self) {
         let selection = {
-            let mut text_input = self.text_input.borrow_mut();
+            let mut text_input = self.text_input.lock().unwrap();
             let selection_range = text_input.selection_start()..text_input.selection_end();
             let enabled = self.is_textual_or_password() && self.upcast::<Element>().focus_state();
 
@@ -2393,7 +2392,7 @@ impl HTMLInputElement {
         let mut value = self.DefaultValue();
         self.sanitize_value(&mut value);
         self.text_input
-            .safe_borrow_mut(cx.no_gc())
+            .lock().unwrap()
             .set_content(value);
 
         let input_type = &*self.input_type();
@@ -2433,7 +2432,7 @@ impl HTMLInputElement {
         {
             let mut value = Default::default();
             self.sanitize_value(&mut value);
-            let mut text_input = self.text_input.safe_borrow_mut(cx.no_gc());
+            let mut text_input = self.text_input.lock().unwrap();
             text_input.set_content(value);
         }
 
@@ -2446,7 +2445,7 @@ impl HTMLInputElement {
                 .set_placeholder_shown_state(no_gc, false);
         } else {
             let has_placeholder = !self.placeholder.borrow().is_empty();
-            let has_value = !self.text_input.borrow().is_empty();
+            let has_value = !self.text_input.lock().unwrap().is_empty();
             self.upcast::<Element>()
                 .set_placeholder_shown_state(no_gc, has_placeholder && !has_value);
         }
@@ -2853,7 +2852,7 @@ impl VirtualMethods for HTMLInputElement {
                         self.input_type().as_specific().signal_type_change(cx, self);
 
                         // Step 6
-                        let mut text_input = self.text_input.safe_borrow_mut(cx.no_gc());
+                        let mut text_input = self.text_input.lock().unwrap();
                         let mut value = text_input.get_content();
                         self.sanitize_value(&mut value);
                         text_input.set_content(value);
@@ -2909,14 +2908,14 @@ impl VirtualMethods for HTMLInputElement {
 
                 self.sanitize_value(&mut value);
                 self.text_input
-                    .safe_borrow_mut(cx.no_gc())
+                    .lock().unwrap()
                     .set_content(value);
                 self.update_placeholder_shown_state(cx.no_gc());
                 self.maybe_queue_compositionend_event_for_interrupted_composition();
             },
             local_name!("maxlength") if self.does_minmaxlength_apply() => match *attr.value() {
                 AttrValue::Int(_, value) => {
-                    let mut text_input = self.text_input.safe_borrow_mut(cx.no_gc());
+                    let mut text_input = self.text_input.lock().unwrap();
 
                     if value < 0 {
                         text_input.set_max_length(None);
@@ -2928,7 +2927,7 @@ impl VirtualMethods for HTMLInputElement {
             },
             local_name!("minlength") if self.does_minmaxlength_apply() => match *attr.value() {
                 AttrValue::Int(_, value) => {
-                    let mut text_input = self.text_input.safe_borrow_mut(cx.no_gc());
+                    let mut text_input = self.text_input.lock().unwrap();
 
                     if value < 0 {
                         text_input.set_min_length(None);
@@ -3110,8 +3109,8 @@ impl VirtualMethods for HTMLInputElement {
         // do it and there are WPT tests expecting cloned nodes to preserve this attribute.
         elem.SetIndeterminate(cx, self.Indeterminate());
         elem.text_input
-            .safe_borrow_mut(cx.no_gc())
-            .clone_content_from(&self.text_input.borrow());
+            .lock().unwrap()
+            .clone_content_from(&self.text_input.lock().unwrap());
         elem.value_changed(cx, false);
     }
 
