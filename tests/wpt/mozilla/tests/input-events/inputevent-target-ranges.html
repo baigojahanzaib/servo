@@ -6,6 +6,7 @@
 <script src="/resources/testharnessreport.js"></script>
 <script src="/resources/testdriver.js"></script>
 <script src="/resources/testdriver-vendor.js"></script>
+<script src="/resources/testdriver-actions.js"></script>
 <div id="editor" contenteditable>abcdef</div>
 <script>
 function makeRange(node, start, end) {
@@ -65,4 +66,104 @@ promise_test(async t => {
   assert_equals(editor.textContent, "abcdef");
   assert_equals(before.getTargetRanges().length, 0);
 }, "Trusted replacement exposes the pre-edit selection and respects cancellation");
+const boldModifier = navigator.platform.includes("Mac") ? "\uE03D" : "\uE009";
+
+function pressBold() {
+  return new test_driver.Actions()
+    .keyDown(boldModifier).keyDown("b").keyUp("b").keyUp(boldModifier).send();
+}
+
+function createBoldEditor(t, mode = "true") {
+  const editor = document.createElement("div");
+  editor.contentEditable = mode;
+  editor.textContent = "abc";
+  document.body.append(editor);
+  t.add_cleanup(() => editor.remove());
+  editor.focus();
+  const text = editor.firstChild;
+  getSelection().setBaseAndExtent(text, 0, text, 3);
+  return editor;
+}
+
+promise_test(async t => {
+  const editor = createBoldEditor(t);
+  const text = editor.firstChild;
+  const events = [];
+  let before;
+  let ranges;
+  editor.addEventListener("beforeinput", t.step_func(e => {
+    events.push(e.type + ":" + e.inputType);
+    before = e;
+    ranges = e.getTargetRanges();
+  }));
+  editor.addEventListener("input", t.step_func(e => {
+    events.push(e.type + ":" + e.inputType);
+    assert_equals(e.getTargetRanges().length, 0);
+  }));
+  // No unbounded requestAnimationFrame wait: a missing event fails immediately.
+  await pressBold();
+  assert_array_equals(events, ["beforeinput:formatBold", "input:formatBold"]);
+  assert_equals(ranges.length, 1);
+  assert_equals(ranges[0].startContainer, text);
+  assert_equals(ranges[0].endContainer, text);
+  assert_equals(ranges[0].startOffset, 0);
+  assert_equals(ranges[0].endOffset, 3);
+  assert_equals(before.getTargetRanges().length, 0);
+  assert_equals(editor.textContent, "abc");
+  assert_true(document.queryCommandState("bold"), "formatting must actually be applied");
+}, "Keyboard bold dispatches the real formatting command with a selected target range");
+
+promise_test(async t => {
+  const editor = createBoldEditor(t);
+  let before = 0;
+  let input = 0;
+  editor.addEventListener("beforeinput", t.step_func(e => {
+    ++before;
+    assert_equals(e.inputType, "formatBold");
+    assert_equals(e.getTargetRanges().length, 1);
+    e.preventDefault();
+  }));
+  editor.addEventListener("input", () => ++input);
+  await pressBold();
+  assert_equals(before, 1);
+  assert_equals(input, 0);
+  assert_equals(editor.innerHTML, "abc");
+}, "Canceling formatting beforeinput prevents mutation and input");
+
+promise_test(async t => {
+  const editor = createBoldEditor(t);
+  let before = 0;
+  editor.addEventListener("keydown", e => {
+    if (e.key.toLowerCase() === "b") e.preventDefault();
+  });
+  editor.addEventListener("beforeinput", () => ++before);
+  await pressBold();
+  assert_equals(before, 0);
+  assert_equals(editor.innerHTML, "abc");
+}, "Canceling keydown prevents the formatting action");
+
+promise_test(async t => {
+  const editor = createBoldEditor(t, "plaintext-only");
+  let before = 0;
+  editor.addEventListener("beforeinput", () => ++before);
+  await pressBold();
+  assert_equals(before, 0);
+  assert_equals(editor.innerHTML, "abc");
+}, "Plaintext-only editing hosts do not execute rich-text formatting shortcuts");
+
+promise_test(async t => {
+  const outer = createBoldEditor(t);
+  const input = document.createElement("textarea");
+  input.value = "abc";
+  outer.append(input);
+  input.focus();
+  input.setSelectionRange(0, 3);
+  let before = 0;
+  outer.addEventListener("beforeinput", () => ++before);
+  const original = outer.innerHTML;
+  await pressBold();
+  assert_equals(before, 0);
+  assert_equals(input.value, "abc");
+  assert_equals(outer.innerHTML, original);
+}, "A focused textarea inside an editing host does not format the document selection");
 </script>

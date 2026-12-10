@@ -969,6 +969,49 @@ impl EditingContext {
         }
     }
 
+    /// Execute a keyboard formatting command in the currently focused rich-text
+    /// host. Text controls and ordinary document shortcuts stay on their own paths.
+    pub(crate) fn perform_rich_text_command(
+        &self,
+        cx: &mut JSContext,
+        original_target: &Node,
+        command: DOMString,
+    ) -> bool {
+        let EditingContext::Document(document) = self else {
+            return false;
+        };
+        if !servo_config::pref!(dom_exec_command_enabled) {
+            return false;
+        }
+
+        let current_target = self.event_target();
+        let Some(target) = current_target.downcast::<Node>() else {
+            return false;
+        };
+        // A keydown listener may have moved focus since the event was dispatched.
+        if target != original_target {
+            return false;
+        }
+        target.owner_window().layout_reflow(cx, QueryMsg::StyleQuery);
+        if !target.is_being_rendered_or_delegates_rendering(None) || target.is_inert(cx) {
+            return false;
+        }
+        let Some(host) = target.editing_host_of() else {
+            return false;
+        };
+        if document.active_editing_host().as_deref() != Some(&*host) {
+            return false;
+        }
+        // The command's enablement rules also exclude plaintext-only editors.
+        if document.check_support_and_enabled(cx, &command).is_none() {
+            return false;
+        }
+        // A recognized, enabled editing shortcut is consumed even when the
+        // beforeinput listener cancels the formatting operation.
+        document.exec_command_for_command_id(cx, command, DOMString::new());
+        true
+    }
+
     pub(crate) fn perform_editing_action(&self, cx: &mut JSContext, action: EditingAction) -> bool {
         if let Some(node) = self.event_target().downcast::<Node>() {
             // A previous event listener, such as keydown or beforeinput, might have
@@ -1019,6 +1062,16 @@ impl EditingContext {
             },
         }
     }
+}
+
+/// Rich-text commands are separate from the generic text-control actions.
+pub(crate) fn rich_text_command_from_keyboard_event(
+    event: &KeyboardTypesEvent,
+) -> Option<DOMString> {
+    ShortcutMatcher::new(event.state, event.key.clone(), event.modifiers)
+        .shortcut(CMD_OR_CONTROL, 'B', || Some(DOMString::from_static("bold")))
+        .otherwise(|| None)
+        .flatten()
 }
 
 pub(crate) fn editing_action_from_keyboard_event(
