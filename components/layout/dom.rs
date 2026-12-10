@@ -852,6 +852,28 @@ impl<'dom> NodeExt<'dom> for ServoLayoutNode<'dom> {
             return self.ensure_inner_layout_data().self_box.clone().into();
         };
 
+        // Anonymous boxes are synthesized fresh on every layout pass, and a
+        // single element can generate several of them (mixed inline-and-block
+        // content produces multiple anonymous wrappers; table fixup nests
+        // anonymous table parts). Pseudo layout data is keyed by pseudo TYPE,
+        // so every one of those instances shares a single slot — parallel
+        // block construction then races the shared cell (measured: the same
+        // node+chain written from two rayon workers within one pass, panicking
+        // atomic_refcell in both directions) and the incremental-reuse read
+        // can resurrect the wrong instance even single-threaded. Give each
+        // anonymous box a private ephemeral slot instead: always constructed
+        // fresh, never shared, never reusable — correct by construction.
+        if matches!(
+            primary,
+            PseudoElement::ServoAnonymousBox |
+                PseudoElement::ServoAnonymousTable |
+                PseudoElement::ServoAnonymousTableCell |
+                PseudoElement::ServoAnonymousTableRow |
+                PseudoElement::ServoTableGrid
+        ) {
+            return ArcRefCell::new(None).into();
+        }
+
         let Some(secondary) = pseudo_element_chain.secondary else {
             let primary_layout_data = self
                 .ensure_inner_layout_data()
