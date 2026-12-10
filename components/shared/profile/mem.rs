@@ -242,8 +242,18 @@ pub struct Reporter(pub GenericCallback<ReporterRequest>);
 
 impl Reporter {
     /// Collect one or more memory reports. Returns true on success, and false on failure.
-    pub fn collect_reports(&self, reports_channel: ReportsChan) {
-        self.0.send(ReporterRequest { reports_channel }).unwrap()
+    ///
+    /// Failure is a normal lifecycle event, not a bug: reporters are registered
+    /// by event loops that can be torn down at any time (pipeline close, crash
+    /// recovery, popup abortion), and unregistration is not instantaneous. A
+    /// send that races the teardown returns `Err(Disconnected)` — the caller
+    /// must treat the reporter as dead and move on. Panicking here kills the
+    /// memory-profiler thread, and in multiprocess builds takes the hosting
+    /// content process down with it (observed: `MemoryProfiler` thread panic
+    /// terminating the process mid-popup-navigation, feather dead-about:blank
+    /// cluster).
+    pub fn collect_reports(&self, reports_channel: ReportsChan) -> bool {
+        self.0.send(ReporterRequest { reports_channel }).is_ok()
     }
 }
 
