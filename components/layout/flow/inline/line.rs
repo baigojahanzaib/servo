@@ -603,6 +603,10 @@ impl LineItemLayout<'_, '_> {
             return;
         }
 
+        let vertical_writing_mode = {
+            let writing_mode = self.containing_block().style.writing_mode;
+            writing_mode.is_vertical() && !writing_mode.is_sideways()
+        };
         let (mut inline_advance, number_of_justification_opportunities) = text_item
             .shaped_text_slice
             .as_ref()
@@ -613,6 +617,27 @@ impl LineItemLayout<'_, '_> {
                 )
             })
             .unwrap_or_default();
+
+        // In vertical writing modes upright glyphs advance along the vertical
+        // inline axis by the font's vertical advance, not by their horizontal
+        // advance (see the matching paint-time handling in the display list
+        // builder). Size the fragment by the same uniform per-glyph vertical
+        // advance so that layout and paint agree.
+        if vertical_writing_mode {
+            let vertical_advance = text_item
+                .info
+                .font_info
+                .font
+                .vertical_metrics()
+                .average_advance;
+            inline_advance = text_item
+                .shaped_text_slice
+                .as_ref()
+                .map(|shaped_text_slice| {
+                    vertical_advance.scale_by(shaped_text_slice.glyph_count() as f32)
+                })
+                .unwrap_or_default();
+        }
 
         if !self.justification_adjustment.is_zero() {
             inline_advance += self

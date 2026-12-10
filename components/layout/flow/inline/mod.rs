@@ -1907,9 +1907,24 @@ impl InlineFormattingContextLayout<'_> {
             segment_flags.insert(SegmentContentFlags::Contentful);
         }
 
+        // In vertical writing modes upright glyphs advance along the vertical
+        // inline axis by the font's uniform vertical advance rather than their
+        // horizontal advances — see the matching paint-time handling in the
+        // display list builder and the fragment sizing in line layout.
+        let writing_mode = current_inline_container_state.style.writing_mode;
+        let inline_advance = if writing_mode.is_vertical() && !writing_mode.is_sideways() {
+            info.font_info
+                .font
+                .vertical_metrics()
+                .average_advance
+                .scale_by(slice.glyph_count() as f32)
+        } else {
+            slice.total_advance()
+        };
+
         self.update_unbreakable_segment_for_new_content(
             &block_contribution,
-            slice.total_advance(),
+            inline_advance,
             slice.hangable_advance(),
             slice.removable_advance(),
             segment_flags,
