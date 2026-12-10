@@ -400,6 +400,9 @@ fn receive_object<T: Transferable>(
 
     // 2. Get the transferred object from its storage, using the key.
     let storage = T::serialized_storage(StructuredData::Reader(sc_reader));
+    if std::env::var("SERVO_DEBUG_SC").is_ok() {
+        eprintln!("sc-read-transfer id={:?}", id);
+    }
     let serialized = if let Some(objects) = storage.as_mut() {
         let object = objects.remove(&id).expect("Transferred port to be stored");
         if objects.is_empty() {
@@ -473,6 +476,9 @@ unsafe fn try_transfer<T: Transferable + IDLInterface>(
     // 2. Store the transferred object at a given key.
     let objects = T::serialized_storage(StructuredData::Writer(sc_writer))
         .get_or_insert(FxHashMap::default());
+    if std::env::var("SERVO_DEBUG_SC").is_ok() {
+        eprintln!("sc-write-transfer iface={:?} id={:?}", interface, id);
+    }
     objects.insert(id, object);
 
     let index = id.index.0.get();
@@ -659,17 +665,49 @@ static STRUCTURED_CLONE_CALLBACKS: JSStructuredCloneCallbacks = JSStructuredClon
 /// exactly once. Entries for messages that are never read leak (bounded by
 /// undelivered-message volume); they can never dangle.
 static SM_BUFFER_REGISTRY: std::sync::LazyLock<
-    std::sync::Mutex<(u64, FxHashMap<u64, usize>)>,
+    std::sync::Mutex<(u64, FxHashMap<(u32, u64), usize>)>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new((0, FxHashMap::default())));
 
-fn park_sm_buffer(ptr: *mut js::jsapi::JSAutoStructuredCloneBuffer) -> u64 {
+/// The process-unique discriminator folded into buffer-registry keys.
+/// Pipeline namespaces are globally unique per thread across every process
+/// (the constellation mints them), so keying the registry by
+/// `(namespace, counter)` makes a cross-process lookup structurally unable
+/// to hit: another process's registry only ever contains entries minted
+/// under its own threads' namespaces. Before namespacing, keys were bare
+/// per-process sequential counters — a `SameProcess` buffer key crossing
+/// into another process collided with that process's own unrelated
+/// sequence, deserializing the wrong buffer (cross-message data confusion;
+/// surfaced as the structuredclone.rs:947 port-bookkeeping panic on
+/// transfer-bearing collisions, e.g. stackoverflow's ad-tech messaging).
+fn writer_namespace() -> u32 {
+    servo_base::id::PIPELINE_NAMESPACE.with(|tls| {
+        tls.get()
+            .map(|namespace| namespace.id().0)
+            .unwrap_or_else(|| {
+                // Threads without an installed namespace (rare non-script
+                // writers) fall back to a process-random discriminator —
+                // collision resistance is all the key requires.
+                use std::sync::atomic::{AtomicU32, Ordering};
+                static FALLBACK: AtomicU32 = AtomicU32::new(0);
+                let existing = FALLBACK.load(Ordering::Relaxed);
+                if existing != 0 {
+                    return existing;
+                }
+                let random = rand::random::<u32>() | 1;
+                FALLBACK.store(random, Ordering::Relaxed);
+                random
+            })
+    })
+}
+
+fn park_sm_buffer(ptr: *mut js::jsapi::JSAutoStructuredCloneBuffer) -> (u32, u64) {
     let mut registry = SM_BUFFER_REGISTRY.lock().unwrap();
     registry.0 += 1;
-    let key = registry.0;
+    let key = (writer_namespace(), registry.0);
     registry.1.insert(key, ptr as usize);
     if std::env::var("SERVO_DEBUG_SC").is_ok() {
         eprintln!(
-            "sc-park key={} pid={} thread={:?}",
+            "sc-park key={:?} pid={} thread={:?}",
             key,
             std::process::id(),
             std::thread::current().id(),
@@ -678,11 +716,11 @@ fn park_sm_buffer(ptr: *mut js::jsapi::JSAutoStructuredCloneBuffer) -> u64 {
     key
 }
 
-fn take_sm_buffer(key: u64) -> Option<*mut js::jsapi::JSAutoStructuredCloneBuffer> {
+fn take_sm_buffer(key: (u32, u64)) -> Option<*mut js::jsapi::JSAutoStructuredCloneBuffer> {
     let removed = SM_BUFFER_REGISTRY.lock().unwrap().1.remove(&key);
     if std::env::var("SERVO_DEBUG_SC").is_ok() {
         eprintln!(
-            "sc-take key={} hit={} pid={} thread={:?}",
+            "sc-take key={:?} hit={} pid={} thread={:?}",
             key,
             removed.is_some(),
             std::process::id(),
@@ -914,7 +952,7 @@ pub(crate) fn read(
                 // deserialization failure instead of panicking.
                 None if !data.serialized.is_empty() => {
                     if std::env::var("SERVO_DEBUG_SC").is_ok() {
-                        eprintln!("sc-fallback-bytes key={} len={}", key, data.serialized.len());
+                        eprintln!("sc-fallback-bytes key={:?} len={}", key, data.serialized.len());
                     }
                     (
                         StructuredCloneScope::DifferentProcess,
@@ -969,6 +1007,12 @@ pub(crate) fn read(
             message_ports.push(message_port);
         }
         // Any transfer-received port-impls should have been taken out.
+        if sc_reader.port_impls.is_some() && std::env::var("SERVO_DEBUG_SC").is_ok() {
+            eprintln!(
+                "sc-947-leftover ports={:?}",
+                sc_reader.port_impls.as_ref().map(|m| m.keys().collect::<Vec<_>>())
+            );
+        }
         assert!(sc_reader.port_impls.is_none());
         Ok(message_ports)
     }

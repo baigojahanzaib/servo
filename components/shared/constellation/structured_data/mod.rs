@@ -33,9 +33,15 @@ pub struct StructuredSerializedData {
     /// engine-owned memory and must never be transposed into bytes, so the
     /// buffer itself is parked in-process and only this key travels.
     /// Invariant: exactly one reader may consume the key.
+    /// The key is `(writer pipeline-namespace, per-process counter)`:
+    /// pipeline namespaces are globally unique per thread across all
+    /// processes, so a reader in another process can never hit one of its
+    /// own unrelated entries when looking the key up — a cross-process
+    /// read always misses and degrades to the byte fallback (or DataClone
+    /// for transfer-bearing payloads) exactly as designed.
     #[serde(default)]
     #[ignore_malloc_size_of = "process-global registry ownership"]
-    pub sm_buffer_key: Option<u64>,
+    pub sm_buffer_key: Option<(u32, u64)>,
     /// Serialized in a structured callback,
     pub blobs: Option<FxHashMap<BlobId, BlobImpl>>,
     /// Serialized files.
