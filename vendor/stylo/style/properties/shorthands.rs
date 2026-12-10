@@ -1070,7 +1070,10 @@ pub mod gap_rule_inset {
         Ok(())
     }
 
-    /// Serialize the full per-axis grammar.
+    /// Serialize the canonical per-axis grammar: when all four values
+    /// are equal the shorthand collapses to the single value; otherwise
+    /// the fully expanded `cap-start cap-end / junction-start
+    /// junction-end` form is always written.
     pub fn axis_to_css<W>(
         cap_start: &GapRuleInsetValue,
         cap_end: &GapRuleInsetValue,
@@ -1081,11 +1084,16 @@ pub mod gap_rule_inset {
     where
         W: fmt::Write,
     {
-        pair_to_css(cap_start, cap_end, dest)?;
-        if junction_start != cap_start || junction_end != cap_end {
-            dest.write_str(" / ")?;
-            pair_to_css(junction_start, junction_end, dest)?;
+        if cap_start == cap_end && cap_start == junction_start && cap_start == junction_end {
+            return cap_start.to_css(dest);
         }
+        cap_start.to_css(dest)?;
+        dest.write_str(" ")?;
+        cap_end.to_css(dest)?;
+        dest.write_str(" / ")?;
+        junction_start.to_css(dest)?;
+        dest.write_str(" ")?;
+        junction_end.to_css(dest)?;
         Ok(())
     }
 }
