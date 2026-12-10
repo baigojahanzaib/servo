@@ -1,0 +1,3 @@
+71d19f542480893effe6ddb28a698e88d2afefcb
+71d19f54248 compositor: vendor webrender 0.70.1, fall back to the legacy clip path for image masks on quads (#1254)
+binary provenance: target/release/servoshell built from commit 26a2f0efacc (vendoring PR head); merged as 71d19f54248 = feather-engine tip — tree-identical, zero unmerged-work caveats for editing/selection/input-events/svg
