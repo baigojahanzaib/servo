@@ -1070,7 +1070,10 @@ pub mod gap_rule_inset {
         Ok(())
     }
 
-    /// Serialize the full per-axis grammar.
+    /// Serialize the canonical per-axis grammar: when all four values
+    /// are equal the shorthand collapses to the single value; otherwise
+    /// the fully expanded `cap-start cap-end / junction-start
+    /// junction-end` form is always written.
     pub fn axis_to_css<W>(
         cap_start: &GapRuleInsetValue,
         cap_end: &GapRuleInsetValue,
@@ -1081,11 +1084,16 @@ pub mod gap_rule_inset {
     where
         W: fmt::Write,
     {
-        pair_to_css(cap_start, cap_end, dest)?;
-        if junction_start != cap_start || junction_end != cap_end {
-            dest.write_str(" / ")?;
-            pair_to_css(junction_start, junction_end, dest)?;
+        if cap_start == cap_end && cap_start == junction_start && cap_start == junction_end {
+            return cap_start.to_css(dest);
         }
+        cap_start.to_css(dest)?;
+        dest.write_str(" ")?;
+        cap_end.to_css(dest)?;
+        dest.write_str(" / ")?;
+        junction_start.to_css(dest)?;
+        dest.write_str(" ")?;
+        junction_end.to_css(dest)?;
         Ok(())
     }
 }
@@ -1564,7 +1572,51 @@ pub mod gap_rule_zip {
     /// Serialize parallel component lists back into zipped gap rules.
     /// Emits nothing when the lists don't share structure (per shorthand
     /// representability rules).
-    pub fn zip_to_css<W, LW, LS, LC>(
+    /// Serialize one zipped width/style/color triple, omitting components
+    /// that match their initial values (medium width, none style,
+    /// currentcolor). When every component is initial the triple cannot
+    /// serialize to nothing, so the width default is emitted.
+    fn triple_to_css<W, LW, LS, LC>(
+        width: &LW,
+        style: &LS,
+        color: &LC,
+        dest: &mut CssWriter<W>,
+    ) -> fmt::Result
+    where
+        W: fmt::Write,
+        LW: ToCss,
+        LS: ToCss,
+        LC: ToCss,
+    {
+        use fmt::Write as _;
+        let width_string = width.to_css_string();
+        let style_string = style.to_css_string();
+        let color_string = color.to_css_string();
+        let mut wrote = false;
+        let mut write_part = |part: &str, dest: &mut CssWriter<W>| -> fmt::Result {
+            if wrote {
+                dest.write_char(' ')?;
+            }
+            dest.write_str(part)?;
+            wrote = true;
+            Ok(())
+        };
+        if width_string != "medium" {
+            write_part(&width_string, dest)?;
+        }
+        if style_string != "none" {
+            write_part(&style_string, dest)?;
+        }
+        if color_string != "currentcolor" {
+            write_part(&color_string, dest)?;
+        }
+        if !wrote {
+            dest.write_str("medium")?;
+        }
+        Ok(())
+    }
+
+        pub fn zip_to_css<W, LW, LS, LC>(
         widths: &GenericGapList<LW, PositiveInteger>,
         styles: &GenericGapList<LS, PositiveInteger>,
         colors: &GenericGapList<LC, PositiveInteger>,
@@ -1624,11 +1676,7 @@ pub mod gap_rule_zip {
                     GenericGapListItem::Simple(style),
                     GenericGapListItem::Simple(color),
                 ) => {
-                    width.to_css(dest)?;
-                    dest.write_char(' ')?;
-                    style.to_css(dest)?;
-                    dest.write_char(' ')?;
-                    color.to_css(dest)?;
+                    triple_to_css(width, style, color, dest)?;
                 },
                 (
                     GenericGapListItem::Repeat {
@@ -1649,11 +1697,12 @@ pub mod gap_rule_zip {
                     }
                     for value_index in 0..values_w.len() {
                         dest.write_str(", ")?;
-                        values_w[value_index].to_css(dest)?;
-                        dest.write_char(' ')?;
-                        values_s[value_index].to_css(dest)?;
-                        dest.write_char(' ')?;
-                        values_c[value_index].to_css(dest)?;
+                        triple_to_css(
+                            &values_w[value_index],
+                            &values_s[value_index],
+                            &values_c[value_index],
+                            dest,
+                        )?;
                     }
                     dest.write_char(')')?;
                 },
