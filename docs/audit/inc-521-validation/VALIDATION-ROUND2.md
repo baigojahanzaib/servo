@@ -72,8 +72,20 @@ formatting beforeinput…", "Canceling keydown…", "Plaintext-only…").
   (middle-mouse-button selection support is pre-existing incomplete in
   servo, unrelated to the keyboard dispatcher). Verdict: flake, not
   keyboard-path signal.
-- editing/: [PENDING — full-directory control run in flight at document
-  write time; results appended below when complete]
+- editing/: full-directory control complete. Among subtests present in BOTH
+  runs there are **zero real regressions** (no PASS->FAIL/TIMEOUT/ERROR
+  transitions at all) and 4 FAIL->PASS fixes. The large MISSING churn
+  (6445 MISSING->PASS vs 6323 PASS->MISSING, symmetric) is crash-instability
+  noise, not signal: the editing suite's thousand-subtest files crash
+  intermittently in the inc-520 baseline itself (100 harness CRASH statuses
+  there, including 2 of 4 bold.html subsets), and crash positions differ
+  run-to-run, so subtests missing on one side appear as artificial
+  transitions both ways. Isolated bold.html rerun uncontended: subset
+  3001-last completes OK (64 subtests); the three thousand-subtest subsets
+  still CRASH — within the baseline's own instability envelope for those
+  files. Verdict: no evidence of keyboard-path side effects; the keyboard
+  diff is additive keydown routing and execCommand() tests never send
+  keydown events.
 
 ## Artifact inventory (round-2 suffix)
 

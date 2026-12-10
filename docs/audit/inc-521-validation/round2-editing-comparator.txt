@@ -1,0 +1,105 @@
+before revision: 71d19f542480893effe6ddb28a698e88d2afefcb
+after revision:  fbd23c48065b68118ba88e06b3db84616f6f48fd
+revision match: NO (expected — cross-commit comparison; comparing by test path + subtest name)
+
+== subtest status counts ==
+  CRASH: before=100 after=99 delta=-1
+  ERROR: before=5 after=5 delta=+0
+  FAIL: before=13818 after=13650 delta=-168
+  NOTRUN: before=6 after=6 delta=+0
+  PASS: before=35024 after=35150 delta=+126
+  TIMEOUT: before=4 after=3 delta=-1
+  target-range-related messages: before=0 after=0
+
+== transitions (subtest status before->after) ==
+  MISSING->PASS: 6445
+  PASS->MISSING: 6323
+  FAIL->MISSING: 770
+  MISSING->FAIL: 606
+  FAIL->PASS: 4
+
+== fixes (7055) ==
+  FAIL->PASS  /editing/other/delete-without-unwrapping-first-line-of-child-block.html?method=BackspaceKey&lineBreak=br :: getTargetRanges() for Typing "X" at <br>[abc<br><div id="child">]def<br>ghi</div> should return a ra
+  FAIL->PASS  /editing/other/delete-without-unwrapping-first-line-of-child-block.html?method=BackspaceKey&lineBreak=br :: getTargetRanges() for Typing "X" at abc<br>{<br><div id="child">]def<br>ghi</div> should return a ra
+  FAIL->PASS  /editing/other/delete-without-unwrapping-first-line-of-child-block.html?method=DeleteKey&lineBreak=br :: getTargetRanges() for Typing "X" at <br>[abc<br><div id="child">]def<br>ghi</div> should return a ra
+  FAIL->PASS  /editing/other/delete-without-unwrapping-first-line-of-child-block.html?method=DeleteKey&lineBreak=br :: getTargetRanges() for Typing "X" at abc<br>{<br><div id="child">]def<br>ghi</div> should return a ra
+  MISSING->FAIL  /editing/other/paste-multiline-text-as-plaintext.tentative.https.html?white-space=pre-wrap :: Inserting multiline text shouldn't be split to multiple Text nodes unless using br elements
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span contenteditable=\"false\">ab[c</span>d]ef" checks for 
+  MISSING->FAIL  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span contenteditable=\"false\">ab[c</span>d]ef" compare inn
+  MISSING->FAIL  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span contenteditable=\"false\">ab[c</span>d]ef": execComman
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span contenteditable=\"false\">ab[c</span>d]ef": execComman
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span contenteditable=\"false\">ab[c</span>def<span contente
+  MISSING->FAIL  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span contenteditable=\"false\">ab[c</span>def<span contente
+  MISSING->FAIL  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span contenteditable=\"false\">ab[c</span>def<span contente
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span contenteditable=\"false\">ab[c</span>def<span contente
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span style=font-weight:100>fo[o</span><span style=font-weig
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span style=font-weight:100>fo[o</span><span style=font-weig
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span style=font-weight:100>fo[o</span><span style=font-weig
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span style=font-weight:100>fo[o</span><span style=font-weig
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span style=font-weight:100>fo[o</span><span style=font-weig
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span style=font-weight:100>fo[o</span><span style=font-weig
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span style=font-weight:100>fo[o</span><span style=font-weig
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span style=font-weight:100>fo[o</span><span style=font-weig
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span style=font-weight:100>fo[o</span><span style=font-weig
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span style=font-weight:100>fo[o</span><span style=font-weig
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span style=font-weight:100>fo[o</span><span style=font-weig
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "<span style=font-weight:100>fo[o</span><span style=font-weig
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "ab[c<span contenteditable=\"false\">d]ef</span>" checks for 
+  MISSING->FAIL  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "ab[c<span contenteditable=\"false\">d]ef</span>" compare inn
+  MISSING->FAIL  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "ab[c<span contenteditable=\"false\">d]ef</span>": execComman
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "ab[c<span contenteditable=\"false\">d]ef</span>": execComman
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "ab[c<span contenteditable=\"false\">def</span>g]hi" checks f
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "ab[c<span contenteditable=\"false\">def</span>g]hi" compare 
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "ab[c<span contenteditable=\"false\">def</span>g]hi": execCom
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "ab[c<span contenteditable=\"false\">def</span>g]hi": execCom
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "abc<b>[d<span contenteditable=\"false\"><b>e</b></span>f]</b
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "abc<b>[d<span contenteditable=\"false\"><b>e</b></span>f]</b
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "abc<b>[d<span contenteditable=\"false\"><b>e</b></span>f]</b
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "abc<b>[d<span contenteditable=\"false\"><b>e</b></span>f]</b
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "abc<b>[d<span contenteditable=\"false\"><span contenteditabl
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "abc<b>[d<span contenteditable=\"false\"><span contenteditabl
+  MISSING->PASS  /editing/run/bold.html?3001-last :: [["stylewithcss","false"],["bold",""]] "abc<b>[d<span contenteditable=\"false\"><span contenteditabl
+  ... and 7015 more
+
+== regressions (7093) ==
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo</b>[bar]<strong>baz</strong>" checks for modifications to non-editable content
+  FAIL->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo</b>[bar]<strong>baz</strong>" compare innerHTML
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo</b>[bar]<strong>baz</strong>" queryCommandIndeterm("bold") after
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo</b>[bar]<strong>baz</strong>" queryCommandIndeterm("bold") before
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo</b>[bar]<strong>baz</strong>" queryCommandState("bold") after
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo</b>[bar]<strong>baz</strong>" queryCommandState("bold") before
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo</b>[bar]<strong>baz</strong>" queryCommandValue("bold") after
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo</b>[bar]<strong>baz</strong>" queryCommandValue("bold") before
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo</b>[bar]<strong>baz</strong>": execCommand("bold", false, "") return value
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo[]bar</b>" checks for modifications to non-editable content
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo[]bar</b>" compare innerHTML
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo[]bar</b>" queryCommandIndeterm("bold") after
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo[]bar</b>" queryCommandIndeterm("bold") before
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo[]bar</b>" queryCommandState("bold") after
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo[]bar</b>" queryCommandState("bold") before
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo[]bar</b>" queryCommandValue("bold") after
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo[]bar</b>" queryCommandValue("bold") before
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<b>foo[]bar</b>": execCommand("bold", false, "") return value
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<i>foo[]bar</i>" checks for modifications to non-editable content
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<i>foo[]bar</i>" compare innerHTML
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<i>foo[]bar</i>" queryCommandIndeterm("bold") after
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<i>foo[]bar</i>" queryCommandIndeterm("bold") before
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<i>foo[]bar</i>" queryCommandState("bold") after
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<i>foo[]bar</i>" queryCommandState("bold") before
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<i>foo[]bar</i>" queryCommandValue("bold") after
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<i>foo[]bar</i>" queryCommandValue("bold") before
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<i>foo[]bar</i>": execCommand("bold", false, "") return value
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<span contenteditable=false>fo[<b>o<span contenteditable=true>bar</span>b</b>]az</spa
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<span contenteditable=false>fo[<b>o<span contenteditable=true>bar</span>b</b>]az</spa
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<span contenteditable=false>fo[<b>o<span contenteditable=true>bar</span>b</b>]az</spa
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<span contenteditable=false>fo[<b>o<span contenteditable=true>bar</span>b</b>]az</spa
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<span contenteditable=false>fo[<b>o<span contenteditable=true>bar</span>b</b>]az</spa
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<span contenteditable=false>fo[<b>o<span contenteditable=true>bar</span>b</b>]az</spa
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<span contenteditable=false>fo[<b>o<span contenteditable=true>bar</span>b</b>]az</spa
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<span contenteditable=false>fo[<b>o<span contenteditable=true>bar</span>b</b>]az</spa
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<span contenteditable=false>fo[<b>o<span contenteditable=true>bar</span>b</b>]az</spa
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<span contenteditable=false>fo[o<span contenteditable=true>b]ar</span>baz</span>" che
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<span contenteditable=false>fo[o<span contenteditable=true>b]ar</span>baz</span>" com
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<span contenteditable=false>fo[o<span contenteditable=true>b]ar</span>baz</span>" que
+  PASS->MISSING  /editing/run/bold.html?1-1000 :: [["bold",""]] "<span contenteditable=false>fo[o<span contenteditable=true>b]ar</span>baz</span>" que
+  ... and 7053 more
