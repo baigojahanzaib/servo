@@ -3181,8 +3181,11 @@ impl<'a> BuilderForBoxFragment<'a> {
             extent_end: f32,
             /// Bands along the gutter's extent where perpendicular gutters
             /// abut it, forming visible T-intersections. Decorations break
-            /// at these bands under rule-break: intersection.
-            junctions: Vec<(f32, f32)>,
+            /// at these bands under rule-break: intersection. The third
+            /// element is the placement-order index of a perpendicular
+            /// gutter forming the band, used to resolve the crossing
+            /// decoration's width for overlap-join.
+            junctions: Vec<(f32, f32, usize)>,
         }
 
         // Decoration values are assigned in placement order rather than
@@ -3238,13 +3241,28 @@ impl<'a> BuilderForBoxFragment<'a> {
             if span_end < span_start {
                 continue;
             }
-            let mut junctions: Vec<(f32, f32)> = per_band_spans[index]
-                .iter()
-                .chain(per_band_spans[index + 1].iter())
-                .cloned()
-                .collect();
+            // Attach the placement-order width index of each within-line
+            // gutter to its span: placement order iterates bands in band
+            // order and spans in geometric order, reversed within each
+            // band when the direction is reversed.
+            let mut junctions: Vec<(f32, f32, usize)> = Vec::new();
+            for line_index in [index, index + 1] {
+                let span_count = per_band_spans[line_index].len();
+                let base: usize = per_band_spans[..line_index]
+                    .iter()
+                    .map(|spans| spans.len())
+                    .sum();
+                for (geometric_position, span) in per_band_spans[line_index].iter().enumerate() {
+                    let position = if direction_reversed {
+                        span_count - 1 - geometric_position
+                    } else {
+                        geometric_position
+                    };
+                    junctions.push((span.0, span.1, base + position));
+                }
+            }
             junctions.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-            let mut merged: Vec<(f32, f32)> = Vec::new();
+            let mut merged: Vec<(f32, f32, usize)> = Vec::new();
             for span in junctions {
                 if let Some(last) = merged.last_mut() {
                     if span.0 <= last.1 {
@@ -3353,6 +3371,8 @@ impl<'a> BuilderForBoxFragment<'a> {
             insets: &gap_rule_painting::GapRuleInsets,
             rule_break: style::values::computed::column::GapRuleBreak,
             column_rules: bool,
+            perpendicular_widths: &[app_units::Au],
+            perpendicular_gutters: &[OrientedGutter],
         | {
             for (index, gutter) in gutters.iter().enumerate() {
                 if matches!(
@@ -3371,29 +3391,62 @@ impl<'a> BuilderForBoxFragment<'a> {
                 // at junction endpoints — in flex that is the width of the
                 // junction band the endpoint abuts — and there is no
                 // crossing gap at caps, so the basis is zero there.
-                let junction_basis = |endpoint: f32, at_start: bool| -> f32 {
+                // overlap-join extends into the junction by half the
+                // crossing gap width plus half the crossing decoration's
+                // used width, producing a neat join.
+                let junction_info = |endpoint: f32, at_start: bool| -> (f32, f32) {
                     gutter
                         .junctions
                         .iter()
-                        .find(|&&(band_start, band_end)| {
+                        .find(|&&(band_start, band_end, _)| {
                             let band_edge = if at_start { band_end } else { band_start };
                             (band_edge - endpoint).abs() < 0.6
                         })
-                        .map(|&(band_start, band_end)| band_end - band_start)
-                        .unwrap_or(gap_width)
+                        .map(|&(band_start, band_end, width_index)| {
+                            (
+                                band_end - band_start,
+                                perpendicular_widths
+                                    .get(width_index)
+                                    .map(|width| width.to_f32_px())
+                                    .unwrap_or(0.0),
+                            )
+                        })
+                        .unwrap_or_else(|| {
+                            // Within-line gutters carry no junction bands:
+                            // their junction endpoints abut a crossing
+                            // gutter at the line edge, found by span-edge
+                            // coincidence in the cross axis.
+                            perpendicular_gutters
+                                .iter()
+                                .enumerate()
+                                .find(|(_, crossing)| {
+                                    (crossing.span_start - endpoint).abs() < 0.6 ||
+                                    (crossing.span_end - endpoint).abs() < 0.6
+                                })
+                                .map(|(crossing_index, crossing)| {
+                                    (
+                                        crossing.span_end - crossing.span_start,
+                                        perpendicular_widths
+                                            .get(crossing_index)
+                                            .map(|width| width.to_f32_px())
+                                            .unwrap_or(0.0),
+                                    )
+                                })
+                                .unwrap_or((gap_width, 0.0))
+                        })
                 };
                 let resolve_inset = |
                     inset: &style::values::computed::column::GapRuleInsetValue,
-                    basis: f32,
+                    crossing: (f32, f32),
                 | -> f32 {
                     use style::values::generics::gap_rule::GenericGapRuleInsetValue;
+                    let (crossing_width, crossing_rule_width) = crossing;
                     match inset {
-                        // overlap-join extends the endpoint through the
-                        // junction it abuts, joining the decoration with
-                        // whatever crosses there.
-                        GenericGapRuleInsetValue::OverlapJoin => -basis,
+                        GenericGapRuleInsetValue::OverlapJoin => {
+                            -(crossing_width + crossing_rule_width) / 2.0
+                        },
                         GenericGapRuleInsetValue::LengthPercentage(lp) => lp
-                            .resolve(style::values::computed::CSSPixelLength::new(basis))
+                            .resolve(style::values::computed::CSSPixelLength::new(crossing_width))
                             .px(),
                     }
                 };
@@ -3408,7 +3461,7 @@ impl<'a> BuilderForBoxFragment<'a> {
                 {
                     let mut segments = Vec::new();
                     let mut cursor = gutter.extent_start;
-                    for &(band_start, band_end) in &gutter.junctions {
+                    for &(band_start, band_end, _) in &gutter.junctions {
                         let band_start = band_start.max(gutter.extent_start);
                         let band_end = band_end.min(gutter.extent_end);
                         if band_start > cursor {
@@ -3453,23 +3506,23 @@ impl<'a> BuilderForBoxFragment<'a> {
                             base_segment.1 >= gutter.extent_end,
                         )
                     };
-                    let start_basis = if start_at_cap {
-                        0.0
+                    let start_crossing = if start_at_cap {
+                        (0.0, 0.0)
                     } else {
-                        junction_basis(base_segment.0, true)
+                        junction_info(base_segment.0, true)
                     };
-                    let end_basis = if end_at_cap {
-                        0.0
+                    let end_crossing = if end_at_cap {
+                        (0.0, 0.0)
                     } else {
-                        junction_basis(base_segment.1, false)
+                        junction_info(base_segment.1, false)
                     };
                     let start_inset = resolve_inset(
                         if start_at_cap { insets.cap_start } else { insets.junction_start },
-                        start_basis,
+                        start_crossing,
                     );
                     let end_inset = resolve_inset(
                         if end_at_cap { insets.cap_end } else { insets.junction_end },
-                        end_basis,
+                        end_crossing,
                     );
                     let segment = (
                         base_segment.0 + start_inset,
@@ -3523,7 +3576,7 @@ impl<'a> BuilderForBoxFragment<'a> {
                     cap_end: &column.row_rule_inset_cap_end,
                     junction_start: &column.row_rule_inset_junction_start,
                     junction_end: &column.row_rule_inset_junction_end,
-                }, column.row_rule_break, false,
+                }, column.row_rule_break, false, &col_widths, column_gutters,
             );
         }
         paint_flex_axis(
@@ -3533,7 +3586,7 @@ impl<'a> BuilderForBoxFragment<'a> {
                 cap_end: &column.column_rule_inset_cap_end,
                 junction_start: &column.column_rule_inset_junction_start,
                 junction_end: &column.column_rule_inset_junction_end,
-            }, column.column_rule_break, true,
+            }, column.column_rule_break, true, &row_widths, row_gutters,
         );
         if rows_on_top {
             paint_flex_axis(
@@ -3543,7 +3596,7 @@ impl<'a> BuilderForBoxFragment<'a> {
                     cap_end: &column.row_rule_inset_cap_end,
                     junction_start: &column.row_rule_inset_junction_start,
                     junction_end: &column.row_rule_inset_junction_end,
-                }, column.row_rule_break, false,
+                }, column.row_rule_break, false, &col_widths, column_gutters,
             );
         }
     }
