@@ -1928,7 +1928,12 @@ fn write_brush_segment_description(
                 (clip_instance.clip_rect, None, mode)
             }
             ClipItemKind::Image { .. } => {
-                panic!("bug: masks not supported on old segment path");
+                // Image masks cannot be represented as segment clip rects, but
+                // they remain effective through the primitive's clip chain at
+                // render time — the same treatment non-local clips already get
+                // in this loop. Servo emits image masks for rasterized
+                // `clip-path: polygon()` content on arbitrary primitives.
+                continue;
             }
         };
 
