@@ -667,16 +667,29 @@ fn park_sm_buffer(ptr: *mut js::jsapi::JSAutoStructuredCloneBuffer) -> u64 {
     registry.0 += 1;
     let key = registry.0;
     registry.1.insert(key, ptr as usize);
+    if std::env::var("SERVO_DEBUG_SC").is_ok() {
+        eprintln!(
+            "sc-park key={} pid={} thread={:?}",
+            key,
+            std::process::id(),
+            std::thread::current().id(),
+        );
+    }
     key
 }
 
 fn take_sm_buffer(key: u64) -> Option<*mut js::jsapi::JSAutoStructuredCloneBuffer> {
-    SM_BUFFER_REGISTRY
-        .lock()
-        .unwrap()
-        .1
-        .remove(&key)
-        .map(|ptr| ptr as *mut js::jsapi::JSAutoStructuredCloneBuffer)
+    let removed = SM_BUFFER_REGISTRY.lock().unwrap().1.remove(&key);
+    if std::env::var("SERVO_DEBUG_SC").is_ok() {
+        eprintln!(
+            "sc-take key={} hit={} pid={} thread={:?}",
+            key,
+            removed.is_some(),
+            std::process::id(),
+            std::thread::current().id(),
+        );
+    }
+    removed.map(|ptr| ptr as *mut js::jsapi::JSAutoStructuredCloneBuffer)
 }
 
 /// Writes a structured clone. Returns a `DataClone` error if that fails.
