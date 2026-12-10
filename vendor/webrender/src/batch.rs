@@ -3038,7 +3038,12 @@ impl ClipBatcher {
 
             let added_clip = match clip_node.item.kind {
                 ClipItemKind::Image { .. } => {
-                    unreachable!();
+                    // Image masks are rendered through the visible mask tiles
+                    // machinery (image render tasks composited into the mask),
+                    // not as batched clip rectangles — there is no rectangle
+                    // representation of an image mask. Servo emits them for
+                    // rasterized clip-path: polygon() content.
+                    false
                 }
                 ClipItemKind::Rectangle { mode: ClipMode::ClipOut } => {
                     self.get_batch_list(is_first_clip)
