@@ -3156,11 +3156,18 @@ impl<'a> BuilderForBoxFragment<'a> {
         // Decoration values are assigned in placement order rather than
         // visual order, so reversed directions iterate the geometrically
         // sorted gutters backwards.
-        let direction_reversed = matches!(
+        let raw_direction_reversed = matches!(
             style.get_position().flex_direction.clone(),
             style::values::computed::position::FlexDirection::RowReverse |
                 style::values::computed::position::FlexDirection::ColumnReverse
         );
+        // In row-direction containers the placement order follows the
+        // inline direction: rtl composes with the reversal, flipping the
+        // effective iteration order.
+        let inline_rtl = row_direction &&
+            style.get_inherited_box().direction ==
+                style::computed_values::direction::T::Rtl;
+        let direction_reversed = raw_direction_reversed != inline_rtl;
         let wrap_reversed =
             style.get_position().flex_wrap.contains(
                 style::values::computed::FlexWrap::WRAP_REVERSE,
