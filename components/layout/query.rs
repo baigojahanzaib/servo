@@ -25,6 +25,7 @@ use servo_arc::Arc as ServoArc;
 use servo_base::text::Utf32CodeUnits;
 use servo_geometry::{FastLayoutTransform, au_rect_to_f32_rect, f32_rect_to_au_rect};
 use servo_url::ServoUrl;
+use style::Atom;
 use style::Zero;
 use style::computed_values::display::T as Display;
 use style::computed_values::position::T as Position;
@@ -968,7 +969,7 @@ fn resolve_grid_template(
         // > When an element generates a grid container box, the resolved value of its grid-template-rows or
         // > grid-template-columns property in a standalone axis is the used value, serialized with:
         GenericGridTemplateComponent::None | GenericGridTemplateComponent::TrackList(_) => {
-            (!track_info.positions.is_empty()).then(|| track_info.to_track_list_string(1.0))
+            (!track_info.positions.is_empty()).then(|| serialize_resolved_track_list(track_info))
         },
 
         // <https://drafts.csswg.org/css-grid/#resolved-track-list-subgrid>
@@ -980,6 +981,62 @@ fn resolve_grid_template(
         // TODO: implement subgrid
         GenericGridTemplateComponent::Subgrid(_) => None,
     }
+}
+
+/// Serialize the used track sizes and line names of a grid axis in the
+/// resolved value format of the grid-template properties
+/// (<https://www.w3.org/TR/css-grid-1/#resolved-track-list>). This mirrors
+/// Taffy's `write_track_list` but rounds widths to a precision meaningful
+/// for layout: positions are f32 pixel values that accumulate floating
+/// error through the track sizing algorithm (30% of 400px comes out as
+/// 120.00001px), while the resolved value is specified in exact CSS pixel
+/// arithmetic.
+fn serialize_resolved_track_list(track_info: &taffy::DetailedGridTracksInfo<Atom>) -> String {
+    use std::fmt::Write;
+    fn write_line_names(out: &mut String, names: &[Atom]) {
+        out.push('[');
+        for (index, name) in names.iter().enumerate() {
+            if index != 0 {
+                out.push(' ');
+            }
+            out.push_str(name.as_ref());
+        }
+        out.push(']');
+    }
+    fn write_size(out: &mut String, size: f32) {
+        // Round to two decimal places: fine enough to preserve legitimate
+        // fractional tracks, coarse enough to absorb f32 noise.
+        let rounded = (size as f64 * 100.0).round() / 100.0;
+        if rounded == rounded.trunc() {
+            write!(out, "{}px", rounded as i64).unwrap();
+        } else {
+            write!(out, "{}px", rounded).unwrap();
+        }
+    }
+
+    let mut out = String::new();
+    let mut needs_space = false;
+    for (track_index, position) in track_info.positions.iter().enumerate() {
+        let names = track_info.names_for_line(track_index);
+        if !names.is_empty() {
+            if needs_space {
+                out.push(' ');
+            }
+            write_line_names(&mut out, names);
+            needs_space = true;
+        }
+        if needs_space {
+            out.push(' ');
+        }
+        write_size(&mut out, position.end - position.start);
+        needs_space = true;
+    }
+    let trailing_names = track_info.names_for_line(track_info.positions.len());
+    if !trailing_names.is_empty() {
+        out.push(' ');
+        write_line_names(&mut out, trailing_names);
+    }
+    out
 }
 
 #[expect(unsafe_code)]
