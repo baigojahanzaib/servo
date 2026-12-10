@@ -2601,6 +2601,7 @@ where
             }
             return;
         };
+        let mut hints_to_refresh = vec![];
         for port_id in ports.into_iter() {
             let mut entry = match self.message_ports.entry(port_id) {
                 Entry::Vacant(_) => {
@@ -2627,9 +2628,22 @@ where
                         entangled_with: entry.get().entangled_with,
                     };
                     entry.insert(new_info);
+                    hints_to_refresh.push(port_id);
                 },
                 _ => warn!("Constellation received unexpected port transfer completed message"),
             }
+        }
+        // The transferred ports settled at a new location: refresh the
+        // same-process hints for both them and their entangled peers.
+        for port_id in hints_to_refresh {
+            if let Some(entangled_id) = self
+                .message_ports
+                .get(&port_id)
+                .and_then(|info| info.entangled_with)
+            {
+                self.send_peer_location_hint(entangled_id);
+            }
+            self.send_peer_location_hint(port_id);
         }
     }
 
@@ -2877,6 +2891,38 @@ where
                 "Constellation asked to entangle unknown messageport: {:?}",
                 port2
             );
+        }
+        self.send_peer_location_hint(port1);
+        self.send_peer_location_hint(port2);
+    }
+
+    /// Send the managing global of `port_id` a hint about whether its entangled
+    /// peer is managed in the same process. Both endpoints must currently be
+    /// managed by a router for a hint to be meaningful; otherwise no hint is
+    /// sent and writers fall back to same-process serialization.
+    fn send_peer_location_hint(&self, port_id: MessagePortId) {
+        let Some(info) = self.message_ports.get(&port_id) else {
+            return;
+        };
+        let Some(entangled_id) = info.entangled_with else {
+            return;
+        };
+        let router_of = |id: &MessagePortId| match self.message_ports.get(id) {
+            Some(info) => match info.state {
+                TransferState::Managed(router_id) |
+                TransferState::CompletionInProgress(router_id) => Some(router_id),
+                _ => None,
+            },
+            None => None,
+        };
+        let (Some(own_router), Some(peer_router)) =
+            (router_of(&port_id), router_of(&entangled_id))
+        else {
+            return;
+        };
+        let same_process = own_router.namespace_id == peer_router.namespace_id;
+        if let Some(ipc_sender) = self.message_port_routers.get(&own_router) {
+            let _ = ipc_sender.send(MessagePortMsg::PeerLocationHint(port_id, same_process));
         }
     }
 
