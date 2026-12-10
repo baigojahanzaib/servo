@@ -81,8 +81,12 @@ impl IdentityHub {
         self.adapters.process()
     }
 
-    pub fn free_adapter_id(&self, id: AdapterId) {
-        self.adapters.free(id);
+    pub fn free_adapter_id(&self, _id: AdapterId) {
+        // Adapter ids are allocated inside the shared wgpu hub (multiprocess
+        // correctness — process-local minting collided in the shared storage,
+        // the storage.rs double-insert panic). Nothing is ever minted locally,
+        // so there is nothing to free; releasing a foreign id into the local
+        // free-list would contaminate the local index space.
     }
 
     pub fn create_buffer_id(&self) -> BufferId {
