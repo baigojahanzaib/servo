@@ -249,9 +249,20 @@ impl RenderImport {
                 let renderer_ptr = cgl::glGetString(cgl::GL_RENDERER);
                 cgl::CGLSetCurrentContext(std::ptr::null_mut());
                 if renderer_ptr.is_null() {
-                    // No renderer string: preserve the original
-                    // behavior of skipping the software check.
-                    return true;
+                    // No renderer string even though the context was
+                    // made current — the query path itself is broken.
+                    // Sweep-023 evidence: exactly this silent-pass
+                    // signature (zero-copy ACTIVATED with no renderer
+                    // log line) on the GPU-less VM where the import
+                    // path is uniformly fatal. Fail safe: an
+                    // uninspectable renderer takes the CPU path —
+                    // on real hardware a successfully-current context
+                    // answers glGetString, so hardware macs are
+                    // unaffected.
+                    eprintln!(
+                        "[video-import] probe: glGetString(GL_RENDERER) null —                          uninspectable renderer, zero-copy disabled, CPU path"
+                    );
+                    return false;
                 }
                 let renderer = std::ffi::CStr::from_ptr(renderer_ptr).to_string_lossy().to_string();
                 eprintln!("[video-import] probe: GL renderer: {renderer}");
