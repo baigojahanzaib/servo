@@ -175,6 +175,16 @@ pub(crate) struct GlobalScope {
     /// The message-port router id for this global, if it is managing ports.
     message_port_state: DomRefCell<MessagePortState>,
 
+    /// Best-effort hints from the constellation about whether the entangled
+    /// peer of each locally managed port currently lives in this process.
+    /// Used to select the structured-clone scope at post time. Ports without
+    /// an entry default to same-process serialization: that is correct for the
+    /// common case and preserves same-process `SharedArrayBuffer` sharing,
+    /// while a stale hint degrades to the pre-existing cross-process failure
+    /// mode rather than breaking anything that works today.
+    #[no_trace]
+    port_peer_in_process_hints: DomRefCell<FxHashMap<MessagePortId, bool>>,
+
     /// The broadcast channels state this global, if it is managing any.
     broadcast_channel_state: DomRefCell<BroadcastChannelState>,
 
@@ -459,6 +469,7 @@ impl GlobalScope {
         let resource_threads_sender = resource_threads.sender();
         Self {
             message_port_state: DomRefCell::new(MessagePortState::UnManaged),
+            port_peer_in_process_hints: DomRefCell::new(FxHashMap::default()),
             broadcast_channel_state: DomRefCell::new(BroadcastChannelState::UnManaged),
             constellation_interest_counts: Default::default(),
             blob_state: Default::default(),
@@ -516,6 +527,24 @@ impl GlobalScope {
         } else {
             None
         }
+    }
+
+    /// Record a hint about whether the entangled peer of the given locally
+    /// managed port currently lives in this process.
+    pub(super) fn note_port_peer_location(&self, port_id: MessagePortId, same_process: bool) {
+        self.port_peer_in_process_hints
+            .borrow_mut()
+            .insert(port_id, same_process);
+    }
+
+    /// Whether the entangled peer of the given port is known to live in
+    /// another process. Absence of a hint defaults to same-process: correct
+    /// for the common case and preserving `SharedArrayBuffer` sharing.
+    pub(crate) fn port_peer_is_cross_process(&self, port_id: &MessagePortId) -> bool {
+        self.port_peer_in_process_hints
+            .borrow()
+            .get(port_id)
+            .is_some_and(|same_process| !same_process)
     }
 
     /// Is this global managing a given port?

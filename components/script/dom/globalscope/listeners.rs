@@ -238,6 +238,13 @@ impl MessageListener {
                     global.route_task_to_port(cx, port_id, task);
                 }));
             },
+            MessagePortMsg::PeerLocationHint(port_id, same_process) => {
+                let context = self.context.clone();
+                self.task_source.queue(task!(peer_location_hint: move |_cx| {
+                    let global = context.root();
+                    global.note_port_peer_location(port_id, same_process);
+                }));
+            },
         }
     }
 }

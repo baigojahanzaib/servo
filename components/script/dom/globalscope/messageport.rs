@@ -155,7 +155,22 @@ impl MessagePort {
         }
 
         // Step 5
-        let data = structuredclone::write(cx, message, Some(transfer), StructuredCloneScope::SameProcess)?;
+        // If the constellation has told us the entangled peer lives in another
+        // process, serialize for cross-process reading so that transferred and
+        // sidecar-bearing objects survive the trip; otherwise keep the
+        // same-process representation, which is cheaper and preserves
+        // same-process `SharedArrayBuffer` sharing. Hints are best-effort: a
+        // port with no hint or a stale one falls back to same-process, which
+        // degrades cross-process exactly as before this mechanism existed.
+        let scope = if self
+            .global()
+            .port_peer_is_cross_process(self.message_port_id())
+        {
+            StructuredCloneScope::DifferentProcess
+        } else {
+            StructuredCloneScope::SameProcess
+        };
+        let data = structuredclone::write(cx, message, Some(transfer), scope)?;
 
         if doomed {
             // TODO: The spec says to optionally report such a case to a dev console.

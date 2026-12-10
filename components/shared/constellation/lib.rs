@@ -273,6 +273,13 @@ pub enum MessagePortMsg {
     CompleteDisentanglement(MessagePortId),
     /// Handle a new port-message-task.
     NewTask(MessagePortId, PortMessageTask),
+    /// Inform the global managing the port whether the entangled peer is
+    /// currently managed in the same process. This is a hint used to select
+    /// the structured-clone scope when posting messages; it is best-effort and
+    /// can be stale when a transfer is in progress, in which case the writer
+    /// must fall back to same-process serialization (the residual race
+    /// degrades to the pre-existing cross-process failure mode).
+    PeerLocationHint(MessagePortId, bool),
 }
 
 /// A data structure which contains information for the pipeline after a scroll happens in the
