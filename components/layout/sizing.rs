@@ -204,11 +204,13 @@ pub(crate) fn outer_inline(
                 block_size
                     .replace_if_indefinite_with(containing_block.maybe_quirky_block_size().into())
             }
-            if has_quirky_block_size {
+            let mut constraint_space = if has_quirky_block_size {
                 ConstraintSpace::new_quirky(block_size, style, aspect_ratio)
             } else {
                 ConstraintSpace::new(block_size, style, aspect_ratio)
-            }
+            };
+            constraint_space.containing_block_inline_size = containing_block.size.inline_size;
+            constraint_space
         } else {
             // Even if the size doesn't directly depend on block constraints, since this box
             // doesn't establish a containing block, its contents can depend on its block
@@ -218,11 +220,13 @@ pub(crate) fn outer_inline(
             // This assumes that there is no preferred aspect ratio, or that there is no
             // block size constraint to be transferred so the ratio is irrelevant.
             // We only get into here for anonymous blocks, for which the assumption holds.
-            if containing_block.has_quirky_block_size() {
+            let mut constraint_space = if containing_block.has_quirky_block_size() {
                 ConstraintSpace::new_quirky(block_size, containing_block.style, None)
             } else {
                 ConstraintSpace::new(block_size, containing_block.style, None)
-            }
+            };
+            constraint_space.containing_block_inline_size = containing_block.size.inline_size;
+            constraint_space
         };
         get_inline_content_size(&constraint_space)
     });

@@ -2607,11 +2607,12 @@ impl IndependentFormattingContext {
         }
 
         let get_content_size = || {
-            let constraint_space = if has_quirky_block_size {
+            let mut constraint_space = if has_quirky_block_size {
                 ConstraintSpace::new_quirky(tentative_block_size, style, preferred_aspect_ratio)
             } else {
                 ConstraintSpace::new(tentative_block_size, style, preferred_aspect_ratio)
             };
+            constraint_space.containing_block_inline_size = Some(containing_block.inline_size());
             self.inline_content_sizes(layout_context, &constraint_space)
                 .sizes
         };

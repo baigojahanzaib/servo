@@ -26,6 +26,9 @@ pub(crate) struct ConstraintSpace<'a> {
     pub has_quirky_block_size: HasQuirkyBlockSize,
     pub style: &'a ComputedValues,
     pub preferred_aspect_ratio: Option<AspectRatio>,
+    /// The inline size of the containing block, when definite. Percentages in
+    /// the sizing properties of the box being measured resolve against it.
+    pub containing_block_inline_size: Option<Au>,
 }
 
 impl<'a> ConstraintSpace<'a> {
@@ -40,6 +43,7 @@ impl<'a> ConstraintSpace<'a> {
             has_quirky_block_size: HasQuirkyBlockSize(false),
             style,
             preferred_aspect_ratio,
+            containing_block_inline_size: None,
         }
     }
 
@@ -54,6 +58,7 @@ impl<'a> ConstraintSpace<'a> {
             has_quirky_block_size: HasQuirkyBlockSize(true),
             style,
             preferred_aspect_ratio,
+            containing_block_inline_size: None,
         }
     }
 }
@@ -161,7 +166,7 @@ impl<'a> From<&ConstraintSpace<'a>> for IndefiniteContainingBlock<'a> {
     fn from(constraint_space: &ConstraintSpace<'a>) -> Self {
         Self {
             size: IndefiniteContainingBlockSize {
-                inline_size: None,
+                inline_size: constraint_space.containing_block_inline_size,
                 maybe_quirky_block_size: constraint_space.maybe_quirky_block_size.to_definite(),
                 has_quirky_block_size: constraint_space.has_quirky_block_size,
             },
