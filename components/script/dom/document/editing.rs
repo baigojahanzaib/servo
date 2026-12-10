@@ -18,6 +18,7 @@ use layout_api::{QueryMsg, SegmentGranularity};
 use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
 use script_bindings::codegen::GenericBindings::MouseEventBinding::MouseEventMethods;
 use script_bindings::codegen::GenericBindings::EventBinding::EventMethods;
+use script_bindings::codegen::GenericBindings::NodeBinding::NodeMethods;
 use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethods;
 use script_bindings::codegen::GenericBindings::UIEventBinding::UIEventMethods as _;
 use script_bindings::dom::UnrootedDom;
@@ -36,6 +37,7 @@ use crate::dom::html::htmlselectelement::{HTMLSelectElement, SelectListboxDragHa
 use crate::dom::inputevent::HitTestResult;
 use crate::dom::iterators::ShadowIncluding;
 use crate::dom::selection_range::{RootedSelectionBoundary, SelectionRange};
+use crate::dom::text::Text;
 use crate::dom::text_control::TextControlElement;
 use crate::dom::text_input::InputEventType;
 use crate::dom::types::{
@@ -955,7 +957,20 @@ impl EditingContext {
                         .element()
                         .and_then(|el| el.upcast::<Node>().editing_host_of())
                 }) {
-                    let _ = selection.SelectAllChildren(cx, &editing_host);
+                    // User-driven Select All in a text-only editing host uses
+                    // text coordinates rather than the host's child indices.
+                    // This leaves the DOM selectAllChildren API unchanged and
+                    // preserves whole-node selection for empty or mixed markup.
+                    if let (Some(first), Some(last)) =
+                        (editing_host.GetFirstChild(), editing_host.GetLastChild()) &&
+                        !first.is_empty() &&
+                        !last.is_empty() &&
+                        editing_host.children().all(|child| child.is::<Text>())
+                    {
+                        let _ = selection.SetBaseAndExtent(cx, &first, 0, &last, last.len());
+                    } else {
+                        let _ = selection.SelectAllChildren(cx, &editing_host);
+                    }
                     return;
                 }
                 if let Some(node) = document
