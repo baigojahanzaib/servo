@@ -343,11 +343,12 @@ impl BlockLevelBox {
             // the taffy/flexbox paths already use.
             let preferred_aspect_ratio =
                 style.preferred_aspect_ratio_for_non_replaced(&pbm.padding_border_sums);
-            let constraint_space = if has_quirky_block_size {
+            let mut constraint_space = if has_quirky_block_size {
                 ConstraintSpace::new_quirky(tentative_block_size, style, preferred_aspect_ratio)
             } else {
                 ConstraintSpace::new(tentative_block_size, style, preferred_aspect_ratio)
             };
+            constraint_space.containing_block_inline_size = Some(containing_block.inline_size());
             self.inline_content_sizes(layout_context, &constraint_space)
                 .sizes
         };
@@ -417,8 +418,9 @@ impl OutsideMarker {
     ) -> FragmentAndLogicalRect {
         let style = &self.context.base.style;
         let preferred_aspect_ratio = self.context.preferred_aspect_ratio(&LogicalVec2::zero());
-        let constraint_space =
+        let mut constraint_space =
             ConstraintSpace::new(SizeConstraint::default(), style, preferred_aspect_ratio);
+        constraint_space.containing_block_inline_size = Some(containing_block.inline_size());
         let content_sizes = self
             .context
             .inline_content_sizes(layout_context, &constraint_space);
@@ -1587,7 +1589,7 @@ impl IndependentFormattingContext {
 
         // With the tentative block size we can compute the inline min/max-content sizes.
         let get_inline_content_sizes = |cache: &Cache| {
-            let constraint_space = if cache.has_quirky_block_size {
+            let mut constraint_space = if cache.has_quirky_block_size {
                 ConstraintSpace::new_quirky(
                     cache.tentative_block_size,
                     style,
@@ -1596,6 +1598,7 @@ impl IndependentFormattingContext {
             } else {
                 ConstraintSpace::new(cache.tentative_block_size, style, preferred_aspect_ratio)
             };
+            constraint_space.containing_block_inline_size = Some(containing_block.inline_size());
             self.inline_content_sizes(layout_context, &constraint_space)
                 .sizes
         };
@@ -2004,11 +2007,13 @@ fn solve_containing_block_padding_and_border_for_in_flow_box<'a>(
     // https://drafts.csswg.org/css2/#the-width-property
     // https://drafts.csswg.org/css2/visudet.html#min-max-widths
     let get_inline_content_sizes = || {
-        get_inline_content_sizes(&if has_quirky_block_size {
+        let mut constraint_space = if has_quirky_block_size {
             ConstraintSpace::new_quirky(block_size_for_children, style, preferred_aspect_ratio)
         } else {
             ConstraintSpace::new(block_size_for_children, style, preferred_aspect_ratio)
-        })
+        };
+        constraint_space.containing_block_inline_size = Some(containing_block.inline_size());
+        get_inline_content_sizes(&constraint_space)
     };
     let justify_self = resolve_justify_self(style, containing_block.style, has_inline_parent);
     let inline_size = content_box_sizes.inline.resolve(
