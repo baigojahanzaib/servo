@@ -1057,10 +1057,20 @@ impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
             // again — positions doubled away from real content and the clock
             // future-trapped permanently. Index in the original namespace by
             // subtracting exactly the shift this append was rewritten with.
+            // timestampOffset excepted (sec-media-tsoffset): the correction
+            // must cover only the INTERNAL continuation rebase (stream_shift)
+            // — the page's explicit timestampOffset is the spec-mandated
+            // timeline placement, not engine namespace machinery, and
+            // subtracting it back out indexed offset-shifted media at its
+            // pre-offset position: buffered never reflected the second pass
+            // of a timestampOffset-multi-append stream (measured: [0..8]
+            // only despite correct appends to 16), and duration — derived
+            // from buffered — stuck at the first pass's end. hls.js-class
+            // adaptive players key every append decision off those values.
             let shift_correction = if self.mode.get() == AppendMode::Sequence {
                 0.0
             } else {
-                self.last_applied_rebase_shift.get()
+                self.stream_shift.get()
             };
             for (i, (fs, fe)) in fmp4_ranges.iter().enumerate() {
                 let fs = fs - shift_correction;
