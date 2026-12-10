@@ -3373,6 +3373,7 @@ impl<'a> BuilderForBoxFragment<'a> {
             column_rules: bool,
             perpendicular_widths: &[app_units::Au],
             perpendicular_gutters: &[OrientedGutter],
+            extent_reversed: bool,
         | {
             for (index, gutter) in gutters.iter().enumerate() {
                 if matches!(
@@ -3516,14 +3517,33 @@ impl<'a> BuilderForBoxFragment<'a> {
                     } else {
                         junction_info(base_segment.1, false)
                     };
-                    let start_inset = resolve_inset(
-                        if start_at_cap { insets.cap_start } else { insets.junction_start },
-                        start_crossing,
-                    );
-                    let end_inset = resolve_inset(
-                        if end_at_cap { insets.cap_end } else { insets.junction_end },
-                        end_crossing,
-                    );
+                    // Inset start/end follow placement order along the
+                    // gutter's extent, not geometric order: when the
+                    // axis direction is reversed the geometric start of
+                    // the segment is the placement-order end.
+                    let (start_inset, end_inset) = if extent_reversed {
+                        (
+                            resolve_inset(
+                                if start_at_cap { insets.cap_end } else { insets.junction_end },
+                                start_crossing,
+                            ),
+                            resolve_inset(
+                                if end_at_cap { insets.cap_start } else { insets.junction_start },
+                                end_crossing,
+                            ),
+                        )
+                    } else {
+                        (
+                            resolve_inset(
+                                if start_at_cap { insets.cap_start } else { insets.junction_start },
+                                start_crossing,
+                            ),
+                            resolve_inset(
+                                if end_at_cap { insets.cap_end } else { insets.junction_end },
+                                end_crossing,
+                            ),
+                        )
+                    };
                     let segment = (
                         base_segment.0 + start_inset,
                         base_segment.1 - end_inset,
@@ -3577,6 +3597,7 @@ impl<'a> BuilderForBoxFragment<'a> {
                     junction_start: &column.row_rule_inset_junction_start,
                     junction_end: &column.row_rule_inset_junction_end,
                 }, column.row_rule_break, false, &col_widths, column_gutters,
+                if row_direction { direction_reversed } else { wrap_reversed },
             );
         }
         paint_flex_axis(
@@ -3587,6 +3608,7 @@ impl<'a> BuilderForBoxFragment<'a> {
                 junction_start: &column.column_rule_inset_junction_start,
                 junction_end: &column.column_rule_inset_junction_end,
             }, column.column_rule_break, true, &row_widths, row_gutters,
+            if row_direction { false } else { direction_reversed },
         );
         if rows_on_top {
             paint_flex_axis(
@@ -3597,6 +3619,7 @@ impl<'a> BuilderForBoxFragment<'a> {
                     junction_start: &column.row_rule_inset_junction_start,
                     junction_end: &column.row_rule_inset_junction_end,
                 }, column.row_rule_break, false, &col_widths, column_gutters,
+                if row_direction { direction_reversed } else { wrap_reversed },
             );
         }
     }
