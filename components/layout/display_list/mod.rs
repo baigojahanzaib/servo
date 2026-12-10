@@ -3367,14 +3367,33 @@ impl<'a> BuilderForBoxFragment<'a> {
                 }
                 let gap_width = gutter.span_end - gutter.span_start;
                 let center = (gutter.span_start + gutter.span_end) / 2.0;
+                // Inset percentages resolve against the crossing gap width
+                // at junction endpoints — in flex that is the width of the
+                // junction band the endpoint abuts — and there is no
+                // crossing gap at caps, so the basis is zero there.
+                let junction_basis = |endpoint: f32, at_start: bool| -> f32 {
+                    gutter
+                        .junctions
+                        .iter()
+                        .find(|&&(band_start, band_end)| {
+                            let band_edge = if at_start { band_end } else { band_start };
+                            (band_edge - endpoint).abs() < 0.6
+                        })
+                        .map(|&(band_start, band_end)| band_end - band_start)
+                        .unwrap_or(gap_width)
+                };
                 let resolve_inset = |
                     inset: &style::values::computed::column::GapRuleInsetValue,
+                    basis: f32,
                 | -> f32 {
                     use style::values::generics::gap_rule::GenericGapRuleInsetValue;
                     match inset {
-                        GenericGapRuleInsetValue::OverlapJoin => 0.0,
+                        // overlap-join extends the endpoint through the
+                        // junction it abuts, joining the decoration with
+                        // whatever crosses there.
+                        GenericGapRuleInsetValue::OverlapJoin => -basis,
                         GenericGapRuleInsetValue::LengthPercentage(lp) => lp
-                            .resolve(style::values::computed::CSSPixelLength::new(gap_width))
+                            .resolve(style::values::computed::CSSPixelLength::new(basis))
                             .px(),
                     }
                 };
@@ -3434,11 +3453,23 @@ impl<'a> BuilderForBoxFragment<'a> {
                             base_segment.1 >= gutter.extent_end,
                         )
                     };
+                    let start_basis = if start_at_cap {
+                        0.0
+                    } else {
+                        junction_basis(base_segment.0, true)
+                    };
+                    let end_basis = if end_at_cap {
+                        0.0
+                    } else {
+                        junction_basis(base_segment.1, false)
+                    };
                     let start_inset = resolve_inset(
                         if start_at_cap { insets.cap_start } else { insets.junction_start },
+                        start_basis,
                     );
                     let end_inset = resolve_inset(
                         if end_at_cap { insets.cap_end } else { insets.junction_end },
+                        end_basis,
                     );
                     let segment = (
                         base_segment.0 + start_inset,
