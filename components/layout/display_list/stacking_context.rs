@@ -1399,7 +1399,13 @@ impl BoxFragment {
 
         let relative_border_rect = self.border_rect();
         let border_rect = relative_border_rect.translate(containing_block_rect.origin.to_vector());
-        let transform = self.calculate_transform_matrix(&border_rect)?;
+        let transform = self.calculate_transform_matrix_with_reference(
+            &border_rect,
+            containing_block_rect.size.width.to_f32_px(),
+            containing_block_rect.size.height.to_f32_px(),
+            relative_border_rect.origin.x.to_f32_px(),
+            relative_border_rect.origin.y.to_f32_px(),
+        )?;
         Some(ReferenceFrameData {
             origin: border_rect.origin,
             transform,
@@ -1416,6 +1422,22 @@ impl BoxFragment {
     pub fn calculate_transform_matrix(
         &self,
         border_rect: &Rect<Au, CSSPixel>,
+    ) -> Option<LayoutTransform> {
+        // Without containing-block context, basic-shape motion paths cannot
+        // resolve their reference geometry; the path() lane is unaffected.
+        self.calculate_transform_matrix_with_reference(border_rect, 0.0, 0.0, 0.0, 0.0)
+    }
+
+    /// Returns the 4D matrix representing this fragment's transform, with the
+    /// containing-block reference geometry motion-path basic shapes resolve
+    /// against.
+    pub fn calculate_transform_matrix_with_reference(
+        &self,
+        border_rect: &Rect<Au, CSSPixel>,
+        reference_width: f32,
+        reference_height: f32,
+        element_origin_x: f32,
+        element_origin_y: f32,
     ) -> Option<LayoutTransform> {
         let style = self.style();
         let list = &style.get_box().transform;
@@ -1467,7 +1489,12 @@ impl BoxFragment {
         // css-motion-1: the motion-path transform positions the element's anchor
         // at the offset distance along the path and composes outside the
         // element's own transform chain.
-        match crate::motion_path::motion_transform(&style, self) {
+        match crate::motion_path::motion_transform(
+            &style,
+            self,
+            (reference_width, reference_height),
+            (element_origin_x, element_origin_y),
+        ) {
             Some(motion) => Some(motion.then(&transform)),
             None => Some(transform),
         }
