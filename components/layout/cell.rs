@@ -31,6 +31,10 @@ impl<T> ArcRefCell<T> {
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.value, &other.value)
     }
+
+    pub(crate) fn as_ptr(&self) -> *const T {
+        Arc::as_ptr(&self.value).cast()
+    }
 }
 
 impl<T> Clone for ArcRefCell<T> {
