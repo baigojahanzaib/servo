@@ -1140,24 +1140,46 @@ pub(crate) fn resolve_contour(
                 let (ri, rb) = if vertical { (ry, rx) } else { (rx, ry) };
                 (Au::from_f32_px(ri.max(0.0)), Au::from_f32_px(rb.max(0.0)))
             };
-            let corners = if vertical {
-                // Physical top/bottom edges are logical inline edges in
-                // vertical modes; reorder the corners so indices match the
-                // logical edges they are evaluated against.
-                [
-                    resolve_corner(&inset.round.top_left),
-                    resolve_corner(&inset.round.top_right),
-                    resolve_corner(&inset.round.bottom_right),
-                    resolve_corner(&inset.round.bottom_left),
-                ]
+            // The contour stores corners in logical order (inline-start/
+            // block-start, inline-end/block-start, inline-end/block-end,
+            // inline-start/block-end) but border radii are specified in
+            // physical order (top-left, top-right, bottom-right,
+            // bottom-left). Map physical corners to their logical positions:
+            // in horizontal rtl the physical x axis runs against the inline
+            // axis, so left and right corners swap; in vertical writing modes
+            // the physical axes rotate into the logical ones (physical top-left
+            // lands on logical inline-start/block-end in vertical-rl with
+            // top-to-bottom inline, and so on).
+            let physical_corners = [
+                resolve_corner(&inset.round.top_left),
+                resolve_corner(&inset.round.top_right),
+                resolve_corner(&inset.round.bottom_right),
+                resolve_corner(&inset.round.bottom_left),
+            ];
+            let order: [usize; 4] = if vertical {
+                match (vertical_lr, inline_tb) {
+                    // vertical-lr, top-to-bottom inline: physical tl is
+                    // logical inline-start/block-start.
+                    (true, true) => [0, 3, 2, 1],
+                    // vertical-lr, bottom-to-top inline.
+                    (true, false) => [3, 0, 1, 2],
+                    // vertical-rl, top-to-bottom inline: physical tl is
+                    // logical inline-start/block-end.
+                    (false, true) => [1, 2, 3, 0],
+                    // vertical-rl, bottom-to-top inline.
+                    (false, false) => [2, 1, 0, 3],
+                }
+            } else if bidi_ltr {
+                [0, 1, 2, 3]
             } else {
-                [
-                    resolve_corner(&inset.round.top_left),
-                    resolve_corner(&inset.round.top_right),
-                    resolve_corner(&inset.round.bottom_right),
-                    resolve_corner(&inset.round.bottom_left),
-                ]
+                [1, 0, 3, 2]
             };
+            let corners = [
+                physical_corners[order[0]],
+                physical_corners[order[1]],
+                physical_corners[order[2]],
+                physical_corners[order[3]],
+            ];
             Some(ShapeContour::Inset {
                 inline_start: reference_box_start_inline + Au::from_f32_px(inline_start),
                 inline_end: reference_box_start_inline + Au::from_f32_px(inline_end),
