@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use dom_struct::dom_struct;
-use js::realm::CurrentRealm;
+use js::context::JSContext;
 use js::rust::MutableHandleValue;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
 use servo_config::pref;
@@ -111,9 +111,10 @@ impl NavigatorUADataMethods<crate::DomTypeHolder> for NavigatorUAData {
     /// <https://wicg.github.io/ua-client-hints/#dom-navigatoruadata-gethighentropyvalues>
     fn GetHighEntropyValues(
         &self,
-        realm: &mut CurrentRealm,
+        realm: &mut JSContext,
         hints: Vec<DOMString>,
     ) -> RootedPromise {
+        let realm = &mut js::realm::CurrentRealm::assert(realm);
         let mut values = UADataValues::default();
         for hint in &hints {
             match &*hint.str() {

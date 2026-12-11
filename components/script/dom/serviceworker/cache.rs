@@ -226,7 +226,9 @@ impl Cache {
                 "Unexpected KeysCachesResult response in Cache handle_response."
             ),
             CacheStorageThreadResponse::CacheNames(_) => debug_assert!(
+                false,
                 "Unexpected CacheNames response in Cache handle_response."
+            ),
         }
     }
 

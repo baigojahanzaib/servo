@@ -1851,7 +1851,6 @@ impl LayoutThread {
         }
 
         let scroll_visibility_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-
         let layout_context = LayoutContext {
             style_context: self.build_shared_style_context(
                 guards,
@@ -2727,16 +2726,11 @@ impl FontMetricsProvider for LayoutFontMetricsProvider {
             return Default::default();
         };
 
-        let metrics_type = if vertical {
-            FontMetricsType::Vertical
-        } else {
-            FontMetricsType::Horizontal
-        };
-        let first_font_metrics = first_font.metrics(metrics_type);
-
         let typographic_mode = if vertical {
             TypographicMode::Vertical
+        } else {
             TypographicMode::Horizontal
+        };
         let first_font_metrics = first_font.metrics(typographic_mode);
 
         // Only use the x-height of this font if it is non-zero. Some fonts return

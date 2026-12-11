@@ -368,7 +368,6 @@ impl FontFaceSet {
                 .collect()
         };
 
-        for removed_face in removed_faces {
         for matching_font_face_object in matching_font_face_objects {
             // https://drafts.csswg.org/css-font-loading/#font-face-css-connection:
             // > If a @font-face rule is removed from the document, its corresponding FontFace object is no longer CSS-connected.
@@ -537,22 +536,22 @@ fn clear_non_css_connected_faces(font_face_set: &FontFaceSet, cx: &mut JSContext
 
 impl FontFaceSetMethods<crate::DomTypeHolder> for FontFaceSet {
     /// <https://drafts.csswg.org/css-font-loading/#dom-fontfaceset-check>
-    fn Check(&self, cx: &mut JSContext, font: DOMString, text: DOMString) -> bool {
+    fn Check(&self, cx: &mut JSContext, font: DOMString, text: DOMString) -> Fallible<bool> {
         self.flush_author_font_set(cx);
         // Steps 1-2. Find the matching font faces; a syntax error means no fonts
         // can be matched, so the answer is false (consistent with the spec's
         // "if a syntax error was returned" handling in the load() algorithm).
         let Ok(font_face_objects) = self.find_the_matching_font_faces(&self.global(), &font.str(), &text.str())
         else {
-            return false;
+            return Ok(false);
         };
 
         // Step 3. If every matched font face has status "loaded", return true.
         // Families with no matched faces are treated as system fonts, which are
         // always available without loading, per the spec's font matching rules.
-        font_face_objects
+        Ok(font_face_objects
             .iter()
-            .all(|font_face| font_face.Status() == FontFaceLoadStatus::Loaded)
+            .all(|font_face| font_face.Status() == FontFaceLoadStatus::Loaded))
     }
 
     /// <https://drafts.csswg.org/css-font-loading/#dom-fontfaceset-ready>
@@ -754,29 +753,7 @@ impl FontFaceSetMethods<crate::DomTypeHolder> for FontFaceSet {
         load_promise
     }
 
-    /// <https://drafts.csswg.org/css-font-loading/#dom-fontfaceset-check>
-    fn Check(&self, font: DOMString, text: DOMString) -> Fallible<bool> {
-        // Step 1. Let font face set be the FontFaceSet object this method was called on.
 
-        // Step 2. Find the matching font faces from font face set using the font and text
-        // arguments passed to the function, and including system fonts, and let font face list
-        // be the returned list of font faces, and found faces be the returned found faces flag.
-        // If a syntax error was returned, throw a SyntaxError exception and terminate these steps.
-        let font = font.to_string();
-        let text = text.to_string();
-        let Ok(font_face_list) = self.find_the_matching_font_faces(&self.global(), &font, &text)
-        else {
-            return Err(Error::Syntax(Some("Failed to parse font query".into())));
-        };
-
-        // Step 3. If font face list is empty, or all fonts in the font face list either have a
-        // status attribute of "loaded" or are system fonts, return true. Otherwise, return false.
-        //
-        // Note: font face list never contains system fonts, because Servo's matching doesn't add them.
-        Ok(font_face_list
-            .iter()
-            .all(|font_face| font_face.Status() == FontFaceLoadStatus::Loaded))
-    }
 
     /// <https://html.spec.whatwg.org/multipage/#customstateset>
     fn Size(&self, cx: &mut JSContext) -> u32 {

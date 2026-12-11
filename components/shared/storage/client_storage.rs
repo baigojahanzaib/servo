@@ -163,68 +163,9 @@ impl StorageKey {
         &self.origin
     }
 
-impl FromStr for Mode {
-    type Err = ();
-
-    /// <https://storage.spec.whatwg.org/#bucket-mode>
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "best-effort" => Ok(Mode::BestEffort),
-            "persistent" => Ok(Mode::Persistent),
-            _ => Err(()),
-        }
-    }
-}
-
-/// <https://storage.spec.whatwg.org/#storage-identifier>
-#[derive(Debug, Deserialize, Serialize)]
-pub enum StorageIdentifier {
-    Caches,
-    IndexedDB,
-    LocalStorage,
-    ServiceWorkerRegistrations,
-    SessionStorage,
-}
-
-impl StorageIdentifier {
-    pub fn as_str(&self) -> &str {
-        match self {
-            StorageIdentifier::Caches => "caches",
-            StorageIdentifier::IndexedDB => "indexeddb",
-            StorageIdentifier::LocalStorage => "localstorage",
-            StorageIdentifier::ServiceWorkerRegistrations => "serviceworkerregistration",
-            StorageIdentifier::SessionStorage => "sessionstorage",
-        }
-    }
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-pub enum CreateBucketError<T> {
-    BucketAlreadyExists,
-    Internal(T),
-}
-
-impl<T> From<T> for CreateBucketError<T> {
-    fn from(err: T) -> Self {
-        CreateBucketError::Internal(err)
-    }
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-pub enum ClientStorageError<T> {
-    BottleAlreadyExists,
-    BucketDoesNotExist,
-    DatabaseAlreadyExists,
-    DatabaseDoesNotExist,
-    DirectoryCreationFailed,
-    DirectoryDeletionFailed,
-    SessionStorageRequiresWindow,
-    Internal(T),
-}
-
-impl<T> From<T> for ClientStorageError<T> {
-    fn from(err: T) -> Self {
-        ClientStorageError::Internal(err)
+    /// The serialization used by the client storage registry.
+    pub fn serialize(&self) -> String {
+        self.origin.ascii_serialization().into_owned()
     }
 }
 

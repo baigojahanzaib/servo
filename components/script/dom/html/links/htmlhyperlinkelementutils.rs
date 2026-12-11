@@ -581,6 +581,7 @@ impl<T: HyperlinkElement + DerivedFrom<Element> + Castable> Activatable for T {
             // This is not specified, but is what browsers do. They disable any anchor
             // interaction if it is marked as contenteditable
             && !self.as_element().has_attribute(&local_name!("contenteditable"))
+    }
 
     /// <https://html.spec.whatwg.org/multipage/#links-created-by-a-and-area-elements:activation-behaviour>
     fn activation_behavior(
@@ -606,13 +607,12 @@ impl<T: HyperlinkElement + DerivedFrom<Element> + Castable> Activatable for T {
                 let target_node = target_element.upcast::<Node>();
                 let rect = target_node.border_box(cx).unwrap_or_default();
                 let mouse_event = event.downcast::<MouseEvent>().unwrap();
-                let client_point = mouse_event.client_point().to_f32();
 
                 (
                     // Step 3.3. If x is negative, set x to 0.
-                    (client_point.x - rect.origin.x.to_f32_px()).max(0.0),
+                    (mouse_event.ClientX().to_f32().unwrap() - rect.origin.x.to_f32_px()).max(0.0),
                     // Step 3.4. If y is negative, set y to 0.
-                    (client_point.y - rect.origin.y.to_f32_px()).max(0.0),
+                    (mouse_event.ClientY().to_f32().unwrap() - rect.origin.y.to_f32_px()).max(0.0),
                 )
             } else {
                 // Step 3.1. Let x and y be 0.
@@ -623,32 +623,26 @@ impl<T: HyperlinkElement + DerivedFrom<Element> + Castable> Activatable for T {
             // the value of x expressed as a base-ten integer using ASCII digits, U+002C (,),
             // and the value of y expressed as a base-ten integer using ASCII digits.
             Some(format!("?{},{}", x, y))
+        } else {
             // Step 2. Let hyperlinkSuffix be null.
             None
+        };
 
         // Step 4. Let userInvolvement be event's user navigation involvement.
         // TODO
 
         // Step 5. If the user has expressed a preference to download the hyperlink,
         // then set userInvolvement to "browser UI".
+        // TODO
 
         // Step 6. If element has a download attribute,
         // or if the user has expressed a preference to download the hyperlink,
         // then download the hyperlink created by element with hyperlinkSuffix set
         // to hyperlinkSuffix and userInvolvement set to userInvolvement.
+        // TODO
 
         // Step 7. Otherwise, follow the hyperlink created by element with hyperlinkSuffix
         // set to hyperlinkSuffix and userInvolvement set to userInvolvement.
         follow_hyperlink(cx, element, self.relations(), hyperlink_suffix);
-
-
-
-
-
-                    (mouse_event.ClientX().to_f32().unwrap() - rect.origin.x.to_f32_px()).max(0.0),
-                    (mouse_event.ClientY().to_f32().unwrap() - rect.origin.y.to_f32_px()).max(0.0),
-
-
-
-
-
+    }
+}

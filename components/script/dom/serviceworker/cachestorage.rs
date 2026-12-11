@@ -229,10 +229,10 @@ impl CacheStorage {
                     },
                     Err(err) => promise.reject_error(cx, Error::Operation(Some(err))),
                 }
-            CacheStorageThreadResponse::CacheNames(cache_keys) => {
-                    debug_assert!(false, "No pending promise for CacheNames response.");
-                // Step 2.2: Resolve promise with cacheKeys.
-                promise.resolve_native(cx, &cache_keys);
+            }
+            CacheStorageThreadResponse::CacheNames(_) => {
+                debug_assert!(false, "Unexpected CacheNames response; script uses KeysCaches protocol.");
+            },
             CacheStorageThreadResponse::KeysResult(_) => debug_assert!(
                 false,
                 "Unexpected KeysResult response in CacheStorage handle_response."
@@ -480,33 +480,4 @@ impl CacheStorageMethods<crate::DomTypeHolder> for CacheStorage {
         promise
     }
 
-    /// <https://w3c.github.io/ServiceWorker/#cache-storage-keys>
-    fn Keys(&self, cx: &mut JSContext) -> RootedPromise {
-        let global = self.global();
-
-        // Step 1: Let promise be a new promise.
-        let promise = Promise::new(cx, &global);
-
-        // Step 2: Run the following substeps in parallel:
-        let origin = global.origin().immutable().clone();
-        let callback = self.get_or_setup_callback();
-        if global
-            .storage_threads()
-            .send(CacheStorageThreadMessage::CacheNames { origin, callback })
-            .is_err()
-        {
-            promise.reject_error(
-                cx,
-                Error::Operation(Some("Could not run the parallel steps.".to_string())),
-            );
-            return promise;
-        }
-
-        self.pending_promises
-            .borrow_mut()
-            .push_back(promise.to_traced());
-
-        // Step 3: Return promise.
-        promise
-    }
 }

@@ -3650,18 +3650,15 @@ impl Window {
 
     pub(crate) fn resolved_style_query(
         &self,
-        no_gc: &NoGC,
         cx: &mut JSContext,
         element: TrustedNodeAddress,
         pseudo: Option<PseudoElement>,
         property: PropertyId,
     ) -> DOMString {
-        self.layout_reflow(cx, QueryMsg::ResolvedStyleQuery(property.clone()));
-
         let document = self.Document();
         document
             .animation_manager()
-            .dirty_transform_animation_nodes_for_query(no_gc);
+            .dirty_transform_animation_nodes_for_query(cx.no_gc());
         let timeline = document.current_animation_timeline_value();
         let epoch = self.layout_epoch.get();
         let cache_key = if pseudo.is_none() {
@@ -3706,7 +3703,7 @@ impl Window {
         // round trips for every unique query arriving in a clean state,
         // which is the dominant boot-storm shape.
         if document.has_pending_style_invalidation() {
-            self.layout_reflow_deprecated(QueryMsg::ResolvedStyleQuery(property.clone()));
+            self.layout_reflow(cx, QueryMsg::ResolvedStyleQuery(property.clone()));
         }
 
         // Re-read the validity inputs AFTER the flush: the reflow above may

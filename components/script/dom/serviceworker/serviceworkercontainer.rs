@@ -552,7 +552,8 @@ impl ServiceWorkerContainerMethods<crate::DomTypeHolder> for ServiceWorkerContai
     }
 
     /// <https://w3c.github.io/ServiceWorker/#dom-serviceworkercontainer-getregistrations>
-    fn GetRegistrations(&self, realm: &mut CurrentRealm) -> RootedPromise {
+    fn GetRegistrations(&self, cx: &mut JSContext) -> RootedPromise {
+        let realm = &mut js::realm::CurrentRealm::assert(cx);
         // Step 1: Let client be this’s service worker client.
         let global = self.global();
 

@@ -137,7 +137,5 @@ pub(crate) struct ElementRareData {
     /// > Its reflected target has an explicitly set attr-element, which is a weak reference to an
     /// > element or null. It is initially null.
     pub(crate) explicitly_set_attr_elements:
-        HashMapTracedValues<LocalName, Dom<Element>, FxBuildHasher>,
-
         HashMapTracedValues<LocalName, WeakRef<Element>, FxBuildHasher>,
 }

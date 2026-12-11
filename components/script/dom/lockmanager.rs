@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
 use dom_struct::dom_struct;
-use js::realm::CurrentRealm;
+use js::context::JSContext;
 use js::rust::HandleValue as SafeHandleValue;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
 
@@ -132,7 +132,7 @@ struct ReleaseHandler {
 impl js::gc::Rootable for ReleaseHandler {}
 
 impl Callback for ReleaseHandler {
-    fn callback(&self, _cx: &mut CurrentRealm, _v: SafeHandleValue) {
+    fn callback(&self, _cx: &mut js::realm::CurrentRealm, _v: SafeHandleValue) {
         release(&self.origin, &self.name, &self.client);
     }
 }
@@ -203,7 +203,7 @@ impl LockManager {
 /// release reaction onto the returned promise, and chain it into the outer
 /// promise. Runs on the owning script thread.
 fn complete_acquisition(
-    realm: &mut CurrentRealm,
+    realm: &mut JSContext,
     global: &GlobalScope,
     name: &str,
     mode: LockMode,
@@ -211,6 +211,7 @@ fn complete_acquisition(
     outer_promise: &RootedPromise,
     grant_lock: bool,
 ) {
+        let realm = &mut js::realm::CurrentRealm::assert(realm);
     let immutable_origin = global.origin().immutable().clone();
     let origin = immutable_origin.ascii_serialization();
     let client = format!("{}", global.pipeline_id());
@@ -320,28 +321,31 @@ impl LockManagerMethods<crate::DomTypeHolder> for LockManager {
     /// <https://w3c.github.io/web-locks/#dom-lockmanager-request>
     fn Request(
         &self,
-        realm: &mut CurrentRealm,
+        realm: &mut JSContext,
         name: DOMString,
         callback: RootedCallback<LockGrantedCallback>,
     ) -> Fallible<RootedPromise> {
+        let realm = &mut js::realm::CurrentRealm::assert(realm);
         let default_options = LockOptions::default();
         self.request_common(realm, name, &default_options, callback)
     }
 
     fn Request_(
         &self,
-        realm: &mut CurrentRealm,
+        realm: &mut JSContext,
         name: DOMString,
         options: Option<&LockOptions>,
         callback: RootedCallback<LockGrantedCallback>,
     ) -> Fallible<RootedPromise> {
+        let realm = &mut js::realm::CurrentRealm::assert(realm);
         let default_options = LockOptions::default();
         let options = options.unwrap_or(&default_options);
         self.request_common(realm, name, options, callback)
     }
 
     /// <https://w3c.github.io/web-locks/#dom-lockmanager-query>
-    fn Query(&self, realm: &mut CurrentRealm) -> Fallible<RootedPromise> {
+    fn Query(&self, realm: &mut JSContext) -> Fallible<RootedPromise> {
+        let realm = &mut js::realm::CurrentRealm::assert(realm);
         let global = self.global();
         let promise = Promise::new_in_realm(realm);
         let registry = REGISTRY.lock().unwrap();
@@ -381,11 +385,12 @@ impl LockManagerMethods<crate::DomTypeHolder> for LockManager {
 impl LockManager {
     fn request_common(
         &self,
-        realm: &mut CurrentRealm,
+        realm: &mut JSContext,
         name: DOMString,
         options: &LockOptions,
         callback: RootedCallback<LockGrantedCallback>,
     ) -> Fallible<RootedPromise> {
+        let realm = &mut js::realm::CurrentRealm::assert(realm);
         let global = self.global();
         let promise = Promise::new_in_realm(realm);
         let (name_string, _reg_mode, outcome) = Self::validate_and_acquire(

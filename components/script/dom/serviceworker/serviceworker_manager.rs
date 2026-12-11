@@ -857,8 +857,13 @@ impl ServiceWorkerManager {
             warn!("Register job for restored registration has no scope things.");
             return;
         };
+        let Some(registration_id) = self.registrations.get(&scope_url).map(|r| r.id) else {
+            warn!("Register job for restored registration has no registration.");
+            return;
+        };
         let (mut new_worker, join_handle, control_sender, context, closing) =
             update_serviceworker(
+                registration_id,
                 self.own_sender.clone(),
                 scope_url.clone(),
                 scope_things,

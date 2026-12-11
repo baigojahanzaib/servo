@@ -1480,11 +1480,10 @@ impl InlineFormattingContextLayout<'_> {
 
         let fragment = Fragment::Positioning(PositioningFragment::new_anonymous(
             self.root_nesting_level.style.clone(),
-            logical_line_rect.size,
+            line_size,
             FragmentChildren(fragments),
             true, /* is_line_box */
         ));
-            line_size,
         self.fragments
             .push(WithLogicalRect::new(fragment, logical_line_rect));
     }
@@ -2774,7 +2773,6 @@ impl InlineContainerState {
         parent_container: Option<&InlineContainerState>,
         default_font: Option<FontRef>,
     ) -> Self {
-        let metrics_type = style.font_metrics_type();
         let typographic_mode = style.typographic_mode();
         let font_metrics = default_font
             .as_ref()
@@ -2918,15 +2916,19 @@ impl InlineContainerState {
     fn resolve_alignment_baseline_for_child(
         &self,
         child_alignment_baseline: AlignmentBaseline,
+        child_baselines: &BaselineSet,
         child_block_size: &LineBlockSizes,
     ) -> Au {
         match child_alignment_baseline {
             AlignmentBaseline::Baseline => {
                 // The `baseline` keyword uses the dominant baseline choice of the parent.
                 let baseline = match self.style.get_dominant_baseline() {
+                    // From <https://drafts.csswg.org/css-inline-3/#valdef-dominant-baseline-auto>:
+                    // > Equivalent to alphabetic in horizontal writing modes and in vertical writing
+                    // > modes when text-orientation is sideways. Equivalent to central in vertical
+                    // > writing modes when text-orientation is mixed or upright.
                     DominantBaseline::Auto
-                        if self.style.writing_mode.is_horizontal() ||
-                            self.style.writing_mode.is_sideways() =>
+                        if self.style.typographic_mode() == TypographicMode::Horizontal =>
                     {
                         AlignmentBaseline::Alphabetic
                     },
@@ -2940,54 +2942,32 @@ impl InlineContainerState {
                     DominantBaseline::Mathematical => AlignmentBaseline::Mathematical,
                     DominantBaseline::Hanging => AlignmentBaseline::Hanging,
                 };
-                self.resolve_alignment_baseline_for_child(baseline, child_block_size)
-            AlignmentBaseline::Alphabetic => {
-                // FIXME(#50198): The alphabetic baseline is typically at zero, but not always.
-                // Blink and WebKit seem to make the same assumption, though.
-                Au::zero()
-            AlignmentBaseline::TextTop => {
-                child_block_size.size_for_baseline_positioning.ascent - self.font_metrics.ascent
-            AlignmentBaseline::Middle => {
-                // "Align the vertical midpoint of the box with the baseline of the parent
-                // box plus half the x-height of the parent."
-                (child_block_size.size_for_baseline_positioning.ascent -
-                    child_block_size.size_for_baseline_positioning.descent -
-                    self.font_metrics.x_height)
-                    .scale_by(0.5)
-            AlignmentBaseline::TextBottom => {
-                self.font_metrics.descent - child_block_size.size_for_baseline_positioning.descent
-            AlignmentBaseline::Central => {
-                // FIXME: This is just a heuristic, halfway between text-top and text-bottom.
-                // It should be between ideographic-over and ideographic-under, assigned to
-                // bsln value 1 in TrueType AAT.
-                (child_block_size.size_for_baseline_positioning.ascent - self.font_metrics.ascent +
-                    self.font_metrics.descent -
-                    child_block_size.size_for_baseline_positioning.descent)
-            AlignmentBaseline::Ideographic |
-            AlignmentBaseline::Mathematical |
-            AlignmentBaseline::Hanging => {
-                todo!("Disabled behind layout.css.baseline-metric.modern.enabled")
-        }
-
-        child_baselines: &BaselineSet,
-                    // From <https://drafts.csswg.org/css-inline-3/#valdef-dominant-baseline-auto>:
-                    // > Equivalent to alphabetic in horizontal writing modes and in vertical writing
-                    // > modes when text-orientation is sideways. Equivalent to central in vertical
-                    // > writing modes when text-orientation is mixed or upright.
-                        if self.style.typographic_mode() == TypographicMode::Horizontal =>
                 self.resolve_alignment_baseline_for_child(
                     baseline,
                     child_baselines,
                     child_block_size,
                 )
+            },
+            AlignmentBaseline::Alphabetic => {
                 child_baselines.alphabetic - self.font_baselines.alphabetic
+            },
+            AlignmentBaseline::TextTop => {
+                child_block_size.size_for_baseline_positioning.ascent - self.font_metrics.ascent
+            },
             AlignmentBaseline::Middle => child_baselines.x_middle - self.font_baselines.x_middle,
+            AlignmentBaseline::TextBottom => {
+                self.font_metrics.descent - child_block_size.size_for_baseline_positioning.descent
+            },
             AlignmentBaseline::Central => child_baselines.central - self.font_baselines.central,
             AlignmentBaseline::Ideographic => {
                 child_baselines.ideographic_under - self.font_baselines.ideographic_under
+            },
             AlignmentBaseline::Mathematical => {
                 child_baselines.mathematical - self.font_baselines.mathematical
+            },
             AlignmentBaseline::Hanging => child_baselines.hanging - self.font_baselines.hanging,
+        }
+    }
 
     fn get_cumulative_baseline_offset_for_child(
         &self,
@@ -3283,7 +3263,7 @@ pub(crate) fn line_height_for_style(
 ) -> Au {
     let font = parent_style.get_font();
     let font_size = font.font_size.computed_size();
-    match font.line_height {
+    let mut line_height = match font.line_height {
         LineHeight::Normal => font_metrics.line_height,
         LineHeight::Number(number) => (font_size * number.0).into(),
         LineHeight::Length(length) => length.0.into(),
@@ -3295,13 +3275,7 @@ pub(super) fn line_height(
     font_metrics: &FontMetrics,
     flags: &InlineContainerStateFlags,
 ) -> Au {
-    let font = parent_style.get_font();
-    let font_size = font.font_size.computed_size();
-    let mut line_height = match font.line_height {
-        LineHeight::Normal => font_metrics.line_height,
-        LineHeight::Number(number) => (font_size * number.0).into(),
-        LineHeight::Length(length) => length.0.into(),
-    };
+    let mut line_height = line_height_for_style(parent_style, font_metrics);
 
     // The line height of a single-line text input's inner text container is clamped to
     // the size of `normal`.

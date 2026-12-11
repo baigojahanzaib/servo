@@ -5,7 +5,7 @@
 use std::cell::Cell;
 
 use dom_struct::dom_struct;
-use js::realm::CurrentRealm;
+use js::context::JSContext;
 use script_bindings::reflector::reflect_dom_object;
 use servo_constellation_traits::ScriptToConstellationMessage;
 
@@ -58,8 +58,8 @@ impl WakeLockSentinelMethods<crate::DomTypeHolder> for WakeLockSentinel {
     }
 
     /// <https://w3c.github.io/screen-wake-lock/#dom-wakelocksentinel-release>
-    fn Release(&self, cx: &mut CurrentRealm) -> RootedPromise {
-        let promise = Promise::new_in_realm(cx);
+    fn Release(&self, cx: &mut JSContext) -> RootedPromise {
+        let promise = Promise::new_in_realm(&mut js::realm::CurrentRealm::assert(cx));
         // Releasing an already-released sentinel must not re-send the message:
         // a duplicate ReleaseWakeLock could drop a *later* acquisition of the
         // same lock type in the constellation's bookkeeping.

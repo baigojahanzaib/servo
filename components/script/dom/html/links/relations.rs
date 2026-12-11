@@ -7,14 +7,8 @@
 use html5ever::local_name;
 use js::context::JSContext;
 use malloc_size_of::malloc_size_of_is_0;
-<<<<<<< HEAD
-use net_traits::request::{Destination, Referrer};
-||||||| 170fe92389a
-use net_traits::request::Referrer;
-=======
 use net_traits::ReferrerPolicy;
-use net_traits::request::Referrer;
->>>>>>> upstream/main
+use net_traits::request::{Destination, Referrer};
 use servo_constellation_traits::{LoadData, LoadOrigin, NavigationHistoryBehavior};
 use style::str::HTML_SPACE_CHARACTERS;
 

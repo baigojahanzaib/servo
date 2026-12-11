@@ -28,14 +28,11 @@ use crate::dom::GlobalScope;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::trace::{CustomTraceable, JSTraceable};
 use crate::dom::document::Document;
-use crate::dom::globalscope::GlobalScope;
 use crate::url::ensure_blob_referenced_by_url_is_kept_alive;
 use crate::dom::html::htmlscriptelement::{SCRIPT_JS_MIMES, script_fetch_request};
 use crate::dom::processingoptions::determine_cors_settings_for_token;
 use crate::fetch::fetch::create_a_potential_cors_request;
 use crate::scripting::fetching_options::{ScriptFetchOptions, ScriptFetchPriority};
-use crate::scripting::fetching_options::ScriptFetchOptions;
-use crate::url::ensure_blob_referenced_by_url_is_kept_alive;
 
 #[derive(JSTraceable, MallocSizeOf)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
@@ -80,7 +77,6 @@ impl Tokenizer {
                     base_url: RefCell::new(None),
                     document_url: document.url(),
                     referrer: global.get_referrer(),
-                    referrer_policy: document.get_referrer_policy(),
                     resource_threads: document.loader().resource_threads().clone(),
                     // Initially we set prefetching to false, and only set it
                     // true after the first script tag, since that is what will
@@ -120,8 +116,6 @@ struct PrefetchSink {
     #[no_trace]
     referrer: Referrer,
     #[no_trace]
-    referrer_policy: ReferrerPolicy,
-    #[no_trace]
     resource_threads: ResourceThreads,
     prefetching: Cell<bool>,
     #[no_trace]
@@ -153,6 +147,7 @@ struct PrefetchSink {
     /// Mutable because `<meta name="referrer">` can rewrite the policy
     /// mid-document, and later preloads must match what the real fetches
     /// will send or the cache keys diverge (double-fetch).
+    #[no_trace]
     referrer_policy_cell: RefCell<ReferrerPolicy>,
     global: Dom<GlobalScope>,
 }

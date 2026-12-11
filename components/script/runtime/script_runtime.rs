@@ -7,6 +7,7 @@
 
 #![expect(dead_code)]
 
+use std::ffi::c_char;
 use std::cell::{Cell, LazyCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};

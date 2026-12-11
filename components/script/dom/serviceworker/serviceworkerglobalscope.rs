@@ -30,7 +30,7 @@ use net_traits::request::{
 use rand::random;
 use script_bindings::interfaces::HasOrigin;
 use servo_base::generic_channel::{GenericReceiver, GenericSend, GenericSender, RoutedReceiver};
-use servo_base::id::{PipelineId, ScriptEventLoopId, ServiceWorkerId};
+use servo_base::id::{PipelineId, ScriptEventLoopId, ServiceWorkerId, ServiceWorkerRegistrationId};
 use servo_config::pref;
 use servo_constellation_traits::{
     ScopeThings, ServiceWorkerMsg, WorkerGlobalScopeInit, WorkerScriptLoadOrigin,
@@ -41,7 +41,6 @@ use servo_base::generic_channel::GenericCallback;
 use servo_url::{MutableOrigin, ServoUrl};
 use style::thread_state::{self, ThreadState};
 
-use crate::dom::CookieStore;
 use crate::dom::abstractworker::WorkerScriptMsg;
 use crate::dom::abstractworkerglobalscope::{WorkerEventLoopMethods, run_worker_event_loop};
 use crate::dom::bindings::codegen::Bindings::ClientBinding::FrameType;
@@ -50,7 +49,10 @@ use crate::dom::bindings::codegen::Bindings::ServiceWorkerGlobalScopeBinding::Se
 use crate::dom::bindings::codegen::Bindings::WorkerBinding::WorkerType;
 use crate::dom::bindings::codegen::UnionTypes::ClientOrServiceWorkerOrMessagePort;
 use crate::dom::bindings::inheritance::Castable;
+use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{DomRoot, MutNullableDom};
+use crate::dom::CookieStore;
+use crate::dom::serviceworker::serviceworkerregistration::ServiceWorkerRegistration;
 use crate::dom::bindings::str::DOMString;
 use crate::dom::bindings::structuredclone;
 use crate::dom::bindings::trace::CustomTraceable;
@@ -73,7 +75,6 @@ use crate::fetch::body::{BodyType, consume_body};
 use crate::dom::fetchevent::FetchEvent;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::{Promise, RootedPromise};
-use crate::dom::serviceworker::serviceworkerregistration::ServiceWorkerRegistration;
 #[cfg(feature = "webgpu")]
 use crate::dom::webgpu::identityhub::IdentityHub;
 use crate::dom::worker::TrustedWorkerAddress;
@@ -197,14 +198,6 @@ pub(crate) struct ServiceWorkerGlobalScope {
     #[no_trace]
     scope_url: ServoUrl,
 
-    /// A receiver of control messages,
-    /// currently only used to signal shutdown.
-    #[no_trace]
-    control_receiver: Receiver<ServiceWorkerControlMsg>,
-
-    #[no_trace]
-    worker_id: ServiceWorkerId,
-
     /// Used to mimic the intent of
     /// <https://w3c.github.io/ServiceWorker/#dfn-containing-service-worker-registration>
     #[no_trace]
@@ -212,6 +205,14 @@ pub(crate) struct ServiceWorkerGlobalScope {
 
     /// <https://cookiestore.spec.whatwg.org/#globals>
     cookie_store: MutNullableDom<CookieStore>,
+
+    /// A receiver of control messages,
+    /// currently only used to signal shutdown.
+    #[no_trace]
+    control_receiver: Receiver<ServiceWorkerControlMsg>,
+
+    #[no_trace]
+    worker_id: ServiceWorkerId,
 }
 
 impl WorkerEventLoopMethods for ServiceWorkerGlobalScope {
@@ -260,7 +261,6 @@ impl ServiceWorkerGlobalScope {
     #[allow(clippy::too_many_arguments)]
     fn new_inherited(
         init: WorkerGlobalScopeInit,
-        registration_id: ServiceWorkerRegistrationId,
         worker_url: ServoUrl,
         from_devtools_receiver: Option<RoutedReceiver<WorkerDevtoolsControlMsg>>,
         runtime: Runtime,
@@ -269,6 +269,7 @@ impl ServiceWorkerGlobalScope {
         time_out_port: Receiver<Instant>,
         swmanager_sender: GenericSender<ServiceWorkerMsg>,
         scope_url: ServoUrl,
+        registration_id: ServiceWorkerRegistrationId,
         control_receiver: Receiver<ServiceWorkerControlMsg>,
         closing: Arc<AtomicBool>,
         font_context: Arc<FontContext>,
@@ -295,17 +296,16 @@ impl ServiceWorkerGlobalScope {
             time_out_port,
             swmanager_sender,
             scope_url,
-            control_receiver,
-            worker_id,
             registration_id,
             cookie_store: Default::default(),
+            control_receiver,
+            worker_id,
         }
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         init: WorkerGlobalScopeInit,
-        registration_id: ServiceWorkerRegistrationId,
         worker_url: ServoUrl,
         from_devtools_receiver: Option<RoutedReceiver<WorkerDevtoolsControlMsg>>,
         runtime: Runtime,
@@ -314,6 +314,7 @@ impl ServiceWorkerGlobalScope {
         time_out_port: Receiver<Instant>,
         swmanager_sender: GenericSender<ServiceWorkerMsg>,
         scope_url: ServoUrl,
+        registration_id: ServiceWorkerRegistrationId,
         control_receiver: Receiver<ServiceWorkerControlMsg>,
         closing: Arc<AtomicBool>,
         font_context: Arc<FontContext>,
@@ -323,7 +324,6 @@ impl ServiceWorkerGlobalScope {
     ) -> DomRoot<ServiceWorkerGlobalScope> {
         let scope = Box::new(ServiceWorkerGlobalScope::new_inherited(
             init,
-            registration_id,
             worker_url,
             from_devtools_receiver,
             runtime,
@@ -332,6 +332,7 @@ impl ServiceWorkerGlobalScope {
             time_out_port,
             swmanager_sender,
             scope_url,
+            registration_id,
             control_receiver,
             closing,
             font_context,
@@ -437,7 +438,6 @@ impl ServiceWorkerGlobalScope {
                 let devtools_enabled = init.to_devtools_sender.is_some();
                 let service_worker_global_scope = ServiceWorkerGlobalScope::new(
                     init,
-                    registration_id,
                     script_url.clone(),
                     devtools_mpsc_port,
                     runtime,
@@ -446,6 +446,7 @@ impl ServiceWorkerGlobalScope {
                     time_out_port,
                     swmanager_sender,
                     scope_url,
+                    registration_id,
                     control_receiver,
                     closing,
                     font_context,
@@ -721,6 +722,10 @@ impl ServiceWorkerGlobalScope {
         ScriptEventLoopSender::ServiceWorker(self.own_sender.clone())
     }
 
+    pub(crate) fn scope_url(&self) -> ServoUrl {
+        self.scope_url.clone()
+    }
+
     fn dispatch_activate(&self, cx: &mut CurrentRealm) {
         let event = ExtendableEvent::new(cx, self, atom!("activate"), false, false);
         let event = (*event).upcast::<Event>();
@@ -760,6 +765,7 @@ impl ServiceWorkerGlobalScope {
                 // Non-promise values resolve immediately per spec's wrapping.
                 state.settled.set(state.settled.get() + 1);
                 continue;
+            }
             rooted!(&in(cx) let obj = val.to_object());
             // waitUntil accepts any value per spec — non-promise objects
             // (thenables, plain objects) resolve immediately. Discriminate
@@ -767,6 +773,9 @@ impl ServiceWorkerGlobalScope {
             // and crashed the whole process on real-world service workers
             // (open.spotify.com) that pass non-promise objects.
             if !unsafe { IsPromiseObject(obj.handle().into()) } {
+                state.settled.set(state.settled.get() + 1);
+                continue;
+            }
             let promise = Promise::new_with_js_promise(cx, obj.handle());
             let global = self.upcast::<GlobalScope>();
             let handler = PromiseNativeHandler::new(
@@ -779,15 +788,25 @@ impl ServiceWorkerGlobalScope {
                     swmanager_sender: self.swmanager_sender.clone(),
                     rejected: false,
                 })),
+                Some(Box::new(InstallSettleHandler {
+                    state: state.clone(),
+                    total,
+                    worker_id,
+                    swmanager_sender: self.swmanager_sender.clone(),
                     rejected: true,
+                })),
             );
             let mut realm = CurrentRealm::assert(cx);
             promise.append_native_handler(&mut realm, &handler);
+        }
         // Zero-promise installs (or all-immediate values) settle synchronously.
         if state.settled.get() == total {
             let _ = self
                 .swmanager_sender
                 .send(ServiceWorkerMsg::InstallEventSettled(worker_id));
+        }
+    }
+}
 
 /// Settlement handler for install-event waitUntil promises. Counts each
 /// settlement; when every promise the event collected has settled, signals
@@ -797,6 +816,7 @@ impl ServiceWorkerGlobalScope {
 struct InstallSettleState {
     settled: std::cell::Cell<usize>,
     failed: std::cell::Cell<bool>,
+}
 
 #[derive(JSTraceable, MallocSizeOf)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
@@ -805,11 +825,14 @@ struct InstallSettleHandler {
     #[ignore_malloc_size_of = "Rc is not measurable"]
     state: std::rc::Rc<InstallSettleState>,
     total: usize,
+    #[no_trace]
     #[ignore_malloc_size_of = "ids are not measurable"]
     worker_id: ServiceWorkerId,
+    #[no_trace]
     #[ignore_malloc_size_of = "channel"]
     swmanager_sender: GenericSender<ServiceWorkerMsg>,
     rejected: bool,
+}
 
 impl Callback for InstallSettleHandler {
     fn callback(&self, _cx: &mut CurrentRealm, _v: js::rust::HandleValue) {
@@ -817,11 +840,13 @@ impl Callback for InstallSettleHandler {
         self.state.settled.set(settled);
         if self.rejected {
             self.state.failed.set(true);
+        }
         if settled == self.total {
+            let _ = self
+                .swmanager_sender
                 .send(ServiceWorkerMsg::InstallEventSettled(self.worker_id));
-
-    pub(crate) fn scope_url(&self) -> ServoUrl {
-        self.scope_url.clone()
+        }
+    }
 }
 
 #[expect(unsafe_code)]
@@ -840,34 +865,12 @@ unsafe extern "C" fn interrupt_callback(cx: *mut RawJSContext) -> bool {
 }
 
 impl ServiceWorkerGlobalScopeMethods<crate::DomTypeHolder> for ServiceWorkerGlobalScope {
-    /// <https://w3c.github.io/ServiceWorker/#service-worker-global-scope-skipwaiting>
-    fn SkipWaiting(&self, cx: &mut CurrentRealm) -> RootedPromise {
-        let promise = Promise::new_in_realm(cx);
-        // Fire-and-forget into the manager: activation is retried bypassing
-        // the no-controlled-clients wait. Deviation from spec: the promise
-        // resolves immediately rather than after activation completes —
-        // wiring the completion signal back is follow-up work; the dominant
-        // real-world usage (fire-and-forget in the install handler) is
-        // unaffected.
-        let _ = self
-            .swmanager_sender
-            .send(ServiceWorkerMsg::SkipWaiting(self.scope_url.clone()));
-        promise.resolve_native(cx, &());
-        promise
-    }
-
-    // https://w3c.github.io/ServiceWorker/#dom-serviceworkerglobalscope-onmessage
-    event_handler!(message, GetOnmessage, SetOnmessage);
-
-    // https://w3c.github.io/ServiceWorker/#dom-serviceworkerglobalscope-onmessageerror
-    event_handler!(messageerror, GetOnmessageerror, SetOnmessageerror);
-
     /// <https://w3c.github.io/ServiceWorker/#dom-serviceworkerglobalscope-registration>
     fn Registration(&self, cx: &mut JSContext) -> DomRoot<ServiceWorkerRegistration> {
         // > The registration getter steps are to return the result of
         // > getting the service worker registration object representing
-        // > this’s service worker’s containing service worker registration
-        // > in this’s relevant settings object.
+        // > this's service worker's containing service worker registration
+        // > in this's relevant settings object.
         let scope_url = self.scope_url();
         self.upcast::<GlobalScope>().get_serviceworker_registration(
             cx,
@@ -888,6 +891,29 @@ impl ServiceWorkerGlobalScopeMethods<crate::DomTypeHolder> for ServiceWorkerGlob
 
     // https://cookiestore.spec.whatwg.org/#dom-serviceworkerglobalscope-oncookiechange
     event_handler!(cookiechange, GetOncookiechange, SetOncookiechange);
+
+    /// <https://w3c.github.io/ServiceWorker/#service-worker-global-scope-skipwaiting>
+    fn SkipWaiting(&self, cx: &mut JSContext) -> RootedPromise {
+        let realm = &mut js::realm::CurrentRealm::assert(cx);
+        let promise = Promise::new_in_realm(realm);
+        // Fire-and-forget into the manager: activation is retried bypassing
+        // the no-controlled-clients wait. Deviation from spec: the promise
+        // resolves immediately rather than after activation completes —
+        // wiring the completion signal back is follow-up work; the dominant
+        // real-world usage (fire-and-forget in the install handler) is
+        // unaffected.
+        let _ = self
+            .swmanager_sender
+            .send(ServiceWorkerMsg::SkipWaiting(self.scope_url.clone()));
+        promise.resolve_native(cx, &());
+        promise
+    }
+
+    // https://w3c.github.io/ServiceWorker/#dom-serviceworkerglobalscope-onmessage
+    event_handler!(message, GetOnmessage, SetOnmessage);
+
+    // https://w3c.github.io/ServiceWorker/#dom-serviceworkerglobalscope-onmessageerror
+    event_handler!(messageerror, GetOnmessageerror, SetOnmessageerror);
 }
 
 /// Fulfilled handler for the respondWith promise: extracts status, headers

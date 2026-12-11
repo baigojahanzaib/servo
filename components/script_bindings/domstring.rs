@@ -1280,23 +1280,21 @@ impl From<&str> for DOMString {
 
 impl From<DOMString> for LocalName {
     fn from(dom_string: DOMString) -> LocalName {
-        if let DOMStringType::Atom(AtomTypes::LocalName(local_name)) = &*dom_string.0.0.borrow() {
+        if let DOMStringType::Atom(AtomTypes::LocalName(local_name)) = &*(*dom_string).0.borrow() {
             local_name.clone()
         } else {
             dom_string.with_str_reference(|string| LocalName::from(string))
         }
-        if let DOMStringType::Atom(AtomTypes::LocalName(local_name)) = &*(*dom_string).0.borrow() {
     }
 }
 
 impl From<&DOMString> for LocalName {
     fn from(dom_string: &DOMString) -> LocalName {
-        if let DOMStringType::Atom(AtomTypes::LocalName(local_name)) = &*dom_string.0.0.borrow() {
+        if let DOMStringType::Atom(AtomTypes::LocalName(local_name)) = &*(**dom_string).0.borrow() {
             local_name.clone()
         } else {
             dom_string.with_str_reference(|string| LocalName::from(string))
         }
-        if let DOMStringType::Atom(AtomTypes::LocalName(local_name)) = &*(**dom_string).0.borrow() {
     }
 }
 

@@ -5,7 +5,7 @@
 use std::sync::LazyLock;
 
 use app_units::Au;
-use fonts::FontMetricsType;
+
 use fonts::TypographicMode;
 use layout_api::{AxesOverflow, LayoutElementType, LayoutNode, LayoutNodeType};
 use malloc_size_of_derive::MallocSizeOf;
@@ -405,8 +405,7 @@ pub(crate) trait ComputedValuesExt {
     /// Whether or not this style causes conditional hanging in inline layout
     /// i.e. if it is `white-space-collapse: preserve` and `text-wrap-mode: wrap`.
     fn white_space_may_hang_conditionally(&self) -> bool;
-    /// Get the [`FontMetricsType`] for these [`ComputedValues`] based on the writing mode.
-    fn font_metrics_type(&self) -> FontMetricsType;
+    /// Get the [`TypographicMode`] for these [`ComputedValues`] based on the writing mode.
     fn typographic_mode(&self) -> TypographicMode;
 }
 
@@ -1241,17 +1240,14 @@ impl ComputedValuesExt for ComputedValues {
             *self.get_text_wrap_mode() == TextWrapMode::Wrap
     }
 
-    fn font_metrics_type(&self) -> FontMetricsType {
-        if self.writing_mode.is_horizontal() || self.writing_mode.is_sideways() {
-            FontMetricsType::Horizontal
-        } else {
-            FontMetricsType::Vertical
-        }
-
     /// <https://www.w3.org/TR/css-writing-modes-3/#typographic-mode>
     fn typographic_mode(&self) -> TypographicMode {
+        if self.writing_mode.is_horizontal() || self.writing_mode.is_sideways() {
             TypographicMode::Horizontal
+        } else {
             TypographicMode::Vertical
+        }
+    }
 }
 
 pub(crate) enum LayoutStyle<'a> {

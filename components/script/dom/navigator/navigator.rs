@@ -459,11 +459,11 @@ impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
     // Chrome; rejects NotSupportedError since no share backend exists.
     fn Share(
         &self,
-        cx: &mut js::realm::CurrentRealm,
+        cx: &mut JSContext,
         _data: &crate::script_bindings::codegen::GenericBindings::NavigatorBinding::ShareData,
     ) -> script_bindings::error::Fallible<crate::dom::promise::promise::RootedPromise> {
         use crate::dom::promise::promise::Promise;
-        let promise = Promise::new_in_realm(cx);
+        let promise = Promise::new_in_realm(&mut js::realm::CurrentRealm::assert(cx));
         promise.reject_error(cx, Error::NotSupported(None));
         Ok(promise)
     }
@@ -557,7 +557,7 @@ impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
     /// <https://w3c.github.io/encrypted-media/#dom-navigator-requestmediakeysystemaccess>
     fn RequestMediaKeySystemAccess(
         &self,
-        cx: &mut js::realm::CurrentRealm,
+        cx: &mut JSContext,
         _key_system: DOMString,
         _supported_configurations: Vec<
             crate::dom::bindings::codegen::Bindings::EncryptedMediaExtensionsBinding::MediaKeySystemConfiguration,
@@ -569,7 +569,7 @@ impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
         // unconditionally during boot and their initialization dies when the
         // method is absent entirely.
         use crate::dom::promise::promise::Promise;
-        let promise = Promise::new_in_realm(cx);
+        let promise = Promise::new_in_realm(&mut js::realm::CurrentRealm::assert(cx));
         promise.reject_error(cx, Error::NotSupported(None));
         promise
     }

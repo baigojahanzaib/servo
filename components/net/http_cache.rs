@@ -406,11 +406,15 @@ impl HttpCache {
         // Byte-denominated budget (sec-spec-eff-4), driven by the
         // network_http_cache_memory_max_bytes pref (64MB default).
         let byte_budget: u64 = pref!(network_http_cache_memory_max_bytes);
-        let (disk_cache, lifecycle) = if pref!(network_http_disk_cache_enabled) {
-            DiskCache::new(assignment)
+
+        let disk_cache = if pref!(network_http_disk_cache_enabled) &&
+            let HttpCacheAssignment::Public(cache_directory) = assignment
+        {
+            DiskCache::new(cache_directory)
         } else {
-            (None, MemoryCacheLifecycle::empty())
+            None
         };
+
         let memory_cache = Cache::with(
             // The first argument estimates resident ITEM count, not bytes.
             // It also sizes eviction-history metadata; passing the raw byte
@@ -451,6 +455,13 @@ impl HttpCache {
         }
     }
 
+    #[cfg(feature = "test-util")]
+    #[expect(missing_docs)]
+    pub fn disk_cache(&self) -> Option<StdArc<DiskCache>> {
+        self.disk_cache.clone()
+    }
+
+
     /// Look up persisted JS bytecode (`JS::Stencil` XDR) for `key` (no-op in private mode).
     pub(crate) async fn get_code_cache(
         &self,
@@ -463,21 +474,23 @@ impl HttpCache {
 
     /// Persist JS bytecode (`JS::Stencil` XDR) for `key` (no-op in private mode).
     pub(crate) async fn put_code_cache(
+        &self,
+        key: &str,
         validator: String,
         build_id: Vec<u8>,
         data: Vec<u8>,
     ) {
         if let Some(disk_cache) = &self.disk_cache {
             disk_cache.put_code_cache(key, validator, build_id, data).await;
+        }
+    }
 
     /// Delete persisted JS bytecode for `key` (no-op in private mode).
     pub(crate) async fn delete_code_cache(&self, key: &str) {
+        if let Some(disk_cache) = &self.disk_cache {
             disk_cache.delete_code_cache(key).await;
-
-    #[cfg(feature = "test-util")]
-    #[expect(missing_docs)]
-    pub fn disk_cache(&self) -> Option<StdArc<DiskCache>> {
-        self.disk_cache.clone()
+        }
+    }
 }
 
 #[derive(Clone)]

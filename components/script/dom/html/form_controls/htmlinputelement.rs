@@ -1151,13 +1151,11 @@ impl HTMLInputElement {
 
     pub(crate) fn internal_value(&self) -> TracedDOMString {
         self.internal_value.borrow().clone()
+    }
 
     pub(crate) fn original_user_input(&self) -> DOMString {
         self.text_input.lock().unwrap().get_content()
-
-
-
-        self.text_input.borrow().get_content()
+    }
 }
 
 impl<'dom> LayoutDom<'dom, HTMLInputElement> {
@@ -1192,7 +1190,15 @@ impl<'dom> LayoutDom<'dom, HTMLInputElement> {
             return None;
         }
         let text_input = element.text_input.lock().unwrap();
-        text_input.selection_for_layout
+        let selection = text_input.selection_for_layout;
+        selection.map(|selection| {
+            let state = self.upcast::<Element>().get_state_for_layout();
+            if state.contains(ElementState::PLACEHOLDER_SHOWN) {
+                RangeAny::collapsed_at(Utf32CodeUnits(0))
+            } else {
+                selection
+            }
+        })
     }
 
     pub(crate) fn checkedness_for_layout(self) -> bool {
@@ -1362,8 +1368,6 @@ impl TextControlElement for HTMLInputElement {
     fn has_active_composition(&self) -> bool {
         self.is_textual_or_password() && self.text_input.lock().unwrap().has_active_composition()
     }
-
-        self.is_textual_or_password() && self.text_input.borrow().has_active_composition()
 
     // https://html.spec.whatwg.org/multipage/#concept-input-apply
     //
@@ -2438,7 +2442,6 @@ impl HTMLInputElement {
             let mut value = Default::default();
             self.sanitize_value(&mut value);
             let mut text_input = self.text_input.lock().unwrap();
-            let mut text_input = self.text_input.safe_borrow_mut(cx.no_gc());
             text_input.set_content(value);
         }
 
