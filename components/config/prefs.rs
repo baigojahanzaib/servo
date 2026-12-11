@@ -76,6 +76,10 @@ pub fn set(preferences: Preferences) {
         preferences.layout_css_display_animations_enabled
     );
     stylo_static_prefs::set_pref!(
+        "layout.css.anchor-positioning.enabled",
+        preferences.layout_css_anchor_positioning_enabled
+    );
+    stylo_static_prefs::set_pref!(
         "layout.css.backdrop-filter.enabled",
         preferences.layout_css_backdrop_filter_enabled
     );
@@ -155,14 +159,11 @@ pub fn set(preferences: Preferences) {
         "layout.css.writing-mode.sideways.enabled",
         preferences.layout_css_writing_mode_enabled
     );
-    stylo_static_prefs::set_pref!(
         "layout.css.writing-mode.text-orientation.enabled",
         preferences.layout_css_writing_mode_text_orientation_enabled
-    );
-    stylo_static_prefs::set_pref!(
         "layout.css.grid-template-subgrid-value.enabled",
         preferences.layout_css_grid_template_subgrid_value_enabled
-    );
+    stylo_static_prefs::set_pref!("layout.css.baseline-metric.modern.enabled", true);
 
     *PREFERENCES.write().unwrap() = preferences;
 

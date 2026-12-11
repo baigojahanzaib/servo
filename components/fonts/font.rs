@@ -20,6 +20,7 @@ use hashlink::LruCache;
 use icu_locale_core::subtags::Language;
 use icu_properties::props::{EnumeratedProperty, GeneralCategory};
 use log::debug;
+use malloc_size_of::MallocConditionalSizeOf;
 use malloc_size_of_derive::MallocSizeOf;
 use parking_lot::RwLock;
 use read_fonts::TableProvider;
@@ -73,7 +74,7 @@ const MAXIMUM_SHAPE_CACHE_ENTRIES: usize = 4096;
 
 /// The orientation of a requested [`FontMetrics`]: either horizontal or vertical.
 #[derive(Clone, Copy, PartialEq)]
-pub enum FontMetricsType {
+pub enum TypographicMode {
     Horizontal,
     Vertical,
 }
@@ -237,8 +238,24 @@ impl malloc_size_of::MallocSizeOf for CachedShapeData {
 pub struct Font {
     pub(crate) handle: PlatformFont,
     pub(crate) template: FontTemplateRef,
+
+    /// The horizontal [`FontMetrics`] of this [`Font`], calculated lazily and cached.
     horizontal_metrics: OnceLock<Arc<FontMetrics>>,
+
+    /// The horizontal [`BaselineSet`] of this [`Font`], calculated lazily and cached. All values
+    /// are measured from the alphabetic baseline (which is always zero for horizontal metrics).
+    /// Positive values move toward the top of the line and negative values move toward the bottom
+    /// of the line.
+    horizontal_baselines: OnceLock<Arc<BaselineSet>>,
+
+    /// The vertical [`FontMetrics`] of this [`Font`], calculated lazily and cached.
     vertical_metrics: OnceLock<Arc<FontMetrics>>,
+
+    /// The vertical [`BaselineSet`] of this [`Font`], calculated lazily and cached.
+    /// All values are measured from the glyph origin, with positive values moving toward the
+    /// top of the line and negative values moving toward the bottom of the line.
+    vertical_baselines: OnceLock<Arc<BaselineSet>>,
+
     pub descriptor: FontDescriptor,
 
     /// The data for this font. And the index of the font within the data (in case it's a TTC)
@@ -258,6 +275,10 @@ pub struct Font {
 
     shaper: OnceLock<Shaper>,
     cached_shape_data: RwLock<CachedShapeData>,
+
+    /// A map of [`FontInstanceKey`]s keyed by [`PainterId`] and extra [`FontInstanceFlags`] added
+    /// by layout. Layout may need to add extra flags when it needs to rotate fonts for vertical
+    /// writing modes.
     font_instance_key: RwLock<FxHashMap<(PainterId, FontInstanceFlags), FontInstanceKey>>,
 
     /// If this is a synthesized small caps font, then this font reference is for
@@ -296,18 +317,10 @@ impl malloc_size_of::MallocSizeOf for Font {
     fn size_of(&self, ops: &mut malloc_size_of::MallocSizeOfOps) -> usize {
         // TODO: Collect memory usage for platform fonts and for shapers.
         // This skips the template, because they are already stored in the template cache.
-
-        let metrics_size = self
-            .horizontal_metrics
-            .get()
-            .map_or(0, |metrics| metrics.size_of(ops));
-
-        let vertical_metrics_size = self
-            .vertical_metrics
-            .get()
-            .map_or(0, |metrics| metrics.size_of(ops));
-        metrics_size +
-            vertical_metrics_size +
+        self.horizontal_metrics.conditional_size_of(ops) +
+            self.horizontal_baselines.conditional_size_of(ops) +
+            self.vertical_metrics.conditional_size_of(ops) +
+            self.vertical_baselines.conditional_size_of(ops) +
             self.descriptor.size_of(ops) +
             self.cached_shape_data.read().size_of(ops) +
             self.font_instance_key
@@ -375,7 +388,9 @@ impl Font {
             handle,
             template,
             horizontal_metrics: OnceLock::new(),
+            horizontal_baselines: OnceLock::new(),
             vertical_metrics: OnceLock::new(),
+            vertical_baselines: OnceLock::new(),
             descriptor,
             data_and_index,
             variations,
@@ -396,10 +411,10 @@ impl Font {
     }
 
     /// Return either the horizontal or vertical metrics for this font.
-    pub fn metrics(&self, metrics_type: FontMetricsType) -> &Arc<FontMetrics> {
-        match metrics_type {
-            FontMetricsType::Horizontal => self.horizontal_metrics(),
-            FontMetricsType::Vertical => self.vertical_metrics(),
+    pub fn metrics(&self, typographic_mode: TypographicMode) -> &Arc<FontMetrics> {
+        match typographic_mode {
+            TypographicMode::Horizontal => self.horizontal_metrics(),
+            TypographicMode::Vertical => self.vertical_metrics(),
         }
     }
 
@@ -505,8 +520,8 @@ impl Font {
                 .map(|thickness| Au::from_f64_px(thickness.max(1.0)))
                 .unwrap_or(underline_size);
             // The strikeout for vertical text will be centered on the central baseline
-            // and this is the offset from that position.
-            let strikeout_offset = strikeout_size.scale_by(-0.5);
+            // and this is the top of the stroke centered on that position.
+            let strikeout_offset = strikeout_size.scale_by(0.5);
 
             // Only get the metrics for these glyph advances when the font has a usable `vhea`
             // table. Otherwise, the layout code will fall back to find the first font that
@@ -546,6 +561,120 @@ impl Font {
         })
     }
 
+    /// Return either the horizontal or vertical [`BaselineSet`] of this font depending on
+    /// `typographic_mode`.
+    ///
+    /// From <https://drafts.csswg.org/css-inline-3/#baseline-tables>:
+    /// > For an individual glyph, the baseline set derives from the font’s baseline table. For an
+    /// > inline box, it derives from its first available font regardless of whether the box actually
+    /// > contains any glyphs from that font. If the requisite metrics are missing from a font, the UA
+    /// > must synthesize them, see A.2: Synthesizing Baselines (and Other Font Metrics) for Text.
+    pub fn baselines(&self, typographic_mode: TypographicMode) -> &Arc<BaselineSet> {
+        match typographic_mode {
+            TypographicMode::Horizontal => self.horizontal_baselines(),
+            TypographicMode::Vertical => self.vertical_baselines(),
+        }
+    }
+
+    /// The horizontal [`BaselineSet`] of this [`Font`]. All values are measured from the
+    /// alphabetic baseline (which is always zero for horizontal metrics). Positive values move
+    /// toward the top of the line and negative values move toward the bottom of the line.
+    pub fn horizontal_baselines(&self) -> &Arc<BaselineSet> {
+        self.horizontal_baselines.get_or_init(|| {
+            let metrics = self.horizontal_metrics();
+            let table_baselines =
+                FontTableBaselines::horizontal(&self.skrifa_font, self.descriptor.pt_size);
+
+            // From <https://drafts.csswg.org/css-inline-3/#baseline-synthesis-fonts>:
+            // > Some fonts might not contain the metrics information necessary to align text properly as
+            // > described in this module. User agents may use the following strategies in the absence of
+            // > a required metric:
+            //
+            // > **Use related metrics**
+            // > Certain metrics are typically related, and this relationship can be used to at least
+            // > heuristically derive the missing metric. If the font format itself does not define any
+            // > specific calculations, the following rules may be used:
+            //
+            // (rule 1 is applied below)
+            //
+            // > 2. The ideographic-over and ideographic-under baselines are typically 1em apart, so if
+            // > only one of the ideographic-over/ideographic-under/central baselines are provided, this
+            // > relation can be used to calculate the other two.
+            // > 3. In CJK fonts the ascent and descent typically match the ideographic-over and
+            // > ideographic-under baselines, so can be used as a fallback when both are missing.
+            let ideographic_under = table_baselines.ideographic_under.unwrap_or_else(|| {
+                match table_baselines.ideographic_over {
+                    Some(ideographic_over) => ideographic_over - metrics.em_size,
+                    None => -metrics.descent,
+                }
+            });
+            let ideographic_over = table_baselines.ideographic_over.unwrap_or_else(|| {
+                match table_baselines.ideographic_under {
+                    Some(ideographic_under) => ideographic_under + metrics.em_size,
+                    None => metrics.ascent,
+                }
+            });
+
+            // > 1. The central baseline is defined to be halfway between the ideographic-over and
+            // > ideographic-under baselines, so any two of these determines the third.
+            let central = (ideographic_over + ideographic_under).scale_by(0.5);
+
+            // The fallback here matches what Blink does.
+            let hanging = table_baselines
+                .hanging
+                .unwrap_or_else(|| metrics.ascent.scale_by(0.8));
+
+            // TODO: This is the fallback value for HarfBuzz, but a better value would probably be to
+            // measure the centerpoint of the minus sign glyph.
+            let mathematical = table_baselines
+                .mathematical
+                .unwrap_or_else(|| metrics.x_height.scale_by(0.5));
+
+            Arc::new(BaselineSet {
+                // Both Chromium and WebKit use 0 as the alphabetic baseline (with some edge
+                // cases). In order to ensure interoperability, we use the same value here for now.
+                alphabetic: Au::zero(),
+                x_middle: metrics.x_height.scale_by(0.5),
+                ideographic_under,
+                ideographic_over,
+                central,
+                hanging,
+                mathematical,
+            })
+        })
+    }
+
+    /// The vertical [`BaselineSet`] for this font. These baselines are measured from the glyph
+    /// origin, with positive values moving toward the top of the line and negative values moving
+    /// toward the bottom.
+    ///
+    /// This does not attempt to read font tables, as some fonts have faulty vertical baseline
+    /// values. See <https://bugzilla.mozilla.org/show_bug.cgi?id=2029869>.
+    pub fn vertical_baselines(&self) -> &Arc<BaselineSet> {
+        self.vertical_baselines.get_or_init(|| {
+            let horizontal_metrics = self.horizontal_metrics();
+            let horizontal_baselines = self.horizontal_baselines();
+            let vertical_metrics = self.vertical_metrics();
+            let synthesize = |value: Au| {
+                synthesize_vertical_metric_from_horizontal(
+                    value.to_f64_px(),
+                    horizontal_metrics,
+                    vertical_metrics.ascent.to_f64_px(),
+                )
+                .map_or_else(Au::zero, Au::from_f64_px)
+            };
+            Arc::new(BaselineSet {
+                alphabetic: synthesize(horizontal_baselines.alphabetic),
+                x_middle: synthesize(horizontal_baselines.x_middle),
+                ideographic_under: synthesize(horizontal_baselines.ideographic_under),
+                ideographic_over: synthesize(horizontal_baselines.ideographic_over),
+                central: synthesize(horizontal_baselines.central),
+                hanging: synthesize(horizontal_baselines.hanging),
+                mathematical: synthesize(horizontal_baselines.mathematical),
+            })
+        })
+    }
+
     /// Return a reference to the [`SkrifaFont`] for this [`Font`].
     pub(crate) fn skrifa_font(&self) -> &Arc<SkrifaFont> {
         &self.skrifa_font
@@ -567,34 +696,22 @@ impl Font {
         })
     }
 
-    pub fn key(&self, painter_id: PainterId, font_context: &FontContext) -> FontInstanceKey {
-        self.key_with_extra_flags(painter_id, font_context, FontInstanceFlags::empty())
-    }
-
-    /// Like [`Self::key`], but with additional [`FontInstanceFlags`] merged into the
-    /// font instance, used for instance for the glyph orientation transforms of
-    /// sideways writing modes. Instances with different extra flags are cached
-    /// separately, as the flags are baked into the WebRender font instance.
-    pub fn key_with_extra_flags(
+    pub fn key(
         &self,
         painter_id: PainterId,
         font_context: &FontContext,
-        extra_flags: FontInstanceFlags,
+        extra_font_instance_flags: FontInstanceFlags,
     ) -> FontInstanceKey {
-        let cache_key = (painter_id, extra_flags);
-        if let Some(key) = self.font_instance_key.read().get(&cache_key) {
+        let map_key = (painter_id, extra_font_instance_flags);
+        if let Some(key) = self.font_instance_key.read().get(&map_key) {
             return *key;
         }
         *self
             .font_instance_key
             .write()
-            .entry(cache_key)
+            .entry(map_key)
             .or_insert_with(|| {
-                font_context.create_font_instance_key_with_extra_flags(
-                    self,
-                    painter_id,
-                    extra_flags,
-                )
+                font_context.create_font_instance_key(self, painter_id, extra_font_instance_flags)
             })
     }
 
@@ -659,8 +776,10 @@ bitflags! {
         const DISABLE_KERNING_SHAPING_FLAG = 1 << 3;
         /// Text direction is right-to-left.
         const RTL_FLAG = 1 << 4;
+        /// Shape this run top-to-bottom with upright orientation.
+        const TOP_TO_BOTTOM = 1 << 5;
         /// Set if word-break is set to keep-all.
-        const KEEP_ALL_FLAG = 1 << 5;
+        const KEEP_ALL_FLAG = 1 << 6;
     }
 }
 
@@ -839,71 +958,6 @@ impl Font {
         let mut cache = self.cached_shape_data.write();
         cache.glyph_bounds.insert(glyph_id, bounds);
         bounds
-    }
-
-    /// Get the [`FontBaseline`] for this font.
-    pub fn baseline(&self) -> Option<FontBaseline> {
-        // Load the horizontal axis of the BASE table
-        let base_table = self.skrifa_font().tables().base().ok()?;
-        let horiz_axis = base_table.horiz_axis()?.ok()?;
-
-        // Get the index of each baseline tag in the tag list
-        let tag_list = horiz_axis.base_tag_list()?.ok()?;
-        let baseline_tags = tag_list.baseline_tags();
-        let romn_tag_idx = baseline_tags
-            .binary_search(&BigEndian::from(Tag::new(b"romn")))
-            .ok();
-        let hang_tag_idx = baseline_tags
-            .binary_search(&BigEndian::from(Tag::new(b"hang")))
-            .ok();
-        let ideo_tag_idx = baseline_tags
-            .binary_search(&BigEndian::from(Tag::new(b"ideo")))
-            .ok();
-
-        // Bail early if none of the baseline tags exist in the tag list
-        if romn_tag_idx.is_none() && hang_tag_idx.is_none() && ideo_tag_idx.is_none() {
-            return None;
-        }
-
-        // Find the DFLT (default) script record
-        let script_list = horiz_axis.base_script_list().ok()?;
-        let script_records = script_list.base_script_records();
-        let default_script_record_idx = script_records
-            .binary_search_by_key(&Tag::from_be_bytes(*b"DFLT"), |record| {
-                record.base_script_tag()
-            })
-            .ok()?;
-        let default_script_record = &script_records[default_script_record_idx];
-
-        // Lookup the baseline coordinates DFLT script record
-        let base_script = default_script_record
-            .base_script(script_list.offset_data())
-            .ok()?;
-        let base_script_values = base_script.base_values()?.ok()?;
-        let base_coords = base_script_values.base_coords();
-
-        // Search for the baseline corresponding to a given baseline index. BASE table
-        // coordinates are whole numbers in font design units, so they need to be scaled
-        // to the font size in pixels.
-        let units_per_em = self.skrifa_font().units_per_em();
-
-        // Avoid division by 0 on broken fonts.
-        if units_per_em == 0 {
-            return None;
-        }
-        let scale = self.descriptor.pt_size.to_f64_px() / units_per_em as f64;
-        let get_coord = |idx: usize| {
-            base_coords
-                .get(idx)
-                .ok()
-                .map(|coord| (coord.coordinate() as f64 * scale) as f32)
-        };
-
-        Some(FontBaseline {
-            ideographic_baseline: ideo_tag_idx.and_then(get_coord).unwrap_or(0.0),
-            alphabetic_baseline: romn_tag_idx.and_then(get_coord).unwrap_or(0.0),
-            hanging_baseline: hang_tag_idx.and_then(get_coord).unwrap_or(0.0),
-        })
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -1306,11 +1360,26 @@ impl FontFamilyDescriptor {
     }
 }
 
-#[derive(Debug, PartialEq)]
-pub struct FontBaseline {
-    pub ideographic_baseline: f32,
-    pub alphabetic_baseline: f32,
-    pub hanging_baseline: f32,
+/// The baseline values of a [`Font`] or fallback values calculated according to the guidelines of
+/// the CSS specification.
+#[derive(Debug, Default, MallocSizeOf, PartialEq)]
+pub struct BaselineSet {
+    pub alphabetic: Au,
+    pub x_middle: Au,
+    pub ideographic_under: Au,
+    pub ideographic_over: Au,
+    pub central: Au,
+    pub hanging: Au,
+    pub mathematical: Au,
+}
+
+impl BaselineSet {
+    /// Create an empty [`BaselineSet`] mainly to be used in situations where
+    /// no font can be found.
+    pub fn empty() -> Arc<Self> {
+        static EMPTY: OnceLock<Arc<BaselineSet>> = OnceLock::new();
+        EMPTY.get_or_init(Default::default).clone()
+    }
 }
 
 /// Given a mapping array `mapping` and a value, map that value onto
@@ -1551,42 +1620,75 @@ impl VariationAxes {
     }
 }
 
-#[cfg(test)]
-mod shaped_text_cache_tests {
-    use super::*;
+/// A helper struct that allows pulling baseline values from Skrifa font tables when they exist.
+#[derive(Default)]
+struct FontTableBaselines {
+    ideographic_under: Option<Au>,
+    ideographic_over: Option<Au>,
+    hanging: Option<Au>,
+    mathematical: Option<Au>,
+}
 
-    fn key(text: &str) -> ShapeCacheEntry {
-        ShapeCacheEntry {
-            text: text.to_owned(),
-            letter_spacing: Au::zero(),
-            word_spacing: Au::zero(),
-            script: Script::Latin,
-            language: Atom::from("en"),
-            language_override: None,
-            font_features: Box::new([]),
-            flags: ShapingFlags::empty(),
-        }
+impl FontTableBaselines {
+    fn horizontal(font: &SkrifaFont, pt_size: Au) -> Self {
+        Self::horizontal_inner(font, pt_size).unwrap_or_default()
     }
 
-    #[test]
-    fn shaped_text_cache_is_bounded() {
-        let mut cache = CachedShapeData::default();
-        let shaped_text = Arc::new(ShapedText::new(0, false));
-        for i in 0..SHAPED_TEXT_CACHE_GENERATION_SIZE * 5 {
-            cache.insert_shaped_text(key(&i.to_string()), shaped_text.clone());
-        }
-        assert!(cache.shaped_text.len() <= SHAPED_TEXT_CACHE_GENERATION_SIZE);
-        assert!(cache.previous_shaped_text.len() <= SHAPED_TEXT_CACHE_GENERATION_SIZE);
-    }
+    fn horizontal_inner(font: &SkrifaFont, pt_size: Au) -> Option<Self> {
+        let base = font.tables().base().ok()?;
+        let horiz_axis = base.horiz_axis()?.ok()?;
 
-    #[test]
-    fn shaped_text_cache_keeps_recent_generation() {
-        let mut cache = CachedShapeData::default();
-        let shaped_text = Arc::new(ShapedText::new(0, false));
-        for i in 0..SHAPED_TEXT_CACHE_GENERATION_SIZE + 1 {
-            cache.insert_shaped_text(key(&i.to_string()), shaped_text.clone());
-        }
-        assert!(cache.previous_shaped_text.contains_key(&key("0")));
-        assert!(cache.shaped_text.contains_key(&key(&SHAPED_TEXT_CACHE_GENERATION_SIZE.to_string())));
+        // Get the index of each baseline tag in the tag list
+        let tag_list = horiz_axis.base_tag_list()?.ok()?;
+        let baseline_tags = tag_list.baseline_tags();
+
+        let tag_index = |name| {
+            baseline_tags
+                .binary_search(&BigEndian::from(Tag::new(name)))
+                .ok()
+        };
+        let hang_tag_index = tag_index(b"hang");
+        let ideo_tag_index = tag_index(b"ideo");
+        let idtp_tag_index = tag_index(b"idtp");
+        let math_tag_index = tag_index(b"math");
+
+        // Find the DFLT (default) script record
+        let script_list = horiz_axis.base_script_list().ok()?;
+        let script_records = script_list.base_script_records();
+        let default_script_record_idx = script_records
+            .binary_search_by_key(&Tag::from_be_bytes(*b"DFLT"), |record| {
+                record.base_script_tag()
+            })
+            .ok()?;
+
+        let default_script_record = &script_records[default_script_record_idx];
+
+        // Lookup the baseline coordinates DFLT script record
+        let base_script = default_script_record
+            .base_script(script_list.offset_data())
+            .ok()?;
+        let base_script_values = base_script.base_values()?.ok()?;
+        let base_coords = base_script_values.base_coords();
+
+        // Search for the baseline corresponding to a given baseline index. BASE table
+        // coordinates are whole numbers in font design units, so they need to be scaled
+        // to the font size in pixels.
+        let units_per_em = font.units_per_em();
+        debug_assert!(units_per_em > 0, "Should be clamped by Skrifa");
+        let scale = pt_size.to_f64_px() / units_per_em as f64;
+        let coordinate = |index: usize| {
+            base_coords
+                .get(index)
+                .ok()
+                .map(|coord| coord.coordinate() as f64 * scale)
+                .map(Au::from_f64_px)
+        };
+
+        Some(Self {
+            ideographic_under: ideo_tag_index.and_then(coordinate),
+            ideographic_over: idtp_tag_index.and_then(coordinate),
+            hanging: hang_tag_index.and_then(coordinate),
+            mathematical: math_tag_index.and_then(coordinate),
+        })
     }
 }

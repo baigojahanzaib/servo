@@ -13,8 +13,6 @@ use pixels::{EncodedImageType, Snapshot};
 use rustc_hash::FxHashMap;
 use script_bindings::cell::{DomRefCell, Ref};
 #[cfg(feature = "webgl")]
-use script_bindings::inheritance::Castable;
-#[cfg(feature = "webgl")]
 use script_bindings::reflector::DomObject;
 use script_bindings::reflector::reflect_dom_object_with_proto;
 use script_bindings::structuredclone::StructuredData;
@@ -52,7 +50,7 @@ use crate::dom::imagebitmaprenderingcontext::ImageBitmapRenderingContext;
 use crate::dom::offscreencanvasrenderingcontext2d::OffscreenCanvasRenderingContext2D;
 use crate::dom::promise::Promise;
 #[cfg(feature = "webgl")]
-use crate::dom::types::{WebGLRenderingContext, Window};
+use crate::dom::types::WebGLRenderingContext;
 #[cfg(feature = "webgl")]
 use crate::dom::webgl::webgl2renderingcontext::WebGL2RenderingContext;
 
@@ -284,9 +282,9 @@ impl OffscreenCanvas {
                 self.apply_shared_image_key(&new_context);
                 *self.context.safe_borrow_mut(cx.no_gc()) = Some(new_context);
 
-                // Step 3. Return context.
-                context
-            })
+            // Step 3. Return context.
+            context
+        })
     }
 
     #[cfg(feature = "webgl")]
@@ -325,9 +323,9 @@ impl OffscreenCanvas {
                         Some(new_context)
                     };
 
-                // Step 3. Return context.
-                context
-            })
+            // Step 3. Return context.
+            context
+        })
     }
 
     /// Whether this canvas composites into a document somewhere: either it is

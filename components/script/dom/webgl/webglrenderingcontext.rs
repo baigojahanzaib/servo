@@ -62,8 +62,7 @@ use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{DomOnceCell, DomRoot, MutNullableDom};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::event::{Event, EventBubbles, EventCancelable};
-use crate::dom::GlobalScope;
-use crate::dom::node::NodeTraits;
+use crate::dom::globalscope::GlobalScope;
 #[cfg(feature = "webxr")]
 use crate::dom::promise::Promise;
 use crate::dom::webgl::extensions::WebGLExtensions;
@@ -233,14 +232,15 @@ impl WebGLRenderingContext {
             Some(chan) => chan,
             None => return Err("WebGL initialization failed early on".into()),
         };
+        let webview_id = match global.webview_id() {
+            Some(webview_id) => webview_id,
+            None => return Err("WebGL initialization failed: no WebViewId".into()),
+        };
 
         let (sender, receiver) = webgl_channel().unwrap();
         webgl_chan
             .send(WebGLMsg::CreateContext(
-                global
-                    .webview_id()
-                    .expect("webgl context creation requires a webview")
-                    .into(),
+                webview_id.into(),
                 webgl_version,
                 size,
                 attrs,
@@ -2340,11 +2340,13 @@ impl CanvasContext for WebGLRenderingContext {
         }
 
         // Dirtying the canvas is unnecessary if we're actively displaying immersive
-        // XR content right now.
-        if let Some(window) = self.global().downcast::<Window>() {
-            if window.in_immersive_xr_session() {
-                return;
-            }
+        // XR content right now. Offscreen contexts/workers have no window.
+        if self
+            .global()
+            .downcast::<Window>()
+            .is_some_and(|window| window.in_immersive_xr_session())
+        {
+            return;
         }
 
         self.canvas.mark_as_dirty();
@@ -5306,20 +5308,11 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
             format,
             data_type,
         );
-        let TexImage2DValidatorResult {
-            texture,
-            target,
-            level,
-            format,
-            data_type,
-            ..
-        } = match validator.validate() {
-            Ok(result) => result,
-            Err(_) => return Ok(()), // NB: The validator sets the correct error for us.
-        };
-
-        self.tex_sub_image_2d(
-            texture, target, level, xoffset, yoffset, format, data_type, 1, pixels,
+        self.upload_tex_sub_image_2d(
+            validator,
+            Point2D::new(xoffset, yoffset),
+            Point2D::zero(),
+            pixels,
         );
         Ok(())
     }

@@ -483,6 +483,7 @@ class Descriptor(DescriptorProvider):
         config.maxProtoChainLength = max(config.maxProtoChainLength, len(self.prototypeChain))
         self.implicitCxSetters = desc.get("implicitCxSetters", "Element" in self.prototypeChain)
         self.implicitNoGCGetters = desc.get("implicitNoGCGetters", False)
+        self.implicitCxGetters = desc.get("implicitCxGetters", False)
 
         self._binaryNames = desc.get("binaryNames", {})
         self._binaryNames.setdefault(("__legacycaller", False), "LegacyCall")

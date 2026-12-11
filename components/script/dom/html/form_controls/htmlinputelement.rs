@@ -1151,11 +1151,13 @@ impl HTMLInputElement {
 
     pub(crate) fn internal_value(&self) -> TracedDOMString {
         self.internal_value.borrow().clone()
-    }
 
     pub(crate) fn original_user_input(&self) -> DOMString {
         self.text_input.lock().unwrap().get_content()
-    }
+
+
+
+        self.text_input.borrow().get_content()
 }
 
 impl<'dom> LayoutDom<'dom, HTMLInputElement> {
@@ -1361,6 +1363,8 @@ impl TextControlElement for HTMLInputElement {
         self.is_textual_or_password() && self.text_input.lock().unwrap().has_active_composition()
     }
 
+        self.is_textual_or_password() && self.text_input.borrow().has_active_composition()
+
     // https://html.spec.whatwg.org/multipage/#concept-input-apply
     //
     // Defines input types to which the select() IDL method applies. These are a superset of the
@@ -1449,6 +1453,7 @@ impl TextControlElement for HTMLInputElement {
             .dirty(cx.no_gc(), NodeDamage::ContentOrHeritage);
         self.upcast::<Node>()
             .add_pending_accessibility_damage(cx.no_gc(), AccessibilityDamage::Node);
+        self.maybe_queue_compositionend_event_for_interrupted_composition();
     }
 
     fn handle_key_reaction(&self, cx: &mut JSContext, action: KeyReaction) {
@@ -2433,6 +2438,7 @@ impl HTMLInputElement {
             let mut value = Default::default();
             self.sanitize_value(&mut value);
             let mut text_input = self.text_input.lock().unwrap();
+            let mut text_input = self.text_input.safe_borrow_mut(cx.no_gc());
             text_input.set_content(value);
         }
 

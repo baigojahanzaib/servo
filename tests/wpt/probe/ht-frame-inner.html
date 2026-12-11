@@ -1,0 +1,8 @@
+<!DOCTYPE html><meta charset="utf-8"><body style="margin:0">
+<div id="inner" style="width:150px;height:50px;background:#5aa;font:18px monospace;padding:8px">iframe-button</div>
+<script>
+document.getElementById('inner').addEventListener('click', () => {
+  document.getElementById('inner').textContent = 'CLICKED!';
+  document.getElementById('inner').style.background = '#5a5';
+});
+</script>

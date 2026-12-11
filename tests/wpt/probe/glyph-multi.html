@@ -1,0 +1,10 @@
+<!DOCTYPE html>
+<link rel="stylesheet" type="text/css" href="/tests/fonts/ahem.css">
+<style>
+body { margin: 0; }
+.test { writing-mode: sideways-rl; top: 20px; left: 100px; width: 90px; height: 200px; border: 1px solid red; position: absolute; font: 30px/1 Ahem; color: black; }
+.refframe { position: absolute; top: 20px; left: 300px; width: 90px; height: 200px; border: 1px solid red; }
+.refinner { transform: rotate(90deg) translate(0, -90px); transform-origin: top left; font: 30px/1 Ahem; color: black; position: absolute; top: 0; left: 90px; width: 200px; }
+</style>
+<div class="test">XXXXX XXXXX XXXXX</div>
+<div class="refframe"><div class="refinner">XXXXX<br>XXXXX<br>XXXXX</div></div>

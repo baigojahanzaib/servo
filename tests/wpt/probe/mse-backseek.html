@@ -1,0 +1,33 @@
+<!DOCTYPE html><meta charset="utf-8"><body>
+<video id="v" width="480" height="360" autoplay muted style="background:#444"></video>
+<div id="s" style="font:22px monospace">loading</div>
+<script>
+const v = document.getElementById('v'), s = document.getElementById('s');
+const ms = new MediaSource();
+v.src = URL.createObjectURL(ms);
+const NSEG = 8;
+let seekFired = false, seekDone = '';
+ms.addEventListener('sourceopen', async () => {
+  const sb = ms.addSourceBuffer('video/mp4; codecs="avc1.42E01E"');
+  const init = await (await fetch('frag-init.mp4')).arrayBuffer();
+  sb.appendBuffer(init);
+  let i = 0;
+  const pump = async () => {
+    if (i >= NSEG) { ms.endOfStream(); return; }
+    const seg = await (await fetch(`frag-seg${i}.mp4`)).arrayBuffer();
+    i++;
+    sb.addEventListener('updateend', () => setTimeout(pump, 300), {once:true});
+    sb.appendBuffer(seg);
+  };
+  sb.addEventListener('updateend', () => setTimeout(pump, 100), {once:true});
+});
+v.addEventListener('seeked', () => { seekDone = 'SEEKED-FIRED'; });
+// plain mid-playback backward seek at t>=3.5, well before EOS
+setInterval(()=>{
+  if (!seekFired && v.currentTime > 3.5) {
+    seekFired = true;
+    v.currentTime = 0.5;
+  }
+  s.textContent = `t=${v.currentTime.toFixed(1)} rs=${v.readyState} paused=${v.paused} ${seekDone}`;
+}, 300);
+</script>

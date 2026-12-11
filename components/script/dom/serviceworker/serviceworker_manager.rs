@@ -1123,6 +1123,7 @@ impl ServiceWorkerManager {
                 // TODO: implement all steps precisely.
                 let (new_worker, join_handle, control_sender, context, closing) =
                     update_serviceworker(
+                        registration.id,
                         self.own_sender.clone(),
                         job.scope_url.clone(),
                         scope_things,
@@ -1177,6 +1178,7 @@ fn update_worker_state(
 
 /// <https://w3c.github.io/ServiceWorker/#update-algorithm>
 fn update_serviceworker(
+    registration_id: ServiceWorkerRegistrationId,
     own_sender: GenericSender<ServiceWorkerMsg>,
     scope_url: ServoUrl,
     mut scope_things: ScopeThings,
@@ -1231,6 +1233,7 @@ fn update_serviceworker(
     let closing = Arc::new(AtomicBool::new(false));
 
     let join_handle = ServiceWorkerGlobalScope::run_serviceworker_scope(
+        registration_id,
         scope_things.clone(),
         sender.clone(),
         receiver,

@@ -64,6 +64,8 @@ use servo_base::id::{
     BlobId, BroadcastChannelRouterId, MessagePortId, MessagePortRouterId, PipelineId,
     ServiceWorkerId, ServiceWorkerRegistrationId, TEST_WEBVIEW_ID, WebViewId,
 };
+#[cfg(feature = "webgl")]
+use servo_canvas_traits::webgl::WebGLChan;
 use servo_config::pref;
 use servo_constellation_traits::{
     BlobData, BlobImpl, BroadcastChannelMsg, ConstellationInterest, FileBlob, MessagePortImpl,
@@ -445,6 +447,18 @@ impl GlobalScope {
             return Some(worker.webview_id());
         }
         // TODO: This should only return None for ServiceWorkerGlobalScope.
+        None
+    }
+
+    /// A handle for communicating messages to the WebGL thread, if available.
+    #[cfg(feature = "webgl")]
+    pub(crate) fn webgl_chan(&self) -> Option<WebGLChan> {
+        if let Some(window) = self.downcast::<Window>() {
+            return window.webgl_chan();
+        }
+        if let Some(worker) = self.downcast::<WorkerGlobalScope>() {
+            return worker.webgl_chan();
+        }
         None
     }
 

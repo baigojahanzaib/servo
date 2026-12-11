@@ -289,7 +289,6 @@ impl BoxFragment {
         );
 
         Self {
-            shape_outside_image_rows: None,
             base: BaseFragment::new(base_fragment_info, content_size),
             style: style.into(),
             children,

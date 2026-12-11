@@ -12,7 +12,9 @@ use std::time::{Duration, SystemTime};
 use async_recursion::async_recursion;
 use content_security_policy::percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 #[cfg(feature = "devtools")]
-use devtools_traits::{DevtoolsControlMsg, HttpResponseBody as DevtoolsHttpResponseBody};
+use devtools_traits::DevtoolsControlMsg;
+#[cfg(feature = "devtools")]
+use devtools_traits::HttpResponseBody as DevtoolsHttpResponseBody;
 use embedder_traits::{AuthenticationResponse, GenericEmbedderProxy};
 use futures::{TryFutureExt, TryStreamExt, future};
 use headers::authorization::Basic;
@@ -2445,7 +2447,8 @@ async fn wait_for_inflight_requests(done_chan: &mut DoneChannel, response: &mut 
 
         loop {
             match ch.1.recv().await {
-                Some(Data::ContentLength(_)) | Some(Data::Payload(_, _)) | Some(Data::Error(_)) => {},
+                Some(Data::ContentLength(_)) | Some(Data::Payload(_, _)) | Some(Data::Error(_)) => {
+                },
                 Some(Data::Done) => break, // Return the full response as if it was initially cached as such.
                 Some(Data::Cancelled) => {
                     // The response was cancelled while the fetch was ongoing.
@@ -2850,7 +2853,9 @@ async fn http_network_fetch(
         ) {
             let cancellation_notified =
                 Box::pin(cancellation_listener.clone().cancellation_notified());
+
             let (guard, guard_receiver) = BackpressureGuard::new();
+
             Some(BackpressureState {
                 cancellation_notified,
                 backpressure_receiver: backpressure_receiver.clone(),
@@ -2872,7 +2877,6 @@ async fn http_network_fetch(
             done_sender,
             response_body,
             cancellation_listener,
-            response_aborted,
             backpressure_state,
             timing_ptr2,
             #[cfg(feature = "devtools")]
@@ -2954,7 +2958,6 @@ async fn handle_response_stream(
 
             if let Some(backpressure) = backpressure_state.as_mut() {
                 backpressure.bytes_received += chunk.len() as u64;
-            }
 
             if let ResponseBody::Receiving(ref mut body) = *response_body2.lock() {
                 body.extend_from_slice(&chunk);
@@ -2962,9 +2965,7 @@ async fn handle_response_stream(
                     .as_mut()
                     .and_then(|s| s.guard.take());
                 let _ = done_sender2.send(Data::Payload(chunk, guard));
-            }
 
-            if let Some(backpressure) = backpressure_state.as_mut() {
                 while backpressure.bytes_received >= backpressure.byte_limit {
                     let abort_reason: Option<&str> = tokio::select! {
                         biased;
@@ -2976,37 +2977,18 @@ async fn handle_response_stream(
                                     None
                                 },
                                 Err(_) => Some("Backpressure sender closed (should not happen)")
-                            }
-                        }
                         _ = (&mut backpressure.cancellation_notified) => {
                             Some("Fetch aborted")
-                        }
                         result = &mut backpressure.guard_receiver, if !backpressure.guard_receiver.is_terminated() => {
                             if result.is_ok() {
                                 // Target did not accept responsibility when presented with the first chunk
                                 backpressure.byte_limit = u64::MAX;
-                            }
-                            None
-                        }
                         _ = done_sender2.closed() => {
                             // No point in backpressure if there is no receiver
-                            backpressure.byte_limit = u64::MAX;
-                            None
-                        }
                     };
 
                     if let Some(abort_reason) = abort_reason {
-                        response_aborted.store(true, Ordering::Release);
-                        *response_body2.lock() = ResponseBody::Done(vec![]);
-                        let _ = done_sender2.send(Data::Cancelled);
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::Interrupted,
                             abort_reason,
-                        ));
-                    }
-                }
-            }
-        }
         Ok(())
     }.await.map(|_| {
         debug!("successfully finished response for {:?}", url);
@@ -3014,7 +2996,6 @@ async fn handle_response_stream(
         let mut completed_body = match *body {
             ResponseBody::Receiving(ref mut body) => std::mem::take(body),
             _ => vec![],
-        };
         // This allocation may be retained by the http-cache.
         completed_body.shrink_to_fit();
         // If devtools is disabled avoid cloning, since the result would
@@ -3028,10 +3009,7 @@ async fn handle_response_stream(
                 content_size,
             })
         } else {
-            None
-        };
         *body = ResponseBody::Done(completed_body);
-        #[cfg(feature = "devtools")]
         send_response_values_to_devtools(
             Some(devtools_context.headers),
             devtools_context.status,
@@ -3046,20 +3024,14 @@ async fn handle_response_stream(
         if let std::io::ErrorKind::InvalidData = error.kind() {
             debug!("Content decompression error for {:?}", url);
             let _ = done_sender.send(Data::Error(NetworkError::DecompressionError));
-            let mut body = response_body.lock();
 
             *body = ResponseBody::Done(vec![]);
-        }
         debug!("finished response for {:?}", url);
-        let mut body = response_body.lock();
         // A body stream that errors mid-response is truncated, not complete.
         // Finalizing it as Done poisons the http cache and can permanently wedge
         // pages on truncated js/css. Incomplete entries must never be served or persisted.
         *body = ResponseBody::Empty;
-        timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
-        let _ = done_sender.send(Data::Done);
     });
-}
 
 struct BackpressureState {
     cancellation_notified: Pin<Box<OwnedNotified>>,
@@ -3068,15 +3040,12 @@ struct BackpressureState {
     bytes_received: u64,
     guard: Option<BackpressureGuard>,
     guard_receiver: oneshot::Receiver<()>,
-}
 
-#[cfg(feature = "devtools")]
 struct ResponseDevtoolsContext {
     request: Request,
     status: HttpStatus,
     headers: HeaderMap,
     devtools_chan: Option<crossbeam_channel::Sender<DevtoolsControlMsg>>,
-}
 
 /// Dropping this guard without invoking [`BackpressureGuard::disarm()`] indicates that a consumer
 /// of [Data] is unwilling or unprepared to accept requested backpressure. This will cause bytes to
@@ -3085,7 +3054,6 @@ struct ResponseDevtoolsContext {
 #[derive(Clone)]
 pub struct BackpressureGuard {
     arc: StdArc<Mutex<Option<oneshot::Sender<()>>>>,
-}
 
 impl BackpressureGuard {
     fn new() -> (Self, oneshot::Receiver<()>) {
@@ -3093,23 +3061,30 @@ impl BackpressureGuard {
         (
             Self {
                 arc: StdArc::new(Mutex::new(Some(sender))),
-            },
             receiver,
         )
-    }
 
     pub fn disarm(self) {
         *self.arc.lock() = None;
-    }
-}
 
 impl Drop for BackpressureGuard {
     fn drop(&mut self) {
         if let Some(sender) = StdArc::get_mut(&mut self.arc).and_then(|m| m.lock().take()) {
             let _ = sender.send(());
-        }
-    }
-}
+
+
+
+
+
+
+
+        let completed_body = match *body {
+
+
+
+
+
+
 
 /// [CORS preflight fetch](https://fetch.spec.whatwg.org#cors-preflight-fetch)
 async fn cors_preflight_fetch(request: &Request, context: &FetchContext) -> Response {

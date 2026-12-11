@@ -73,6 +73,7 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use script_bindings::cell::{DomRefCell, Ref};
 use script_bindings::codegen::GenericBindings::NodeBinding::NodeMethods;
 use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethods;
+use script_bindings::codegen::GenericBindings::ElementBinding::ScrollLogicalPosition;
 use script_bindings::dom::UnrootedDom;
 use script_bindings::domstring::TracedDOMString;
 use script_bindings::interfaces::{HasOrigin, WindowHelpers};
@@ -163,7 +164,7 @@ use crate::dom::csp::GlobalCspReporting;
 use crate::dom::css::cssstyledeclaration::{CSSModificationAccess, CSSStyleOwner};
 use crate::dom::css::cssstyleproperties::CSSStyleProperties;
 use crate::dom::customelementregistry::CustomElementRegistry;
-use crate::dom::document::focus::FocusableArea;
+use crate::dom::document::focus::{FocusableArea, FocusableAreaKind};
 use crate::dom::document::{
     AbortReason, AnimationFrameCallback, Document, LocalDescendantNavigablesIterator,
 };
@@ -197,6 +198,7 @@ use crate::dom::performanceresourcetiming::InitiatorType;
 use crate::dom::promise::RootedPromise;
 use crate::dom::reporting::reportingendpoint::{ReportingEndpoint, SendReportsToEndpoints};
 use crate::dom::reporting::reportingobserver::ReportingObserver;
+use crate::dom::scrolling_box::ScrollAxisState;
 use crate::dom::selection::Selection;
 use crate::dom::selection_range::RootedSelectionBoundary;
 use crate::dom::serviceworker::cachestorage::CacheStorage;
@@ -2860,14 +2862,12 @@ impl Window {
         // and aligning the y-coordinate y of the viewport scrolling area with the top of
         // the viewport.
         let scrolling_area = self.scrolling_area_query(cx, None).to_f32();
-        let x = xfinite.clamp(
-            0.0f32.min(scrolling_area.min_x()),
-            0.0f32.max(scrolling_area.max_x() - viewport.width),
+        let scroll_range = scroll_range_for_scrolling_area_and_scrollport(
+            &scrolling_area.to_box2d().cast_unit(),
+            &LayoutRect::from_size(LayoutSize::new(viewport.width, viewport.height)),
         );
-        let y = yfinite.clamp(
-            0.0f32.min(scrolling_area.min_y()),
-            0.0f32.max(scrolling_area.max_y() - viewport.height),
-        );
+        let x = xfinite.clamp(scroll_range.0.x, scroll_range.1.x);
+        let y = yfinite.clamp(scroll_range.0.y, scroll_range.1.y);
 
         // Step 10: If position is the same as the viewport’s current scroll position, and
         // the viewport does not have an ongoing smooth scroll, abort these steps.
@@ -3456,14 +3456,6 @@ impl Window {
         self.reflow(cx, ReflowGoal::LayoutQuery(query_msg));
     }
 
-    /// Trigger a reflow that is required by a certain queries.
-    #[expect(unsafe_code)]
-    pub(crate) fn layout_reflow_deprecated(&self, query_msg: QueryMsg) {
-        // TODO https://github.com/servo/servo/issues/44499
-        let mut cx = unsafe { script_bindings::script_runtime::temp_cx() };
-        self.reflow(&mut cx, ReflowGoal::LayoutQuery(query_msg));
-    }
-
     /// Trigger a reflow in preparation for subsequent queries that don't perform a reflow.
     pub(crate) fn reflow_for_non_flushing_update_the_rendering_queries(&self, cx: &mut JSContext) {
         self.reflow(
@@ -3659,10 +3651,13 @@ impl Window {
     pub(crate) fn resolved_style_query(
         &self,
         no_gc: &NoGC,
+        cx: &mut JSContext,
         element: TrustedNodeAddress,
         pseudo: Option<PseudoElement>,
         property: PropertyId,
     ) -> DOMString {
+        self.layout_reflow(cx, QueryMsg::ResolvedStyleQuery(property.clone()));
+
         let document = self.Document();
         document
             .animation_manager()
@@ -4346,12 +4341,10 @@ impl Window {
             document.dirty_all_nodes(cx.no_gc());
         }
 
-        if !changed_web_fonts.added_font_faces.is_empty() {
-            for new_web_font in changed_web_fonts.added_font_faces {
-                if let Some(font_face) = FontFace::new_for_web_font(cx, self.upcast(), new_web_font)
-                {
-                    fonts.add(cx, font_face);
-                }
+        // Adding each `FontFace` switches the set to loading if needed.
+        for new_web_font in changed_web_fonts.added_font_faces {
+            if let Some(font_face) = FontFace::new_for_web_font(cx, self.upcast(), new_web_font) {
+                fonts.add_css_connected_font_face(cx, &font_face);
             }
         }
     }
@@ -4493,13 +4486,46 @@ impl Window {
             let target_opaque = action_request.target;
             let target = unsafe { from_untrusted_node_address(target_opaque.into()) };
             match action_request.action {
-                Action::Click | Action::Expand | Action::Collapse => {
-                    target.fire_accessibility_pointer_event(cx, atom!("click"));
+                Action::Click => {
+                    target.fire_synthetic_pointer_event_not_trusted(cx, atom!("click"));
                 },
                 Action::Focus => {
-                    target.run_the_focusing_steps(cx, None, FocusTrigger::Script);
+                    let Some(document) = self.document.get() else {
+                        continue;
+                    };
+                    let kind = target
+                        .downcast::<Element>()
+                        .map(|element| Element::focusable_area_kind(element, cx))
+                        .unwrap_or_default();
+                    if kind == FocusableAreaKind::empty() {
+                        // Don't attempt to focus an unfocusable node.
+                        continue;
+                    }
+                    rooted!(&in(cx) let focusable_area = FocusableArea::Node {
+                        node: target.as_traced(),
+                        kind,
+                    });
+                    document
+                        .focus_handler()
+                        .focus(cx, &focusable_area, FocusTrigger::Click)
                 },
-                Action::SetValue | Action::ReplaceSelectedText => {
+                Action::ScrollIntoView => {
+                    let Some(element) = target.downcast::<Element>() else {
+                        continue;
+                    };
+                    element.scroll_into_view_with_options(
+                        cx,
+                        ScrollBehavior::Auto,
+                        ScrollAxisState::new_always_scroll_position(ScrollLogicalPosition::Start),
+                        ScrollAxisState::new_always_scroll_position(ScrollLogicalPosition::Nearest),
+                        None,
+                        None,
+                    );
+                },
+                Action::Expand | Action::Collapse => {
+                    target.fire_accessibility_pointer_event(cx, atom!("click"));
+                },
+Action::SetValue | Action::ReplaceSelectedText => {
                     if let Some(ActionData::Value(text)) = action_request.data {
                         let text_control = target
                             .downcast::<HTMLInputElement>()
@@ -4656,6 +4682,7 @@ impl Window {
                         }
                     }
                 },
+                _ => {},
                 _ => {},
             }
         }

@@ -9,8 +9,7 @@ use script_bindings::reflector::{Reflector, reflect_dom_object};
 use servo_canvas_traits::webgl::{WebGLContextId, WebGLProgramId};
 
 use crate::dom::bindings::root::DomRoot;
-use crate::dom::window::Window;
-use crate::dom::GlobalScope;
+use crate::dom::globalscope::GlobalScope;
 
 #[dom_struct]
 pub(crate) struct WebGLUniformLocation {

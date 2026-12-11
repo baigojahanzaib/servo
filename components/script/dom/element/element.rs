@@ -124,6 +124,7 @@ use crate::dom::bindings::num::Finite;
 use crate::dom::bindings::refcounted::{Trusted, TrustedPromise};
 use crate::dom::bindings::root::{Dom, DomRoot, LayoutDom, MutNullableDom, ToLayout};
 use crate::dom::bindings::str::DOMString;
+use crate::dom::bindings::weakref::WeakRef;
 use crate::dom::csp::{CspReporting, InlineCheckType, SourcePosition};
 use crate::dom::customelementregistry::{
     CallbackReaction, CustomElementDefinition, CustomElementReaction, CustomElementRegistry,
@@ -240,7 +241,9 @@ pub struct Element {
     #[conditional_malloc_size_of]
     #[no_trace]
     style_attribute: DomRefCell<Option<ServoArc<Locked<PropertyDeclarationBlock>>>>,
-    collections: OnceCell<Box<ElementCollectionCache>>,
+    attr_list: MutNullableDom<NamedNodeMap>,
+    class_list: MutNullableDom<DOMTokenList>,
+    children: MutNullableDom<HTMLCollection>,
     #[no_trace]
     state: Cell<ElementState>,
     /// Cached resolution of the element's own `dir` attribute directionality,
@@ -364,7 +367,9 @@ impl Element {
             attrs: Default::default(),
             id_attribute: Default::default(),
             style_attribute: DomRefCell::new(None),
-            collections: Default::default(),
+            attr_list: Default::default(),
+            class_list: Default::default(),
+            children: Default::default(),
             state: Cell::new(state),
             directionality_cache: AtomicUsize::new(0),
             selector_flags: Default::default(),
@@ -3305,11 +3310,9 @@ impl Element {
                 .any(|ancestor| ancestor.is_ancestor_of(explicitly_set_attr_element_node))
             {
                 return Some(explicitly_set_attr_element);
-            }
 
             // Step 3.2. Return null.
             return None;
-        }
         // Step 4. Otherwise, if contentAttributeValue is not null, return the first element
         // candidate, in tree order, that meets the following criteria:
         // - candidate's root is the same as element's root;
@@ -3319,32 +3322,25 @@ impl Element {
         else if let Some(content_attribute_value) = content_attribute_value {
             let value = Atom::from(content_attribute_value);
             return self
-                .upcast::<Node>()
                 .GetRootNode(&GetRootNodeOptions::empty())
                 .traverse_preorder_unrooted(cx.no_gc(), ShadowIncluding::No)
                 .find_map(|element| {
                     let element = UnrootedDom::downcast::<Element>(element)?;
                     (element.get_id().as_ref() == Some(&value)).then(|| element.as_rooted())
                 });
-        }
 
         // 5. Return null.
         None
-    }
 
     /// <https://html.spec.whatwg.org/multipage/#reflecting-content-attributes-in-idl-attributes:element>
     /// > The setter steps are:
     pub(crate) fn set_attr_associated_element(
-        &self,
-        cx: &mut JSContext,
-        attr: &LocalName,
         value: Option<&Element>,
     ) {
         // Step 1. If the given value is null:
         let Some(value) = value else {
             // Step 1.1. Set this's explicitly set attr-element to null.
             self.ensure_rare_data(cx.no_gc())
-                .explicitly_set_attr_elements
                 .remove(attr);
 
             // Step 1.2. Run this's delete the content attribute.
@@ -3360,10 +3356,19 @@ impl Element {
         // Step 3. Set this's explicitly set attr-element to a weak reference to the given value.
         //
         // FIXME: weak reference
-        self.ensure_rare_data(cx.no_gc())
-            .explicitly_set_attr_elements
             .insert(attr.clone(), Dom::from_ref(value));
-    }
+
+            .and_then(WeakRef::root)
+
+
+
+
+
+
+
+
+
+            .insert(attr.clone(), WeakRef::new(value));
 }
 
 impl ElementMethods<crate::DomTypeHolder> for Element {
@@ -4406,6 +4411,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
             let window = self.owner_window();
             HTMLCollection::children(cx, &window, self.upcast())
         })
+        self.children.or_init(|| {
     }
 
     /// <https://dom.spec.whatwg.org/#dom-parentnode-firstelementchild>
@@ -5606,6 +5612,10 @@ impl VirtualMethods for Element {
                     assigned_slot.assign_slottables(cx);
                 }
                 slottable.assign_a_slot(cx);
+            },
+            local_name!("role") | local_name!("aria-label") => {
+                self.upcast::<Node>()
+                    .add_pending_accessibility_damage(cx.no_gc(), AccessibilityDamage::Node);
             },
             _ => {
                 // FIXME(emilio): This is pretty dubious, and should be done in

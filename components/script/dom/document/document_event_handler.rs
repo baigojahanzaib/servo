@@ -605,6 +605,8 @@ impl DocumentEventHandler {
 
         self.hide_tooltip();
 
+        self.hide_alt_image_tooltip();
+
         self.current_hover_target.set(None);
         self.most_recent_mousemove_point.set(None);
     }
@@ -904,6 +906,8 @@ impl DocumentEventHandler {
 
         self.update_hover_tooltip(cx, new_hover_target.as_deref());
 
+        self.update_image_alt_text(cx, new_hover_target.as_deref());
+
         // If the new hover target is an anchor with a status value, inform the embedder
         // of the new value.
         if let Some(target) = self.current_hover_target.get() &&
@@ -954,21 +958,16 @@ impl DocumentEventHandler {
                 };
                 let title_owner = html_element.upcast::<Element>();
                 if !title_owner.has_attribute(&local_name!("title")) {
-                    continue;
                 }
                 title_attribute_found = true;
                 if let Some(title) = title_owner
                     .get_attribute_string_ref(&local_name!("title"))
                     .filter(|title| !title.is_empty())
-                {
                     title_tooltip = Some((title.value().to_string(), Dom::from_ref(html_element)));
-                }
                 break;
-            }
             title_tooltip.or_else(|| {
                 if title_attribute_found {
                     return None;
-                }
                 let image_element = element.downcast::<HTMLImageElement>()?;
                 image_element
                     .upcast::<Element>()
@@ -980,13 +979,11 @@ impl DocumentEventHandler {
                             Dom::from_ref(image_element.upcast::<HTMLElement>()),
                         )
                     })
-            })
         });
 
         let mut last_tooltip = self.last_tooltip.borrow_mut();
         if last_tooltip.as_deref() == new_tooltip.as_ref().map(|(text, _)| text.as_str()) {
             return;
-        }
 
         let document = self.window.Document();
         let embedder_controls = document.embedder_controls();
@@ -997,17 +994,39 @@ impl DocumentEventHandler {
         ) else {
             *last_tooltip = None;
             embedder_controls.hide_tooltip();
-            return;
-        };
 
         *last_tooltip = Some(text.clone());
         embedder_controls.show_tooltip(cx, text, &element, point.cast_unit());
-    }
 
     fn hide_tooltip(&self) {
         *self.last_tooltip.borrow_mut() = None;
         self.window.Document().embedder_controls().hide_tooltip();
-    }
+
+    /// Notify the embedder about the current image alt text, if found.
+    fn update_image_alt_text(&self, cx: &mut JSContext, current: Option<&Element>) {
+        let alt_text_of = |element: Option<&Element>| {
+            element
+                .filter(|element| element.is::<HTMLImageElement>())
+                .and_then(|image| image.get_attribute_string_ref(&local_name!("alt")))
+                .map(|alt| alt.value().to_string())
+
+        let new_alt_text = alt_text_of(current);
+        if last_tooltip.as_deref() == new_alt_text.as_deref() {
+
+
+        let (Some(alt_text), Some(image_element), Some(point)) = (
+            new_alt_text,
+            current.and_then(|element| element.downcast::<HTMLImageElement>()),
+
+        *last_tooltip = Some(alt_text.clone());
+        embedder_controls.show_tooltip(
+            cx,
+            alt_text,
+            image_element.upcast::<HTMLElement>(),
+            point.cast_unit(),
+        );
+
+    fn hide_alt_image_tooltip(&self) {
 
     pub(crate) fn handle_refresh_cursor(&self, cx: &mut JSContext) {
         let Some(most_recent_mousemove_point) = self.most_recent_mousemove_point.get() else {
@@ -1158,6 +1177,7 @@ impl DocumentEventHandler {
         let mouse_button = mouse_button_event.button;
         if mouse_button_event.action == MouseButtonAction::Down {
             self.hide_tooltip();
+            self.hide_alt_image_tooltip();
             self.button_click_state
                 .safe_borrow_mut(cx.no_gc())
                 .on_mouse_down(mouse_button, hit_test_result.point_in_frame);

@@ -811,6 +811,10 @@ pub(crate) struct Document {
     /// Audio contexts that need to be closed when the document unloads.
     audio_contexts: DomRefCell<FxHashSet<Dom<BaseAudioContext>>>,
 
+    /// <https://webaudio.github.io/web-audio-api/#unloading-a-document>
+    /// Audio contexts that need to be closed when the document unloads.
+    audio_contexts: DomRefCell<FxHashSet<Dom<BaseAudioContext>>>,
+
     /// <https://html.spec.whatwg.org/multipage/#details-name-group>
     details_name_groups: DomRefCell<Option<DetailsNameGroups>>,
 

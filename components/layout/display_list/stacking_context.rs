@@ -27,6 +27,7 @@ use style::computed_values::overflow_x::T as ComputedOverflow;
 use style::computed_values::position::T as ComputedPosition;
 use style::computed_values::text_decoration_style::T as TextDecorationStyle;
 use style::computed_values::text_decoration_thickness::T as TextDecorationThickness;
+use style::dom::OpaqueNode;
 use style::properties::ComputedValues;
 use style::selector_parser::PseudoElement;
 use style::properties::longhands::content_visibility::computed_value::T as ContentVisibility;
@@ -254,16 +255,7 @@ impl StackingContextTree {
     ) -> Self {
         let scrollable_overflow = fragment_tree.scrollable_overflow();
         let scroll_area = scrollable_overflow.union(&fragment_tree.initial_containing_block);
-        let scroll_area = LayoutRect::from_origin_and_size(
-            Point2D::new(
-                scroll_area.origin.x.to_f32_px(),
-                scroll_area.origin.y.to_f32_px(),
-            ),
-            Size2D::new(
-                scroll_area.size.width.to_f32_px(),
-                scroll_area.size.height.to_f32_px(),
-            ),
-        );
+        let scroll_area = au_rect_to_f32_rect(scroll_area).to_box2d().cast_unit();
 
         let viewport_size = viewport_details.layout_size();
         let paint_info = PaintDisplayListInfo::new(

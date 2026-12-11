@@ -1,0 +1,28 @@
+<!DOCTYPE html><meta charset="utf-8"><body>
+<input id="i" autofocus style="font-size:36px;width:90%">
+<div id="r" style="font-size:30px;font-family:monospace;white-space:pre"></div>
+<script>
+const inp = document.getElementById('i'), r = document.getElementById('r');
+let keys = [], inputs = [];
+inp.addEventListener('keydown', e => keys.push(e.key));
+inp.addEventListener('input', e => inputs.push(e.data || '?'));
+window.report = () => {
+  r.textContent = `keys=${keys.length} inputs=${inputs.length} valuelen=${inp.value.length}\nvalue="${inp.value}"\nkeys="${keys.join('')}"\ninputs="${inputs.join('')}"`;
+};
+inp.addEventListener('input', () => setTimeout(report, 300));
+// heavy main-thread load: continuous layout thrash + js busywork in chunks
+// approximating a react-heavy site's script congestion (mac sweep shape)
+function burn() {
+  const t0 = performance.now();
+  while (performance.now() - t0 < 120) {
+    // layout thrash: force sync reflow repeatedly
+    for (let k = 0; k < 40; k++) {
+      document.body.style.width = (90 + (k % 5)) + '%';
+      void document.body.offsetHeight;
+    }
+  }
+  setTimeout(burn, 5);
+}
+setTimeout(burn, 1500);
+report();
+</script>

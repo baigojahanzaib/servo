@@ -527,7 +527,10 @@ impl IndependentFormattingContext {
                         &LazySize::intrinsic(),
                     );
 
-                    replaced_layout.fragments.append(widget_layout.fragments);
+                    replaced_layout
+                        .fragments
+                        .0
+                        .append(&mut widget_layout.fragments.0);
                 }
                 replaced_layout
             },

@@ -7,7 +7,6 @@
 
 #![expect(dead_code)]
 
-use core::ffi::c_char;
 use std::cell::{Cell, LazyCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};
@@ -115,6 +114,7 @@ pub(crate) enum ScriptThreadEventCategory {
     FileRead,
     FontLoading,
     FormPlannedNavigation,
+    Functional,
     GeolocationEvent,
     ImageCacheMsg,
     InputEvent,
@@ -154,6 +154,7 @@ impl From<ScriptThreadEventCategory> for ProfilerCategory {
             ScriptThreadEventCategory::ExitFullscreen => ProfilerCategory::ScriptExitFullscreen,
             ScriptThreadEventCategory::FileRead => ProfilerCategory::ScriptFileRead,
             ScriptThreadEventCategory::FontLoading => ProfilerCategory::ScriptFontLoading,
+            ScriptThreadEventCategory::Functional => ProfilerCategory::ScriptFunctional,
             ScriptThreadEventCategory::FormPlannedNavigation => {
                 ProfilerCategory::ScriptPlannedNavigation
             },
@@ -203,6 +204,7 @@ impl From<ScriptThreadEventCategory> for ScriptHangAnnotation {
             ScriptThreadEventCategory::InputEvent => ScriptHangAnnotation::InputEvent,
             ScriptThreadEventCategory::FileRead => ScriptHangAnnotation::FileRead,
             ScriptThreadEventCategory::FontLoading => ScriptHangAnnotation::FontLoading,
+            ScriptThreadEventCategory::Functional => ScriptHangAnnotation::Functional,
             ScriptThreadEventCategory::FormPlannedNavigation => {
                 ScriptHangAnnotation::FormPlannedNavigation
             },

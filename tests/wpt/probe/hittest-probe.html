@@ -1,0 +1,20 @@
+<!DOCTYPE html><meta charset="utf-8"><body style="margin:0">
+<div style="transform:scale(1.4);transform-origin:0 0">
+  <div id="t1" style="width:160px;height:50px;background:#5aa;font:18px monospace;padding:8px">scaled-button</div>
+</div>
+<div style="transform:translate(100px,20px)">
+  <div id="t2" style="width:160px;height:50px;background:#a5a;font:18px monospace;padding:8px">translated-button</div>
+</div>
+<div style="position:fixed;top:250px;left:40px;z-index:10">
+  <div id="t3" style="width:160px;height:50px;background:#aa5;font:18px monospace;padding:8px">fixed-button</div>
+</div>
+<div id="r" style="position:fixed;top:330px;left:10px;font:20px monospace">t1=0 t2=0 t3=0</div>
+<script>
+let c = {t1:0,t2:0,t3:0};
+for (const id of ['t1','t2','t3']) {
+  document.getElementById(id).addEventListener('click', () => {
+    c[id]++;
+    document.getElementById('r').textContent = `t1=${c.t1} t2=${c.t2} t3=${c.t3}`;
+  });
+}
+</script>

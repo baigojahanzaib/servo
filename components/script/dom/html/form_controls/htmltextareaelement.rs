@@ -293,6 +293,8 @@ impl TextControlElement for HTMLTextAreaElement {
         self.text_input.lock().unwrap().has_active_composition()
     }
 
+        self.text_input.borrow().has_active_composition()
+
     fn has_selectable_text(&self) -> bool {
         !self.text_input.lock().unwrap().get_content().is_empty()
     }

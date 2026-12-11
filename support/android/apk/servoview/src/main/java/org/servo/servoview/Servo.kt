@@ -40,7 +40,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.PlatformTextInputModifierNode
 import androidx.compose.ui.platform.establishTextInputSession
-import androidx.lifecycle.compose.LifecycleResumeEffect
 import java.util.concurrent.Executors
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
@@ -84,10 +83,6 @@ fun Servo(
         )
     }
 
-    LifecycleResumeEffect(servo) {
-        servo.suspend(false)
-        onPauseOrDispose { servo.suspend(true) }
-    }
     LaunchedEffect(Unit) {
         while (true) {
             withFrameNanos { servo.onDoFrame() }
@@ -375,10 +370,6 @@ internal class Servo(
         scope.launch(glDispatcher) { jni.resumePainting(surface, size) }
     }
 
-    fun suspend(suspended: Boolean) {
-        servoCallbacks.suspended = suspended
-    }
-
     fun setExperimentalMode(enable: Boolean) {
         scope.launch(glDispatcher) { jni.setExperimentalMode(enable) }
     }
@@ -402,9 +393,7 @@ internal class Servo(
         var suspended: Boolean = false
 
         override fun wakeup() {
-            if (!suspended) {
-                scope.launch(glDispatcher) { jni.performUpdates() }
-            }
+            scope.launch(glDispatcher) { jni.performUpdates() }
         }
 
         override fun onAlert(message: String) {

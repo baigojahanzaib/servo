@@ -329,9 +329,9 @@ pub(crate) struct WorkerGlobalScope {
     #[cfg(feature = "webgl")]
     #[no_trace]
     webgl_chan: Option<WebGLChan>,
-    #[no_trace]
     #[ignore_malloc_size_of = "Shared worker execution control"]
     shared_worker_control: DomRefCell<Option<SharedWorkerContext>>,
+    /// A handle for communicating messages to the WebGL thread, if available.
     #[no_trace]
     worker_url: DomRefCell<ServoUrl>,
     #[conditional_malloc_size_of]
@@ -504,6 +504,11 @@ impl WorkerGlobalScope {
 
     pub(crate) fn online(&self) -> bool {
         self.online.get()
+    }
+
+    #[cfg(feature = "webgl")]
+    pub(crate) fn webgl_chan(&self) -> Option<WebGLChan> {
+        self.webgl_chan.clone()
     }
 
     pub(crate) fn module_map(

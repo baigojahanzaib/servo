@@ -62,11 +62,13 @@ pub struct Opts {
     /// Load shaders from disk.
     pub shaders_path: Option<PathBuf>,
 
-    /// Directory for a default config directory
-    pub config_dir: Option<PathBuf>,
+    /// Directory for storing data such as local storage and cookies. If this is `None`, then a
+    /// temporary directory will be used.
+    pub storage_directory: Option<PathBuf>,
 
-    /// Use temporary storage (data on disk will not persist across restarts).
-    pub temporary_storage: bool,
+    /// Directory for storing cached data such as HTTP disk cache. If this is `None`, then a
+    /// temporary directory will be used.
+    pub cache_directory: Option<PathBuf>,
 
     /// Directory for storing data such as local storage and cookies. If this is `None`, then a
     /// temporary directory will be used.

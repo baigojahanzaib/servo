@@ -474,7 +474,7 @@ impl LineItemLayout<'_, '_> {
             FragmentChildren(inner_state.fragments_and_logical_rect),
             // Previously all the fragment's children were positioned relative to the linebox,
             // but they need to be made relative to this fragment.
-            content_rect.size.to_physical_size(containing_block_writing_mode),
+            content_size.to_physical_size(containing_block_writing_mode),
             PhysicalBoxSides::from_logical(padding, border, margin, containing_block_writing_mode),
             None, /* specific_layout_info */
             containing_block_writing_mode,
@@ -603,21 +603,6 @@ impl LineItemLayout<'_, '_> {
             return;
         }
 
-        let vertical_writing_mode = {
-            let writing_mode = self.containing_block().style.writing_mode;
-            writing_mode.is_vertical() && !writing_mode.is_sideways()
-        };
-        // In vertical writing modes, runs in horizontal-only scripts are
-        // rotated ninety degrees clockwise per `text-orientation`; they keep
-        // their horizontal advances and render with rotated glyph bitmaps
-        // exactly like sideways text. Upright runs instead advance by the
-        // font's vertical advance.
-        let rotates_in_vertical = vertical_writing_mode &&
-            super::text_run_rotates_in_vertical(
-                text_item.info.script,
-                self.containing_block().style.writing_mode,
-                *self.containing_block().style.get_text_orientation(),
-            );
         let (mut inline_advance, number_of_justification_opportunities) = text_item
             .shaped_text_slice
             .as_ref()
@@ -628,27 +613,6 @@ impl LineItemLayout<'_, '_> {
                 )
             })
             .unwrap_or_default();
-
-        // In vertical writing modes upright glyphs advance along the vertical
-        // inline axis by the font's vertical advance, not by their horizontal
-        // advance (see the matching paint-time handling in the display list
-        // builder). Size the fragment by the same uniform per-glyph vertical
-        // advance so that layout and paint agree.
-        if vertical_writing_mode && !rotates_in_vertical {
-            let vertical_advance = text_item
-                .info
-                .font_info
-                .font
-                .vertical_metrics()
-                .average_advance;
-            inline_advance = text_item
-                .shaped_text_slice
-                .as_ref()
-                .map(|shaped_text_slice| {
-                    vertical_advance.scale_by(shaped_text_slice.glyph_count() as f32)
-                })
-                .unwrap_or_default();
-        }
 
         if !self.justification_adjustment.is_zero() {
             inline_advance += self
@@ -719,13 +683,13 @@ impl LineItemLayout<'_, '_> {
         // The block start of the TextRun is often zero (meaning it has the same font metrics as the
         // inline box's strut), but for children of the inline formatting context root or for
         // fallback fonts that use baseline relative alignment, it might be different.
-        let metrics_type = text_item
+        let typographic_mode = text_item
             .text_fragment_run_data
             .inline_styles
             .style
             .borrow()
-            .font_metrics_type();
-        let font_metrics = text_item.info.font_info.font.metrics(metrics_type);
+            .typographic_mode();
+        let font_metrics = text_item.info.font_info.font.metrics(typographic_mode);
         let start_corner = LogicalVec2 {
             inline: self.current_state.inline_advance,
             block: self.current_state.baseline_offset -
@@ -741,36 +705,11 @@ impl LineItemLayout<'_, '_> {
         };
 
         let font = text_item.info.font_info.font.clone();
-        // For sideways writing modes, glyphs are rotated ninety degrees. Rather
-        // than a display list transform, this uses the glyph orientation flags
-        // baked into the WebRender font instance: TRANSPOSE swaps the glyph axes,
-        // with FLIP_X/FLIP_Y selecting the rotation direction. `sideways-rl`
-        // rotates clockwise; `sideways-lr` counter-clockwise.
-        let sideways_flags = {
-            use webrender_api::FontInstanceFlags;
-            let writing_mode = self.containing_block().style.writing_mode;
-            if writing_mode.is_sideways() {
-                if writing_mode.is_vertical_lr() {
-                    // `sideways-lr` rotates glyphs ninety degrees counter-clockwise.
-                    FontInstanceFlags::TRANSPOSE | FontInstanceFlags::FLIP_Y
-                } else {
-                    // `sideways-rl` rotates glyphs ninety degrees clockwise.
-                    FontInstanceFlags::TRANSPOSE | FontInstanceFlags::FLIP_X
-                }
-            } else if rotates_in_vertical {
-                // Runs in horizontal-only scripts rotate ninety degrees
-                // clockwise in vertical writing modes (`text-orientation:
-                // mixed` / `sideways`) — the same bitmap rotation as
-                // `sideways-rl`.
-                FontInstanceFlags::TRANSPOSE | FontInstanceFlags::FLIP_X
-            } else {
-                FontInstanceFlags::empty()
-            }
-        };
-        let font_key = font.key_with_extra_flags(
+        let font_key = font.key(
             self.layout.layout_context.painter_id,
             &self.layout.layout_context.font_context,
             sideways_flags,
+            text_item.info.orientation.webrender_font_instance_flags(),
         );
 
         self.current_state.inline_advance += inline_advance;
@@ -801,11 +740,11 @@ impl LineItemLayout<'_, '_> {
                         run_data: text_item.text_fragment_run_data.clone(),
                         font: font.clone(),
                         font_key,
+                        orientation: text_item.info.orientation,
                         shaped_text_slice,
                         justification_adjustment: self.justification_adjustment,
                         character_range_in_dom_node: character_range,
                         is_empty_for_text_cursor: text_item.is_empty_for_text_cursor,
-                        rotates_in_vertical,
                     })),
                     fragment_rect,
                 ));

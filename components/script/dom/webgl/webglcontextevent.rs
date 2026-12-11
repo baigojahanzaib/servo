@@ -18,8 +18,7 @@ use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::str::DOMString;
 use crate::dom::event::{Event, EventBubbles, EventCancelable};
-use crate::dom::window::Window;
-use crate::dom::GlobalScope;
+use crate::dom::globalscope::GlobalScope;
 
 #[dom_struct]
 pub(crate) struct WebGLContextEvent {
@@ -31,7 +30,7 @@ impl WebGLContextEventMethods<crate::DomTypeHolder> for WebGLContextEvent {
     /// <https://registry.khronos.org/webgl/specs/latest/1.0/#5.15>
     fn Constructor(
         cx: &mut JSContext,
-        window: &Window,
+        global: &GlobalScope,
         proto: Option<HandleObject>,
         type_: DOMString,
         init: &WebGLContextEventInit,
@@ -47,7 +46,7 @@ impl WebGLContextEventMethods<crate::DomTypeHolder> for WebGLContextEvent {
 
         Ok(WebGLContextEvent::new_with_proto(
             cx,
-            window.upcast(),
+            global,
             proto,
             Atom::from(type_),
             bubbles,

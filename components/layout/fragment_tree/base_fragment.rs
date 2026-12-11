@@ -103,16 +103,6 @@ impl BaseFragment {
         self.rect.set(new_rect);
     }
 
-    pub(crate) fn set_rect_origin(&self, origin: PhysicalPoint<Au>) {
-        let mut rect = self.rect();
-        rect.origin = origin;
-        self.set_rect(rect);
-    }
-
-    pub(crate) fn translate_rect(&self, offset: crate::geom::PhysicalVec<Au>) {
-        self.set_rect(self.rect().translate(offset));
-    }
-
     pub(crate) fn is_anonymous(&self) -> bool {
         self.tag.is_none()
     }

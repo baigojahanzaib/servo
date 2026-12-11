@@ -1,0 +1,12 @@
+<!DOCTYPE html><meta charset="utf-8"><body style="margin:0;background:#fff">
+<video id="v" width="640" loop muted autoplay src="progtest.mp4" style="width:640px"></video>
+<div id="st" style="font:28px monospace;white-space:pre"></div>
+<script>
+const v = document.getElementById('v'), st = document.getElementById('st');
+let lastT = -1, frozen = 0;
+setInterval(() => {
+  if (!v.paused && v.currentTime === lastT) frozen++; else frozen = 0;
+  lastT = v.currentTime;
+  st.textContent = `t=${v.currentTime.toFixed(2)} dur=${(v.duration||0).toFixed(1)} rs=${v.readyState} paused=${v.paused} ended=${v.ended} frozen=${frozen}`;
+}, 300);
+</script>

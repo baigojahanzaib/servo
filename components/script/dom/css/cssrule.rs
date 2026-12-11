@@ -24,6 +24,7 @@ use super::cssnamespacerule::CSSNamespaceRule;
 use super::csspositiontryrule::CSSPositionTryRule;
 use super::cssnesteddeclarations::CSSNestedDeclarations;
 use super::cssstartingstylerule::CSSStartingStyleRule;
+use super::csspositiontryrule::CSSPositionTryRule;
 use super::csspropertyrule::CSSPropertyRule;
 use super::cssstylerule::CSSStyleRule;
 use super::cssstylesheet::CSSStyleSheet;

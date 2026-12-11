@@ -1,0 +1,20 @@
+<!DOCTYPE html><meta charset="utf-8"><body>
+<video id="v" width="480" height="360" autoplay muted controls style="background:#444"></video>
+<div id="s" style="font:24px monospace">loading</div>
+<script>
+const v = document.getElementById('v'), s = document.getElementById('s');
+const ms = new MediaSource();
+v.src = URL.createObjectURL(ms);
+ms.addEventListener('sourceopen', async () => {
+  const sb = ms.addSourceBuffer('video/mp4; codecs="avc1.42E01E"');
+  const buf = await (await fetch('fragtest.mp4')).arrayBuffer();
+  sb.appendBuffer(buf);
+  sb.addEventListener('updateend', () => {
+    ms.endOfStream();
+    v.play().then(()=>s.textContent='playing').catch(e=>s.textContent='playerr:'+e.message);
+  }, {once:true});
+});
+setInterval(()=>{
+  s.textContent = `t=${v.currentTime.toFixed(1)} rs=${v.readyState} paused=${v.paused} err=${v.error?v.error.code:'-'}`;
+}, 500);
+</script>

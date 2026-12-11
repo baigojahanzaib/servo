@@ -599,6 +599,14 @@ impl SoftwareRenderingContext {
         adapter: &Adapter,
         size: PhysicalSize<u32>,
     ) -> Result<Self, Error> {
+        Self::new_with_optional_refresh_driver(size, None)
+
+    pub fn new_with_refresh_driver(
+        refresh_driver: Rc<dyn RefreshDriver>,
+        Self::new_with_optional_refresh_driver(size, Some(refresh_driver))
+
+    fn new_with_optional_refresh_driver(
+        refresh_driver: Option<Rc<dyn RefreshDriver>>,
         if size.width == 0 || size.height == 0 {
             log::error!(
                 "Unable to create SoftwareRenderingContext with size under 1x1 ({size:?} provided)"
@@ -606,7 +614,10 @@ impl SoftwareRenderingContext {
             return Err(Error::Failed);
         }
 
-        let surfman_rendering_info = SurfmanRenderingContext::new(connection, adapter, None)?;
+        let connection = Connection::new()?;
+        let adapter = connection.create_software_adapter()?;
+        let surfman_rendering_info =
+            SurfmanRenderingContext::new(&connection, &adapter, refresh_driver)?;
 
         let surfman_size = Size2D::new(size.width as i32, size.height as i32);
         let surface =

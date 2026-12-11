@@ -497,7 +497,9 @@ impl OutsideMarker {
         node: &ServoLayoutNode,
         new_style: &ServoArc<ComputedValues>,
     ) {
-        self.list_item_style = node.parent_style(context);
+        self.list_item_style = node
+            .parent_style(context)
+            .expect("::marker must have an originatign element");
         self.context.repair_style(context, node, new_style);
     }
 }
@@ -1409,6 +1411,7 @@ impl IndependentFormattingContext {
                 preferred_aspect_ratio,
                 containing_block_axis_inline_size,
             ),
+                containing_block_for_children.inline_size(),
         );
 
         let layout = self.layout(
@@ -2072,6 +2075,7 @@ fn solve_containing_block_padding_and_border_for_in_flow_box<'a>(
     } else {
         (inline_size, block_size_for_children)
     };
+
     let containing_block_for_children = ContainingBlock {
         size: if has_quirky_block_size {
             ContainingBlockSize::new_quirky(children_inline_size, children_block_size)

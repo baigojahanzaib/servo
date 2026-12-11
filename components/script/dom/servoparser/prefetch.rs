@@ -24,6 +24,7 @@ use servo_base::id::{PipelineId, WebViewId};
 use servo_url::ServoUrl;
 
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
+use crate::dom::GlobalScope;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::trace::{CustomTraceable, JSTraceable};
 use crate::dom::document::Document;
@@ -33,6 +34,8 @@ use crate::dom::html::htmlscriptelement::{SCRIPT_JS_MIMES, script_fetch_request}
 use crate::dom::processingoptions::determine_cors_settings_for_token;
 use crate::fetch::fetch::create_a_potential_cors_request;
 use crate::scripting::fetching_options::{ScriptFetchOptions, ScriptFetchPriority};
+use crate::scripting::fetching_options::ScriptFetchOptions;
+use crate::url::ensure_blob_referenced_by_url_is_kept_alive;
 
 #[derive(JSTraceable, MallocSizeOf)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
@@ -150,7 +153,6 @@ struct PrefetchSink {
     /// Mutable because `<meta name="referrer">` can rewrite the policy
     /// mid-document, and later preloads must match what the real fetches
     /// will send or the cache keys diverge (double-fetch).
-    #[no_trace]
     referrer_policy_cell: RefCell<ReferrerPolicy>,
     global: Dom<GlobalScope>,
 }

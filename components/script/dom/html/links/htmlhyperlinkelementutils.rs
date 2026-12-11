@@ -5,11 +5,13 @@
 use html5ever::{local_name, ns};
 use js::context::{JSContext, NoGC};
 use net_traits::blob_url_store::UrlWithBlobClaim;
+use num_traits::ToPrimitive;
 use script_bindings::cell::DomRefCell;
 use servo_url::ServoUrl;
 
 use crate::dom::activation::Activatable;
 use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
+use crate::dom::bindings::codegen::Bindings::MouseEventBinding::MouseEventMethods;
 use crate::dom::bindings::conversions::DerivedFrom;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::str::{DOMString, USVString};
@@ -579,7 +581,6 @@ impl<T: HyperlinkElement + DerivedFrom<Element> + Castable> Activatable for T {
             // This is not specified, but is what browsers do. They disable any anchor
             // interaction if it is marked as contenteditable
             && !self.as_element().has_attribute(&local_name!("contenteditable"))
-    }
 
     /// <https://html.spec.whatwg.org/multipage/#links-created-by-a-and-area-elements:activation-behaviour>
     fn activation_behavior(
@@ -622,26 +623,32 @@ impl<T: HyperlinkElement + DerivedFrom<Element> + Castable> Activatable for T {
             // the value of x expressed as a base-ten integer using ASCII digits, U+002C (,),
             // and the value of y expressed as a base-ten integer using ASCII digits.
             Some(format!("?{},{}", x, y))
-        } else {
             // Step 2. Let hyperlinkSuffix be null.
             None
-        };
 
         // Step 4. Let userInvolvement be event's user navigation involvement.
         // TODO
 
         // Step 5. If the user has expressed a preference to download the hyperlink,
         // then set userInvolvement to "browser UI".
-        // TODO
 
         // Step 6. If element has a download attribute,
         // or if the user has expressed a preference to download the hyperlink,
         // then download the hyperlink created by element with hyperlinkSuffix set
         // to hyperlinkSuffix and userInvolvement set to userInvolvement.
-        // TODO
 
         // Step 7. Otherwise, follow the hyperlink created by element with hyperlinkSuffix
         // set to hyperlinkSuffix and userInvolvement set to userInvolvement.
         follow_hyperlink(cx, element, self.relations(), hyperlink_suffix);
-    }
-}
+
+
+
+
+
+                    (mouse_event.ClientX().to_f32().unwrap() - rect.origin.x.to_f32_px()).max(0.0),
+                    (mouse_event.ClientY().to_f32().unwrap() - rect.origin.y.to_f32_px()).max(0.0),
+
+
+
+
+

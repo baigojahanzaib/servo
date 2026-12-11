@@ -371,6 +371,7 @@ impl SameFormattingContextBlock {
                     containing_block_axis_inline_size,
                 )
             },
+                    containing_block_for_children.inline_size(),
         );
 
         // If the final block size is different than the intrinsic size of the contents,
@@ -426,6 +427,7 @@ impl SameFormattingContextBlock {
             block: block_size,
             inline: containing_block_axis_inline_size,
         };
+            inline: containing_block_for_children.inline_size(),
         let content_rect = LogicalRect {
             start_corner: LogicalVec2 {
                 block: (pbm.padding.block_start +
@@ -521,8 +523,8 @@ impl SameFormattingContextBlock {
         let fragment = BoxFragment::new(
             base_fragment_info,
             style.clone(),
-            fragments,
-            content_rect.size.to_physical_size(containing_block_writing_mode),
+            flow_layout.fragments,
+            content_size.to_physical_size(containing_block_writing_mode),
             PhysicalBoxSides::from_pbm(&pbm, margin, containing_block_writing_mode),
             flow_layout.specific_layout_info,
         )

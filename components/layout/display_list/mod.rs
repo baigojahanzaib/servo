@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::{OnceCell, RefCell};
+use std::ops::Range;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
 
@@ -10,7 +11,7 @@ use app_units::{AU_PER_PX, Au};
 use clip::Clip;
 pub(crate) use clip::ClipId;
 use euclid::{Box2D, Point2D, Rect, Scale, SideOffsets2D, Size2D, UnknownUnit, Vector2D};
-use fonts::{FontContext, FontMetrics, FontMetricsType, ShapedTextSlice};
+use fonts::{FontMetrics, ShapedTextSlice, TypographicMode};
 use gradient::WebRenderGradient;
 use layout_api::ReflowStatistics;
 use paint_api::{DisplayListClipMask, HIT_TEST_FLAG_NON_PASSIVE_WHEEL};
@@ -20,6 +21,7 @@ use servo_arc::Arc as ServoArc;
 use servo_base::cross_process_instant::CrossProcessInstant;
 use servo_base::generic_channel::GenericSharedMemory;
 use servo_base::id::{PipelineId, ScrollTreeNodeId};
+use servo_base::text::Utf32CodeUnits;
 use servo_config::opts::{DiagnosticsLogging, DiagnosticsLoggingOption};
 use servo_config::{pref, prefs};
 use servo_url::ServoUrl;
@@ -47,7 +49,7 @@ use style::values::specified::TextAlignLast;
 use style::values::specified::text::{TextAlignKeyword, TextDecorationLine};
 use style_traits::{CSSPixel as StyloCSSPixel, DevicePixel as StyloDevicePixel};
 use webrender_api::units::{
-    DeviceIntSize, DevicePixel, LayoutPixel, LayoutPoint, LayoutRect, LayoutSideOffsets, LayoutSize,
+    DeviceIntSize, DevicePixel, LayoutPixel, LayoutRect, LayoutSideOffsets, LayoutSize,
 };
 use webrender_api::{
     self as wr, BorderDetails, BorderRadius, BorderSide, BoxShadowClipMode, BuiltDisplayList,
@@ -56,6 +58,7 @@ use webrender_api::{
     PropertyBinding, PropertyBindingKey, RasterSpace, SpatialId, StackingContextFlags,
     TransformStyle, units,
 };
+use wr::LineOrientation;
 use wr::units::LayoutVector2D;
 
 use crate::context::{ImageResolver, ResolvedImage};
@@ -65,6 +68,7 @@ pub(crate) use crate::display_list::conversions::ToWebRender;
 use crate::display_list::paint_traversal::{PaintTraversal, PaintTraversalHandler, TraversalState};
 use crate::flow::inline::line_height_for_style;
 use crate::flow::inline::text_run::get_font_for_first_font_for_style;
+use crate::flow::inline::TypesetOrientation;
 use crate::fragment_tree::{
     BackgroundMode, BaseFragment, BoxFragment, BoxFragmentWithStyle,
     CumulativeContentRectCalculation, Fragment, FragmentFlags, FragmentStatus, FragmentTree,
@@ -1468,69 +1472,68 @@ impl InspectorHighlight {
 }
 
 impl Fragment {
+    /// Build the display list components of a text fragment.
+    ///
+    /// The order of painting text components (CSS Text Decoration Module Level 3) is:
+    /// shadows, underline, overline, text, text-emphasis, and then line-through.
     fn build_display_list_for_text_fragment(
         fragment: &TextFragment,
         builder: &mut DisplayListBuilder,
         state: &TraversalState,
         line_box_rect: &PhysicalRect<Au>,
     ) {
-        // NB: The order of painting text components (CSS Text Decoration Module Level 3) is:
-        // shadows, underline, overline, text, text-emphasis, and then line-through.
+        let parent_style = fragment.style();
+        let typographic_mode = parent_style.typographic_mode();
+        let metrics = fragment.font.metrics(typographic_mode);
         let rect = fragment.base.rect().translate(state.origin.to_vector());
-        let sideways = fragment.style().writing_mode.is_sideways();
-        // Runs rotated by `text-orientation` in vertical writing modes position
-        // exactly like `sideways-rl` text: the bitmaps carry the rotation in
-        // the font instance and the advances progress downwards.
-        let rotated = sideways || fragment.rotates_in_vertical;
-        let upright_vertical = !rotated && fragment.style().writing_mode.is_vertical();
-        let clockwise = rotated &&
-            (fragment.rotates_in_vertical || !fragment.style().writing_mode.is_vertical_lr());
-        let mut baseline_origin = rect.origin;
-        if upright_vertical {
-            // Upright vertical text: the central baseline runs down the middle
-            // of the fragment's cross size. Glyphs are drawn unrotated and
-            // centered on it per-glyph in `collect_glyphs_oriented`; the first
-            // glyph's alphabetic baseline sits one horizontal ascent below the
-            // fragment's inline-start (its physical top).
-            baseline_origin.x += rect.size.width / 2;
-            baseline_origin.y += fragment.font.horizontal_metrics().ascent;
-        } else if rotated {
-            // The baseline rotates with the writing mode. For `sideways-rl` the
-            // inline progression goes downwards: the first glyph is at the fragment
-            // top and the ascent direction points right. For `sideways-lr` the
-            // inline progression goes upwards: the first glyph is at the fragment
-            // bottom and the ascent direction points left.
-            if clockwise {
-                baseline_origin.x += fragment.font.horizontal_metrics().descent;
-            } else {
-                baseline_origin.x += rect.size.width - fragment.font.horizontal_metrics().descent;
-                baseline_origin.y += rect.size.height;
-            }
-        } else {
-            baseline_origin.y += fragment.font.horizontal_metrics().ascent;
-        }
+        let orientation = fragment.orientation;
 
-        let orientation = match (rotated, clockwise, upright_vertical) {
-            (_, _, true) => SidewaysOrientation::Upright,
-            (false, _, false) => SidewaysOrientation::None,
-            (true, true, false) => SidewaysOrientation::Clockwise,
-            (true, false, false) => SidewaysOrientation::CounterClockwise,
-        };
-        let vertical_advance = if upright_vertical {
-            fragment.font.vertical_metrics().average_advance
+        // This is the calculation of the baseline of the entire `TextRun`. In vertical typographic
+        // mode this baseline is *always* the central baseline.
+        let mut text_run_baseline_origin = orientation.line_left_and_line_over_corner(&rect) +
+            orientation.line_under_offset_to_physical(metrics.ascent);
+        let inline_size = if orientation == TypesetOrientation::Horizontal {
+            rect.width()
         } else {
-            Au::zero()
+            rect.height()
         };
+        let text_run_baseline = Box2D::from_points([
+            text_run_baseline_origin,
+            text_run_baseline_origin + orientation.line_right_advance_to_physical(inline_size),
+        ]);
+
+        // The baseline for this fragment might be different from the baseline of the entire
+        // `TextRun`. If the line was laid out in a vertical writing mode with `text-orientation:
+        // mixed` and this fragment contains glyphs rotated sideways clockwise, we need to move the
+        // baseline to the alphabetic baseline.
+        //
+        // This *only* happens when:
+        //  - The writing mode is either `vertical-rl` / `vertical-lr`.
+        //  - The text is composed of characters with a rotated vertical orientation Unicode
+        //    property (e.g. Latin text).
+        //
+        // `sideways-rl` / `sideways-lr` *always* use the baseline from the horizontal typographic
+        // mode so they do not need adjustment even if `text-orientation` is `mixed`.
+        //
+        // `fragment_baseline` is used to position glyphs and `text_run_baseline` is used to
+        // position text decorations which should be continuous across the entire `TextRun`. That is
+        // why this code does not adjust `text_run_baseline`.
+        if orientation == TypesetOrientation::VerticalSidewaysRight &&
+            typographic_mode == TypographicMode::Vertical
+        {
+            text_run_baseline_origin +=
+                Vector2D::new(fragment.font.vertical_baselines().alphabetic, Au::zero());
+        };
+
         let shaped_text_slice = fragment.shaped_text_slice.as_ref();
         let largest_advance = shaped_text_slice
             .map(|shaped_text_slice| {
-                collect_glyphs_oriented(
+                collect_glyphs(
                     &mut builder.glyph_buffer,
                     shaped_text_slice,
-                    baseline_origin,
-                    fragment.justification_adjustment,
+                    text_run_baseline_origin,
                     orientation,
-                    vertical_advance,
+                    fragment.justification_adjustment,
                 )
             })
             .unwrap_or_default();
@@ -1541,22 +1544,16 @@ impl Fragment {
             return;
         };
 
-        let parent_style = fragment.style();
         // Gecko gets the text bounding box based on the ink overflow bounds. Since
         // we don't need to calculate this yet (as we do not implement `contain:
         // paint`), we just need to make sure these boundaries are big enough to
         // contain the inked portion of the glyphs. We assume that the descent and
         // ascent are big enough and then just expand the advance-based boundaries by
-        // twice the size of the biggest advance in the advance dimention.
-        // Upright vertical glyphs advance downwards by their vertical advance,
-        // which the horizontal-advance-sized fragment does not yet account for,
-        // so inflate the ink bounds along the vertical axis as well.
-        let glyph_bounds = if upright_vertical {
-            rect.inflate(largest_advance * 2, vertical_advance * 2)
-        } else {
-            rect.inflate(largest_advance * 2, Au::zero())
-        }
-        .to_webrender();
+        // twice the size of the biggest advance in the advance dimension.
+        let inflation = orientation.line_right_advance_to_physical(largest_advance * 2);
+        let glyph_bounds = rect
+            .inflate(inflation.x.abs(), inflation.y.abs())
+            .to_webrender();
         let common = builder.common_properties(state, glyph_bounds, &parent_style);
 
         // Shadows. According to CSS-BACKGROUNDS, text shadows render in *reverse* order (front to
@@ -1583,12 +1580,11 @@ impl Fragment {
             TextDecorationLine::GRAMMAR_ERROR,
             TextDecorationLine::OVERLINE,
         ] {
-            Self::build_display_list_for_text_decoration_line(
+            fragment.build_text_decoration_line(
                 state,
-                &parent_style,
                 builder,
-                rect,
-                fragment.font.horizontal_metrics(),
+                &text_run_baseline,
+                metrics,
                 decoration,
             );
         }
@@ -1646,164 +1642,16 @@ impl Fragment {
             }
         }
 
-        Self::build_display_list_for_text_decoration_line(
+        fragment.build_text_decoration_line(
             state,
-            &parent_style,
             builder,
-            rect,
-            fragment.font.horizontal_metrics(),
+            &text_run_baseline,
+            metrics,
             TextDecorationLine::LINE_THROUGH,
         );
 
         if !shadows.0.is_empty() {
             builder.wr().pop_all_shadows();
-        }
-    }
-
-    fn build_display_list_for_text_decoration_line(
-        state: &TraversalState,
-        parent_style: &ServoArc<ComputedValues>,
-        builder: &mut DisplayListBuilder,
-        rect: PhysicalRect<Au>,
-        font_metrics: &FontMetrics,
-        text_decoration_line: TextDecorationLine,
-    ) {
-        if state.text_decorations.is_empty() {
-            return;
-        }
-
-        let font_size = parent_style.get_font().font_size;
-        let dppx = builder.device_pixel_ratio.get();
-        let resolve_thickness = |thickness: &TextDecorationThickness| -> Au {
-            let resolved = match thickness {
-                TextDecorationThickness::LengthPercentage(length_percentage) => {
-                    length_percentage.resolve(font_size.computed_size.0).px()
-                },
-                TextDecorationThickness::Auto | TextDecorationThickness::FromFont => {
-                    font_metrics.underline_size.to_f32_px()
-                },
-            };
-
-            // If zero, return zero.
-            // Else round down to the nearest physical pixel; floor at 1 physical pixel.
-            // See: <https://drafts.csswg.org/css-values-4/#snap-as-a-line-width>
-            if resolved == 0.0 {
-                Au::zero()
-            } else {
-                Au::from_f32_px((resolved * dppx).floor().max(1.0) / dppx)
-            }
-        };
-
-        for text_decoration in state.text_decorations.iter() {
-            if !text_decoration.line.contains(text_decoration_line) {
-                continue;
-            }
-
-            let (color, style, y_offset, height) = match text_decoration_line {
-                // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-underline>
-                TextDecorationLine::UNDERLINE => (
-                    text_decoration.color,
-                    text_decoration.style,
-                    underline_position(font_metrics, text_decoration.underline_offset),
-                    resolve_thickness(&text_decoration.thickness),
-                ),
-                // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-spelling-error>
-                //
-                // From <https://drafts.csswg.org/css-text-decor-4/#text-decoration-line-property>
-                // > When spelling-error or grammar-error apply, the user agent must disregard the other
-                // > sub-properties of text-decoration, as well any other properties typically affecting
-                // > the appearance of line decorations (such as text-underline-position, color, stroke,
-                // > or fill) when rendering these decorations. However, the user agent may take into
-                // > account the accent-color property.
-                //
-                // This is why color and style are ignored here and for grammar errors.
-                TextDecorationLine::SPELLING_ERROR => (
-                    AbsoluteColor::srgb_legacy(255, 0, 0, 1.0),
-                    ComputedTextDecorationStyle::Wavy,
-                    font_metrics.ascent - font_metrics.underline_offset,
-                    resolve_thickness(&TextDecorationThickness::Auto),
-                ),
-                // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-grammar-error>
-                TextDecorationLine::GRAMMAR_ERROR => (
-                    AbsoluteColor::srgb_legacy(0, 128, 0, 1.0),
-                    ComputedTextDecorationStyle::Wavy,
-                    font_metrics.ascent - font_metrics.underline_offset,
-                    resolve_thickness(&TextDecorationThickness::Auto),
-                ),
-                // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-line-through>
-                TextDecorationLine::LINE_THROUGH => (
-                    text_decoration.color,
-                    text_decoration.style,
-                    font_metrics.ascent - font_metrics.strikeout_offset,
-                    resolve_thickness(&text_decoration.thickness),
-                ),
-                // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-overline>
-                TextDecorationLine::OVERLINE => (
-                    text_decoration.color,
-                    text_decoration.style,
-                    Au::zero(),
-                    resolve_thickness(&text_decoration.thickness),
-                ),
-                _ => unreachable!("Got unexpected text decoration line"),
-            };
-
-            if style == ComputedTextDecorationStyle::None {
-                continue;
-            }
-
-            let mut rect = rect;
-            rect.origin.y += y_offset;
-            rect.size.height = height;
-
-            let mut rect = rect.to_webrender();
-            let wavy_line_thickness = rect.height().ceil();
-            if style == ComputedTextDecorationStyle::Wavy {
-                rect = rect.inflate(0.0, wavy_line_thickness);
-            }
-
-            let common_properties = builder.common_properties(state, rect, parent_style);
-
-            // In Servo, text decorations can span multiple text fragments. In order to have dots,
-            // dashes, and wavy line segments match up between multiple fragments, this code extends
-            // the painting rect for the decoration types for which this matters to the origin. As
-            // the rectangle starts at the origin, all painted decorations will be in phase. As the
-            // clipping rectangle is left unchanged, the actual painted region remains the size of
-            // the original rectangle.
-            if matches!(
-                style,
-                ComputedTextDecorationStyle::Dotted |
-                    ComputedTextDecorationStyle::Dashed |
-                    ComputedTextDecorationStyle::Wavy,
-            ) {
-                rect.min.x = rect.min.x.min(0.0);
-            }
-
-            builder.wr().push_line(
-                &common_properties,
-                &rect,
-                wavy_line_thickness,
-                wr::LineOrientation::Horizontal,
-                &rgba(color),
-                style.to_webrender(),
-            );
-
-            if style == ComputedTextDecorationStyle::Double {
-                let half_height = (rect.height() / 2.0).floor().max(1.0);
-                let y_offset = match text_decoration_line {
-                    TextDecorationLine::OVERLINE => -rect.height() - half_height,
-                    _ => rect.height() + half_height,
-                };
-                let rect = rect.translate(Vector2D::new(0.0, y_offset));
-                let common_properties = builder.common_properties(state, rect, parent_style);
-                builder.wr().push_line(
-                    &common_properties,
-                    &rect,
-                    wavy_line_thickness,
-                    wr::LineOrientation::Horizontal,
-                    &rgba(color),
-                    style.to_webrender(),
-                );
-            }
         }
     }
 
@@ -1831,40 +1679,6 @@ impl Fragment {
         );
     }
 
-    fn push_caret_display_item(
-        builder: &mut DisplayListBuilder<'_>,
-        state: &TraversalState,
-        insertion_point_rect: LayoutRect,
-        parent_style: &ComputedValues,
-    ) {
-        let caret_color = match parent_style.get_caret_color().0 {
-            ColorOrAuto::Color(ref caret_color) => parent_style.resolve_color(caret_color),
-            ColorOrAuto::Auto => *parent_style.get_color(),
-        };
-        let insertion_point_common =
-            builder.common_properties(state, insertion_point_rect, parent_style);
-        let caret_color = rgba(caret_color);
-        let property_binding = if prefs::get().editing_caret_blink_time().is_some() {
-            // It's okay to always use the same property binding key for this pipeline, as
-            // there is currently only a single thing that animates in this way (the caret).
-            // This code should be updated if we ever add more paint-side animations.
-            let pipeline_id: PipelineId = builder.paint_info.pipeline_id.into();
-            let property_binding_key = PropertyBindingKey::new(pipeline_id.into());
-            builder.paint_info.caret_property_binding = Some((property_binding_key, caret_color));
-            PropertyBinding::Binding(property_binding_key, caret_color)
-        } else {
-            PropertyBinding::Value(caret_color)
-        };
-
-        builder.wr().push_rect_with_animation(
-            &insertion_point_common,
-            insertion_point_rect,
-            property_binding,
-        );
-    }
-
-    // TODO: This caret/text selection implementation currently does not account for vertical text
-    // and RTL text properly.
     fn build_display_list_for_text_selection(
         fragment: &TextFragment,
         builder: &mut DisplayListBuilder<'_>,
@@ -1899,82 +1713,16 @@ impl Fragment {
             return;
         }
 
-        let mut current_character_index = fragment.character_range_in_dom_node.start;
-        let mut current_advance = Au::zero();
-        let mut start_advance = None;
-        let mut end_advance = None;
-        if let Some(shaped_text_slice) = &fragment.shaped_text_slice {
-            for glyph in shaped_text_slice.glyphs() {
-                if current_character_index >= selection_character_range.start {
-                    start_advance = start_advance.or(Some(current_advance));
-                }
-
-                current_character_index += glyph.character_count();
-                current_advance += glyph.advance();
-                if glyph.char_is_word_separator() {
-                    current_advance += fragment.justification_adjustment;
-                }
-
-                if current_character_index <= selection_character_range.end {
-                    end_advance = Some(current_advance);
-                }
-            }
-        }
-
-        let start_x = start_advance.unwrap_or(current_advance);
-        let end_x = end_advance.unwrap_or(current_advance);
-
-        let fragment_rect = fragment.base.rect();
-        let fragment_origin =
-            (state.origin + fragment_rect.origin.to_vector()) + Vector2D::new(start_x, Au::zero());
-
-        let parent_style = fragment.style();
         if !selection_character_range.is_empty() {
-            let selection_rect = Rect::new(
-                Point2D::new(fragment_origin.x, line_box_rect.min_y()),
-                Size2D::new(end_x - start_x, line_box_rect.height()),
-            )
-            .to_webrender();
-
-            let unfocused_color = *UNFOCUSED_SELECTION_COLOR;
-            let selected_style = fragment.selected_style();
-            let selection_color = if builder.frame_focused {
-                selected_style
-                    .get_background_color()
-                    .as_absolute()
-                    .unwrap_or(&unfocused_color)
-            } else {
-                &unfocused_color
-            };
-
-            let selection_common = builder.common_properties(state, selection_rect, &parent_style);
-            builder
-                .wr()
-                .push_rect(&selection_common, selection_rect, rgba(*selection_color));
-
-            return;
+            fragment.build_text_selection_rectangle(
+                builder,
+                state,
+                selection_character_range,
+                line_box_rect,
+            );
+        } else {
+            fragment.build_text_selection_caret(builder, state, selection_character_range.start)
         }
-
-        if !fragment.run_data.paints_caret.load(Ordering::Relaxed) {
-            return;
-        }
-
-        // Never paint a caret when the WebView does not have system focus. This matches
-        // the behavior of other browsers.
-        if !builder.frame_focused {
-            return;
-        }
-
-        let insertion_point_rect = Rect::new(
-            fragment_origin,
-            Size2D::new(
-                INSERTION_POINT_LOGICAL_WIDTH,
-                fragment.font.horizontal_metrics().line_height,
-            ),
-        )
-        .to_webrender();
-
-        Self::push_caret_display_item(builder, state, insertion_point_rect, &parent_style);
     }
 }
 
@@ -4078,123 +3826,37 @@ pub(crate) fn rgba(color: AbsoluteColor) -> wr::ColorF {
     )
 }
 
-/// Shared helpers for css-gaps-1 gap-decoration painting.
-mod gap_rule_painting {
-    pub(crate) use super::{rgba, DisplayListBuilder};
-    pub(crate) use super::paint_traversal::TraversalState;
-    pub(crate) use style::properties::ComputedValues;
+/// Clear `glyphs` and fill it with a [`GlyphInstance`] for every glyph in the given
+/// `shaped_text_slice`. Return the largest advance encountered.
+fn collect_glyphs(
+    glyphs: &mut Vec<GlyphInstance>,
+    shaped_text_slice: &ShapedTextSlice,
+    mut baseline_origin: PhysicalPoint<Au>,
+    orientation: TypesetOrientation,
+    justification_adjustment: Au,
+) -> Au {
+    glyphs.clear();
+    let mut largest_advance = Au::zero();
 
-    /// The four resolved rule-inset values of one axis, selected per
-    /// segment endpoint: cap values apply at endpoints where no other
-    /// painted decoration touches the junction, junction values where
-    /// they do.
-    pub(crate) struct GapRuleInsets<'a> {
-        pub cap_start: &'a style::values::computed::column::GapRuleInsetValue,
-        pub cap_end: &'a style::values::computed::column::GapRuleInsetValue,
-        pub junction_start: &'a style::values::computed::column::GapRuleInsetValue,
-        pub junction_end: &'a style::values::computed::column::GapRuleInsetValue,
+    for glyph in shaped_text_slice.glyphs() {
+        let glyph_offset = glyph.offset().unwrap_or(Point2D::zero());
+        let point = baseline_origin + orientation.glyph_offset_to_physical(glyph_offset);
+        let glyph_instance = GlyphInstance {
+            index: glyph.id(),
+            point: point.map(Au::to_f32_px).cast_unit(),
+        };
+        glyphs.push(glyph_instance);
+
+        let mut advance = glyph.advance();
+        if glyph.char_is_word_separator() {
+            advance += justification_adjustment;
+        }
+
+        baseline_origin += orientation.line_right_advance_to_physical(advance);
+        largest_advance.max_assign(advance);
     }
 
-    pub(crate) use webrender_api as wr;
-    pub(crate) use webrender_api::units::{
-        LayoutPoint, LayoutRect, LayoutSideOffsets, LayoutSize,
-    };
-    pub(crate) use style::values::computed::BorderStyle as ComputedBorderStyle;
-    pub(crate) use style::values::computed::column::GapRuleBreak;
-    pub(crate) use style::values::generics::gap_rule::{
-        GenericGapList, GenericGapListItem, GenericGapRepeatCount,
-    };
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn paint_segment(
-    builder: &mut DisplayListBuilder,
-    state: &TraversalState,
-    border_rect: LayoutRect,
-    horizontal_rules: bool,
-    center: f32,
-    segment: (f32, f32),
-    width: f32,
-    rule_style: ComputedBorderStyle,
-    color: style::color::AbsoluteColor,
-    style_for_wr: &ComputedValues,
-) {
-    if width <= 0.0 || segment.1 <= segment.0 {
-        return;
-    }
-    let rule_start = center - width / 2.0;
-    let (origin, size) = if horizontal_rules {
-        (
-            LayoutPoint::new(
-                border_rect.min.x + segment.0,
-                border_rect.min.y + rule_start,
-            ),
-            LayoutSize::new(segment.1 - segment.0, width),
-        )
-    } else {
-        (
-            LayoutPoint::new(
-                border_rect.min.x + rule_start,
-                border_rect.min.y + segment.0,
-            ),
-            LayoutSize::new(width, segment.1 - segment.0),
-        )
-    };
-    let rect = LayoutRect::from_origin_and_size(origin, size);
-    if rect.size().width <= 0.0 || rect.size().height <= 0.0 {
-        return;
-    }
-    let common = builder.common_properties(state, rect, style_for_wr);
-    let color = rgba(color);
-    if rule_style == ComputedBorderStyle::Solid {
-        builder.wr().push_rect(&common, rect, color);
-        return;
-    }
-    let border_style = match rule_style {
-        ComputedBorderStyle::None => wr::BorderStyle::None,
-        ComputedBorderStyle::Solid => wr::BorderStyle::Solid,
-        ComputedBorderStyle::Double => wr::BorderStyle::Double,
-        ComputedBorderStyle::Dotted => wr::BorderStyle::Dotted,
-        ComputedBorderStyle::Dashed => wr::BorderStyle::Dashed,
-        ComputedBorderStyle::Hidden => wr::BorderStyle::Hidden,
-        ComputedBorderStyle::Groove => wr::BorderStyle::Groove,
-        ComputedBorderStyle::Ridge => wr::BorderStyle::Ridge,
-        ComputedBorderStyle::Inset => wr::BorderStyle::Inset,
-        ComputedBorderStyle::Outset => wr::BorderStyle::Outset,
-    };
-    let none_side = wr::BorderSide {
-        color,
-        style: wr::BorderStyle::None,
-    };
-    let rule_side = wr::BorderSide {
-        color,
-        style: border_style,
-    };
-    let (widths, details) = if horizontal_rules {
-        (
-            LayoutSideOffsets::new(0.0, 0.0, width, 0.0),
-            wr::BorderDetails::Normal(wr::NormalBorder {
-                top: none_side,
-                right: none_side,
-                bottom: rule_side,
-                left: none_side,
-                radius: wr::BorderRadius::zero(),
-                do_aa: true,
-            }),
-        )
-    } else {
-        (
-            LayoutSideOffsets::new(0.0, 0.0, 0.0, width),
-            wr::BorderDetails::Normal(wr::NormalBorder {
-                top: none_side,
-                right: none_side,
-                bottom: none_side,
-                left: rule_side,
-                radius: wr::BorderRadius::zero(),
-                do_aa: true,
-            }),
-        )
-    };
-    builder.wr().push_border(&common, rect, widths, details);
+    largest_advance
 }
 
 
@@ -4785,15 +4447,12 @@ fn rasterize_polygon_clip_mask(
     let width = bounding_rect.width().ceil() as i32;
     let height = bounding_rect.height().ceil() as i32;
     if width <= 0 || height <= 0 || width > 4096 || height > 4096 {
-        return None;
-    }
     // Normalize points relative to the bounding rect origin, per contour.
     let origin = bounding_rect.min;
     let contour_pts: Vec<Vec<(f32, f32)>> = contours
         .iter()
         .map(|contour| {
             contour
-                .iter()
                 .map(|p| (p.x - origin.x, p.y - origin.y))
                 .collect()
         })
@@ -4806,7 +4465,6 @@ fn rasterize_polygon_clip_mask(
         for pts in &contour_pts {
             if pts.len() < 2 {
                 continue;
-            }
             for i in 0..pts.len() {
                 let (x0, y0) = pts[i];
                 let (x1, y1) = pts[(i + 1) % pts.len()];
@@ -4815,12 +4473,7 @@ fn rasterize_polygon_clip_mask(
                     let x = x0 + t * (x1 - x0);
                     let dir = if y1 > y0 { 1 } else { -1 };
                     crossings.push((x, dir));
-                }
-            }
-        }
         if crossings.is_empty() {
-            continue;
-        }
         crossings.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
         let mut winding = 0i32;
         let mut inside = false;
@@ -4831,7 +4484,6 @@ fn rasterize_polygon_clip_mask(
                 inside = !inside;
             } else {
                 winding += dir;
-            }
             let now_inside = if evenodd { inside } else { winding != 0 };
             if !was_inside && now_inside {
                 x_start = *x;
@@ -4848,10 +4500,277 @@ fn rasterize_polygon_clip_mask(
                         rgba[idx + 1] = 255;
                         rgba[idx + 2] = 255;
                         rgba[idx + 3] = 255;
-                    }
-                }
-            }
-        }
-    }
     Some((width, height, rgba))
-}
+
+impl TextFragment {
+    fn inline_advance_of_selection_offset(&self, selection_character_offset: Utf32CodeUnits) -> Au {
+        let Some(shaped_text_slice) = &self.shaped_text_slice else {
+            return Au::zero();
+        };
+        let is_rtl = shaped_text_slice.is_rtl();
+        shaped_text_slice
+            .glyph_character_range_and_offsets(
+                self.character_range_in_dom_node.start,
+                self.justification_adjustment,
+            )
+            .filter(|(character_range, _)| match is_rtl {
+                true => character_range.start >= selection_character_offset,
+                false => character_range.end <= selection_character_offset,
+            .map(|(_, advance)| advance)
+            .sum()
+
+    /// Get the text selection rectangle given the inline start and inline end lengths in this
+    /// [`TextFragment`]. The `rect_for_block` argument is used to limit the rectangle in the block
+    /// direction, for instance so that it takes the entire line rect for non-empty selections.
+    fn text_selection_rectangle(
+        &self,
+        state: &TraversalState,
+        inline_start: Au,
+        inline_end: Au,
+        rect_for_block: &PhysicalRect<Au>,
+    ) -> LayoutRect {
+        let orientation = self.orientation;
+        let paint_origin = orientation
+            .line_left_and_line_over_corner(&self.base.rect().translate(state.origin.to_vector()));
+        let start = paint_origin + orientation.line_right_advance_to_physical(inline_start);
+        let end = paint_origin + orientation.line_right_advance_to_physical(inline_end);
+        if orientation == TypesetOrientation::Horizontal {
+            Box2D::from_points([
+                Point2D::new(start.x, rect_for_block.min_y()),
+                Point2D::new(end.x, rect_for_block.max_y()),
+            ])
+                Point2D::new(rect_for_block.min_x(), start.y),
+                Point2D::new(rect_for_block.max_x(), end.y),
+        .to_webrender()
+
+    fn build_text_selection_rectangle(
+        builder: &mut DisplayListBuilder<'_>,
+        selection_character_range: Range<Utf32CodeUnits>,
+        line_box_rect: &PhysicalRect<Au>,
+    ) {
+        if self.shaped_text_slice.is_none() {
+            return;
+
+        let inline_start = self.inline_advance_of_selection_offset(selection_character_range.start);
+        let inline_end = self.inline_advance_of_selection_offset(selection_character_range.end);
+        let selection_rect =
+            self.text_selection_rectangle(state, inline_start, inline_end, line_box_rect);
+
+        let unfocused_color = *UNFOCUSED_SELECTION_COLOR;
+        let selected_style = self.selected_style();
+        let selection_color = if builder.frame_focused {
+            selected_style
+                .get_background_color()
+                .as_absolute()
+                .unwrap_or(&unfocused_color)
+            &unfocused_color
+
+        let style = &self.style();
+        let selection_common = builder.common_properties(state, selection_rect, style);
+        builder
+            .wr()
+            .push_rect(&selection_common, selection_rect, rgba(*selection_color));
+
+    fn build_text_selection_caret(
+        selection_offset: Utf32CodeUnits,
+        // Never paint a caret when the WebView does not have system focus. This matches
+        // the behavior of other browsers.
+        if !self.run_data.paints_caret.load(Ordering::Relaxed) || !builder.frame_focused {
+
+        let fragment_rect = self.base.rect().translate(state.origin.to_vector());
+        let inline_offset = self.inline_advance_of_selection_offset(selection_offset);
+        let caret_rect = self.text_selection_rectangle(
+            state,
+            inline_offset,
+            inline_offset + INSERTION_POINT_LOGICAL_WIDTH,
+            &fragment_rect,
+        );
+
+        let caret_color = match style.get_caret_color().0 {
+            ColorOrAuto::Color(ref caret_color) => style.resolve_color(caret_color),
+            ColorOrAuto::Auto => *style.get_color(),
+        let common = builder.common_properties(state, caret_rect, style);
+
+        let caret_color = rgba(caret_color);
+        let property_binding = if prefs::get().editing_caret_blink_time().is_some() {
+            // It's okay to always use the same property binding key for this pipeline, as
+            // there is currently only a single thing that animates in this way (the caret).
+            // This code should be updated if we ever add more paint-side animations.
+            let pipeline_id: PipelineId = builder.paint_info.pipeline_id.into();
+            let property_binding_key = PropertyBindingKey::new(pipeline_id.into());
+            builder.paint_info.caret_property_binding = Some((property_binding_key, caret_color));
+            PropertyBinding::Binding(property_binding_key, caret_color)
+            PropertyBinding::Value(caret_color)
+
+            .push_rect_with_animation(&common, caret_rect, property_binding);
+
+    fn build_text_decoration_line(
+        builder: &mut DisplayListBuilder,
+        baseline: &Box2D<Au, StyloCSSPixel>,
+        font_metrics: &FontMetrics,
+        text_decoration_line: TextDecorationLine,
+        if state.text_decorations.is_empty() {
+
+        let style = self.style();
+        let font_size = style.get_font().font_size;
+        let dppx = builder.device_pixel_ratio.get();
+        let resolve_thickness = |thickness: &TextDecorationThickness| -> Au {
+            let resolved = match thickness {
+                TextDecorationThickness::LengthPercentage(length_percentage) => {
+                    length_percentage.resolve(font_size.computed_size.0).px()
+                },
+                TextDecorationThickness::Auto | TextDecorationThickness::FromFont => {
+                    font_metrics.underline_size.to_f32_px()
+
+            // <https://drafts.csswg.org/css-values-4/#snap-as-a-line-width>
+            // > Step 1. If len is an integer number of device pixels, do nothing.
+            // > Step 2. If the absolute value of len is greater than zero, but less than 1 device
+            // > pixel, round it away from zero to 1 or -1 device pixel.
+            // > Step 3. If the absolute value of len is greater than 1 device pixel, round it towards
+            // > zero to the nearest integer number of device pixels.
+            if resolved == 0.0 {
+                Au::zero()
+                Au::from_f32_px((resolved * dppx).floor().max(1.0) / dppx)
+
+        for text_decoration in state.text_decorations.iter() {
+            if !text_decoration.line.contains(text_decoration_line) {
+
+            let (color, text_decoration_style, block_offset, thickness) = match text_decoration_line
+            {
+                // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-underline>
+                TextDecorationLine::UNDERLINE => (
+                    text_decoration.color,
+                    text_decoration.style,
+                    self.underline_position(font_metrics, text_decoration.underline_offset),
+                    resolve_thickness(&text_decoration.thickness),
+                ),
+                // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-spelling-error>
+                //
+                // From <https://drafts.csswg.org/css-text-decor-4/#text-decoration-line-property>
+                // > When spelling-error or grammar-error apply, the user agent must disregard the other
+                // > sub-properties of text-decoration, as well any other properties typically affecting
+                // > the appearance of line decorations (such as text-underline-position, color, stroke,
+                // > or fill) when rendering these decorations. However, the user agent may take into
+                // > account the accent-color property.
+                // This is why color and style are ignored here and for grammar errors.
+                TextDecorationLine::SPELLING_ERROR => (
+                    AbsoluteColor::srgb_legacy(255, 0, 0, 1.0),
+                    ComputedTextDecorationStyle::Wavy,
+                    self.underline_position(font_metrics, AuOrAuto::Auto),
+                    resolve_thickness(&TextDecorationThickness::Auto),
+                // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-grammar-error>
+                TextDecorationLine::GRAMMAR_ERROR => (
+                    AbsoluteColor::srgb_legacy(0, 128, 0, 1.0),
+                // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-line-through>
+                TextDecorationLine::LINE_THROUGH => {
+                    let center_of_line =
+                        -font_metrics.strikeout_offset + font_metrics.strikeout_size.scale_by(0.5);
+                    let thickness = resolve_thickness(&text_decoration.thickness);
+                    (
+                        center_of_line - thickness.scale_by(0.5),
+                        thickness,
+                // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-overline>
+                TextDecorationLine::OVERLINE => (
+                    -font_metrics.ascent,
+                _ => unreachable!("Got unexpected text decoration line"),
+            if text_decoration_style == ComputedTextDecorationStyle::None {
+
+            let wavy_line_thickness = thickness.to_f32_px().ceil();
+            let block_range = if text_decoration_style == ComputedTextDecorationStyle::Wavy {
+                let extra_thickness_for_wavy = Au::from_f32_px(wavy_line_thickness);
+                block_offset - extra_thickness_for_wavy..
+                    block_offset + thickness + extra_thickness_for_wavy
+                block_offset..block_offset + thickness
+            let mut line_rect = self
+                .rect_relative_to_baseline(baseline, block_range)
+                .to_webrender();
+            let common_properties = builder.common_properties(state, line_rect, &style);
+
+            let line_orientation = if style.writing_mode.is_horizontal() {
+                LineOrientation::Horizontal
+                LineOrientation::Vertical
+
+            // In Servo, text decorations can span multiple text fragments. In order to have dots,
+            // dashes, and wavy line segments match up between multiple fragments, this code extends
+            // the painting rect for the decoration types for which this matters to the origin. As
+            // the rectangle starts at the origin, all painted decorations will be in phase. As the
+            // clipping rectangle is left unchanged, the actual painted region remains the size of
+            // the original rectangle.
+            if matches!(
+                text_decoration_style,
+                ComputedTextDecorationStyle::Dotted |
+                    ComputedTextDecorationStyle::Dashed |
+                if line_orientation == LineOrientation::Horizontal {
+                    line_rect.min.x = line_rect.min.x.min(0.0);
+                    line_rect.min.y = line_rect.min.y.min(0.0);
+
+            builder.wr().push_line(
+                &common_properties,
+                &line_rect,
+                wavy_line_thickness,
+                line_orientation,
+                &rgba(color),
+                text_decoration_style.to_webrender(),
+
+            if text_decoration_style == ComputedTextDecorationStyle::Double {
+                let gap = Au::from_f32_px(
+                    thickness
+                        .scale_by(0.5)
+                        .to_nearest_pixel(builder.device_pixel_ratio.get())
+                        .max(1.0),
+                let block_range = if text_decoration_line == TextDecorationLine::OVERLINE {
+                    let end = block_offset - gap;
+                    end - thickness..end
+                    let start = block_offset + thickness + gap;
+                    start..start + thickness
+                let line_rect = self
+
+
+    /// Given a baseline (the line defined by the two points of `baseline`) and a block range offset
+    /// (where positive values move toward the line-under side of the line), create a rectangle that
+    /// spans the entire inline width of the baseline and has one edge at `block_range.start` and
+    /// one edge at `block_range.end`.
+    fn rect_relative_to_baseline(
+        block_range: Range<Au>,
+    ) -> Box2D<Au, StyloCSSPixel> {
+        let start_corner = self
+            .orientation
+            .line_left_and_line_over_corner(&baseline.to_rect());
+        // `baseline` has no size in the block direction, so the block values for `start_corner` and
+        // `end_corner` are the same.
+        let end_corner = self
+            .line_right_and_line_under_corner(&baseline.to_rect());
+            start_corner +
+                self.orientation
+                    .line_under_offset_to_physical(block_range.start),
+            end_corner +
+                    .line_under_offset_to_physical(block_range.end),
+
+    /// Find the "zero position" of the underline relative to the baseline of this text fragment,
+    /// with positive values moving toward line-under side.
+    ///
+    /// <https://drafts.csswg.org/css-text-decor-4/#text-underline-position-property>
+    /// TODO: For now, we always hard-code the "zero position" to be at the baseline, this will
+    /// need refinement once we support `text-underline-position`.
+    fn underline_zero_position(&self, metrics: &FontMetrics) -> Au {
+        match self.style().typographic_mode() {
+            TypographicMode::Horizontal => Au::zero(),
+            // This matches Gecko's calculation of the underline position for vertical text.
+            TypographicMode::Vertical => metrics.em_size.scale_by(0.5),
+
+    /// Find the default underline gap relative to the baseline of this text fragment, with
+    /// positive values moving toward line-under side.
+    fn underline_gap(&self, metrics: &FontMetrics) -> Au {
+            TypographicMode::Horizontal => -metrics.underline_offset,
+            // This matches Gecko's calculation of the underline gap for vertical text.
+            TypographicMode::Vertical => -metrics.underline_offset.scale_by(0.5),
+
+    /// The position of an underline relative to the baseline of this text fragment with positive
+    /// values moving toward line-under side.
+    /// <https://drafts.csswg.org/css-text-decor-4/#underline-offset>
+    fn underline_position(&self, metrics: &FontMetrics, underline_offset: AuOrAuto) -> Au {
+        // `text-underline-offset` sets the offset of underlines from their "zero position".
+        self.underline_zero_position(metrics) +
+            match underline_offset {
+                AuOrAuto::Auto => self.underline_gap(metrics),
+                AuOrAuto::LengthPercentage(offset) => offset,

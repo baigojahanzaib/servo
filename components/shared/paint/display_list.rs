@@ -279,12 +279,8 @@ pub struct ScrollableNodeInfo {
 }
 
 impl ScrollableNodeInfo {
-    /// The minimum and maximum scroll offsets for this scroll node.
-    pub fn scroll_range(&self) -> (LayoutVector2D, LayoutVector2D) {
-        (
-            (self.content_rect.min - self.clip_rect.min).min(LayoutVector2D::zero()),
-            (self.content_rect.max - self.clip_rect.max).max(LayoutVector2D::zero()),
-        )
+    fn scroll_range(&self) -> (LayoutVector2D, LayoutVector2D) {
+        scroll_range_for_scrolling_area_and_scrollport(&self.content_rect, &self.clip_rect)
     }
 
     fn scroll_to_offset(

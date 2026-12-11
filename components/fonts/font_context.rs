@@ -118,21 +118,21 @@ impl SkrifaFontCache {
     }
 }
 
-fn decode_and_sanitize_font_data(data: &[u8]) -> Result<Vec<u8>, String> {
+fn sanitized_font_data(data: &[u8]) -> Result<FontData, String> {
+    // fontsan pipes WOFF2 through a C API that uses totalSfntSize as an
+    // output cap. Some widely-deployed producers undercount that field by
+    // omitting reconstructed per-glyph padding, which makes valid-in-practice
+    // icon fonts fail to decode. Decode with wuff first, then sanitize the
+    // resulting SFNT data.
     let decompressed;
     let input = if data.get(..4) == Some(b"wOF2") {
-        // fontsan pipes WOFF2 through a C API that uses totalSfntSize as an
-        // output cap. Some widely-deployed producers undercount that field by
-        // omitting reconstructed per-glyph padding, which makes valid-in-practice
-        // icon fonts fail to decode. Decode with wuff first, then sanitize the
-        // resulting SFNT data.
         decompressed = wuff::decompress_woff2(data)
             .map_err(|error| format!("WOFF2 decode failed: {error:?}"))?;
         decompressed.as_slice()
     } else {
         data
     };
-    fontsan::process(input).map_err(|error| format!("font sanitiser failed: {error:?}"))
+    FontData::sanitized(input).map_err(|error| format!("font sanitiser failed: {error:?}"))
 }
 
 /// The FontContext represents the per-thread/thread state necessary for
@@ -498,6 +498,7 @@ impl FontContext {
         &self,
         font: &Font,
         painter_id: PainterId,
+        extra_font_instance_flags: FontInstanceFlags,
     ) -> FontInstanceKey {
         self.create_font_instance_key_with_extra_flags(
             font,
@@ -518,7 +519,7 @@ impl FontContext {
             FontIdentifier::Local(_) => self.system_font_service_proxy.get_system_font_instance(
                 font.template.identifier().to_owned(),
                 font.descriptor.pt_size,
-                flags,
+                font.webrender_font_instance_flags() | extra_font_instance_flags,
                 font.webrender_font_instance_platform_options(),
                 font.webrender_variations(),
                 painter_id,
@@ -527,7 +528,7 @@ impl FontContext {
                 .create_web_font_instance(
                     font.template.clone(),
                     font.descriptor.pt_size,
-                    flags,
+                    font.webrender_font_instance_flags() | extra_font_instance_flags,
                     font.webrender_font_instance_platform_options(),
                     font.webrender_variations(),
                     painter_id,
@@ -1143,7 +1144,7 @@ impl FontContext {
         data: &[u8],
         descriptors: CSSFontFaceDescriptors,
     ) -> Option<(LowercaseFontFamilyName, FontTemplate)> {
-        let mut bytes = decode_and_sanitize_font_data(data)
+        let font_data = sanitized_font_data(data)
             .inspect_err(|error| {
                 debug!(
                     "Font processing rejected FontFace font: family={} with {error:?}",
@@ -1151,8 +1152,6 @@ impl FontContext {
                 );
             })
             .ok()?;
-        bytes.shrink_to_fit();
-        let font_data = FontData::from_vec(bytes);
 
         let identifier = FontIdentifier::ArrayBuffer(Uuid::new_v4());
         let skrifa_font = self.skrifa_font_cache().get(&identifier, || {
@@ -1548,8 +1547,8 @@ impl RemoteWebFontDownloader {
             font_data.len()
         );
 
-        let font_data = match decode_and_sanitize_font_data(&font_data) {
-            Ok(bytes) => FontData::from_vec(bytes),
+        let font_data = match sanitized_font_data(&font_data) {
+            Ok(font_data) => font_data,
             Err(error) => {
                 debug!(
                     "Font processing rejected web font url={:?} with {error:?}",

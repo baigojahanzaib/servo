@@ -5,7 +5,7 @@
 
 //
 // WebGL IDL definitions scraped from the Khronos specification:
-// https://www.khronos.org/registry/webgl/specs/latest/
+// https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7
 //
 // This IDL depends on the typed array specification defined at:
 // https://www.khronos.org/registry/typedarray/specs/latest/typedarrays.idl

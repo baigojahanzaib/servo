@@ -700,7 +700,6 @@ impl ShapedTextSlice {
             if glyph_info.char_is_word_separator() {
                 total_word_separators += 1;
             }
-        }
         Self {
             glyph_range: 0..shaped_text.glyph_count(),
             shaped_text,
@@ -712,8 +711,6 @@ impl ShapedTextSlice {
                 removable: GlyphCountAndAdvance::new(0, Au::zero()),
             },
             all_white_space: false,
-        }
-    }
 
     /// Create a copy of this slice truncated so that its total advance is at most
     /// `max_advance`, dropping whole glyphs from the end of the stored glyph range.
@@ -722,24 +719,17 @@ impl ShapedTextSlice {
     /// characters of the original text that it still represents.
     pub fn truncate_to_advance(&self, max_advance: Au) -> (Arc<Self>, Utf32CodeUnits) {
         let mut advance = Au::zero();
-        let mut character_count = Utf32CodeUnits(0);
         let mut word_separators = 0;
         let mut retained_glyph_count = 0;
         for glyph_info in self.glyphs() {
             if advance + glyph_info.advance() > max_advance {
                 break;
-            }
             advance += glyph_info.advance();
-            character_count += glyph_info.character_count();
-            if glyph_info.char_is_word_separator() {
                 word_separators += 1;
-            }
             retained_glyph_count += 1;
-        }
 
         if retained_glyph_count == self.glyph_count() {
             return (Arc::new(self.clone()), character_count);
-        }
 
         let mut truncated = self.clone();
         truncated.glyph_range =
@@ -750,11 +740,35 @@ impl ShapedTextSlice {
         // Trailing white space information is only relevant while lines are being
         // constructed. Truncation happens after line layout, so it no longer matters.
         truncated.trailing_white_space = TrailingWhiteSpace {
-            hangable: GlyphCountAndAdvance::new(0, Au::zero()),
-            removable: GlyphCountAndAdvance::new(0, Au::zero()),
         };
         (Arc::new(truncated), character_count)
-    }
+
+    /// An iterator that walks through each glyph in this [`ShapedTextSlice`], producing the
+    /// character range and the advance of the glyph. This takes a `character_start`
+    /// which is added to every character offset produced by the iterator.
+    pub fn glyph_character_range_and_offsets(
+        &self,
+        character_start: Utf32CodeUnits,
+        justification_adjustment: Au,
+    ) -> impl Iterator<Item = (Range<Utf32CodeUnits>, Au)> {
+        let is_ltr = !self.is_rtl();
+        let mut current_character_offset = if is_ltr {
+            character_start
+        } else {
+            character_start + self.character_count
+
+        self.glyphs().map(move |glyph| {
+            let character_count = glyph.character_count();
+            let character_range = if is_ltr {
+                current_character_offset += character_count;
+                current_character_offset - character_count..current_character_offset
+                current_character_offset -= character_count;
+                current_character_offset..current_character_offset + character_count
+            let mut advance = glyph.advance();
+            if glyph.char_is_word_separator() {
+                advance += justification_adjustment;
+            (character_range, advance)
+        })
 
     fn split_off_count(&mut self, trimmed_glyph_count: usize) -> Arc<Self> {
         let glyph_range = if self.shaped_text.is_rtl {

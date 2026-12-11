@@ -34,17 +34,9 @@ macro_rules! css_properties(
                     "Someone forgot a #[Pref] annotation"
                 );
                 self.upcast::<CSSStyleDeclaration>().get_property_value(no_gc, $id)
-            }
             fn $setter(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
-                debug_assert!(
-                    $id.enabled_for_all_content(),
-                    "Someone forgot a #[Pref] annotation"
-                );
                 self.upcast::<CSSStyleDeclaration>().set_property(cx, $id, value, DOMString::new())
-            }
         )*
-    );
-);
 pub(crate) use css_properties;
 
 impl CSSStyleProperties {
@@ -67,34 +59,38 @@ impl CSSStyleProperties {
             }),
             global,
         )
-    }
-}
 
 impl CSSStylePropertiesMethods<crate::DomTypeHolder> for CSSStyleProperties {
     /// <https://drafts.csswg.org/cssom/#dom-cssstyleproperties-cssfloat>
     fn CssFloat(&self, no_gc: &NoGC) -> DOMString {
         self.style_declaration
             .get_property_value(no_gc, PropertyId::NonCustom(LonghandId::Float.into()))
-    }
 
-    /// <https://drafts.csswg.org/cssom/#dom-cssstyleproperties-cssfloat>
     fn SetCssFloat(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
         self.style_declaration.set_property(
-            cx,
             PropertyId::NonCustom(LonghandId::Float.into()),
             value,
             DOMString::new(),
-        )
-    }
 
     fn IndexedGetter(&self, no_gc: &NoGC, index: u32) -> Option<DOMString> {
         self.style_declaration.IndexedGetter(no_gc, index)
-    }
 
     fn Length(&self, cx: &JSContext) -> u32 {
         self.style_declaration.Length(cx.no_gc())
-    }
 
     // https://drafts.csswg.org/cssom/#dom-cssstyleproperties-camel-cased-attribute
     style::css_properties_accessors!(css_properties);
-}
+
+
+
+
+            fn $getter(&self, cx: &mut JSContext) -> DOMString {
+                self.upcast::<CSSStyleDeclaration>().get_property_value(cx, $id)
+
+
+    fn CssFloat(&self, cx: &mut JSContext) -> DOMString {
+            .get_property_value(cx, PropertyId::NonCustom(LonghandId::Float.into()))
+
+
+
+

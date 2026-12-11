@@ -47,7 +47,7 @@ use crate::geom::{
 };
 use crate::layout_box_base::{IndependentFormattingContextLayoutResult, LayoutBoxBase};
 use crate::sizing::{LazySize, Size, SizeConstraint, Sizes, compute_ratio_dependent_block_size};
-use crate::style_ext::{Clamp, ComputedValuesExt, ContentBoxSizesAndPBM, DisplayInside, LayoutStyle};
+use crate::style_ext::{Clamp, ComputedValuesExt, ContentBoxSizesAndPBM, DisplayInside};
 
 #[derive(Debug, MallocSizeOf)]
 pub(crate) struct AbsolutelyPositionedBox {
@@ -464,11 +464,6 @@ impl PositioningContext {
         if base.style.get_box().position == Position::Relative {
             let relative_adjustement = relative_adjustement(&base.style, containing_block);
             new_fragment.logical_rect.start_corner += relative_adjustement;
-            new_fragment.fragment.base.translate_rect(
-                relative_adjustement
-                    .to_physical_offset(containing_block.style.writing_mode)
-                    .into(),
-            );
         }
 
         new_fragment
@@ -509,6 +504,8 @@ impl PositioningContext {
             .into_iter()
             .partition(|hoisted_box| hoisted_box.in_top_layer());
         boxes_to_continue_hoisting_out.append(&mut boxes_to_continue_hoisting);
+
+            .drain(..)
 
         if style.establishes_containing_block_for_all_descendants(new_fragment.base.flags) {
             boxes_to_layout_out.append(&mut absolutes);
@@ -1181,6 +1178,10 @@ impl HoistedAbsolutelyPositionedBox {
             PositioningContextLength::zero(),
         );
         hoisted_absolutes_from_children.extend(positioning_context.absolutes.into_vec());
+
+        box_fragment.base.set_rect(
+            adjusted_content_rect.to_physical(containing_block_writing_mode, containing_block_size),
+        );
 
         box_fragment.base.set_rect(
             adjusted_content_rect.to_physical(containing_block_writing_mode, containing_block_size),
