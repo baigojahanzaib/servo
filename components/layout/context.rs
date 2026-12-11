@@ -78,6 +78,11 @@ pub(crate) struct LayoutContext<'a> {
     /// thread and persisted across reflows.
     pub position_try_memory:
         Arc<Mutex<rustc_hash::FxHashMap<style::dom::OpaqueNode, (usize, usize)>>>,
+
+    /// Set by anchor visibility evaluation when a scroll-dependent
+    /// `position-visibility` result is observed during this layout, so the
+    /// layout thread knows future scroll updates require re-layout.
+    pub scroll_dependent_visibility_observed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl LayoutContext<'_> {
