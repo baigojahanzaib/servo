@@ -1272,6 +1272,20 @@ impl LayoutStyle<'_> {
         &self,
         containing_block: &IndefiniteContainingBlock,
     ) -> ContentBoxSizesAndPBM {
+        self.content_box_sizes_and_padding_border_margin_with_pbm_basis(containing_block, None)
+    }
+
+    /// Like [`Self::content_box_sizes_and_padding_border_margin`], but with an
+    /// explicit override for the containing block inline size that margin and
+    /// padding percentages resolve against. This is needed for orthogonal boxes:
+    /// while their sizing percentages resolve against the transposed containing
+    /// block axes, margin and padding percentages always resolve against the
+    /// containing block's inline size in the containing block's own writing mode.
+    pub(crate) fn content_box_sizes_and_padding_border_margin_with_pbm_basis(
+        &self,
+        containing_block: &IndefiniteContainingBlock,
+        pbm_inline_basis: Option<Au>,
+    ) -> ContentBoxSizesAndPBM {
         let writing_mode = containing_block.style.writing_mode;
         let style = self.style();
         let box_size = style.box_size(writing_mode);
@@ -1326,7 +1340,7 @@ impl LayoutStyle<'_> {
             containing_block_size.map(|value| value.unwrap_or_default());
         let pbm = self.padding_border_margin_with_writing_mode_and_containing_block_inline_size(
             writing_mode,
-            containing_block_size_or_zero.inline,
+            pbm_inline_basis.unwrap_or(containing_block_size_or_zero.inline),
         );
 
         let box_size = box_size.map_with(&containing_block_size, |size, basis| {
