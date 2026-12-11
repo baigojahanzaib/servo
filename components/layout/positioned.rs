@@ -635,7 +635,6 @@ impl HoistedAbsolutelyPositionedBox {
             .unwrap_or_else(|| independent_formatting_context.style());
         let original_containing_block_rect =
             absolute_containing_block.rect_for_item(input_style);
-        let scroll_dependent_visibility_observed = std::sync::atomic::AtomicBool::new(false);
         let resolved_style = if pref!(layout_css_anchor_positioning_enabled) &&
             !input_style.in_top_layer() &&
             !independent_formatting_context.layout_style().is_table() &&
@@ -652,7 +651,7 @@ impl HoistedAbsolutelyPositionedBox {
                 &self.fragment,
                 try_style_override.is_some(),
                 &Default::default(),
-                &scroll_dependent_visibility_observed,
+                &std::sync::atomic::AtomicBool::new(false),
             )
         } else {
             None
@@ -945,7 +944,6 @@ impl HoistedAbsolutelyPositionedBox {
             .unwrap_or_else(|| independent_formatting_context.style());
         let original_containing_block_rect =
             absolute_containing_block.rect_for_item(input_style);
-        let scroll_dependent_visibility_observed = std::sync::atomic::AtomicBool::new(false);
         let resolved_style = if pref!(layout_css_anchor_positioning_enabled) &&
             !input_style.in_top_layer() &&
             !independent_formatting_context.layout_style().is_table() &&
@@ -962,7 +960,7 @@ impl HoistedAbsolutelyPositionedBox {
                 &self.fragment,
                 try_style_override.is_some(),
                 &layout_context.scroll_offsets,
-                &scroll_dependent_visibility_observed,
+                &layout_context.scroll_dependent_visibility_observed,
             )
         } else {
             None
