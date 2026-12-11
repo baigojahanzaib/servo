@@ -27,7 +27,8 @@ use style::values::specified::{Display, TextAlignKeyword};
 
 use crate::cell::ArcRefCell;
 use crate::containing_block::{
-    ConstraintSpace, ContainingBlock, ContainingBlockSize, IndefiniteContainingBlock,
+    ConstraintSpace, ContainingBlock, ContainingBlockSize, HasQuirkyBlockSize,
+    IndefiniteContainingBlock, IndefiniteContainingBlockSize,
 };
 use crate::context::LayoutContext;
 use crate::dom::WeakLayoutBox;
@@ -1943,21 +1944,30 @@ fn solve_containing_block_padding_and_border_for_in_flow_box<'a>(
         };
     }
 
+    let is_orthogonal =
+        style.writing_mode.is_horizontal() != containing_block.style.writing_mode.is_horizontal();
+    // <https://drafts.csswg.org/css-writing-modes/#orthogonal-flows>
+    // For an orthogonal box, percentages in its inline axis resolve against the
+    // containing block's block-axis size (or the initial containing block when
+    // indefinite), and logical sizing properties are read in the box's own
+    // writing mode — both expressed by transposing the sizing input.
+    let indefinite_containing_block;
+    let containing_block_for_sizing = if is_orthogonal {
+        indefinite_containing_block =
+            transposed_sizing_containing_block(containing_block, style, layout_context);
+        &indefinite_containing_block
+    } else {
+        indefinite_containing_block = containing_block.into();
+        &indefinite_containing_block
+    };
     let ContentBoxSizesAndPBM {
         content_box_sizes,
         pbm,
         depends_on_block_constraints,
         ..
-    } = layout_style.content_box_sizes_and_padding_border_margin(&containing_block.into());
+    } = layout_style.content_box_sizes_and_padding_border_margin(containing_block_for_sizing);
 
     let pbm_sums = pbm.sums_auto_is_zero(ignore_block_margins_for_stretch);
-    // <https://drafts.csswg.org/css-writing-modes/#orthogonal-flows>
-    // Logical sizing properties are resolved to physical ones in the element's
-    // own writing mode during the cascade, and physical percentage bases are
-    // unaffected by orthogonality — the orthogonality only affects where the
-    // available space and the automatic sizing behavior come from.
-    let is_orthogonal =
-        style.writing_mode.is_horizontal() != containing_block.style.writing_mode.is_horizontal();
     // For an orthogonal box the available space in its inline axis is the containing
     // block's block-axis space (the axes transpose). This feeds the fit-content cap in
     // the shrink-to-fit resolution below — sizing.rs treats the stretch size as the
@@ -1973,9 +1983,9 @@ fn solve_containing_block_padding_and_border_for_in_flow_box<'a>(
         // block the constraint falls back to the initial containing block's
         // size in the box's inline axis.
         let icb_size_in_inline_axis = if style.writing_mode.is_horizontal() {
-            Au::from_f32_px(layout_context.device_size.width)
+            Au::from_f32_px(layout_context.viewport_size.width)
         } else {
-            Au::from_f32_px(layout_context.device_size.height)
+            Au::from_f32_px(layout_context.viewport_size.height)
         };
         Some(
             containing_block
@@ -2595,6 +2605,39 @@ impl<'container> PlacementState<'container> {
     }
 }
 
+/// Compute the sizing input for a box that is orthogonal to its containing
+/// block. Percentage sizing properties, padding, borders, and margins in the
+/// box's inline axis must resolve against the containing block's size in the
+/// box's own inline axis — which is the containing block's block-axis size,
+/// or the initial containing block as a fallback when that is indefinite
+/// (<https://drafts.csswg.org/css-writing-modes/#orthogonal-flows>). They must
+/// also be read in the box's own writing mode rather than the containing
+/// block's. Orthogonality is expressed here by transposing the containing
+/// block axes and substituting the box's own style.
+fn transposed_sizing_containing_block<'a>(
+    containing_block: &ContainingBlock<'a>,
+    box_style: &'a ComputedValues,
+    layout_context: &LayoutContext,
+) -> IndefiniteContainingBlock<'a> {
+    let icb_size_in_inline_axis = if box_style.writing_mode.is_horizontal() {
+        Au::from_f32_px(layout_context.viewport_size.width)
+    } else {
+        Au::from_f32_px(layout_context.viewport_size.height)
+    };
+    IndefiniteContainingBlock {
+        size: IndefiniteContainingBlockSize {
+            inline_size: Some(
+                containing_block
+                    .block_size()
+                    .unwrap_or(icb_size_in_inline_axis),
+            ),
+            maybe_quirky_block_size: Some(containing_block.size.inline_size),
+            has_quirky_block_size: HasQuirkyBlockSize(false),
+        },
+        style: box_style,
+    }
+}
+
 pub(crate) struct IndependentFloatOrAtomicLayoutResult {
     pub fragment: WithLogicalRect<BoxFragment>,
     pub baselines: Baselines,
@@ -2611,8 +2654,22 @@ impl IndependentFormattingContext {
         let style = self.style();
         let container_writing_mode = containing_block.style.writing_mode;
         let layout_style = self.layout_style();
+        // As in the in-flow solver: orthogonal boxes resolve percentages and
+        // logical sizing properties against transposed containing-block axes
+        // in their own writing mode.
+        let is_orthogonal = style.writing_mode.is_horizontal() !=
+            containing_block.style.writing_mode.is_horizontal();
+        let indefinite_containing_block;
+        let containing_block_for_sizing = if is_orthogonal {
+            indefinite_containing_block =
+                transposed_sizing_containing_block(containing_block, style, layout_context);
+            &indefinite_containing_block
+        } else {
+            indefinite_containing_block = containing_block.into();
+            &indefinite_containing_block
+        };
         let content_box_sizes_and_pbm =
-            layout_style.content_box_sizes_and_padding_border_margin(&containing_block.into());
+            layout_style.content_box_sizes_and_padding_border_margin(containing_block_for_sizing);
         let pbm = &content_box_sizes_and_pbm.pbm;
         let margin = pbm.margin.auto_is(Au::zero);
         let pbm_sums = pbm.padding + pbm.border + margin;
@@ -2625,8 +2682,6 @@ impl IndependentFormattingContext {
         // the fit-content cap in the shrink-to-fit resolution. The box's own
         // inline-axis padding/border/margin physically lies along the
         // containing block's block axis, so the pbm sum is not transposed.
-        let is_orthogonal = style.writing_mode.is_horizontal() !=
-            containing_block.style.writing_mode.is_horizontal();
         let inline_stretch_size = if is_orthogonal {
             // <https://drafts.csswg.org/css-writing-modes/#orthogonal-auto>
             // Mirroring the in-flow solver: the shrink-to-fit constraint is
@@ -2634,9 +2689,9 @@ impl IndependentFormattingContext {
             // back to the initial containing block when the containing
             // block's block-axis size is indefinite.
             let icb_size_in_inline_axis = if style.writing_mode.is_horizontal() {
-                Au::from_f32_px(layout_context.device_size.width)
+                Au::from_f32_px(layout_context.viewport_size.width)
             } else {
-                Au::from_f32_px(layout_context.device_size.height)
+                Au::from_f32_px(layout_context.viewport_size.height)
             };
             Some(
                 containing_block

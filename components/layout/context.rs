@@ -26,7 +26,7 @@ use style::context::SharedStyleContext;
 use style::dom::OpaqueNode;
 use style::values::computed::color::Color;
 use style::values::computed::image::{Gradient, Image};
-use style_traits::DevicePixel;
+use style_traits::{CSSPixel, DevicePixel};
 use uuid::Uuid;
 use webrender_api::ImageKey;
 use webrender_api::units::{DeviceIntSize, DeviceSize};
@@ -63,6 +63,11 @@ pub(crate) struct LayoutContext<'a> {
 
     /// The device dimensions on which this layout is running, in device pixels.
     pub device_size: Size2D<f32, DevicePixel>,
+
+    /// The size of the layout viewport in CSS pixels. This is the size of the
+    /// initial containing block, unlike `device_size` which describes the
+    /// device the viewport is displayed within.
+    pub viewport_size: Size2D<f32, CSSPixel>,
 }
 
 impl LayoutContext<'_> {
