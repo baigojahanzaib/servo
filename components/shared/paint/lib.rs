@@ -346,6 +346,10 @@ pub enum PaintMessage {
     /// they have fully shut it down, to avoid recreating it due to any subsequent
     /// messages.
     PipelineExited(WebViewId, PipelineId, PipelineExitSource),
+    /// Embedder-signalled memory pressure: flush everything WebRender can drop
+    /// (render-target pool, cached glyphs/images) — the last hop of the
+    /// constellation's NotifyMemoryPressure handling.
+    MemoryPressure,
     /// Inform WebRender of the existence of this pipeline.
     SendInitialTransaction(WebViewId, WebRenderPipelineId),
     /// Scroll the given node ([`ExternalScrollId`]) by the provided delta. This
