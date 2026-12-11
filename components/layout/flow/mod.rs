@@ -1460,6 +1460,14 @@ impl IndependentFormattingContext {
         // box's own logical start corner, so the content area insets keep the
         // box's own logical-start semantics (a pure axis swap), while margins
         // position the box in the parent flow and must be direction-aware.
+        // The content rect is expressed in the containing block's axes, so its
+        // start corner insets must be the physical insets on the containing
+        // block's start sides: convert the padding and border direction-aware
+        // just like the margins. The interior layout anchoring is handled
+        // downstream by the box-mode conversion of this same rect, so physical
+        // correctness here suffices.
+        let padding_flow = transpose_sides(&pbm.padding);
+        let border_flow = transpose_sides(&pbm.border);
         let (margin_flow, effective_margin_inline_start, content_rect) = if is_orthogonal {
             let margin_flow = transpose_sides(&margin);
             (
@@ -1467,10 +1475,10 @@ impl IndependentFormattingContext {
                 margin_flow.inline_start,
                 LogicalRect {
                     start_corner: LogicalVec2 {
-                        inline: pbm.padding.block_start +
+                        inline: padding_flow.inline_start +
                             pbm.border.block_start +
                             margin_flow.inline_start,
-                        block: pbm.padding.inline_start + pbm.border.inline_start,
+                        block: padding_flow.block_start + pbm.border.inline_start,
                     },
                     size: LogicalVec2 {
                         inline: content_size.block,
