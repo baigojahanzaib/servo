@@ -59,7 +59,7 @@ mod construct;
 pub mod float;
 pub mod inline;
 mod root;
-mod shape_outside;
+pub(crate) mod shape_outside;
 mod same_formatting_context_block;
 
 pub(crate) use construct::{BlockContainerBuilder, BlockLevelCreator};

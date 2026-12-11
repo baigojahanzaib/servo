@@ -838,7 +838,7 @@ fn offset_polygon_mitered(vertices: &[(f32, f32)], margin: f32) -> Vec<(f32, f32
 /// `resolve_position` maps an absolute position to x/y, `resolve_coord_x` /
 /// `resolve_coord_y` resolve by-coordinate length-percentage-like values per
 /// axis. Returns vertices or `None` if degenerate.
-fn flatten_shape_commands<Angle, AxisPosition, Position, LP>(
+pub(crate) fn flatten_shape_commands<Angle, AxisPosition, Position, LP>(
     commands: &[style::values::generics::basic_shape::GenericShapeCommand<
         Angle,
         AxisPosition,
