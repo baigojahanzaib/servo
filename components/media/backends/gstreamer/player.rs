@@ -912,6 +912,12 @@ pub(crate) struct PresenterStash {
     pub frames: Mutex<std::collections::VecDeque<(f64, f64, u64, servo_media_player::video::VideoFrame)>>,
     pub not_empty: std::sync::Condvar,
     pub not_full: std::sync::Condvar,
+    /// Drain-aware end-of-stream deferral: gstreamer's EOS fires when the
+    /// last frame is delivered INTO the stash, not when it reaches the
+    /// screen. Set by the EOS signal handler when frames are still
+    /// unpresented; the presenter fires the deferred PlayerEvent::EndOfStream
+    /// once it has presented the tail and the stash runs empty.
+    pub eos_pending: AtomicBool,
 }
 
 impl PlayerInner {
@@ -1080,6 +1086,13 @@ impl PlayerInner {
         if self.stream_type == StreamType::Stream {
             return Err(PlayerError::NonSeekableStream);
         }
+        // A seek cancels a deferred end-of-stream: playback is no longer
+        // advancing toward the end the deferral was waiting on. If the seek
+        // lands at or past the end, the pipeline produces a fresh EOS and
+        // the deferral re-arms naturally.
+        self.presenter_stash
+            .eos_pending
+            .store(false, Ordering::SeqCst);
         // The media clock re-anchors at the seek target no matter which
         // machinery (passthrough, refeed, or real gst seek) carries the byte
         // stream there — position semantics are defined by the element, not
@@ -1830,6 +1843,7 @@ impl GStreamerPlayer {
             frames: Mutex::new(std::collections::VecDeque::new()),
             not_empty: std::sync::Condvar::new(),
             not_full: std::sync::Condvar::new(),
+            eos_pending: AtomicBool::new(false),
         });
         let player = gstreamer_play::Play::default();
         let signal_adapter = gstreamer_play::PlaySignalAdapter::new_sync_emit(&player);
@@ -2362,6 +2376,7 @@ impl GStreamerPlayer {
         let inner = inner.as_ref().unwrap();
         let weak_inner = Arc::downgrade(inner);
         let observer = self.observer.clone();
+        let eos_stash = shared_presenter_stash.clone();
         // Handle `end-of-stream` signal.
         signal_adapter.connect_end_of_stream(move |_| {
             run_callback_guarded(|| {
@@ -2381,7 +2396,26 @@ impl GStreamerPlayer {
                         inner.paused.set(true);
                     }
                 }
-                let _ = notify!(observer, PlayerEvent::EndOfStream);
+                // Drain-aware EOS deferral (sec-media-loop): in the stash
+                // architecture the sink does not render — it stashes, and a
+                // clock-driven presenter presents. Gstreamer EOS therefore
+                // fires when the last frame is delivered INTO the stash,
+                // while up to pipeline-depth of decoded tail (~1.7s measured
+                // on a 60fps clip — ~100 of 600 frames) is still unpresented.
+                // Firing EndOfStream here truncated every loop iteration by
+                // exactly that tail and orphaned the in-flight frames'
+                // backing memory in the rebuild teardown (~350MB-1.8GB per
+                // generation leaked, decode-volume-proportional). The media
+                // clock is wall-driven and keeps advancing past EOS, so the
+                // stash drains naturally: defer the event until the presenter
+                // has presented the tail. An already-empty stash (audio-only
+                // content, late-running pipelines) fires immediately.
+                if eos_stash.frames.lock().unwrap().is_empty() {
+                    let _ = notify!(observer, PlayerEvent::EndOfStream);
+                } else {
+                    eos_stash.eos_pending.store(true, Ordering::SeqCst);
+                    eos_stash.not_empty.notify_one();
+                }
             });
         });
 
@@ -3217,6 +3251,26 @@ offset + elapsed
                             PlayerEvent::VideoFrameUpdated(presented_wall)
                         );
                         n_presented += 1;
+                    }
+                    // Drain-aware deferred EOS: the signal handler leaves
+                    // eos_pending when pipeline EOS arrives with frames still
+                    // unpresented. Once the tail has presented and the stash
+                    // runs empty, playback has genuinely reached the end of
+                    // the media resource — NOW the event fires. Loop restarts
+                    // and the ended event thus happen after the last frame is
+                    // on screen, and the rebuild teardown never inherits an
+                    // in-flight tail.
+                    if stash.eos_pending.load(Ordering::SeqCst) &&
+                        stash.frames.lock().unwrap().is_empty()
+                    {
+                        stash.eos_pending.store(false, Ordering::SeqCst);
+                        eprintln!(
+                            "[mse] presenter drain-complete EOS gen={} presented={} clocknow={:.2}",
+                            player_gen,
+                            n_presented,
+                            clock.lock().unwrap().now()
+                        );
+                        let _ = notify!(presenter_observer, PlayerEvent::EndOfStream);
                     }
                     }
                 });
