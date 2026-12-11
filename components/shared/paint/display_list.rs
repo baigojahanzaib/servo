@@ -279,7 +279,7 @@ pub struct ScrollableNodeInfo {
 }
 
 impl ScrollableNodeInfo {
-    fn scroll_range(&self) -> (LayoutVector2D, LayoutVector2D) {
+    pub(crate) fn scroll_range(&self) -> (LayoutVector2D, LayoutVector2D) {
         scroll_range_for_scrolling_area_and_scrollport(&self.content_rect, &self.clip_rect)
     }
 

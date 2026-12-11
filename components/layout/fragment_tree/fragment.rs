@@ -152,13 +152,6 @@ pub(crate) struct ImageFragment {
     pub selected_style: SharedStyle,
     pub clip: PhysicalRect<Au>,
     pub image_key: Option<ImageKey>,
-    /// When present alongside `image_key`, this fragment is NV12 planar video:
-    /// `image_key` is the R8 luma plane and this the half-resolution RG8
-    /// interleaved chroma plane, painted as a webrender YUV image.
-    pub yuv_uv_key: Option<ImageKey>,
-    /// The R8 Cr plane key for planar YCbCr video — when present alongside
-    /// `yuv_uv_key` the fragment is planar (not NV12) video.
-    pub yuv_v_key: Option<ImageKey>,
     pub showing_broken_image_icon: bool,
     pub url: Option<ServoUrl>,
     pub load_time: Option<CrossProcessInstant>,
@@ -731,22 +724,6 @@ impl<'a> From<&'a LayoutThread> for CumulativeContentRectCalculation<'a> {
 pub(crate) struct FragmentChildren(pub(crate) Vec<FragmentAndLogicalRect>);
 
 impl FragmentChildren {
-    pub(crate) fn fragments(&self) -> impl Iterator<Item = &Fragment> {
-        self.0.iter().map(|fragment_and_logical_rect| &fragment_and_logical_rect.fragment)
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    pub(crate) fn append(&mut self, mut other: Self) {
-        self.0.append(&mut other.0);
-    }
-
     pub(crate) fn into_physical_fragments(
         self,
         writing_mode: WritingMode,

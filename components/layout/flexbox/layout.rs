@@ -28,8 +28,7 @@ use super::geom::{FlexAxis, FlexRelativeRect, FlexRelativeSides, FlexRelativeVec
 use super::{FlexContainer, FlexContainerConfig, FlexItemBox, FlexLevelBox};
 use crate::cell::ArcRefCell;
 use crate::containing_block::{
-    ConstraintSpace, ContainingBlock, ContainingBlockSize, HasQuirkyBlockSize,
-    IndefiniteContainingBlock,
+    ConstraintSpace, ContainingBlock, ContainingBlockSize, IndefiniteContainingBlock,
 };
 use crate::context::LayoutContext;
 use crate::dom::WeakLayoutBox;
@@ -421,31 +420,10 @@ impl ComputeInlineContentSizes for FlexContainer {
     ) -> InlineContentSizesResult {
         match self.config.flex_axis {
             FlexAxis::Row => {
-                // There is no real `FlexContext` during intrinsic size calculation,
-                // but orthogonal flex items still need to be laid out to determine
-                // their intrinsic main size. Synthesize a minimal context for that
-                // instead of crashing: the inline size of the containing block is
-                // unknown while computing intrinsic sizes, so use zero (percentages
-                // resolve against it) and let content-derived sizes dominate.
-                let fallback_containing_block = ContainingBlock {
-                    size: ContainingBlockSize {
-                        inline_size: Au::zero(),
-                        maybe_quirky_block_size: SizeConstraint::default(),
-                        has_quirky_block_size: HasQuirkyBlockSize(false),
-                    },
-                    style: constraint_space.style,
-                };
-                let fallback_flex_context = FlexContext {
-                    config: self.config.clone(),
-                    layout_context,
-                    containing_block: &fallback_containing_block,
-                    container_inner_size_constraint: FlexRelativeVec2 {
-                        main: SizeConstraint::default(),
-                        cross: SizeConstraint::default(),
-                    },
-                };
                 self.main_content_sizes(layout_context, &constraint_space.into(), || {
-                    &fallback_flex_context
+                    unreachable!(
+                        "Unexpected FlexContext query during row flex intrinsic size calculation."
+                    )
                 })
             },
             FlexAxis::Column => self.cross_content_sizes(layout_context, &constraint_space.into()),
@@ -2794,13 +2772,12 @@ impl FlexItemBox {
                 LogicalAxis::Inline,
                 automatic_inline_size,
                 Au::zero,
-                stretch_size,
+                inline_stretch_size,
                 get_content_size,
                 false,
                 || None, /* ratio_dependent_block_size */
             )
         });
-                inline_stretch_size,
 
         let get_ratio_dependent_block_size =
             || compute_ratio_dependent_block_size(preferred_aspect_ratio, *inline_size);

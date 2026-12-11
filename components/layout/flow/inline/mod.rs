@@ -119,38 +119,6 @@ use style::values::specified::text::TextAlignKeyword;
 use style::values::specified::{AlignmentBaseline, DominantBaseline, TextAlignLast, TextJustify};
 use text_run::{TextRun, get_font_for_first_font_for_style};
 use unicode_bidi::{BidiInfo, Level};
-use unicode_script::Script;
-
-/// Whether a text run in the given script is rotated ninety degrees clockwise
-/// when laid out in a vertical (non-sideways) writing mode, per
-/// `text-orientation`. Rotated runs advance by their horizontal advances and
-/// are rendered with rotated glyph bitmaps, exactly like sideways text;
-/// upright runs advance by the font's vertical advance instead. The vertical
-/// script list approximates UTR50 vertical-intrinsic scripts.
-pub(crate) fn text_run_rotates_in_vertical(
-    script: Script,
-    writing_mode: style::logical_geometry::WritingMode,
-    text_orientation: style::values::specified::box_::TextOrientation,
-) -> bool {
-    use style::values::specified::box_::TextOrientation;
-    if writing_mode.is_horizontal() || writing_mode.is_sideways() {
-        return false;
-    }
-    match text_orientation {
-        TextOrientation::Sideways => true,
-        TextOrientation::Upright => false,
-        TextOrientation::Mixed => !matches!(
-            script,
-            Script::Han |
-                Script::Hiragana |
-                Script::Katakana |
-                Script::Hangul |
-                Script::Bopomofo |
-                Script::Yi |
-                Script::Mongolian
-        ),
-    }
-}
 
 pub use self::typeset_orientation::TypesetOrientation;
 use super::float::{Clear, PlacementAmongFloats};
@@ -1044,23 +1012,6 @@ struct InlineFormattingContextLayout<'layout_data> {
     /// are currently laid out at the top-level of each [`InlineFormattingContext`].
     fragments: Vec<WithLogicalRect<Fragment>>,
 
-    /// The number of line boxes finished so far in this layout — the line
-    /// index input for `line-clamp` clamping.
-    lines_emitted: usize,
-
-    /// The `line-clamp` maximum line count of the inline formatting context
-    /// root's block container, if clamping is active.
-    line_clamp_max_lines: Option<usize>,
-
-    /// Whether the `line-clamp` line budget is already exhausted — further
-    /// lines neither emit fragments nor advance layout placement.
-    clamp_exhausted: bool,
-
-    /// Whether the line currently being finished is the last line allowed by
-    /// `line-clamp`, in which case content overflowing its inline end is
-    /// truncated with an ellipsis as if `text-overflow: ellipsis` applied.
-    clamp_force_ellipsis_on_current_line: bool,
-
     /// Information about the line currently being laid out into [`LineItem`]s.
     current_line: LineUnderConstruction,
 
@@ -1295,24 +1246,6 @@ impl InlineFormattingContextLayout<'_> {
         last_line_or_forced_line_break: bool,
         for_block_level: bool,
     ) {
-        // `line-clamp` budget accounting: once the maximum number of lines
-        // has been emitted, further lines produce no fragments and do not
-        // advance placement — the container's block size then stops at the
-        // bottom of the last allowed line. The last allowed line itself is
-        // flagged so that content overflowing its inline end is truncated
-        // with an ellipsis.
-        if let Some(max_lines) = self.line_clamp_max_lines {
-            if self.lines_emitted >= max_lines {
-                self.clamp_exhausted = true;
-                self.current_line = LineUnderConstruction::new(LogicalVec2 {
-                    inline: Au::zero(),
-                    block: self.placement_state.current_block_direction_position,
-                });
-                self.current_line_segment = UnbreakableSegmentUnderConstruction::new();
-                return;
-            }
-        }
-
         let hanging_white_space = self
             .current_line
             .trim_trailing_white_space_and_calculate_hanging(
@@ -1421,9 +1354,6 @@ impl InlineFormattingContextLayout<'_> {
 
         let baseline_offset = effective_block_advance.find_baseline_offset();
         let start_positioning_context_length = self.positioning_context.len();
-        self.clamp_force_ellipsis_on_current_line = self
-            .line_clamp_max_lines
-            .is_some_and(|max_lines| self.lines_emitted + 1 == max_lines);
         let fragments = LineItemLayout::layout_line_items(
             self,
             line_to_layout.line_items,
@@ -1433,8 +1363,6 @@ impl InlineFormattingContextLayout<'_> {
             is_phantom_line,
             line_to_layout.for_block_level,
         );
-        self.lines_emitted += 1;
-        self.clamp_force_ellipsis_on_current_line = false;
 
         if !is_phantom_line {
             let baseline = baseline_offset + block_start_position;
@@ -1722,34 +1650,15 @@ impl InlineFormattingContextLayout<'_> {
         &mut self,
         potential_line_size: &LogicalVec2<Au>,
     ) -> bool {
-        let containing_block_inline_size = self.containing_block().inline_size();
-        // When any float has a shape-outside contour, intrusion varies
-        // continuously with block position and range, so a placement computed
-        // for a smaller (or zero-height) potential line cannot be reused as
-        // the line grows — unlike rectangular floats, whose intrusion is
-        // constant within each band. Recompute the placement for every
-        // potential line size in that case.
-        let has_shaped_floats = self
-            .sequential_layout_state
-            .as_ref()
-            .is_some_and(|state| !state.floats.shaped_floats.is_empty());
-        let shaped_fresh_placement = if has_shaped_floats && self.sequential_layout_state.is_some() {
-            Some(self.place_line_among_floats(potential_line_size))
-        } else {
-            None
-        };
+        let containing_block = self.containing_block();
         let available_line_space = if self.sequential_layout_state.is_some() {
-            if let Some(fresh) = &shaped_fresh_placement {
-                fresh.size
-            } else {
-                self.current_line
-                    .placement_among_floats
-                    .get_or_init(|| self.place_line_among_floats(potential_line_size))
-                    .size
-            }
+            self.current_line
+                .placement_among_floats
+                .get_or_init(|| self.place_line_among_floats(potential_line_size))
+                .size
         } else {
             LogicalVec2 {
-                inline: containing_block_inline_size,
+                inline: containing_block.inline_size(),
                 block: MAX_AU,
             }
         };
@@ -1770,10 +1679,9 @@ impl InlineFormattingContextLayout<'_> {
             // Even if we cannot break, adding content to this line might change its position.
             // In that case we need to redo our placement among floats.
             if self.sequential_layout_state.is_some() &&
-                (inline_would_overflow || block_would_overflow || has_shaped_floats)
+                (inline_would_overflow || block_would_overflow)
             {
-                let new_placement = shaped_fresh_placement
-                    .unwrap_or_else(|| self.place_line_among_floats(potential_line_size));
+                let new_placement = self.place_line_among_floats(potential_line_size);
                 self.current_line
                     .replace_placement_among_floats(new_placement);
             }
@@ -1783,7 +1691,7 @@ impl InlineFormattingContextLayout<'_> {
 
         // If the potential line is larger than the containing block we do not even need to consider
         // floats. We definitely have to do a linebreak.
-        if potential_line_size.inline > containing_block_inline_size {
+        if potential_line_size.inline > containing_block.inline_size() {
             return true;
         }
 
@@ -1802,27 +1710,6 @@ impl InlineFormattingContextLayout<'_> {
                 self.current_line
                     .replace_placement_among_floats(new_placement);
                 return false;
-            }
-        }
-
-        // When shaped floats are present, the fresh placement used for measurement
-        // may have slid downward past the contour — but a line that already has
-        // content cannot slide, it can only break. If the fresh placement moved
-        // the line start, the content does not fit at the line's current position.
-        if has_shaped_floats {
-            if let Some(fresh) = &shaped_fresh_placement {
-                let ifc_offset_block = self
-                    .sequential_layout_state
-                    .as_ref()
-                    .map(|state| state.floats.containing_block_info.block_start +
-                        state.current_containing_block_offset())
-                    .unwrap_or_else(|| Au::zero());
-                let line_start_in_float_container =
-                    self.current_line_block_start_considering_placement_among_floats() +
-                        ifc_offset_block;
-                if fresh.start_corner.block != line_start_in_float_container {
-                    return true;
-                }
             }
         }
 
@@ -1944,32 +1831,9 @@ impl InlineFormattingContextLayout<'_> {
             segment_flags.insert(SegmentContentFlags::Contentful);
         }
 
-        // In vertical writing modes upright glyphs advance along the vertical
-        // inline axis by the font's uniform vertical advance rather than their
-        // horizontal advances — see the matching paint-time handling in the
-        // display list builder and the fragment sizing in line layout.
-        let writing_mode = current_inline_container_state.style.writing_mode;
-        let rotates_in_vertical = text_run_rotates_in_vertical(
-            info.script,
-            writing_mode,
-            *current_inline_container_state.style.get_text_orientation(),
-        );
-        let inline_advance = if writing_mode.is_vertical() &&
-            !writing_mode.is_sideways() &&
-            !rotates_in_vertical
-        {
-            info.font_info
-                .font
-                .vertical_metrics()
-                .average_advance
-                .scale_by(slice.glyph_count() as f32)
-        } else {
-            slice.total_advance()
-        };
-
         self.update_unbreakable_segment_for_new_content(
             &block_contribution,
-            inline_advance,
+            slice.total_advance(),
             slice.hangable_advance(),
             slice.removable_advance(),
             segment_flags,
@@ -2012,9 +1876,6 @@ impl InlineFormattingContextLayout<'_> {
         let Some(font) = inline_container_state.default_font.clone() else {
             return;
         };
-        let affects_layout = caret_placeholder
-            .run_data
-            .caret_placeholder_affects_layout;
 
         self.push_line_item_to_unbreakable_segment(LineItem::TextRun(
             self.current_inline_box_identifier(),
@@ -2041,9 +1902,7 @@ impl InlineFormattingContextLayout<'_> {
             SegmentContentFlags::empty(),
         );
 
-        if affects_layout {
-            self.current_line_segment.has_content = true;
-        }
+        self.current_line_segment.has_content = true;
         self.commit_current_segment_to_line();
     }
 
@@ -2465,17 +2324,6 @@ impl InlineFormattingContext {
         let placement_state =
             PlacementState::new(collapsible_with_parent_start_margin, containing_block);
 
-        // `line-clamp` on the block container limits the number of line boxes
-        // its inline content may occupy. Only a positive integer maximum
-        // enables clamping here; the `none` and keyword-only forms do not.
-        let line_clamp_max_lines = {
-            let line_clamp = &style.get_box().line_clamp;
-            match line_clamp.max_lines.lines {
-                style::values::generics::Optional::Some(lines) => Some(lines.0 as usize),
-                style::values::generics::Optional::None => None,
-            }
-        };
-
         let mut layout = InlineFormattingContextLayout {
             positioning_context,
             placement_state,
@@ -2483,10 +2331,6 @@ impl InlineFormattingContext {
             layout_context,
             ifc: self,
             fragments: Vec::new(),
-            lines_emitted: 0,
-            line_clamp_max_lines,
-            clamp_exhausted: false,
-            clamp_force_ellipsis_on_current_line: false,
             current_line: LineUnderConstruction::new(LogicalVec2 {
                 inline: self.inline_start_for_first_line(containing_block.into()),
                 block: Au::zero(),
@@ -2512,9 +2356,6 @@ impl InlineFormattingContext {
         };
 
         for item in self.inline_items.iter() {
-            if layout.clamp_exhausted {
-                break;
-            }
             // Any new box should flush a pending hard line break.
             if !matches!(item, InlineItem::EndInlineBox(..)) {
                 layout.possibly_flush_deferred_forced_line_break();
@@ -3257,9 +3098,10 @@ fn place_pending_floats(ifc: &mut InlineFormattingContextLayout, line_items: &mu
     }
 }
 
-pub(crate) fn line_height_for_style(
+pub(super) fn line_height(
     parent_style: &ComputedValues,
     font_metrics: &FontMetrics,
+    flags: &InlineContainerStateFlags,
 ) -> Au {
     let font = parent_style.get_font();
     let font_size = font.font_size.computed_size();
@@ -3267,15 +3109,7 @@ pub(crate) fn line_height_for_style(
         LineHeight::Normal => font_metrics.line_height,
         LineHeight::Number(number) => (font_size * number.0).into(),
         LineHeight::Length(length) => length.0.into(),
-    }
-}
-
-pub(super) fn line_height(
-    parent_style: &ComputedValues,
-    font_metrics: &FontMetrics,
-    flags: &InlineContainerStateFlags,
-) -> Au {
-    let mut line_height = line_height_for_style(parent_style, font_metrics);
+    };
 
     // The line height of a single-line text input's inner text container is clamped to
     // the size of `normal`.

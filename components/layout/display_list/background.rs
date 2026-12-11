@@ -107,15 +107,7 @@ impl<'a> BackgroundPainter<'a> {
             Clip::BorderBox => {
                 fragment_builder.border_edge_clip(builder, state, force_clip_creation)
             },
-            // `background-clip: text` parses unconditionally (including the
-            // ubiquitous `-webkit-background-clip: text` used for gradient
-            // text), so this is reachable on real sites — degrade to the
-            // border edge rather than panicking the layout thread. The
-            // glyph-shaped clipping itself is not implemented (matches the
-            // painting-area fallback above).
-            Clip::BorderArea | Clip::Text => {
-                fragment_builder.border_edge_clip(builder, state, force_clip_creation)
-            },
+            Clip::BorderArea | Clip::Text => unreachable!("Should be disabled behind a pref"),
         }
     }
 

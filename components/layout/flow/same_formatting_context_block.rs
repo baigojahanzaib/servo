@@ -26,8 +26,8 @@ use crate::flow::{
     ResolvedMargins, solve_containing_block_padding_and_border_for_in_flow_box, solve_margins,
 };
 use crate::fragment_tree::{
-    BoxFragment, CollapsedBlockMargins, CollapsedMargin, Fragment, FragmentChildren, FragmentFlags,
-    PhysicalBoxSides, WithLogicalRect,
+    BoxFragment, CollapsedBlockMargins, CollapsedMargin, FragmentFlags, PhysicalBoxSides,
+    WithLogicalRect,
 };
 use crate::geom::{LogicalRect, LogicalSides1D, LogicalVec2};
 use crate::layout_box_base::LayoutBoxBase;
@@ -178,7 +178,6 @@ impl SameFormattingContextBlock {
         };
         let ContainingBlockPaddingAndBorder {
             containing_block: containing_block_for_children,
-            containing_block_axis_inline_size,
             pbm,
             block_sizes,
             depends_on_block_constraints,
@@ -187,6 +186,7 @@ impl SameFormattingContextBlock {
             justify_self,
             preferred_aspect_ratio,
             automatic_block_size,
+            ..
         } = solve_containing_block_padding_and_border_for_in_flow_box(
             layout_context,
             containing_block,
@@ -203,7 +203,7 @@ impl SameFormattingContextBlock {
         } = solve_margins(
             containing_block,
             &pbm,
-            containing_block_axis_inline_size,
+            containing_block_for_children.inline_size(),
             justify_self,
         );
 
@@ -345,33 +345,19 @@ impl SameFormattingContextBlock {
             content_block_size += collapsible_margins_in_children.end.solve();
         }
 
-        // Non-replaced aspect-ratio transfer: when the inline size is definite
-        // (it always is at this point in normal flow) and the block size is
-        // automatic, the preferred aspect ratio determines the block size
-        // instead of content. `Sizes::resolve` only consults the intrinsic
-        // value when the block size is automatic, so the substitution is inert
-        // for fixed block sizes.
-        let inline_content_size = containing_block_axis_inline_size;
         let block_size = block_sizes.resolve(
             LogicalAxis::Block,
             automatic_block_size,
             Au::zero,
             block_stretch_size,
-            || {
-                preferred_aspect_ratio
-                    .map_or(content_block_size, |ratio| {
-                        ratio.compute_dependent_size(LogicalAxis::Block, inline_content_size)
-                    })
-                    .into()
-            },
+            || content_block_size.into(),
             false, /* is_table */
             || {
                 compute_ratio_dependent_block_size(
                     preferred_aspect_ratio,
-                    containing_block_axis_inline_size,
+                    containing_block_for_children.inline_size(),
                 )
             },
-                    containing_block_for_children.inline_size(),
         );
 
         // If the final block size is different than the intrinsic size of the contents,
@@ -425,9 +411,8 @@ impl SameFormattingContextBlock {
 
         let content_size = LogicalVec2 {
             block: block_size,
-            inline: containing_block_axis_inline_size,
-        };
             inline: containing_block_for_children.inline_size(),
+        };
         let content_rect = LogicalRect {
             start_corner: LogicalVec2 {
                 block: (pbm.padding.block_start +
@@ -451,73 +436,6 @@ impl SameFormattingContextBlock {
             base_fragment_info.flags.insert(
                 FragmentFlags::SIZE_DEPENDS_ON_BLOCK_CONSTRAINTS_AND_CAN_BE_CHILD_OF_FLEX_ITEM,
             );
-        }
-
-        // Feather: the rendered legend of a fieldset straddles the fieldset's
-        // block-start border edge — shift the first in-flow legend fragment so its
-        // border-box center sits on the center of the allocated block-start border
-        // space. Ported to logical rects: the shift is purely along the block axis,
-        // which unifies horizontal and vertical writing modes.
-        // <https://html.spec.whatwg.org/multipage/#the-fieldset-and-legend-elements>
-        let mut fragments = flow_layout.fragments;
-        let is_fieldset = self
-            .base
-            .base_fragment_info
-            .flags
-            .contains(FragmentFlags::IS_FIELDSET);
-        if is_fieldset {
-            // Spec: only the FIRST legend child with float:none and position neither
-            // absolute nor fixed is the "rendered legend".
-            if let FragmentChildren(fragments) = &mut fragments {
-            if let Some(legend_index) = fragments.iter().position(|child| {
-                if !child
-                    .fragment
-                    .base()
-                    .is_some_and(|base| base.flags.contains(FragmentFlags::IS_LEGEND))
-                {
-                    return false;
-                }
-                match &child.fragment {
-                    Fragment::Box(box_fragment) => {
-                        let box_style = box_fragment.style.borrow().get_box().clone();
-                        box_style.float == style::computed_values::float::T::None &&
-                            !matches!(
-                                box_style.position,
-                                style::computed_values::position::T::Absolute |
-                                    style::computed_values::position::T::Fixed
-                            )
-                    },
-                    _ => true,
-                }
-            }) {
-                let legend_block_size = fragments[legend_index].logical_rect.size.block;
-                let legend_block_start = fragments[legend_index].logical_rect.start_corner.block;
-                // Spec: the allocated block-start border space is max(border-width,
-                // legend margin-box block size); the legend straddles its center.
-                let allocated = pbm.border.block_start.max(legend_block_size);
-                let target_center =
-                    -(pbm.padding.block_start + pbm.border.block_start) + allocated / 2;
-                let current_center = legend_block_start + legend_block_size / 2;
-                let shift = target_center - current_center;
-                fragments[legend_index].logical_rect.start_corner.block += shift;
-
-                // Spec: the allocated border space REPLACES the border thickness for
-                // layout — pull subsequent in-flow content up by the difference.
-                let content_pull_up = pbm.border.block_start + legend_block_size - allocated;
-                if content_pull_up > Au::zero() {
-                    for (i, child) in fragments.iter_mut().enumerate() {
-                        if i == legend_index {
-                            continue;
-                        }
-                        if child.logical_rect.start_corner.block >=
-                            legend_block_start + legend_block_size
-                        {
-                            child.logical_rect.start_corner.block -= content_pull_up;
-                        }
-                    }
-                }
-            }
-            }
         }
 
         let fragment = BoxFragment::new(

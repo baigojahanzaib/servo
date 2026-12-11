@@ -205,34 +205,6 @@ impl PaintTraversalHandler for HitTest<'_> {
         }
     }
 
-    fn should_skip_box(
-        &mut self,
-        state: &TraversalState,
-        fragment: &BoxFragmentWithStyle<'_>,
-    ) -> bool {
-        if fragment.base.flags.contains(FragmentFlags::IS_ROOT_ELEMENT) {
-            return false;
-        }
-        if !self.hit_test_clip_id(state.clip_id) {
-            return true;
-        }
-        let Some((point_in_spatial_node, _)) = self.location_in_spatial_node(state.spatial_id)
-        else {
-            return true;
-        };
-        let bounds = fragment
-            .border_rect()
-            .union(&fragment.scrollable_overflow())
-            .translate(state.origin.to_vector());
-        let px = Au::from_f32_px(point_in_spatial_node.x);
-        let py = Au::from_f32_px(point_in_spatial_node.y);
-        let eps = Au::from_px(2);
-        px < bounds.min_x() - eps ||
-            px > bounds.max_x() + eps ||
-            py < bounds.min_y() - eps ||
-            py > bounds.max_y() + eps
-    }
-
     fn visit_box(&mut self, state: &TraversalState, fragment: &BoxFragmentWithStyle<'_>) {
         Fragment::Box(fragment.box_fragment.clone()).hit_test(state, self);
     }

@@ -3,7 +3,6 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use layout_api::{
     DangerousStyleElement, DangerousStyleNode, LayoutDamage, LayoutElement, LayoutNode,
@@ -67,18 +66,6 @@ where
             &mut element_data,
             note_child,
         );
-
-        if element_data
-            .styles
-            .primary()
-            .get_box()
-            .get_container_type()
-            .is_size_container_type()
-        {
-            self.context
-                .saw_size_container
-                .store(true, Ordering::Relaxed);
-        }
     }
 
     #[inline]
@@ -117,15 +104,7 @@ pub(crate) fn compute_damage_and_rebuild_box_tree<'dom>(
     // tree layout is necessary and there is no point processing any other damage.
     if box_tree.is_none() {
         *box_tree = Some(Arc::new(BoxTree::construct(layout_context, root_node)));
-        // A freshly constructed box tree has no fragment tree: fragments for the
-        // new boxes have never been laid out. The returned damage must therefore
-        // always include a full relayout — propagating only overflow-level damage
-        // here meant the reflow took the recalculate-overflow-only path, which
-        // (correctly) expects an existing fragment tree and panicked when it was
-        // absent ('Should always have a FragmentTree when layout unnecessary').
-        // This fired whenever layout trees had been dropped (e.g. the hidden-tab
-        // memory lever) and the next reflow arrived with only overflow damage.
-        return layout_damage | LayoutDamage::Relayout;
+        return layout_damage;
     }
 
     // Propagate the damage from the dirty part of the tree upward. In this part of
@@ -204,13 +183,6 @@ pub(crate) fn compute_damage_and_rebuild_box_tree_below_dirty_root<'dom>(
     let Some(element) = node.as_element() else {
         return damage_from_parent;
     };
-
-    // Elements inserted by script after the restyle traversal completed have no
-    // style data yet — restyle will catch them on the next pass. They cannot carry
-    // damage or generate boxes, so propagation must skip them rather than panic.
-    if element.style_data().is_none() {
-        return damage_from_parent;
-    }
 
     let (element_damage, is_display_none) = {
         let mut element_data = element.element_data_mut();

@@ -14,7 +14,6 @@ use once_cell::race::OnceBox;
 use servo_arc::Arc as ServoArc;
 use servo_base::id::{AtomicOptionScrollTreeNodeId, ScrollTreeNodeId};
 use servo_base::print_tree::PrintTree;
-use smallvec::SmallVec;
 use servo_geometry::f32_rect_to_au_rect;
 use style::Zero;
 use style::computed_values::border_collapse::T as BorderCollapse;
@@ -22,7 +21,6 @@ use style::computed_values::overflow_x::T as ComputedOverflow;
 use style::logical_geometry::WritingMode;
 use style::properties::ComputedValues;
 use style::values::computed::OutlineStyle;
-use style::values::computed::{MaxSize, Size};
 
 use super::{BaseFragment, BaseFragmentInfo, CollapsedBlockMargins, Fragment, FragmentFlags};
 use crate::SharedStyle;
@@ -43,11 +41,7 @@ use crate::taffy::SpecificTaffyGridInfo;
 pub(crate) enum BackgroundMode {
     /// Draw the normal [`BoxFragment`] background as well as the extra backgrounds
     /// based on the style and positioning rectangles in this data structure.
-    // Table-cell backgrounds are uncommon in the full fragment population.
-    // Keep their collection out of the common Normal/None representation;
-    // two inline entries cover the ordinary row-group + row case without
-    // a second allocation for the collection's buffer.
-    Extra(Box<SmallVec<[ExtraBackground; 2]>>),
+    Extra(Vec<ExtraBackground>),
     /// Do not draw a background for this Fragment. This is used for elements like
     /// table tracks and table track groups, which rely on cells to paint their
     /// backgrounds.
@@ -64,12 +58,9 @@ pub(crate) struct ExtraBackground {
 
 #[derive(Clone, Debug, MallocSizeOf)]
 pub(crate) enum SpecificLayoutInfo {
-    // Layout results, fragments and queries may share the same completed
-    // immutable metadata. Cloning a result must not copy all track arrays
-    // or collapsed border lines; memory reporting counts each allocation once.
-    Grid(#[conditional_malloc_size_of] Arc<SpecificTaffyGridInfo>),
+    Grid(Box<SpecificTaffyGridInfo>),
     TableCellWithCollapsedBorders,
-    TableGridWithCollapsedBorders(#[conditional_malloc_size_of] Arc<SpecificTableGridInfo>),
+    TableGridWithCollapsedBorders(Box<SpecificTableGridInfo>),
     TableWrapper,
 }
 
@@ -103,14 +94,6 @@ pub(crate) struct BoxFragmentRareData {
     /// If the associated [`BoxFragment`] establishes a spatial node via CSS this holds the
     /// [`ScrollTreeNodeId`] for the generated node set during stacking context tree construction.
     pub generated_scroll_tree_node_id: Option<ScrollTreeNodeId>,
-
-    /// When experimental anchor positioning resolved `anchor-size()` or
-    /// anchor-containing `calc()`s in this box's min/max sizing longhands,
-    /// the substituted values `(min_width, min_height, max_width, max_height)`.
-    /// Invalid functions without a fallback are substituted with the initial
-    /// value (`auto`/`none`), matching invalid-at-computed-value-time behavior.
-    #[ignore_malloc_size_of = "stylo types do not implement MallocSizeOf"]
-    pub anchor_resolved_min_max_sizes: Option<Box<(Size, Size, MaxSize, MaxSize)>>,
 }
 
 impl BoxFragmentRareData {
@@ -124,7 +107,6 @@ impl BoxFragmentRareData {
                     specific_layout_info: Some(info),
                     generated_clip_id: None,
                     generated_scroll_tree_node_id: None,
-                    anchor_resolved_min_max_sizes: None,
                 })))
             })
             .unwrap_or_default()
@@ -193,14 +175,6 @@ impl std::fmt::Debug for PhysicalBoxSides {
 
 #[derive(MallocSizeOf)]
 pub(crate) struct BoxFragment {
-    /// Extracted per-row alpha extents of a `shape-outside` image, in image
-    /// pixel coordinates with the image's intrinsic dimensions, extracted once
-    /// at float layout time. Registration scales and positions them into the
-    /// float-containing BFC. `None` for fragments without a shape-outside
-    /// image (nearly all fragments).
-    #[ignore_malloc_size_of = "image rows are not layout-owned memory"]
-    pub shape_outside_image_rows:
-        Option<std::sync::Arc<(Vec<Option<(f32, f32)>>, u32, u32)>>,
     pub base: BaseFragment,
 
     /// The style for this [`BoxFragment`].
@@ -241,15 +215,6 @@ pub(crate) struct BoxFragment {
     /// used to for determining final viewport size and position of this node and will
     /// also be used in the future for hit testing.
     pub spatial_tree_node: AtomicOptionScrollTreeNodeId,
-
-    /// Shared caret paint state when this fragment is for an editing host with no children.
-    empty_editable_caret_state: AtomicRefCell<Option<ServoArc<AtomicBool>>>,
-
-    /// Anchor names whose fragments were dropped when this box was strong-hidden
-    /// by `position-visibility`. The scan matches these to propagate the hidden
-    /// state to descendants anchored into this subtree.
-    #[ignore_malloc_size_of = "stylo types do not implement MallocSizeOf"]
-    pub hidden_anchor_names: Option<Box<Vec<style::values::DashedIdent>>>,
 }
 
 impl BoxFragment {
@@ -301,17 +266,7 @@ impl BoxFragment {
             rare_data,
             block_level_layout_info: None,
             spatial_tree_node: Default::default(),
-            empty_editable_caret_state: AtomicRefCell::new(None),
-            hidden_anchor_names: None,
         }
-    }
-
-    pub(crate) fn set_empty_editable_caret_state(&self, state: ServoArc<AtomicBool>) {
-        *self.empty_editable_caret_state.borrow_mut() = Some(state);
-    }
-
-    pub(crate) fn empty_editable_caret_state(&self) -> Option<ServoArc<AtomicBool>> {
-        self.empty_editable_caret_state.borrow().clone()
     }
 
     pub(crate) fn with_baselines(mut self, baselines: Baselines) -> Self {
@@ -367,10 +322,7 @@ impl BoxFragment {
     pub(crate) fn add_extra_background(&mut self, extra_background: ExtraBackground) {
         match self.background_mode {
             BackgroundMode::Extra(ref mut backgrounds) => backgrounds.push(extra_background),
-            _ => {
-                self.background_mode =
-                    BackgroundMode::Extra(Box::new(smallvec::smallvec![extra_background]));
-            },
+            _ => self.background_mode = BackgroundMode::Extra(vec![extra_background]),
         }
     }
 
@@ -898,113 +850,5 @@ impl<'a> BoxFragmentWithStyle<'a> {
         !outline.outline_style.none_or_hidden() &&
             (matches!(outline.outline_style, OutlineStyle::Auto) ||
                 !outline.outline_width.0.is_zero())
-    }
-}
-
-
-
-
-#[cfg(test)]
-mod shared_layout_metadata_tests {
-    use super::*;
-    use crate::geom::PhysicalVec;
-
-    #[test]
-    fn shared_layout_metadata_clones_share_collapsed_table_arrays() {
-        let original = SpecificLayoutInfo::TableGridWithCollapsedBorders(Arc::new(
-            SpecificTableGridInfo {
-                collapsed_borders: PhysicalVec::new(Vec::new(), Vec::new()),
-                track_sizes: PhysicalVec::new(vec![Au(60); 1024], vec![Au(120); 1024]),
-            },
-        ));
-        let clone = original.clone();
-        let (
-            SpecificLayoutInfo::TableGridWithCollapsedBorders(first),
-            SpecificLayoutInfo::TableGridWithCollapsedBorders(second),
-        ) = (&original, &clone) else {
-            panic!("expected table metadata");
-        };
-        assert!(Arc::ptr_eq(first, second));
-        assert_eq!(first.track_sizes.x.as_ptr(), second.track_sizes.x.as_ptr());
-        assert_eq!(first.track_sizes.y.as_ptr(), second.track_sizes.y.as_ptr());
-        drop(original);
-        let SpecificLayoutInfo::TableGridWithCollapsedBorders(retained) = clone else {
-            panic!("expected retained metadata");
-        };
-        assert_eq!(retained.track_sizes.x.len(), 1024);
-        assert_eq!(retained.track_sizes.y[1023], Au(120));
-    }
-}
-
-
-#[cfg(test)]
-mod compact_fragment_background_tests {
-    use super::*;
-    use style::properties::style_structs::Font;
-
-    #[test]
-    fn compact_background_mode_is_smaller_than_previous_vec_representation() {
-        use std::mem::size_of;
-        #[allow(dead_code)]
-        enum PreviousBackgroundMode {
-            Extra(Vec<ExtraBackground>),
-            None,
-            Normal,
-        }
-        let old = size_of::<PreviousBackgroundMode>();
-        let new = size_of::<BackgroundMode>();
-        assert!(new < old, "background mode should shrink: {old} -> {new}");
-        eprintln!("BackgroundMode: {old} -> {new} bytes; BoxFragment={} bytes", size_of::<BoxFragment>());
-    }
-
-    #[test]
-    fn compact_background_mode_preserves_table_layers_and_releases_payload() {
-        let style = ComputedValues::initial_values_with_font_override(Font::initial_values()).to_arc();
-        let mut fragment = BoxFragment::new(
-            BaseFragmentInfo::anonymous(),
-            style.clone(),
-            FragmentChildren::default(),
-            PhysicalSize::new(Au(600), Au(600)),
-            PhysicalBoxSides::zero(),
-            None,
-        );
-        assert!(matches!(fragment.background_mode, BackgroundMode::Normal));
-        let make_layer = |offset| ExtraBackground {
-            style: style.clone().into(),
-            rect: PhysicalRect::new(
-                PhysicalPoint::new(Au(offset), Au(0)),
-                PhysicalSize::new(Au(600), Au(600)),
-            ),
-        };
-        for offset in [10, 20] {
-            fragment.add_extra_background(make_layer(offset));
-        }
-        if let BackgroundMode::Extra(layers) = &fragment.background_mode {
-            assert_eq!(layers.len(), 2);
-            assert!(!layers.spilled());
-        } else {
-            panic!("expected table backgrounds");
-        }
-        for offset in [30, 40] {
-            fragment.add_extra_background(make_layer(offset));
-        }
-        if let BackgroundMode::Extra(layers) = &fragment.background_mode {
-            assert_eq!(
-                layers.iter().map(|layer| layer.rect.origin.x).collect::<Vec<_>>(),
-                vec![Au(10), Au(20), Au(30), Au(40)]
-            );
-        } else {
-            panic!("expected table backgrounds");
-        }
-        fragment.set_does_not_paint_background();
-        assert!(matches!(fragment.background_mode, BackgroundMode::None));
-        fragment.add_extra_background(make_layer(50));
-        if let BackgroundMode::Extra(layers) = &fragment.background_mode {
-            assert_eq!(layers.len(), 1);
-            assert_eq!(layers[0].rect.origin.x, Au(50));
-            assert!(!layers.spilled());
-        } else {
-            panic!("expected newly added background");
-        }
     }
 }

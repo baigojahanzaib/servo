@@ -21,7 +21,7 @@ use crate::context::LayoutContext;
 use crate::dom::{BoxSlot, LayoutBox, NodeExt};
 use crate::dom_traversal::{
     BoxTreeString, Contents, NodeAndStyleInfo, NonReplacedContents, PseudoElementContentItem,
-    TraversalHandler, store_generated_content_alternative_text,
+    TraversalHandler,
 };
 use crate::flow::float::FloatBox;
 use crate::flow::same_formatting_context_block::SameFormattingContextBlock;
@@ -558,7 +558,6 @@ impl<'dom> BlockContainerBuilder<'dom, '_> {
                     .ensure_inline_formatting_context_builder()
                     .push_atomic(construction_callback, old_layout_box);
                 box_slot.set(LayoutBox::InlineLevel(atomic));
-                store_generated_content_alternative_text(info, context);
                 return;
             },
         };
@@ -571,7 +570,6 @@ impl<'dom> BlockContainerBuilder<'dom, '_> {
             old_layout_box,
         );
         box_slot.set(LayoutBox::InlineLevel(inline_item));
-        store_generated_content_alternative_text(info, context);
 
         if info.node.is_html_wbr_element() {
             inline_builder.push_soft_wrap_opportunity();
@@ -760,7 +758,6 @@ impl BlockLevelJob<'_> {
             Some(LayoutBox::BlockLevel(block_level_box)) => Some(block_level_box.clone()),
             _ => None,
         } {
-            store_generated_content_alternative_text(info, context);
             return block_level_box;
         }
 
@@ -841,7 +838,6 @@ impl BlockLevelJob<'_> {
         };
         self.box_slot
             .set(LayoutBox::BlockLevel(block_level_box.clone()));
-        store_generated_content_alternative_text(info, context);
         block_level_box
     }
 }

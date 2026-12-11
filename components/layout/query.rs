@@ -15,8 +15,7 @@ use embedder_traits::UntrustedNodeAddress;
 use euclid::{Point2D, Rect, Size2D};
 use layout_api::{
     AxesOverflow, BoxAreaType, CSSPixelRectVec, DangerousStyleElementOf, LayoutElement,
-    LayoutElementType, LayoutNode, LayoutNodeType, NodeRenderingType, OffsetParentResponse,
-    ScrollContainerQueryFlags,
+    LayoutElementType, LayoutNode, LayoutNodeType, OffsetParentResponse, ScrollContainerQueryFlags,
     ScrollContainerResponse,
 };
 use paint_api::display_list::ScrollTree;
@@ -25,7 +24,6 @@ use servo_arc::Arc as ServoArc;
 use servo_base::text::Utf32CodeUnits;
 use servo_geometry::{FastLayoutTransform, au_rect_to_f32_rect, f32_rect_to_au_rect};
 use servo_url::ServoUrl;
-use style::Atom;
 use style::Zero;
 use style::computed_values::display::T as Display;
 use style::computed_values::position::T as Position;
@@ -58,373 +56,12 @@ use crate::display_list::{ClosestFragmentSearch, StackingContextTree, au_rect_to
 use crate::dom::NodeExt;
 use crate::flow::inline::text_transform::TextTransformationIterator;
 use crate::fragment_tree::{
-    BoxFragment, Fragment, FragmentFlags, FragmentTree, Tag, TextFragment,
+    BoxFragment, Fragment, FragmentFlags, FragmentTree, SpecificLayoutInfo,
 };
 use crate::geom::{AuOrAuto, LengthPercentageOrAuto, PhysicalRect, PhysicalSides};
 use crate::layout_impl::LayoutThread;
 use crate::style_ext::ComputedValuesExt;
 use crate::taffy::SpecificTaffyGridInfo;
-
-
-/// Scalar character positions and advance widths for a text node, in the node's
-/// inline direction and coordinate space.
-pub(crate) struct TextCharacterGeometry {
-    pub(crate) positions: Vec<f32>,
-    pub(crate) widths: Vec<f32>,
-}
-
-struct GeneratedTextFragmentGeometry {
-    rect: PhysicalRect<Au>,
-    geometry: TextCharacterGeometry,
-}
-
-fn geometry_for_generated_fragment_sequence(
-    fragments: Vec<GeneratedTextFragmentGeometry>,
-    character_count: usize,
-) -> Option<TextCharacterGeometry> {
-    if fragments.is_empty() {
-        return None;
-    }
-
-    // Scalar positions cannot represent line wrapping. Only expose geometry for
-    // fragments whose vertical extents overlap as parts of one line.
-    let mut max_block_start = fragments[0].rect.origin.y;
-    let mut min_block_end = fragments[0].rect.max_y();
-    for fragment in &fragments[1..] {
-        max_block_start = max_block_start.max(fragment.rect.origin.y);
-        min_block_end = min_block_end.min(fragment.rect.max_y());
-    }
-    if max_block_start >= min_block_end {
-        return None;
-    }
-
-    let inline_origin = fragments
-        .iter()
-        .map(|fragment| fragment.rect.origin.x)
-        .min()
-        .unwrap_or_else(Au::zero);
-    let mut positions = Vec::new();
-    let mut widths = Vec::new();
-    for fragment in fragments {
-        let fragment_offset = (fragment.rect.origin.x - inline_origin).to_f32_px();
-        positions.extend(
-            fragment
-                .geometry
-                .positions
-                .iter()
-                .map(|position| fragment_offset + position),
-        );
-        widths.extend(fragment.geometry.widths);
-    }
-    if positions.len() != character_count {
-        return None;
-    }
-    Some(TextCharacterGeometry { positions, widths })
-}
-
-fn character_geometry_for_text_fragment(fragment: &TextFragment) -> Option<TextCharacterGeometry> {
-    let start = usize::from(fragment.character_range_in_dom_node.start);
-    let end = usize::from(fragment.character_range_in_dom_node.end);
-    let character_count = end.checked_sub(start)?;
-    if fragment.is_empty_for_text_cursor ||
-        character_count == 0 ||
-        fragment.style().writing_mode.is_vertical() ||
-        !fragment.style().writing_mode.is_bidi_ltr()
-    {
-        return None;
-    }
-
-    let mut positions = Vec::with_capacity(character_count);
-    let mut widths = Vec::with_capacity(character_count);
-    let mut current_advance = Au::zero();
-    let shaped_text_slice = fragment.shaped_text_slice.as_ref()?;
-    if shaped_text_slice.is_rtl() {
-        return None;
-    }
-    for glyph in shaped_text_slice.glyphs() {
-        if usize::from(glyph.character_count()) != 1 {
-            // Ligatures and complex shaping do not have an unambiguous
-            // per-character advance. Omit optional geometry rather than
-            // serializing misleading positions.
-            return None;
-        }
-        positions.push(current_advance.to_f32_px());
-        let mut advance = glyph.advance();
-        if glyph.char_is_word_separator() {
-            advance += fragment.justification_adjustment;
-        }
-        widths.push(advance.to_f32_px());
-        current_advance += advance;
-    }
-    if positions.len() != character_count {
-        return None;
-    }
-    Some(TextCharacterGeometry { positions, widths })
-}
-
-/// Query scalar per-character geometry for a text node. This intentionally
-/// handles only horizontal left-to-right text with one glyph per Unicode scalar
-/// value. More complex text leaves these optional AccessKit properties unset
-/// instead of exposing incorrect geometry.
-pub(crate) fn process_text_character_geometry_request(
-    layout_thread: &LayoutThread,
-    node: ServoLayoutNode<'_>,
-    rendered_text: &str,
-) -> Option<TextCharacterGeometry> {
-    if !node.is_text_node() || rendered_text.is_empty() {
-        return None;
-    }
-    let character_count = rendered_text.chars().count();
-    if icu_segmenter::GraphemeClusterSegmenter::new()
-        .segment_str(rendered_text)
-        .count() -
-        1 != character_count
-    {
-        return None;
-    }
-
-    struct FragmentGeometry {
-        start: usize,
-        end: usize,
-        rect: PhysicalRect<Au>,
-        geometry: TextCharacterGeometry,
-    }
-
-    let tag = Tag::from(node);
-    let fragment_tree = layout_thread.fragment_tree.borrow();
-    let fragment_tree = fragment_tree.as_ref()?;
-    let mut fragments = Vec::new();
-    let mut unsupported_fragment = false;
-    fragment_tree.find(|fragment, _, parent_content_rect| {
-        if let Fragment::Text(text_fragment) = fragment &&
-            text_fragment.base.tag == Some(tag)
-        {
-            let start = usize::from(text_fragment.character_range_in_dom_node.start);
-            let end = usize::from(text_fragment.character_range_in_dom_node.end);
-            if start == end {
-                return None::<()>;
-            }
-            let Some(geometry) = character_geometry_for_text_fragment(text_fragment) else {
-                unsupported_fragment = true;
-                return None::<()>;
-            };
-            fragments.push(FragmentGeometry {
-                start,
-                end,
-                rect: text_fragment
-                    .base
-                    .rect()
-                    .translate(parent_content_rect.origin.to_vector()),
-                geometry,
-            });
-        }
-        None::<()>
-    });
-    if unsupported_fragment || fragments.is_empty() {
-        return None;
-    }
-
-    fragments.sort_by_key(|fragment| fragment.start);
-    let mut expected_start = 0;
-    for fragment in &fragments {
-        if fragment.start != expected_start || fragment.end > character_count {
-            return None;
-        }
-        expected_start = fragment.end;
-    }
-    if expected_start != character_count {
-        return None;
-    }
-
-    // Scalar positions cannot represent line wrapping. Only expose geometry for
-    // fragments whose vertical extents overlap as parts of one line.
-    let mut max_block_start = fragments[0].rect.origin.y;
-    let mut min_block_end = fragments[0].rect.max_y();
-    for fragment in &fragments[1..] {
-        max_block_start = max_block_start.max(fragment.rect.origin.y);
-        min_block_end = min_block_end.min(fragment.rect.max_y());
-    }
-    if max_block_start >= min_block_end {
-        return None;
-    }
-
-    let inline_origin = fragments
-        .iter()
-        .map(|fragment| fragment.rect.origin.x)
-        .min()
-        .unwrap_or_else(Au::zero);
-    let mut positions = vec![0.0; character_count];
-    let mut widths = vec![0.0; character_count];
-    for fragment in fragments {
-        let fragment_offset = (fragment.rect.origin.x - inline_origin).to_f32_px();
-        for index in 0..fragment.geometry.positions.len() {
-            positions[fragment.start + index] =
-                fragment_offset + fragment.geometry.positions[index];
-            widths[fragment.start + index] = fragment.geometry.widths[index];
-        }
-    }
-    Some(TextCharacterGeometry { positions, widths })
-}
-
-/// Query scalar per-character geometry for generated pseudo-element text.
-///
-/// Unlike DOM text, independent `content` items each restart their layout character
-/// range at zero. Since accessibility exposes the pseudo-element's concatenated
-/// rendered text as one value, offsets cannot be recovered from fragment character
-/// ranges. Instead, concatenate fragments in fragment-tree order, which is the same
-/// order used when extracting the rendered generated text. The same conservative
-/// single-line, one-glyph-per-scalar restrictions as DOM text geometry apply.
-pub(crate) fn process_generated_text_character_geometry_request(
-    layout_thread: &LayoutThread,
-    node: ServoLayoutNode<'_>,
-    rendered_text: &str,
-) -> Option<TextCharacterGeometry> {
-    let is_generated_text = matches!(
-        node.pseudo_element_chain().primary,
-        Some(PseudoElement::Before | PseudoElement::After | PseudoElement::Marker)
-    );
-    if !is_generated_text || rendered_text.is_empty() {
-        return None;
-    }
-    let character_count = rendered_text.chars().count();
-    if icu_segmenter::GraphemeClusterSegmenter::new()
-        .segment_str(rendered_text)
-        .count() -
-        1 != character_count
-    {
-        return None;
-    }
-
-    let tag = Tag::from(node);
-    let fragment_tree = layout_thread.fragment_tree.borrow();
-    let fragment_tree = fragment_tree.as_ref()?;
-    let mut fragments = Vec::new();
-    let mut unsupported_fragment = false;
-    fragment_tree.find(|fragment, _, parent_content_rect| {
-        if let Fragment::Text(text_fragment) = fragment &&
-            text_fragment.base.tag == Some(tag)
-        {
-            if text_fragment.character_range_in_dom_node.start ==
-                text_fragment.character_range_in_dom_node.end
-            {
-                return None::<()>;
-            }
-            let Some(geometry) = character_geometry_for_text_fragment(text_fragment) else {
-                unsupported_fragment = true;
-                return None::<()>;
-            };
-            fragments.push(GeneratedTextFragmentGeometry {
-                rect: text_fragment
-                    .base
-                    .rect()
-                    .translate(parent_content_rect.origin.to_vector()),
-                geometry,
-            });
-        }
-        None::<()>
-    });
-    if unsupported_fragment || fragments.is_empty() {
-        return None;
-    }
-
-    geometry_for_generated_fragment_sequence(fragments, character_count)
-}
-
-/// Query scalar per-character geometry for each textual part of mixed generated
-/// content. Generated image fragments split the sequence in the same order used by
-/// accessibility serialization. Each resulting text segment has independent inline
-/// offsets, so a single concatenated pseudo-element range cannot represent it.
-pub(crate) fn process_generated_text_sequence_character_geometry_request(
-    layout_thread: &LayoutThread,
-    node: ServoLayoutNode<'_>,
-    rendered_texts: &[String],
-) -> Option<Vec<Option<TextCharacterGeometry>>> {
-    let is_generated_text = matches!(
-        node.pseudo_element_chain().primary,
-        Some(PseudoElement::Before | PseudoElement::After | PseudoElement::Marker)
-    );
-    if !is_generated_text || rendered_texts.is_empty() {
-        return None;
-    }
-
-    struct Segment {
-        fragments: Vec<GeneratedTextFragmentGeometry>,
-        has_text: bool,
-        unsupported: bool,
-    }
-
-    let tag = Tag::from(node);
-    let fragment_tree = layout_thread.fragment_tree.borrow();
-    let fragment_tree = fragment_tree.as_ref()?;
-    let mut segments: Vec<Segment> = Vec::new();
-    let mut current_segment = Segment {
-        fragments: Vec::new(),
-        has_text: false,
-        unsupported: false,
-    };
-    fragment_tree.find(|fragment, _, parent_content_rect| {
-        match fragment {
-            Fragment::Text(text_fragment) if text_fragment.base.tag == Some(tag) => {
-                if text_fragment.character_range_in_dom_node.start !=
-                    text_fragment.character_range_in_dom_node.end
-                {
-                    current_segment.has_text = true;
-                    match character_geometry_for_text_fragment(text_fragment) {
-                        Some(geometry) => {
-                            current_segment.fragments.push(GeneratedTextFragmentGeometry {
-                                rect: text_fragment
-                                    .base
-                                    .rect()
-                                    .translate(parent_content_rect.origin.to_vector()),
-                                geometry,
-                            });
-                        },
-                        None => current_segment.unsupported = true,
-                    }
-                }
-            },
-            Fragment::Image(image_fragment) if image_fragment.base.tag == Some(tag) => {
-                if current_segment.has_text {
-                    segments.push(std::mem::replace(
-                        &mut current_segment,
-                        Segment {
-                            fragments: Vec::new(),
-                            has_text: false,
-                            unsupported: false,
-                        },
-                    ));
-                }
-            },
-            _ => {},
-        }
-        None::<()>
-    });
-    if current_segment.has_text {
-        segments.push(current_segment);
-    }
-    if segments.len() != rendered_texts.len() {
-        return None;
-    }
-
-    Some(
-        segments
-            .into_iter()
-            .zip(rendered_texts)
-            .map(|(segment, rendered_text)| {
-                let character_count = rendered_text.chars().count();
-                if segment.unsupported ||
-                    icu_segmenter::GraphemeClusterSegmenter::new()
-                        .segment_str(rendered_text)
-                        .count() -
-                        1 != character_count
-                {
-                    return None;
-                }
-                geometry_for_generated_fragment_sequence(segment.fragments, character_count)
-            })
-            .collect(),
-    )
-}
 
 /// Calculate the cumulative transform from the root scroll node for `fragments`.
 fn root_transform_for_fragments(
@@ -462,52 +99,6 @@ pub(crate) fn process_box_area_request(
     area: BoxAreaType,
     inclusion: BoxAreaInclusion,
 ) -> Option<Rect<Au, CSSPixel>> {
-    // Text nodes do not own box fragments. Their text fragments are stored in the
-    // fragment tree of their inline formatting context, so find them by node tag.
-    if node.is_text_node() {
-        let tag = Tag::from(node);
-        let fragment_tree = layout_thread.fragment_tree.borrow();
-        let fragment_tree = fragment_tree.as_ref()?;
-        let mut unioned_rect: Option<PhysicalRect<Au>> = None;
-        fragment_tree.find(|fragment, _, parent_content_rect| {
-            if let Fragment::Text(text_fragment) = fragment &&
-                text_fragment.base.tag == Some(tag)
-            {
-                let rect = text_fragment
-                    .base
-                    .rect()
-                    .translate(parent_content_rect.origin.to_vector());
-                unioned_rect = Some(match unioned_rect {
-                    Some(unioned_rect) => unioned_rect.union(&rect),
-                    None => rect,
-                });
-            }
-            None::<()>
-        });
-        return unioned_rect;
-    }
-
-    // `display: contents` elements delegate rendering to their children. Their
-    // geometry is the union of the geometry of those rendered children.
-    if matches!(node.rendering_type(), NodeRenderingType::DelegatesRendering) {
-        let mut unioned_rect: Option<Rect<Au, CSSPixel>> = None;
-        for child in node.flat_tree_children() {
-            if let Some(rect) = process_box_area_request(
-                layout_thread,
-                stacking_context_tree,
-                child,
-                area,
-                inclusion,
-            ) {
-                unioned_rect = Some(match unioned_rect {
-                    Some(unioned_rect) => unioned_rect.union(&rect),
-                    None => rect,
-                });
-            }
-        }
-        return unioned_rect;
-    }
-
     // Borrow fragments to avoid cloning on this hot path for accessibility and
     // `getBoundingClientRect()`.
     node.with_fragments(|fragments| {
@@ -553,18 +144,11 @@ pub(crate) fn process_box_areas_request(
             fragment.cumulative_box_area_rect(area, layout_thread.into())
         });
 
-    let Some(transform) = transform else {
-        if std::env::var("RANGE_DEBUG").is_ok() {
-            eprintln!(
-                "[range-debug] NO-TRANSFORM fallback hit — fragments={}",
-                fragment_count
-            );
-        }
-        return rects
-            .map(|rect| Rect::new(rect.origin, Size2D::zero()))
-            .collect();
-    };
-            "[range-debug] transform ok — fragments={}",
+        let Some(transform) = transform else {
+            return rects
+                .map(|rect| Rect::new(rect.origin, Size2D::zero()))
+                .collect();
+        };
 
         rects
             .filter_map(move |rect| transform_au_rectangle(rect, transform))
@@ -696,51 +280,21 @@ pub fn process_resolved_style_request(
         // > 2. Post-multiply all <transform-function>s in <transform-list> to transform.
         let length_rect = box_fragment
             .map(|box_fragment| au_rect_to_length_rect(&box_fragment.border_rect()).to_untyped());
-        let (transform, _) = transform_list.to_transform_3d_matrix(length_rect.as_ref())?;
+        let (transform, is_3d) = transform_list.to_transform_3d_matrix(length_rect.as_ref())?;
 
         // > 3. Chose between <matrix()> or <matrix3d()> serialization:
         // >   ↪ If transform is a 2D matrix: Serialize transform to a <matrix()> function.
-        // >   ↪ Otherwise: Serialize transform to a <matrix3d()> function.
+        // >   ↪ Otherwise: Serialize transform to a <matrix3d()> function. Chose between
+        // >     <matrix()> or <matrix3d()> serialization:
         let matrix = Matrix3D::from(transform);
-        match matrix.into_2d() {
-            Ok(matrix) => Ok(matrix.to_css_string()),
-            Err(()) => Ok(matrix.to_css_string()),
+        if !is_3d {
+            Ok(matrix.into_2d()?.to_css_string())
+        } else {
+            Ok(matrix.to_css_string())
         }
     };
 
-    let computed_style = |fragment: Option<&Fragment>| {
-    let anchor_min_max = fragment.and_then(|fragment| {
-        let box_fragment = fragment.retrieve_box_fragment()?;
-        let rare = box_fragment.rare_data.get()?;
-        rare.borrow().anchor_resolved_min_max_sizes.as_deref().cloned()
-    });
-    match longhand_id {
-        // When anchor positioning resolved min/max sizing functions during
-        // layout, the retained substitution is the correct serialization:
-        // invalid functions without a fallback were substituted with the
-        // initial value, matching invalid-at-computed-value-time behavior.
-        LonghandId::MinWidth if anchor_min_max.is_some() => {
-            let value = &anchor_min_max.as_ref().unwrap().0;
-            if value == &Size::Auto && !should_honor_min_size_auto(fragment, style) {
-                String::from("0px")
-            } else {
-                value.to_css_string()
-            }
-        },
-        LonghandId::MinHeight if anchor_min_max.is_some() => {
-            let value = &anchor_min_max.as_ref().unwrap().1;
-            if value == &Size::Auto && !should_honor_min_size_auto(fragment, style) {
-                String::from("0px")
-            } else {
-                value.to_css_string()
-            }
-        },
-        LonghandId::MaxWidth if anchor_min_max.is_some() => {
-            anchor_min_max.as_ref().unwrap().2.to_css_string()
-        },
-        LonghandId::MaxHeight if anchor_min_max.is_some() => {
-            anchor_min_max.as_ref().unwrap().3.to_css_string()
-        },
+    let computed_style = |fragment: Option<&Fragment>| match longhand_id {
         LonghandId::MinWidth
             if style.get_min_width() == &Size::Auto &&
                 !should_honor_min_size_auto(fragment, style) =>
@@ -758,7 +312,6 @@ pub fn process_resolved_style_request(
             Err(..) => style.computed_value_to_string(PropertyDeclarationId::Longhand(longhand_id)),
         },
         _ => style.computed_value_to_string(PropertyDeclarationId::Longhand(longhand_id)),
-    }
     };
 
     // https://drafts.csswg.org/cssom/#dom-window-getcomputedstyle
@@ -832,12 +385,11 @@ pub fn process_resolved_style_request(
         // > resolved value special case properties.
         //
         // > When an element generates a grid container box...
-        // Grid track metadata is read-only here. In particular, do not
-        // clone a table's potentially large collapsed-border metadata for
-        // an unrelated computed-style property.
+        let specific_layout_info = fragment
+            .retrieve_box_fragment()
+            .and_then(|box_fragment| box_fragment.specific_layout_info().as_deref().cloned());
         if display.inside() == DisplayInside::Grid &&
-            let Some(box_fragment) = fragment.retrieve_box_fragment() &&
-            let Some(info) = box_fragment.grid_info() &&
+            let Some(SpecificLayoutInfo::Grid(info)) = specific_layout_info &&
             let Some(value) = resolve_grid_template(&info, style, longhand_id)
         {
             return value;
@@ -946,7 +498,7 @@ fn resolve_grid_template(
         // > When an element generates a grid container box, the resolved value of its grid-template-rows or
         // > grid-template-columns property in a standalone axis is the used value, serialized with:
         GenericGridTemplateComponent::None | GenericGridTemplateComponent::TrackList(_) => {
-            (!track_info.positions.is_empty()).then(|| serialize_resolved_track_list(track_info))
+            (!track_info.positions.is_empty()).then(|| track_info.to_track_list_string(1.0))
         },
 
         // <https://drafts.csswg.org/css-grid/#resolved-track-list-subgrid>
@@ -958,62 +510,6 @@ fn resolve_grid_template(
         // TODO: implement subgrid
         GenericGridTemplateComponent::Subgrid(_) => None,
     }
-}
-
-/// Serialize the used track sizes and line names of a grid axis in the
-/// resolved value format of the grid-template properties
-/// (<https://www.w3.org/TR/css-grid-1/#resolved-track-list>). This mirrors
-/// Taffy's `write_track_list` but rounds widths to a precision meaningful
-/// for layout: positions are f32 pixel values that accumulate floating
-/// error through the track sizing algorithm (30% of 400px comes out as
-/// 120.00001px), while the resolved value is specified in exact CSS pixel
-/// arithmetic.
-fn serialize_resolved_track_list(track_info: &taffy::DetailedGridTracksInfo<Atom>) -> String {
-    use std::fmt::Write;
-    fn write_line_names(out: &mut String, names: &[Atom]) {
-        out.push('[');
-        for (index, name) in names.iter().enumerate() {
-            if index != 0 {
-                out.push(' ');
-            }
-            out.push_str(name.as_ref());
-        }
-        out.push(']');
-    }
-    fn write_size(out: &mut String, size: f32) {
-        // Round to two decimal places: fine enough to preserve legitimate
-        // fractional tracks, coarse enough to absorb f32 noise.
-        let rounded = (size as f64 * 100.0).round() / 100.0;
-        if rounded == rounded.trunc() {
-            write!(out, "{}px", rounded as i64).unwrap();
-        } else {
-            write!(out, "{}px", rounded).unwrap();
-        }
-    }
-
-    let mut out = String::new();
-    let mut needs_space = false;
-    for (track_index, position) in track_info.positions.iter().enumerate() {
-        let names = track_info.names_for_line(track_index);
-        if !names.is_empty() {
-            if needs_space {
-                out.push(' ');
-            }
-            write_line_names(&mut out, names);
-            needs_space = true;
-        }
-        if needs_space {
-            out.push(' ');
-        }
-        write_size(&mut out, position.end - position.start);
-        needs_space = true;
-    }
-    let trailing_names = track_info.names_for_line(track_info.positions.len());
-    if !trailing_names.is_empty() {
-        out.push(' ');
-        write_line_names(&mut out, trailing_names);
-    }
-    out
 }
 
 #[expect(unsafe_code)]

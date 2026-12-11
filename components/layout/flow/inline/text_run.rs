@@ -375,8 +375,6 @@ pub(crate) struct SharedTextRunData {
     /// Whether a caret placeholder should be added for empty text runs or for empty
     /// lines after a forced line break.
     pub needs_caret_placeholder: bool,
-    /// Whether such a caret placeholder makes an otherwise empty line contentful.
-    pub caret_placeholder_affects_layout: bool,
     /// The [`OffsetMap`] used when creating this `TextRun`'s `InlineFormattingContext`. This
     /// is used for mapping between DOM text offsets and layout text offsets (and vice-versa).
     pub offset_map: ArcRefCell<OffsetMap>,

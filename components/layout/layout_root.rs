@@ -3,7 +3,6 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use script::layout_dom::ServoLayoutNode;
-use servo_config::pref;
 
 use crate::context::LayoutContext;
 use crate::dom::{LayoutBox, NodeExt};
@@ -42,10 +41,7 @@ impl<'dom> TryFrom<ServoLayoutNode<'dom>> for LayoutRoot<'dom> {
     type Error = ();
 
     fn try_from(node: ServoLayoutNode<'dom>) -> Result<Self, Self::Error> {
-        // An anchored absolute can depend on geometry outside its independent
-        // layout root. Until dependency-aware invalidation is available,
-        // experimental anchor positioning must lay out the containing block.
-        if pref!(layout_css_anchor_positioning_enabled) || !node.is_absolutely_positioned() {
+        if !node.is_absolutely_positioned() {
             return Err(());
         }
 

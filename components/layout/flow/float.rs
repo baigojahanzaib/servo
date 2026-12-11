@@ -19,7 +19,7 @@ use style::computed_values::float::T as FloatProperty;
 use style::computed_values::position::T as Position;
 use style::logical_geometry::WritingMode;
 use style::properties::ComputedValues;
-use style::values::computed::{Clear as StyleClear, Length};
+use style::values::computed::Clear as StyleClear;
 
 use crate::PropagatedBoxTreeData;
 use crate::containing_block::ContainingBlock;
@@ -30,7 +30,6 @@ use crate::fragment_tree::{BoxFragment, CollapsedMargin, WithLogicalRect};
 use crate::geom::{LogicalRect, LogicalSides, LogicalVec2};
 use crate::positioned::{PositioningContext, relative_adjustement};
 use crate::style_ext::{DisplayInside, PaddingBorderMargin};
-use super::shape_outside::{ShapeContour, ShapedFloat};
 
 /// A floating box.
 #[derive(Debug, MallocSizeOf)]
@@ -171,8 +170,7 @@ impl<'a> PlacementAmongFloats<'a> {
     }
 
     /// Find the start and end of the inline space provided by the current set of bands
-    /// under consideration, tightened by any `shape-outside` contours of floats that
-    /// overlap the object's block range.
+    /// under consideration.
     fn calculate_inline_start_and_end(&self) -> (Au, Au) {
         let mut max_inline_start = self.min_inline_start;
         let mut min_inline_end = self.max_inline_end;
@@ -182,37 +180,6 @@ impl<'a> PlacementAmongFloats<'a> {
             }
             if let Some(inline_end) = band.inline_end {
                 min_inline_end.min_assign(inline_end);
-            }
-        }
-
-        if !self.float_context.shaped_floats.is_empty() {
-            if let Some(object_top) = self.top_of_bands() {
-                // Line boxes can be zero-height (for example lines whose
-                // strut collapses or that only contain atomic inlines whose
-                // height is not yet reflected here). An empty range would
-                // never overlap any contour interval, so enforce a minimal
-                // non-empty range at the object's position.
-                let object_block_size = self.object_size.block.max(Au::from_px(1));
-                let object_block_range = object_top..object_top + object_block_size;
-                for shaped_float in &self.float_context.shaped_floats {
-                    if shaped_float.block_end <= object_block_range.start ||
-                        shaped_float.block_start >= object_block_range.end
-                    {
-                        continue;
-                    }
-                    if let Some(intrusion) = shaped_float.contour.intrusion_over_block_range(
-                        object_block_range.start,
-                        object_block_range.end,
-                        shaped_float.side,
-                        shaped_float.rect_inline_start,
-                        shaped_float.rect_inline_end,
-                    ) {
-                        match shaped_float.side {
-                            FloatSide::InlineStart => max_inline_start.max_assign(intrusion),
-                            FloatSide::InlineEnd => min_inline_end.min_assign(intrusion),
-                        }
-                    }
-                }
             }
         }
         (max_inline_start, min_inline_end)
@@ -260,29 +227,6 @@ impl<'a> PlacementAmongFloats<'a> {
     /// Run the placement algorithm for this [PlacementAmongFloats].
     pub(crate) fn place(&mut self) -> LogicalRect<Au> {
         debug_assert!(self.has_bands_or_at_end());
-
-        // If the object is wider than the full inline size of the float container,
-        // no amount of downward shifting can make it fit. In that case other browsers
-        // keep it at its original position beside the floats and let it overflow,
-        // rather than pointlessly dropping it below all floats (which would force
-        // a line break where none should be).
-        let full_float_container_inline_size = self.float_context.containing_block_info.inline_end -
-            self.float_context.containing_block_info.inline_start;
-        if self.object_size.inline > full_float_container_inline_size {
-            self.accumulate_enough_bands_for_block_size();
-            let (inline_start, _inline_end) = self.calculate_inline_start_and_end();
-            return LogicalRect {
-                start_corner: LogicalVec2 {
-                    inline: inline_start,
-                    block: self.top_of_bands().unwrap_or(self.ceiling),
-                },
-                size: LogicalVec2 {
-                    inline: self.calculate_viable_inline_size(),
-                    block: self.current_bands_height(),
-                },
-            };
-        }
-
         while !self.current_bands.is_empty() {
             if let Some(result) = self.try_place_once() {
                 return result;
@@ -386,10 +330,6 @@ pub struct FloatContext {
     pub clear_inline_start_position: Au,
     /// The (logically) lowest margin edge of the last inline-end float.
     pub clear_inline_end_position: Au,
-    /// Floats with a `shape-outside` contour. Their intrusion into inline
-    /// content is contour-based rather than rectangular, so it is tracked
-    /// separately from the float bands.
-    pub shaped_floats: Vec<ShapedFloat>,
 }
 
 impl FloatContext {
@@ -417,7 +357,6 @@ impl FloatContext {
             ),
             clear_inline_start_position: Au::zero(),
             clear_inline_end_position: Au::zero(),
-            shaped_floats: Vec::new(),
         }
     }
 
@@ -449,26 +388,11 @@ impl FloatContext {
                 .max(self.clear_inline_end_position),
         };
 
-        // Find the first band this float fits in. Floats with `shape-outside`
-        // contours do not appear in the bands (inline content wraps their contour
-        // rather than their rectangle), but other floats must still avoid their
-        // rectangular margin boxes per CSS 2.1 — so the band under consideration
-        // is tightened with the rectangular intrusion of any shaped floats that
-        // overlap the object's block range before the fit check.
+        // Find the first band this float fits in.
         let mut first_band = self.bands.find(ceiling).unwrap();
-        loop {
-            let effective_band =
-                self.band_with_shaped_rectangular_intrusion(first_band, object.size.block);
-            if effective_band.object_fits(object, &self.containing_block_info) {
-                first_band = effective_band;
-                break;
-            }
+        while !first_band.object_fits(object, &self.containing_block_info) {
             let next_band = self.bands.find_next(first_band.top).unwrap();
             if next_band.top == MAX_AU {
-                first_band = self.band_with_shaped_rectangular_intrusion(
-                    first_band,
-                    object.size.block,
-                );
                 break;
             }
             first_band = next_band;
@@ -497,46 +421,6 @@ impl FloatContext {
                 }
             },
         }
-    }
-
-    /// Compute the effective band for object placement by tightening the band's
-    /// intrusion values with the rectangular margin boxes of any shaped floats
-    /// whose vertical extent overlaps an object of the given block size placed at
-    /// the top of the band.
-    fn band_with_shaped_rectangular_intrusion(
-        &self,
-        band: FloatBand,
-        object_block_size: Au,
-    ) -> FloatBand {
-        if self.shaped_floats.is_empty() {
-            return band;
-        }
-        let object_block_range = band.top..band.top + object_block_size;
-        let mut band = band;
-        for shaped_float in &self.shaped_floats {
-            if shaped_float.rect_block_end <= object_block_range.start ||
-                shaped_float.rect_block_start >= object_block_range.end
-            {
-                continue;
-            }
-            match shaped_float.side {
-                FloatSide::InlineStart => {
-                    let intrusion = shaped_float.rect_inline_end;
-                    band.inline_start = Some(match band.inline_start {
-                        Some(existing) => existing.max(intrusion),
-                        None => intrusion,
-                    });
-                },
-                FloatSide::InlineEnd => {
-                    let intrusion = shaped_float.rect_inline_start;
-                    band.inline_end = Some(match band.inline_end {
-                        Some(existing) => existing.min(intrusion),
-                        None => intrusion,
-                    });
-                },
-            }
-        }
-        band
     }
 
     /// Places a new float and adds it to the list. Returns the start corner of its margin box.
@@ -587,17 +471,10 @@ impl FloatContext {
         self.bands = self.bands.insert(last_band);
 
         // Update all bands that contain this float to reflect the new available size.
-        // Floats with a `shape-outside` contour do not constrain inline content
-        // with their rectangle at all: content may overlap the margin box outside
-        // the contour, and the contour intrusion is applied per block position
-        // when lines are fitted instead.
-        if !new_float.has_shape_outside {
-            let block_range =
-                new_float_rect.start_corner.block..new_float_rect.max_block_position();
-            self.bands = self
-                .bands
-                .set_range(&block_range, new_float.side, new_float_extent);
-        }
+        let block_range = new_float_rect.start_corner.block..new_float_rect.max_block_position();
+        self.bands = self
+            .bands
+            .set_range(&block_range, new_float.side, new_float_extent);
 
         // CSS 2.1 § 9.5.1 rule 6: The outer top of a floating box may not be higher than the outer
         // top of any block or floated box generated by an element earlier in the source document.
@@ -643,10 +520,6 @@ pub struct PlacementInfo {
     pub side: FloatSide,
     /// Which side or sides to clear existing floats on.
     pub clear: Clear,
-    /// Whether this float has a `shape-outside` contour. Such floats do not
-    /// contribute their rectangular margin box to the float bands: inline
-    /// content wraps around the contour instead of the rectangle.
-    pub has_shape_outside: bool,
 }
 
 /// Whether the float is aligned to the inline-start or inline-end side of its containing block.
@@ -1030,7 +903,7 @@ impl FloatBox {
         positioning_context: &mut PositioningContext,
         containing_block: &ContainingBlock,
     ) -> WithLogicalRect<BoxFragment> {
-        let mut result = positioning_context.layout_maybe_position_relative_fragment(
+        positioning_context.layout_maybe_position_relative_fragment(
             layout_context,
             containing_block,
             &self.contents.base,
@@ -1043,101 +916,7 @@ impl FloatBox {
                     )
                     .fragment
             },
-        );
-        // Extract shape-outside image alpha rows once, while the layout
-        // context (and with it the image cache) is available. Registration in
-        // the float context later scales and positions them.
-        if let style::values::computed::basic_shape::ShapeOutside::Image(image) =
-            &self.contents.base.style.get_box().shape_outside
-        {
-            if let style::values::computed::image::Image::Gradient(gradient) = image {
-                // Gradients have no intrinsic size: they render into the
-                // element's content box, so rasterize directly at content-box
-                // pixel resolution (capped to bound cost). Registration then
-                // scales by a factor of one.
-                let writing_mode = self.contents.base.style.writing_mode;
-                let border = LogicalSides::from_physical(&result.fragment.border(), writing_mode);
-                let padding = LogicalSides::from_physical(&result.fragment.padding(), writing_mode);
-                let content_inline = result.logical_rect.size.inline - border.inline_start -
-                    border.inline_end - padding.inline_start - padding.inline_end;
-                let content_block = result.logical_rect.size.block - border.block_start -
-                    border.block_end - padding.block_start - padding.block_end;
-                let raster_width = content_inline.to_f32_px().round().max(0.0).min(1024.0) as u32;
-                let raster_height = content_block.to_f32_px().round().max(0.0).min(1024.0) as u32;
-                if raster_width > 0 && raster_height > 0 {
-                    let threshold = self.contents.base.style.get_box().shape_image_threshold;
-                    let rows = super::shape_outside::rasterize_gradient_rows(
-                        gradient,
-                        raster_width,
-                        raster_height,
-                        threshold,
-                    );
-                    if !rows.is_empty() {
-                        result.fragment.shape_outside_image_rows =
-                            Some(std::sync::Arc::new((rows, raster_width, raster_height)));
-                    }
-                }
-            }
-            if let style::values::computed::image::Image::Url(
-                style::values::computed::url::ComputedUrl::Valid(image_url),
-            ) = image
-            {
-                if let Some(tag) = &self.contents.base.base_fragment_info.tag {
-                    if let crate::context::LayoutImageCacheResult::DataAvailable(
-                        net_traits::image_cache::ImageOrMetadataAvailable::ImageAvailable {
-                            image,
-                            ..
-                        },
-                    ) = layout_context.image_resolver.get_or_request_image_or_meta(
-                        tag.node,
-                        image_url.clone().into(),
-                        layout_api::LayoutImageDestination::BoxTreeConstruction,
-                        net_traits::request::InternalRequest::No,
-                    ) {
-                        let raster = match image {
-                            net_traits::image_cache::Image::Raster(raster) => Some(raster),
-                            net_traits::image_cache::Image::Vector(vector_image) => {
-                                // Rasterize at the image's intrinsic size; the
-                                // registration rescales rows into the content
-                                // box, so any aspect-preserving size suffices.
-                                let metadata = vector_image.metadata;
-                                let raster_size = euclid::Size2D::new(
-                                    metadata.width as i32,
-                                    metadata.height as i32,
-                                );
-                                layout_context
-                                    .image_resolver
-                                    .rasterize_vector_image(
-                                        vector_image.id,
-                                        raster_size,
-                                        tag.node,
-                                        vector_image.svg_id,
-                                    )
-                                    .map(std::sync::Arc::new)
-                            },
-                        };
-                        if let Some(raster) = raster {
-                            let threshold =
-                                self.contents.base.style.get_box().shape_image_threshold;
-                            let rows = super::shape_outside::extract_alpha_rows(&raster, threshold);
-                            if !rows.is_empty() {
-                                result.fragment.shape_outside_image_rows =
-                                    Some(std::sync::Arc::new((
-                                        rows,
-                                        raster.frames.first().map(|frame| frame.width).unwrap_or(0),
-                                        raster
-                                            .frames
-                                            .first()
-                                            .map(|frame| frame.height)
-                                            .unwrap_or(0),
-                                    )));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        result
+        )
     }
 }
 
@@ -1293,261 +1072,6 @@ impl SequentialLayoutState {
                 .solve()
     }
 
-    /// Register the contour of a `shape-outside` image: the extracted alpha
-    /// rows scaled into the float's content box (per css-shapes the image is
-    /// "sized and positioned as if it were a replaced element whose specified
-    /// width and height are the same as the element's used content box size"),
-    /// converted into logical BFC coordinates.
-    fn register_image_contour(
-        &mut self,
-        style: &ComputedValues,
-        box_fragment: &BoxFragment,
-        margin_box_start_corner: LogicalVec2<Au>,
-        margin_box_size: LogicalVec2<Au>,
-        side: FloatSide,
-        writing_mode: WritingMode,
-    ) {
-        let Some(rows_data) = &box_fragment.shape_outside_image_rows else {
-            return;
-        };
-        let (pixel_rows, image_width, image_height) = &**rows_data;
-        if pixel_rows.is_empty() || *image_width == 0 || *image_height == 0 {
-            return;
-        }
-        // The content box in logical terms: margin box inset by margin, border
-        // and padding.
-        let margin = LogicalSides::from_physical(&box_fragment.margin(), writing_mode);
-        let border = LogicalSides::from_physical(&box_fragment.border(), writing_mode);
-        let padding = LogicalSides::from_physical(&box_fragment.padding(), writing_mode);
-        let inset_total_inline = margin.inline_start + margin.inline_end + border.inline_start +
-            border.inline_end + padding.inline_start + padding.inline_end;
-        let inset_total_block = margin.block_start + margin.block_end + border.block_start +
-            border.block_end + padding.block_start + padding.block_end;
-        let content_start = LogicalVec2 {
-            inline: margin_box_start_corner.inline + margin.inline_start +
-                border.inline_start + padding.inline_start,
-            block: margin_box_start_corner.block + margin.block_start +
-                border.block_start + padding.block_start,
-        };
-        let content_size = LogicalVec2 {
-            inline: margin_box_size.inline - inset_total_inline,
-            block: margin_box_size.block - inset_total_block,
-        };
-        if content_size.inline <= Au::zero() || content_size.block <= Au::zero() {
-            return;
-        }
-        // Scale image rows into the content box: rows are dense over the image
-        // height; after scaling they span the content block size uniformly.
-        // shape-margin expands the contour horizontally per row and extends
-        // the vertical influence by the margin on each side (approximate
-        // dilation; exact for the rectangular half-alpha test images).
-        let containing_block_inline_size =
-            self.floats.containing_block_info.inline_end - self.floats.containing_block_info.inline_start;
-        let shape_margin = Au::from_f32_px(
-            style
-                .get_box()
-                .shape_margin
-                .0
-                .resolve(Length::new(containing_block_inline_size.to_f32_px()))
-                .px(),
-        );
-        let inline_scale = content_size.inline.to_f32_px() / *image_width as f32;
-        // Rows are extracted in physical image x-coordinates; in rtl (or
-        // vertical) writing modes the logical inline axis runs against
-        // physical x, so mirror the extents into logical-inline space.
-        // Only horizontal rtl mirrors x into the inline axis; vertical
-                    // modes (unsupported engine-wide) keep the legacy pass-through.
-                    let inline_reversed = !writing_mode.is_vertical() && !writing_mode.is_bidi_ltr();
-        let image_width_f32 = *image_width as f32;
-        let scaled_rows: Vec<Option<(Au, Au)>> = pixel_rows
-            .iter()
-            .map(|row| {
-                row.map(|(min_x, max_x)| {
-                    let (logical_min, logical_max) = if inline_reversed {
-                        (image_width_f32 - max_x, image_width_f32 - min_x)
-                    } else {
-                        (min_x, max_x)
-                    };
-                    (
-                        content_start.inline +
-                            Au::from_f32_px(logical_min * inline_scale) - shape_margin,
-                        content_start.inline +
-                            Au::from_f32_px(logical_max * inline_scale) + shape_margin,
-                    )
-                })
-            })
-            .collect();
-        let row_block_start = content_start.block - shape_margin;
-        let row_block_end = content_start.block + content_size.block + shape_margin;
-        let contour = super::shape_outside::ShapeContour::AlphaRows {
-            rows: std::sync::Arc::new(scaled_rows),
-            row_block_start,
-            row_block_end,
-        };
-        // Match the clipping behavior of geometric contours: the contour's
-        // block influence never extends beyond the margin box.
-        let block_start = row_block_start.max(margin_box_start_corner.block);
-        let block_end = row_block_end.min(margin_box_start_corner.block + margin_box_size.block);
-        self.floats.shaped_floats.push(super::shape_outside::ShapedFloat {
-            block_start,
-            block_end,
-            side,
-            contour,
-            rect_block_start: margin_box_start_corner.block,
-            rect_block_end: margin_box_start_corner.block + margin_box_size.block,
-            rect_inline_start: margin_box_start_corner.inline,
-            rect_inline_end: margin_box_start_corner.inline + margin_box_size.inline,
-        });
-        for boundary in [block_start, block_end] {
-            let containing_band = self.floats.bands.find(boundary).unwrap();
-            if containing_band.top < boundary {
-                let mut split_band = containing_band;
-                split_band.top = boundary;
-                self.floats.bands = self.floats.bands.insert(split_band);
-            }
-        }
-    }
-
-    /// Register the `shape-outside` contour of a freshly placed float in the float
-    /// context, so that subsequent line fitting wraps inline content around the
-    /// contour rather than the rectangular margin box.
-    fn register_shape_outside_contour(
-        &mut self,
-        style: &ComputedValues,
-        box_fragment: &BoxFragment,
-        margin_box_start_corner: LogicalVec2<Au>,
-        margin_box_size: LogicalVec2<Au>,
-        side: FloatSide,
-        writing_mode: WritingMode,
-    ) {
-        use style::values::computed::basic_shape::ShapeOutside;
-        use style::values::generics::basic_shape::ShapeBox;
-        if let ShapeOutside::Image(_) = &style.get_box().shape_outside {
-            self.register_image_contour(
-                style,
-                box_fragment,
-                margin_box_start_corner,
-                margin_box_size,
-                side,
-                writing_mode,
-            );
-            return;
-        }
-        let (basic_shape, reference_box) = match &style.get_box().shape_outside {
-            ShapeOutside::Shape(basic_shape, reference_box) => (&**basic_shape, *reference_box),
-            _ => return,
-        };
-
-        // Resolve the reference box in BFC coordinates. The margin box is the
-        // float's placed margin box; the other boxes are derived from it by
-        // insetting with the logical margin, border and padding widths.
-        let margin = LogicalSides::from_physical(&box_fragment.margin(), writing_mode);
-        let border = LogicalSides::from_physical(&box_fragment.border(), writing_mode);
-        let padding = LogicalSides::from_physical(&box_fragment.padding(), writing_mode);
-        let mut start = margin_box_start_corner;
-        let mut size = margin_box_size;
-        let mut inset = |sides: LogicalSides<Au>| {
-            start.inline += sides.inline_start;
-            start.block += sides.block_start;
-            size.inline -= sides.inline_start + sides.inline_end;
-            size.block -= sides.block_start + sides.block_end;
-        };
-        match reference_box {
-            ShapeBox::MarginBox => {},
-            ShapeBox::BorderBox => inset(margin),
-            ShapeBox::PaddingBox => {
-                inset(margin);
-                inset(border);
-            },
-            ShapeBox::ContentBox => {
-                inset(margin);
-                inset(border);
-                inset(padding);
-            },
-        }
-        // Percentages resolve against the inline size of the containing block,
-        // per css-shapes.
-        let containing_block_inline_size =
-            self.floats.containing_block_info.inline_end - self.floats.containing_block_info.inline_start;
-        let shape_margin = style
-            .get_box()
-            .shape_margin
-            .0
-            .resolve(Length::new(containing_block_inline_size.to_f32_px()))
-            .px();
-        let shape_margin = Au::from_f32_px(shape_margin);
-        let Some(contour) = super::shape_outside::resolve_contour(
-            basic_shape,
-            start.inline,
-            start.block,
-            size.inline,
-            size.block,
-            shape_margin,
-            // css-shapes positions are physical; resolve_contour converts
-            // them into logical space for the container's writing mode.
-            writing_mode,
-        ) else {
-            return;
-        };
-        // Per css-shapes, the shape is clipped to the float's margin box: "a
-        // shape can only ever reduce a float area, not increase it". The
-        // contour's vertical influence therefore never extends beyond the
-        // margin box, even when the geometry (a circle centered on a corner,
-        // or shape-margin inflation) bulges outside it.
-        let (contour_block_start, contour_block_end) = match &contour {
-            ShapeContour::Ellipse {
-                center_block,
-                radius_block,
-                ..
-            } => (*center_block - *radius_block, *center_block + *radius_block),
-            ShapeContour::Inset {
-                block_start,
-                block_end,
-                ..
-            } => (*block_start, *block_end),
-            ShapeContour::Polygon {
-                block_start,
-                block_end,
-                ..
-            } => (*block_start, *block_end),
-            ShapeContour::AlphaRows {
-                row_block_start,
-                row_block_end,
-                ..
-            } => (*row_block_start, *row_block_end),
-        };
-        let block_start = contour_block_start.max(margin_box_start_corner.block);
-        let block_end =
-            contour_block_end.min(margin_box_start_corner.block + margin_box_size.block);
-        // Split the float bands at the contour's vertical boundaries. Even though
-        // shaped floats contribute no rectangular intrusion to the bands, the
-        // placement algorithm iterates over band boundaries when sliding objects
-        // downward — and the contour intrusion changes exactly at these positions,
-        // so objects must be able to stop there (for example full-width content
-        // that only fits below the contour but still beside the float).
-        for boundary in [block_start, block_end] {
-            let containing_band = self.floats.bands.find(boundary).unwrap();
-            // A split is only needed when the boundary falls strictly inside an
-            // existing band; inserting a duplicate band top corrupts the chain.
-            if containing_band.top < boundary {
-                let mut split_band = containing_band;
-                split_band.top = boundary;
-                self.floats.bands = self.floats.bands.insert(split_band);
-            }
-        }
-
-        self.floats.shaped_floats.push(ShapedFloat {
-            block_start,
-            block_end,
-            side,
-            contour,
-            rect_block_start: margin_box_start_corner.block,
-            rect_block_end: margin_box_start_corner.block + margin_box_size.block,
-            rect_inline_start: margin_box_start_corner.inline,
-            rect_inline_end: margin_box_start_corner.inline + margin_box_size.inline,
-        });
-    }
-
     /// This function places a Fragment that has been created for a FloatBox. Returns the logical
     /// content rectangle of the float in the containing block.
     pub(crate) fn place_float_fragment(
@@ -1575,46 +1099,12 @@ impl SequentialLayoutState {
             &box_fragment.padding_border_margin(),
             container_writing_mode,
         );
-        // Only shape types this layout implementation can resolve into contours
-        // (currently circle and ellipse) drop the rectangular band constraint.
-        // Unsupported shape types keep the rectangular fallback rather than
-        // imposing no constraint at all.
-        let has_shape_outside = match &style.get_box().shape_outside {
-            style::values::computed::basic_shape::ShapeOutside::Shape(basic_shape, _) => {
-                matches!(
-                    **basic_shape,
-                    style::values::computed::basic_shape::BasicShape::Circle(_) |
-                        style::values::computed::basic_shape::BasicShape::Ellipse(_) |
-                        style::values::computed::basic_shape::BasicShape::Rect(_) |
-                        style::values::computed::basic_shape::BasicShape::Polygon(_) |
-                        style::values::computed::basic_shape::BasicShape::PathOrShape(_)
-                )
-            },
-            style::values::computed::basic_shape::ShapeOutside::Image(_) => {
-                box_fragment.shape_outside_image_rows.is_some()
-            },
-            _ => false,
-        };
-        let margin_box_size = logical_rect.size + pbm_sums.sum();
         let margin_box_start_corner = self.floats.add_float(&PlacementInfo {
-            size: margin_box_size,
+            size: logical_rect.size + pbm_sums.sum(),
             side: FloatSide::from_style_and_container_writing_mode(&style, container_writing_mode)
                 .expect("Float box wasn't floated!"),
             clear: Clear::from_style_and_container_writing_mode(&style, container_writing_mode),
-            has_shape_outside,
         });
-
-        if has_shape_outside {
-            self.register_shape_outside_contour(
-                &style,
-                box_fragment,
-                margin_box_start_corner,
-                margin_box_size,
-                FloatSide::from_style_and_container_writing_mode(&style, container_writing_mode)
-                    .expect("Float box wasn't floated!"),
-                container_writing_mode,
-            );
-        }
 
         // Re-calculate relative adjustment so that it is not lost when the BoxFragment's
         // `content_rect` is overwritten below.

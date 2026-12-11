@@ -82,10 +82,6 @@ struct TaffyContainerContext<'a> {
 
     /// Temporary location for children specific info, which will be moved into child fragments
     child_specific_layout_infos: Vec<Option<SpecificLayoutInfo>>,
-
-    /// Parent-track adoption when this container is itself a subgrid (phase-1).
-    subgrid_columns: Option<super::SubgridAdoption>,
-    subgrid_rows: Option<super::SubgridAdoption>,
 }
 
 struct ChildIter(std::ops::Range<usize>);
@@ -128,10 +124,7 @@ impl taffy::LayoutPartialTree for TaffyContainerContext<'_> {
         Self: 'a;
 
     fn get_core_container_style(&self, _node_id: taffy::NodeId) -> Self::CoreContainerStyle<'_> {
-        let mut style = TaffyStyloStyle::new(self.style, self.fragment_flags);
-        style.subgrid_columns = self.subgrid_columns.clone();
-        style.subgrid_rows = self.subgrid_rows.clone();
-        style
+        TaffyStyloStyle::new(self.style, self.fragment_flags)
     }
 
     fn set_unrounded_layout(&mut self, node_id: taffy::NodeId, layout: &taffy::Layout) {
@@ -206,13 +199,8 @@ impl taffy::LayoutPartialTree for TaffyContainerContext<'_> {
 
                 // Compute inline size
                 let inline_size = content_box_known_dimensions.width.unwrap_or_else(|| {
-                    let mut constraint_space =
+                    let constraint_space =
                         ConstraintSpace::new(tentative_block_size, style, preferred_aspect_ratio);
-                    constraint_space.containing_block_inline_size = inputs
-                        .available_space
-                        .width
-                        .into_option()
-                        .map(Au::from_f32_px);
 
                     // TODO: pass min- and max- size
                     let result = independent_context
@@ -360,10 +348,7 @@ impl taffy::LayoutGridContainer for TaffyContainerContext<'_> {
         &self,
         _node_id: taffy::prelude::NodeId,
     ) -> Self::GridContainerStyle<'_> {
-        let mut style = TaffyStyloStyle::new(self.style, self.fragment_flags);
-        style.subgrid_columns = self.subgrid_columns.clone();
-        style.subgrid_rows = self.subgrid_rows.clone();
-        style
+        TaffyStyloStyle::new(self.style, self.fragment_flags)
     }
 
     fn get_grid_child_style(
@@ -382,7 +367,7 @@ impl taffy::LayoutGridContainer for TaffyContainerContext<'_> {
         _node_id: taffy::NodeId,
         specific_layout_info: taffy::DetailedGridInfo<Atom>,
     ) {
-        self.specific_layout_info = Some(SpecificLayoutInfo::Grid(std::sync::Arc::new(
+        self.specific_layout_info = Some(SpecificLayoutInfo::Grid(Box::new(
             SpecificTaffyGridInfo::from_detailed_grid_layout(specific_layout_info),
         )));
     }
@@ -392,18 +377,9 @@ impl ComputeInlineContentSizes for TaffyContainer {
     fn compute_inline_content_sizes(
         &self,
         layout_context: &LayoutContext,
-        constraint_space: &ConstraintSpace,
+        _constraint_space: &ConstraintSpace,
     ) -> InlineContentSizesResult {
         let style = &self.style;
-
-        // Percentages in the container's own sizing properties (and anything
-        // else Taffy resolves against the parent size) use the containing
-        // block's inline size when it is definite. This matters for example
-        // for `min-width` percentages, which feed the auto-repeat repetition
-        // count computation in the track sizing algorithm.
-        let parent_inline_size = constraint_space
-            .containing_block_inline_size
-            .map(|size| size.to_f32_px());
 
         let max_content_inputs = taffy::LayoutInput {
             run_mode: taffy::RunMode::ComputeSize,
@@ -416,10 +392,7 @@ impl ComputeInlineContentSizes for TaffyContainer {
                 height: true,
             },
             known_dimensions: taffy::Size::NONE,
-            parent_size: taffy::Size {
-                width: parent_inline_size,
-                height: None,
-            },
+            parent_size: taffy::Size::NONE,
             available_space: taffy::Size::MAX_CONTENT,
         };
 
@@ -445,8 +418,6 @@ impl ComputeInlineContentSizes for TaffyContainer {
             source_child_nodes: &self.children,
             specific_layout_info: None,
             child_specific_layout_infos: vec![None; self.children.len()],
-            subgrid_columns: self.subgrid_columns.clone(),
-            subgrid_rows: self.subgrid_rows.clone(),
         };
 
         let (max_content_output, min_content_output) = match style.get_display().inside() {
@@ -504,8 +475,6 @@ impl TaffyContainer {
             source_child_nodes: &self.children,
             specific_layout_info: None,
             child_specific_layout_infos: vec![None; self.children.len()],
-            subgrid_columns: self.subgrid_columns.clone(),
-            subgrid_rows: self.subgrid_rows.clone(),
         };
 
         let container_style = &content_box_size_override.style;
