@@ -1960,6 +1960,12 @@ impl Painter {
                         ),
                         None,
                     );
+                    // An image added after the display list that references it was
+                    // already sent must generate a new frame: nothing else ever
+                    // composites the new texture contents, so without this the
+                    // image only appears when some unrelated event triggers a
+                    // frame — a settle race that corrupts captures.
+                    content_updated = true;
                     if self
                         .coalesced_image_updates
                         .mark_ordered_update_applied(self.painter_id, key)
