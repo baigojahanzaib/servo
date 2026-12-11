@@ -102,9 +102,12 @@ pub(crate) fn compute_damage_and_rebuild_box_tree<'dom>(
 
     // If there was no box tree at all at this point, a full box tree / fragment
     // tree layout is necessary and there is no point processing any other damage.
+    // The freshly constructed boxes have no fragments, so the damage must force
+    // a full relayout — otherwise the early-return path keeps the stale fragment
+    // tree while every rebuilt box reports empty geometry.
     if box_tree.is_none() {
         *box_tree = Some(Arc::new(BoxTree::construct(layout_context, root_node)));
-        return layout_damage;
+        return layout_damage | LayoutDamage::Relayout;
     }
 
     // Propagate the damage from the dirty part of the tree upward. In this part of
