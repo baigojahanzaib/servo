@@ -171,6 +171,10 @@ pub(crate) struct DisplayListBuilder<'a> {
     /// Glyphs of the text fragment being built, reused across fragments to avoid
     /// an allocation per fragment.
     glyph_buffer: Vec<GlyphInstance>,
+
+    /// Polygon clip masks rasterized during display list construction, owned by
+    /// this display list and uploaded by Paint when the list is submitted.
+    clip_masks: Vec<paint_api::DisplayListClipMask>,
 }
 
 struct InspectorHighlight {
@@ -223,7 +227,7 @@ impl DisplayListBuilder<'_> {
         paint_timing_handler: &mut PaintTimingHandler,
         reflow_statistics: &mut ReflowStatistics,
         frame_focused: bool,
-    ) -> BuiltDisplayList {
+    ) -> (BuiltDisplayList, Vec<paint_api::DisplayListClipMask>) {
         // Build the rest of the display list which inclues all of the WebRender primitives.
         let paint_info = &mut stacking_context_tree.paint_info;
         let pipeline_id = paint_info.pipeline_id;
@@ -269,6 +273,7 @@ impl DisplayListBuilder<'_> {
             shell_background_color,
             frame_focused,
             glyph_buffer: Vec::new(),
+            clip_masks: Vec::new(),
         };
 
         // Clear any caret color from previous display list constructions.
@@ -296,7 +301,8 @@ impl DisplayListBuilder<'_> {
         PaintTraversal::traverse(&stacking_context_tree.root_stacking_context, &mut builder);
         builder.paint_dom_inspector_highlight();
 
-        webrender_display_list_builder.end().1
+        let clip_masks = std::mem::take(&mut builder.clip_masks);
+        (webrender_display_list_builder.end().1, clip_masks)
     }
 
     fn wr(&mut self) -> &mut wr::DisplayListBuilder {
@@ -403,7 +409,41 @@ impl DisplayListBuilder<'_> {
         );
 
         let spatial_id = self.spatial_id(clip.parent_scroll_node_id);
-        let new_clip_id = if clip.radii.is_zero() {
+        let new_clip_id = if let Some((ref contours, evenodd)) = clip.polygon {
+            // Polygon clip-path. WebRender consumes image masks but does not
+            // rasterize polygons itself, so layout rasterizes the polygon coverage
+            // into an alpha mask attached to this display list.
+            match rasterize_polygon_clip_mask(contours, clip.rect, evenodd).and_then(
+                |(width, height, rgba)| {
+                    let key = self.image_resolver.image_cache.get_image_key()?;
+                    self.clip_masks.push(paint_api::DisplayListClipMask {
+                        key,
+                        descriptor: wr::ImageDescriptor::new(
+                            width,
+                            height,
+                            wr::ImageFormat::RGBA8,
+                            wr::ImageDescriptorFlags::empty(),
+                        ),
+                        pixels: servo_base::generic_channel::GenericSharedMemory::from_vec(rgba),
+                    });
+                    Some(key)
+                },
+            ) {
+                Some(image) => {
+                    let image_mask = webrender_api::ImageMask {
+                        image,
+                        rect: clip.rect,
+                    };
+                    self.wr().define_clip_image_mask(
+                        spatial_id,
+                        image_mask,
+                        &[],
+                        webrender_api::FillRule::Nonzero,
+                    )
+                },
+                None => self.wr().define_clip_rect(spatial_id, clip.rect),
+            }
+        } else if clip.radii.is_zero() {
             self.wr().define_clip_rect(spatial_id, clip.rect)
         } else {
             self.wr().define_clip_rounded_rect(
@@ -451,6 +491,7 @@ impl DisplayListBuilder<'_> {
             rect,
             parent_scroll_node_id: state.spatial_id,
             parent_clip_id: state.clip_id,
+            polygon: None,
         }))
     }
 
@@ -3011,4 +3052,86 @@ impl TextFragment {
                 AuOrAuto::LengthPercentage(offset) => offset,
             }
     }
+}
+
+/// Rasterize polygon coverage within `bounding_rect` into an RGBA mask bitmap at
+/// CSS-pixel resolution (1px granularity), using scanline even-odd/nonzero fill.
+/// Returns (width, height, RGBA bytes) or None for empty/degenerate output.
+/// Pixels inside the polygon are opaque white; outside are transparent.
+fn rasterize_polygon_clip_mask(
+    contours: &[Vec<webrender_api::units::LayoutPoint>],
+    bounding_rect: webrender_api::units::LayoutRect,
+    evenodd: bool,
+) -> Option<(i32, i32, Vec<u8>)> {
+    if contours.iter().all(|c| c.len() < 3) {
+        return None;
+    }
+    let width = bounding_rect.width().ceil() as i32;
+    let height = bounding_rect.height().ceil() as i32;
+    if width <= 0 || height <= 0 || width > 4096 || height > 4096 {
+        return None;
+    }
+    let origin = bounding_rect.min;
+    let contour_pts: Vec<Vec<(f32, f32)>> = contours
+        .iter()
+        .map(|contour| {
+            contour
+                .iter()
+                .map(|p| (p.x - origin.x, p.y - origin.y))
+                .collect()
+        })
+        .collect();
+    let mut rgba = vec![0u8; (width * height * 4) as usize];
+    for py in 0..height {
+        let y = py as f32 + 0.5;
+        let mut crossings: Vec<(f32, i32)> = Vec::new();
+        for pts in &contour_pts {
+            if pts.len() < 2 {
+                continue;
+            }
+            for i in 0..pts.len() {
+                let (x0, y0) = pts[i];
+                let (x1, y1) = pts[(i + 1) % pts.len()];
+                if (y0 <= y && y1 > y) || (y1 <= y && y0 > y) {
+                    let t = (y - y0) / (y1 - y0);
+                    let x = x0 + t * (x1 - x0);
+                    let dir = if y1 > y0 { 1 } else { -1 };
+                    crossings.push((x, dir));
+                }
+            }
+        }
+        if crossings.is_empty() {
+            continue;
+        }
+        crossings.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut winding = 0i32;
+        let mut inside = false;
+        let mut x_start = 0.0f32;
+        for (x, dir) in &crossings {
+            let was_inside = if evenodd { inside } else { winding != 0 };
+            if evenodd {
+                inside = !inside;
+            } else {
+                winding += dir;
+            }
+            let now_inside = if evenodd { inside } else { winding != 0 };
+            if !was_inside && now_inside {
+                x_start = *x;
+            } else if was_inside && !now_inside {
+                let px_start = x_start.max(0.0).floor() as i32;
+                let px_end = x.min(width as f32).ceil() as i32;
+                for px in px_start.max(0)..px_end.min(width) {
+                    let center = px as f32 + 0.5;
+                    if center >= x_start && center < *x {
+                        let idx = ((py * width + px) * 4) as usize;
+                        rgba[idx] = 255;
+                        rgba[idx + 1] = 255;
+                        rgba[idx + 2] = 255;
+                        rgba[idx + 3] = 255;
+                    }
+                }
+            }
+        }
+    }
+    Some((width, height, rgba))
 }

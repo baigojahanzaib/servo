@@ -1763,7 +1763,7 @@ impl LayoutThread {
             },
         };
 
-        let built_display_list = DisplayListBuilder::build(
+        let (built_display_list, clip_masks) = DisplayListBuilder::build(
             stacking_context_tree,
             fragment_tree,
             image_resolver.clone(),
@@ -1797,10 +1797,11 @@ impl LayoutThread {
             .collect();
         *self.pending_container_timing_records.borrow_mut() = container_timing_records;
 
-        self.paint_api.send_display_list(
+        self.paint_api.send_display_list_with_clip_masks(
             self.webview_id,
             &stacking_context_tree.paint_info,
             built_display_list,
+            clip_masks,
         );
 
         let (keys, instance_keys) = self
