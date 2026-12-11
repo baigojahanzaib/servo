@@ -1192,7 +1192,10 @@ impl SequentialLayoutState {
         use style::values::computed::basic_shape::ShapeOutside;
         use style::values::generics::basic_shape::ShapeBox;
         let (basic_shape, reference_box) = match &style.get_box().shape_outside {
-            ShapeOutside::Shape(basic_shape, reference_box) => (&**basic_shape, *reference_box),
+            ShapeOutside::Shape(basic_shape, reference_box) => {
+                (Some(&**basic_shape), *reference_box)
+            },
+            ShapeOutside::Box(reference_box) => (None, *reference_box),
             _ => return,
         };
 
@@ -1234,18 +1237,59 @@ impl SequentialLayoutState {
             .resolve(Length::new(containing_block_inline_size.to_f32_px()))
             .px();
         let shape_margin = Au::from_f32_px(shape_margin);
-        let Some(contour) = super::shape_outside::resolve_contour(
-            basic_shape,
-            start.inline,
-            start.block,
-            size.inline,
-            size.block,
-            shape_margin,
-            // css-shapes positions are physical; resolve_contour converts
-            // them into logical space for the container's writing mode.
-            writing_mode,
-        ) else {
-            return;
+        let contour = match basic_shape {
+            Some(basic_shape) => {
+                let Some(contour) = super::shape_outside::resolve_contour(
+                    basic_shape,
+                    start.inline,
+                    start.block,
+                    size.inline,
+                    size.block,
+                    shape_margin,
+                    // css-shapes positions are physical; resolve_contour converts
+                    // them into logical space for the container's writing mode.
+                    writing_mode,
+                ) else {
+                    return;
+                };
+                contour
+            },
+            None => {
+                // A bare `<shape-box>` value: the shape is the reference box
+                // itself, curved by `border-radius` (css-shapes-1 §shape-outside
+                // box values). The radii are the border radii, resolved against
+                // the reference box dimensions and inflated by shape-margin.
+                // This is exact for the border box in horizontal writing modes
+                // and approximate otherwise (matching the existing inset
+                // approximation for vertical modes).
+                let border = style.get_border();
+                let width_basis = Length::new(size.inline.to_f32_px());
+                let height_basis = Length::new(size.block.to_f32_px());
+                let margin_f32 = shape_margin.to_f32_px();
+                let mut resolve_corner = |corner: &style::values::computed::BorderCornerRadius| {
+                    let rx = corner.0.width.0.resolve(width_basis).px() + margin_f32;
+                    let ry = corner.0.height.0.resolve(height_basis).px() + margin_f32;
+                    (Au::from_f32_px(rx.max(0.0)), Au::from_f32_px(ry.max(0.0)))
+                };
+                let horizontal = writing_mode.is_horizontal();
+                let corner_pair = |corner: &style::values::computed::BorderCornerRadius| {
+                    let (rx, ry) = resolve_corner(corner);
+                    if horizontal { (rx, ry) } else { (ry, rx) }
+                };
+                let corners = [
+                    corner_pair(&border.border_top_left_radius),
+                    corner_pair(&border.border_top_right_radius),
+                    corner_pair(&border.border_bottom_right_radius),
+                    corner_pair(&border.border_bottom_left_radius),
+                ];
+                super::shape_outside::ShapeContour::Inset {
+                    inline_start: start.inline - shape_margin,
+                    inline_end: start.inline + size.inline + shape_margin,
+                    block_start: start.block - shape_margin,
+                    block_end: start.block + size.block + shape_margin,
+                    corners,
+                }
+            },
         };
         // Per css-shapes, the shape is clipped to the float's margin box: "a
         // shape can only ever reduce a float area, not increase it". The
@@ -1338,6 +1382,7 @@ impl SequentialLayoutState {
         // pending the rasterization lane) keep the rectangular fallback rather
         // than imposing no constraint at all.
         let has_shape_outside = match &style.get_box().shape_outside {
+            style::values::computed::basic_shape::ShapeOutside::Box(_) => true,
             style::values::computed::basic_shape::ShapeOutside::Shape(basic_shape, _) => {
                 matches!(
                     **basic_shape,
