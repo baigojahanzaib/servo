@@ -3071,8 +3071,15 @@ offset + elapsed
                             .unwrap();
                     }
                     n_ticks += 1;
-                    if weak_video_renderer.upgrade().is_none() {
-                        eprintln!("[mse] presenter EXIT gen={}", player_gen);
+                    let inner_gone = weak_inner_shift
+                        .as_ref()
+                        .map(|w| w.upgrade().is_none())
+                        .unwrap_or(false);
+                    if inner_gone || weak_video_renderer.upgrade().is_none() {
+                        eprintln!(
+                            "[mse] presenter EXIT gen={} inner_gone={}",
+                            player_gen, inner_gone
+                        );
                         break;
                     }
                     if n_ticks % 250 == 0 {
