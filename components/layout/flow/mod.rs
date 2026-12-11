@@ -1439,6 +1439,32 @@ impl IndependentFormattingContext {
 
         let block_margins_collapsed_with_children = CollapsedBlockMargins::from_margin(&margin);
         let containing_block_writing_mode = containing_block.style.writing_mode;
+        let box_writing_mode = self.style().writing_mode;
+
+        // <https://drafts.csswg.org/css-writing-modes/#orthogonal-flows>
+        // Fragment logical rects are expressed in the containing block's writing
+        // mode (they are converted to physical geometry with the parent's writing
+        // mode in `into_physical_fragments`). For a box orthogonal to its
+        // containing block the axes transpose: the box's logical inline extent
+        // lies along the containing block's block axis and vice versa. The
+        // fragment's physical content size and padding/border/margin sides are
+        // resolved in the box's own writing mode and convert with it instead.
+        let is_orthogonal =
+            box_writing_mode.is_horizontal() != containing_block_writing_mode.is_horizontal();
+        let content_rect = if is_orthogonal {
+            LogicalRect {
+                start_corner: LogicalVec2 {
+                    inline: content_rect.start_corner.block,
+                    block: content_rect.start_corner.inline,
+                },
+                size: LogicalVec2 {
+                    inline: content_rect.size.block,
+                    block: content_rect.size.inline,
+                },
+            }
+        } else {
+            content_rect
+        };
 
         let mut base_fragment_info = self.base.base_fragment_info;
         if depends_on_block_constraints {
@@ -1450,8 +1476,8 @@ impl IndependentFormattingContext {
             base_fragment_info,
             self.base.style.clone(),
             layout.fragments,
-            content_size.to_physical_size(containing_block_writing_mode),
-            PhysicalBoxSides::from_pbm(&pbm, margin, containing_block_writing_mode),
+            content_size.to_physical_size(box_writing_mode),
+            PhysicalBoxSides::from_pbm(&pbm, margin, box_writing_mode),
             layout.specific_layout_info,
         )
         .with_baselines(layout.baselines)
@@ -1926,16 +1952,38 @@ fn solve_containing_block_padding_and_border_for_in_flow_box<'a>(
 
     let pbm_sums = pbm.sums_auto_is_zero(ignore_block_margins_for_stretch);
     // <https://drafts.csswg.org/css-writing-modes/#orthogonal-flows>
-    // Orthogonal boxes shrink-wrap in their inline axis rather than stretching
-    // into the containing block, so they get no inline stretch size. Sizing
-    // properties themselves already resolve correctly: logical sizing
-    // properties are resolved to physical ones in the element's own writing
-    // mode during the cascade, and physical percentage bases are unaffected
-    // by orthogonality.
+    // Logical sizing properties are resolved to physical ones in the element's
+    // own writing mode during the cascade, and physical percentage bases are
+    // unaffected by orthogonality — the orthogonality only affects where the
+    // available space and the automatic sizing behavior come from.
     let is_orthogonal =
         style.writing_mode.is_horizontal() != containing_block.style.writing_mode.is_horizontal();
+    // For an orthogonal box the available space in its inline axis is the containing
+    // block's block-axis space (the axes transpose). This feeds the fit-content cap in
+    // the shrink-to-fit resolution below — sizing.rs treats the stretch size as the
+    // available space when clamping intrinsic sizes. The box's own inline-axis
+    // padding/border/margin physically lies along the containing block's block axis,
+    // so the subtraction uses the untransposed inline pbm sum.
     let inline_stretch_size = if is_orthogonal {
-        None
+        // <https://drafts.csswg.org/css-writing-modes/#orthogonal-auto>
+        // The shrink-to-fit constraint of an orthogonal box is
+        // min(available space, initial containing block size), where the
+        // available space is the containing block's block-axis size when
+        // definite and infinite otherwise — so with an indefinite containing
+        // block the constraint falls back to the initial containing block's
+        // size in the box's inline axis.
+        let icb_size_in_inline_axis = if style.writing_mode.is_horizontal() {
+            Au::from_f32_px(layout_context.device_size.width)
+        } else {
+            Au::from_f32_px(layout_context.device_size.height)
+        };
+        Some(
+            containing_block
+                .block_stretch_size(pbm_sums.inline)
+                .map_or(icb_size_in_inline_axis, |available| {
+                    available.min(icb_size_in_inline_axis)
+                }),
+        )
     } else {
         containing_block.inline_stretch_size(pbm_sums.inline)
     };
@@ -1990,16 +2038,23 @@ fn solve_containing_block_padding_and_border_for_in_flow_box<'a>(
         })
     };
     let justify_self = resolve_justify_self(style, containing_block.style, has_inline_parent);
+    // <https://drafts.csswg.org/css-writing-modes/#orthogonal-flows>
+    // Orthogonal boxes shrink-to-fit in their inline axis rather than stretching
+    // to fill the containing block.
+    let automatic_size_for_inline = if is_orthogonal {
+        Size::FitContent
+    } else {
+        automatic_inline_size(justify_self, context)
+    };
     let inline_size = content_box_sizes.inline.resolve(
         LogicalAxis::Inline,
-        automatic_inline_size(justify_self, context),
+        automatic_size_for_inline,
         Au::zero,
         inline_stretch_size,
         get_inline_content_sizes,
         is_table,
         || None, /* ratio_dependent_block_size */
     );
-
     // If there is a preferred aspect ratio, adjust `tentative_block_size` for margin collapse
     // purposes, and `block_size_for_children` so that children can resolve block percentages.
     if let Some(ratio_dependent_block_size) =
@@ -2565,11 +2620,31 @@ impl IndependentFormattingContext {
         let is_table = self.is_table();
 
         // <https://drafts.csswg.org/css-writing-modes/#orthogonal-flows>
-        // Orthogonal boxes shrink-wrap in their inline axis rather than stretching.
+        // For an orthogonal box the available space in its inline axis is the
+        // containing block's block-axis space (the axes transpose); this feeds
+        // the fit-content cap in the shrink-to-fit resolution. The box's own
+        // inline-axis padding/border/margin physically lies along the
+        // containing block's block axis, so the pbm sum is not transposed.
         let is_orthogonal = style.writing_mode.is_horizontal() !=
             containing_block.style.writing_mode.is_horizontal();
         let inline_stretch_size = if is_orthogonal {
-            None
+            // <https://drafts.csswg.org/css-writing-modes/#orthogonal-auto>
+            // Mirroring the in-flow solver: the shrink-to-fit constraint is
+            // min(available space, initial containing block size), falling
+            // back to the initial containing block when the containing
+            // block's block-axis size is indefinite.
+            let icb_size_in_inline_axis = if style.writing_mode.is_horizontal() {
+                Au::from_f32_px(layout_context.device_size.width)
+            } else {
+                Au::from_f32_px(layout_context.device_size.height)
+            };
+            Some(
+                containing_block
+                    .block_stretch_size(pbm_sums.inline_sum())
+                    .map_or(icb_size_in_inline_axis, |available| {
+                        available.min(icb_size_in_inline_axis)
+                    }),
+            )
         } else {
             containing_block.inline_stretch_size(pbm_sums.inline_sum())
         };
@@ -2682,11 +2757,35 @@ impl IndependentFormattingContext {
             inline: content_inline_size_for_table.unwrap_or(inline_size),
             block: lazy_block_size.resolve(|| content_block_size),
         };
+        // Logical rects of fragments are expressed in the writing mode of their
+        // containing block, so orthogonal fragments must transpose their axes
+        // here and convert physical sizes with their own writing mode.
+        // <https://drafts.csswg.org/css-writing-modes/#orthogonal-flows>
+        let is_orthogonal_to_container = style.writing_mode.is_horizontal() !=
+            container_writing_mode.is_horizontal();
         let logical_rect = LogicalRect {
             start_corner: LogicalVec2::zero(),
             size: logical_content_size,
         };
-        let content_size = logical_content_size.to_physical_size(container_writing_mode);
+        let logical_rect = if is_orthogonal_to_container {
+            LogicalRect {
+                start_corner: LogicalVec2 {
+                    inline: logical_rect.start_corner.block,
+                    block: logical_rect.start_corner.inline,
+                },
+                size: LogicalVec2 {
+                    inline: logical_rect.size.block,
+                    block: logical_rect.size.inline,
+                },
+            }
+        } else {
+            logical_rect
+        };
+        let content_size = logical_content_size.to_physical_size(if is_orthogonal_to_container {
+            style.writing_mode
+        } else {
+            container_writing_mode
+        });
 
         let mut base_fragment_info = self.base_fragment_info();
         if content_box_sizes_and_pbm.depends_on_block_constraints {
@@ -2703,7 +2802,15 @@ impl IndependentFormattingContext {
             style.clone(),
             fragments,
             content_size,
-            PhysicalBoxSides::from_pbm(pbm, margin, container_writing_mode),
+            PhysicalBoxSides::from_pbm(
+                pbm,
+                margin,
+                if is_orthogonal_to_container {
+                    style.writing_mode
+                } else {
+                    container_writing_mode
+                },
+            ),
             specific_layout_info,
         );
 
