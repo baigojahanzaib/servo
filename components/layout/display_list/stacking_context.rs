@@ -328,6 +328,7 @@ impl StackingContextTree {
         self.paint_info.scroll_tree.add_scroll_tree_node(
             Some(parent_scroll_node_id),
             SpatialTreeNodeInfo::ReferenceFrame(ReferenceFrameNodeInfo {
+                transform_animation_binding: None,
                 origin,
                 frame_origin_for_query,
                 transform_style,
@@ -371,6 +372,7 @@ impl StackingContextTree {
         self.paint_info.scroll_tree.add_scroll_tree_node(
             Some(parent_scroll_node_id),
             SpatialTreeNodeInfo::Sticky(StickyNodeInfo {
+                owner_fragment_id: None,
                 frame_rect,
                 margins,
                 vertical_offset_bounds,

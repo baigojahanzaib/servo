@@ -12,6 +12,7 @@ use layout_api::{
 use script::layout_dom::ServoLayoutNode;
 use servo_arc::Arc as ServoArc;
 use style::dom::NodeInfo;
+use web_atoms::{local_name as _, ns};
 use style::properties::ComputedValues;
 use style::selector_parser::PseudoElement;
 use style::values::generics::counters::{Content, ContentItem};
@@ -431,20 +432,22 @@ pub(crate) fn generate_pseudo_element_content(
                             };
                             maybe_quote.map(PseudoElementContentItem::Text)
                         },
-ContentItem::Attr(name, fallback) => {
-                                        pseudo_element_info
-                                            .node
-                                            .set_uses_content_attribute_with_attr(true);
-                                        let attribute_value = pseudo_element_info.node.as_element().and_then(|element| {
-                                            element
-                                                .attribute_as_str(
-                                                    &ns!(),
-                                                    &web_atoms::LocalName::from(name.0.as_ref() as &str),
-                                                )
-                                                .map(str::to_owned)
-                                        });
-                                        attribute_value.or_else(|| fallback.as_ref().map(|value| value.to_string()))
-                                    }
+                        ContentItem::Attr(name, fallback) => {
+                            let attribute_value = pseudo_element_info
+                                .node
+                                .as_element()
+                                .and_then(|element| {
+                                    element
+                                        .attribute_as_str(
+                                            &ns!(),
+                                            &web_atoms::LocalName::from(name.0.as_ref() as &str),
+                                        )
+                                        .map(str::to_owned)
+                                });
+                            attribute_value
+                                .or_else(|| fallback.as_ref().map(|value| value.to_string()))
+                                .map(PseudoElementContentItem::Text)
+                        },
                         ContentItem::Counter(_, style) | ContentItem::Counters(_, _, style) => {
                             // TODO: Add support for counters, this assumes a value of 0.
                             Some(PseudoElementContentItem::Text(

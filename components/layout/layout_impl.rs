@@ -286,7 +286,6 @@ impl Layout for LayoutThread {
         self.box_tree.borrow_mut().take();
         self.fragment_tree.borrow_mut().take();
         self.stacking_context_tree.borrow_mut().take();
-        *self.previous_container_sizes.borrow_mut() = Vec::new();
     }
 
 
@@ -1218,7 +1217,7 @@ impl LayoutThread {
             .unwrap_or_default();
 
         Some(ReflowResult {
-            transform_animation_bindings: Vec::new(),
+            transform_animation_bindings: None,
             reflow_phases_run,
             pending_images,
             pending_rasterization_images,
@@ -2046,6 +2045,7 @@ impl FontMetricsProvider for LayoutFontMetricsProvider {
             .map(CSSPixelLength::from);
 
         FontMetrics {
+            line_height: first_font_metrics.line_height.into(),
             x_height,
             zero_advance_measure,
             cap_height: None,
