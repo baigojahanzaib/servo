@@ -221,6 +221,14 @@ pub(crate) struct BoxFragment {
     /// state to descendants anchored into this subtree.
     #[ignore_malloc_size_of = "stylo types do not implement MallocSizeOf"]
     pub hidden_anchor_names: Option<Box<Vec<style::values::DashedIdent>>>,
+
+    /// Extracted per-row alpha extents of a `shape-outside` image, in image
+    /// pixel coordinates with the image's intrinsic dimensions, extracted once
+    /// during box layout while the image cache is available. `None` for
+    /// fragments without a shape-outside image (nearly all fragments).
+    #[ignore_malloc_size_of = "image rows are not layout-owned memory"]
+    pub shape_outside_image_rows:
+        Option<std::sync::Arc<(Vec<Option<(f32, f32)>>, u32, u32)>>,
 }
 
 impl BoxFragment {
@@ -273,6 +281,7 @@ impl BoxFragment {
             block_level_layout_info: None,
             spatial_tree_node: Default::default(),
             hidden_anchor_names: None,
+            shape_outside_image_rows: None,
         }
     }
 
