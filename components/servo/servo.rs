@@ -1038,6 +1038,15 @@ impl ServoInner {
                         response_sent: false,
                     };
                     webview.delegate().request_navigation(webview, request);
+                } else {
+                    // The navigation stays parked in the constellation's
+                    // pending_approval_navigations forever when this fires —
+                    // no NavigationRequest is ever constructed, so the Drop-based
+                    // auto-allow can't rescue it. This is the suspected mechanism
+                    // behind page-initiated auxiliary navigations never fetching.
+                    log::error!(
+                        "AllowNavigationRequest for unregistered webview {webview_id:?}                          (pipeline {pipeline_id:?}, url {servo_url:?}) — navigation will never proceed"
+                    );
                 }
             },
             ConstellationToEmbedderMsg::DownloadRequested(
