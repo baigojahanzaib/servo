@@ -10,7 +10,7 @@ use servo_base::id::ScrollTreeNodeId;
 use style::values::computed::basic_shape::{BasicShape, ClipPath};
 use style::values::computed::position::Position;
 use style::values::computed::{Length, LengthPercentage};
-use style::values::generics::basic_shape::{GenericShapeRadius, ShapeBox, ShapeGeometryBox};
+use style::values::generics::basic_shape::{FillRule as GenericFillRule, GenericShapeRadius, ShapeBox, ShapeGeometryBox};
 use style::values::generics::position::GenericPositionOrAuto;
 use webrender_api::BorderRadius;
 use webrender_api::units::{LayoutPoint, LayoutRect, LayoutSideOffsets, LayoutSize};
@@ -45,6 +45,10 @@ pub(crate) struct Clip {
     pub rect: LayoutRect,
     pub parent_scroll_node_id: ScrollTreeNodeId,
     pub parent_clip_id: ClipId,
+    /// Polygon clip data (contours in layout space, evenodd fill flag) when this
+    /// clip is a `clip-path: polygon()`. `rect` then holds the polygon bounding box.
+    #[ignore_malloc_size_of = "webrender layout types do not implement MallocSizeOf"]
+    pub polygon: Option<(Vec<Vec<LayoutPoint>>, bool)>,
 }
 
 /// A simple vector of [`Clip`] that is built during `StackingContextTree` construction.
@@ -72,6 +76,7 @@ impl StackingContextTreeClipStore {
             rect,
             parent_scroll_node_id,
             parent_clip_id,
+            polygon: None,
         });
         id
     }
@@ -107,7 +112,61 @@ impl StackingContextTreeClipStore {
                         parent_scroll_node_id,
                         parent_clip_chain_id,
                     ),
-                BasicShape::Polygon(_) | BasicShape::PathOrShape(_) => None,
+                BasicShape::Polygon(ref polygon) => {
+                    // A polygon whose bounding box has zero area can cover nothing,
+                    // so it clips everything. This is not exotic — the zero-area
+                    // polygon is a widespread visually-hidden accessibility pattern,
+                    // and treating it as no-op renders hidden content visible.
+                    let width_len = Length::new(layout_rect.width());
+                    let height_len = Length::new(layout_rect.height());
+                    let mut min_x = f32::INFINITY;
+                    let mut min_y = f32::INFINITY;
+                    let mut max_x = f32::NEG_INFINITY;
+                    let mut max_y = f32::NEG_INFINITY;
+                    for coord in polygon.coordinates.iter() {
+                        let x = coord.0.resolve(width_len).px();
+                        let y = coord.1.resolve(height_len).px();
+                        min_x = min_x.min(x);
+                        min_y = min_y.min(y);
+                        max_x = max_x.max(x);
+                        max_y = max_y.max(y);
+                    }
+                    if polygon.coordinates.len() < 3 || max_x - min_x <= 0.0 || max_y - min_y <= 0.0
+                    {
+                        Some(self.add(
+                            webrender_api::BorderRadius::zero(),
+                            LayoutRect::from_origin_and_size(layout_rect.min, LayoutSize::zero()),
+                            parent_scroll_node_id,
+                            parent_clip_chain_id,
+                        ))
+                    } else {
+                        let origin = layout_rect.min;
+                        let points: Vec<LayoutPoint> = polygon
+                            .coordinates
+                            .iter()
+                            .map(|coord| {
+                                LayoutPoint::new(
+                                    origin.x + coord.0.resolve(width_len).px(),
+                                    origin.y + coord.1.resolve(height_len).px(),
+                                )
+                            })
+                            .collect();
+                        let bounding_rect = LayoutRect::from_origin_and_size(
+                            LayoutPoint::new(origin.x + min_x, origin.y + min_y),
+                            LayoutSize::new(max_x - min_x, max_y - min_y),
+                        );
+                        let evenodd = matches!(polygon.fill, GenericFillRule::Evenodd);
+                        let id = self.add(
+                            webrender_api::BorderRadius::zero(),
+                            bounding_rect,
+                            parent_scroll_node_id,
+                            parent_clip_chain_id,
+                        );
+                        self.0[id.0].polygon = Some((vec![points], evenodd));
+                        Some(id)
+                    }
+                },
+                BasicShape::PathOrShape(_) => None,
             }
         } else {
             Some(self.add(
