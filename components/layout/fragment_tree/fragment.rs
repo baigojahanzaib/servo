@@ -137,6 +137,12 @@ pub(crate) struct TextFragment {
     /// Whether or not this [`TextFragment`] is an empty fragment added for the
     /// benefit of placing a text cursor on an otherwise empty editable line.
     pub is_empty_for_text_cursor: bool,
+    /// Whether this run is rotated ninety degrees clockwise because it is in a
+    /// horizontal-only script inside a vertical (non-sideways) writing mode,
+    /// per `text-orientation`. Rotated fragments advance along the vertical
+    /// inline axis by their horizontal advances and their glyph bitmaps carry
+    /// the rotation in the font instance flags — matching sideways text.
+    pub rotates_in_vertical: bool,
 }
 
 #[derive(MallocSizeOf)]

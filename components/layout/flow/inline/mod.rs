@@ -118,6 +118,38 @@ use style::values::specified::text::TextAlignKeyword;
 use style::values::specified::{AlignmentBaseline, DominantBaseline, TextAlignLast, TextJustify};
 use text_run::{TextRun, get_font_for_first_font_for_style};
 use unicode_bidi::{BidiInfo, Level};
+use unicode_script::Script;
+
+/// Whether a text run in the given script is rotated ninety degrees clockwise
+/// when laid out in a vertical (non-sideways) writing mode, per
+/// `text-orientation`. Rotated runs advance by their horizontal advances and
+/// are rendered with rotated glyph bitmaps, exactly like sideways text;
+/// upright runs advance by the font's vertical advance instead. The vertical
+/// script list approximates UTR50 vertical-intrinsic scripts.
+pub(crate) fn text_run_rotates_in_vertical(
+    script: Script,
+    writing_mode: style::logical_geometry::WritingMode,
+    text_orientation: style::values::specified::box_::TextOrientation,
+) -> bool {
+    use style::values::specified::box_::TextOrientation;
+    if writing_mode.is_horizontal() || writing_mode.is_sideways() {
+        return false;
+    }
+    match text_orientation {
+        TextOrientation::Sideways => true,
+        TextOrientation::Upright => false,
+        TextOrientation::Mixed => !matches!(
+            script,
+            Script::Han |
+                Script::Hiragana |
+                Script::Katakana |
+                Script::Hangul |
+                Script::Bopomofo |
+                Script::Yi |
+                Script::Mongolian
+        ),
+    }
+}
 
 use super::float::{Clear, PlacementAmongFloats};
 use super::{IndependentFloatOrAtomicLayoutResult, IndependentFormattingContextLayoutResult};
@@ -1912,7 +1944,15 @@ impl InlineFormattingContextLayout<'_> {
         // horizontal advances — see the matching paint-time handling in the
         // display list builder and the fragment sizing in line layout.
         let writing_mode = current_inline_container_state.style.writing_mode;
-        let inline_advance = if writing_mode.is_vertical() && !writing_mode.is_sideways() {
+        let rotates_in_vertical = text_run_rotates_in_vertical(
+            info.script,
+            writing_mode,
+            *current_inline_container_state.style.get_text_orientation(),
+        );
+        let inline_advance = if writing_mode.is_vertical() &&
+            !writing_mode.is_sideways() &&
+            !rotates_in_vertical
+        {
             info.font_info
                 .font
                 .vertical_metrics()
