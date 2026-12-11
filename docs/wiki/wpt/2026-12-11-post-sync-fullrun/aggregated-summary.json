@@ -1,0 +1,32 @@
+{
+  "duration_seconds": 10950.526,
+  "file_status_counts": {
+    "": 36,
+    "CRASH": 701,
+    "ERROR": 3065,
+    "FAIL": 13120,
+    "OK": 90632,
+    "PASS": 18343,
+    "PRECONDITION_FAILED": 1,
+    "SKIP": 81,
+    "TIMEOUT": 1840
+  },
+  "subtest_status_counts": {
+    "ERROR": 7025,
+    "FAIL": 144292,
+    "NOTRUN": 3557,
+    "PASS": 2019009,
+    "PRECONDITION_FAILED": 136,
+    "TIMEOUT": 1563
+  },
+  "subtests_pass_percent": 92.8032,
+  "subtests_passed": 2019009,
+  "subtests_total": 2175582,
+  "test_files_fully_passing": 92543,
+  "test_files_fully_passing_percent": 72.4016,
+  "test_files_status_pass": 108975,
+  "test_files_status_pass_percent": 85.2573,
+  "test_files_total": 127819,
+  "time_end": 1796966396571,
+  "time_start": 1796955446045
+}
