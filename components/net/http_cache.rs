@@ -8,6 +8,7 @@
 //! and <http://tools.ietf.org/html/rfc7232>.
 
 use std::ops::Bound;
+use std::path::PathBuf;
 use std::sync::Arc as StdArc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
@@ -224,6 +225,12 @@ impl CachedResource {
 
         true
     }
+
+    #[cfg(feature = "test-util")]
+    #[expect(missing_docs)]
+    pub fn body(&self) -> Arc<ParkingLotMutex<ResponseBody>> {
+        self.body.clone()
+    }
 }
 
 /// Metadata about a loaded resource, such as is obtained from HTTP headers.
@@ -355,10 +362,10 @@ type QuickCachePlaceholderGuard<'a> = PlaceholderGuard<
 >;
 
 /// Is this state assigned to the private or public side.
-#[derive(Debug, MallocSizeOf, PartialEq)]
+#[derive(Debug)]
 pub enum HttpCacheAssignment {
-    /// Public Cache State, possibly stored to disk.
-    Public,
+    /// Public Cache State, possibly stored to disk at the given path.
+    Public(PathBuf),
     /// Private Cache State, not stored to disk.
     Private,
 }
@@ -399,7 +406,15 @@ impl HttpCache {
         // Byte-denominated budget (sec-spec-eff-4), driven by the
         // network_http_cache_memory_max_bytes pref (64MB default).
         let byte_budget: u64 = pref!(network_http_cache_memory_max_bytes);
-        let (disk_cache, lifecycle) = DiskCache::new(assignment);
+
+        let disk_cache = if pref!(network_http_disk_cache_enabled) &&
+            let HttpCacheAssignment::Public(cache_directory) = assignment
+        {
+            DiskCache::new(cache_directory)
+        } else {
+            None
+        };
+
         let memory_cache = Cache::with(
             // The first argument estimates resident ITEM count, not bytes.
             // It also sizes eviction-history metadata; passing the raw byte
@@ -408,7 +423,7 @@ impl HttpCache {
             byte_budget,
             ByteWeighter,
             DefaultHashBuilder::default(),
-            lifecycle,
+            MemoryCacheLifecycle::new(disk_cache.clone()),
         );
 
         Self {
@@ -439,6 +454,13 @@ impl HttpCache {
             }
         }
     }
+
+    #[cfg(feature = "test-util")]
+    #[expect(missing_docs)]
+    pub fn disk_cache(&self) -> Option<StdArc<DiskCache>> {
+        self.disk_cache.clone()
+    }
+
 
     /// Look up persisted JS bytecode (`JS::Stencil` XDR) for `key` (no-op in private mode).
     pub(crate) async fn get_code_cache(
@@ -479,8 +501,8 @@ pub struct MemoryCacheLifecycle {
 }
 
 impl MemoryCacheLifecycle {
-    pub(crate) fn empty() -> MemoryCacheLifecycle {
-        MemoryCacheLifecycle { disk_cache: None }
+    pub(crate) fn new(disk_cache: Option<StdArc<DiskCache>>) -> Self {
+        Self { disk_cache }
     }
 }
 
@@ -1039,7 +1061,7 @@ pub(crate) fn construct_response(
     done_chan: &mut DoneChannel,
     cache_result: &[CachedResource],
 ) -> Option<CachedResponse> {
-    if pref!(network_http_cache_disabled) {
+    if !pref!(network_http_cache_enabled) {
         return None;
     }
 
@@ -1371,7 +1393,7 @@ pub enum CachedResourcesOrGuard<'a> {
 impl<'a> CachedResourcesOrGuard<'a> {
     /// Insert into the cache according to http spec
     pub fn insert(self, request: &Request, response: &Response) {
-        if pref!(network_http_cache_disabled) {
+        if !pref!(network_http_cache_enabled) {
             return;
         }
 

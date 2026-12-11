@@ -243,7 +243,7 @@ impl SVGSVGElement {
             for property in INLINED_PROPERTIES {
                 let value = computed
                     .upcast::<CSSStyleDeclaration>()
-                    .GetPropertyValue(cx.no_gc(), DOMString::from(*property));
+                    .GetPropertyValue(cx, DOMString::from(*property));
                 let value = value.str();
                 if !value.is_empty() {
                     style.push_str(property);

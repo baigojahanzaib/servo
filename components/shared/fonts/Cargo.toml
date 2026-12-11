@@ -19,6 +19,7 @@ harfrust = ["dep:harfrust"]
 [dependencies]
 atomic_refcell = { workspace = true }
 harfrust = { workspace = true, optional = true }
+fontsan = { workspace = true }
 log = { workspace = true }
 malloc_size_of = { workspace = true }
 malloc_size_of_derive = { workspace = true }

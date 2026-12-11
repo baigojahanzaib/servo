@@ -45,10 +45,6 @@ pub(crate) struct IndependentFormattingContext {
     // and avoids the risk of accidentally calling `layout()` on the inner contents,
     // which would bypass caching and be bad for performance.
     contents: IndependentFormattingContextContents,
-    /// Spec-cascade-resolved styles for each applicable `position-try-fallbacks`
-    /// option, in list order. Resolved at construction time and re-resolved
-    /// on in-place style repair, since mutations do not rebuild the box tree.
-    pub position_try_styles: Vec<Arc<ComputedValues>>,
     /// Data that was originally propagated down to this [`IndependentFormattingContext`]
     /// during creation. This is used during incremental layout.
     pub propagated_data: PropagatedBoxTreeData,
@@ -119,15 +115,6 @@ impl Baselines {
 }
 
 impl IndependentFormattingContext {
-    /// If this context is a grid container, return a mutable reference to the inner
-    /// [`TaffyContainer`]. Used to wire subgrid adoption from the parent grid.
-    pub(crate) fn grid_container_mut(&mut self) -> Option<&mut TaffyContainer> {
-        match &mut self.contents {
-            IndependentFormattingContextContents::Grid(container) => Some(container),
-            _ => None,
-        }
-    }
-
     pub(crate) fn new(
         base: LayoutBoxBase,
         contents: IndependentFormattingContextContents,
@@ -137,7 +124,6 @@ impl IndependentFormattingContext {
         Self {
             base,
             contents,
-            position_try_styles: Vec::new(),
             propagated_data,
             layout_root_layout_inputs: None.into(),
         }
@@ -174,8 +160,6 @@ impl IndependentFormattingContext {
         self.base.clear_fragments_and_dirty_fragment_cache();
         *self.base.cached_inline_content_size.borrow_mut() = None;
         self.base.repair_style(&node_and_style_info.style);
-        self.position_try_styles =
-            crate::positioned::resolve_position_try_styles(layout_context, node_and_style_info);
     }
 
     pub(crate) fn construct(
@@ -201,7 +185,6 @@ impl IndependentFormattingContext {
         Self {
             base,
             contents,
-            position_try_styles: Vec::new(),
             propagated_data,
             layout_root_layout_inputs: None.into(),
         }
@@ -386,20 +369,7 @@ impl IndependentFormattingContext {
                     };
                 Some((block_size.into(), depends_on_inline_stretch_size))
             },
-            _ => {
-                // Non-replaced transfer (conservative): only when the inline
-                // stretch size is definite can the block size be derived from
-                // the ratio without creating a cyclic dependency on content.
-                // Otherwise fall back to normal sizing.
-                let ratio = preferred_aspect_ratio?;
-                let inline_size = inline_stretch_size?;
-                Some((
-                    ratio
-                        .compute_dependent_size(LogicalAxis::Block, inline_size)
-                        .into(),
-                    false,
-                ))
-            },
+            _ => None,
         }
     }
 
@@ -435,8 +405,6 @@ impl IndependentFormattingContext {
         new_style: &Arc<ComputedValues>,
     ) {
         self.base.repair_style(new_style);
-        self.position_try_styles =
-            crate::positioned::resolve_position_try_styles_for_repair(context, node, new_style);
         match &mut self.contents {
             IndependentFormattingContextContents::Replaced(replaced, ..) => {
                 *replaced.selected_style.borrow_mut() = node.selected_style(context);
@@ -527,7 +495,10 @@ impl IndependentFormattingContext {
                         &LazySize::intrinsic(),
                     );
 
-                    replaced_layout.fragments.append(widget_layout.fragments);
+                    replaced_layout
+                        .fragments
+                        .0
+                        .append(&mut widget_layout.fragments.0);
                 }
                 replaced_layout
             },

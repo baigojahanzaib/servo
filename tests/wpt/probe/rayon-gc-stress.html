@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+q::before { content: open-quote "§" counter(sec) "—"; }
+q::after { content: "—" counter(sec) close-quote; }
+li::marker { content: counter(item) "» "; }
+li::before { content: "‹" counter(item, upper-roman) "› "; }
+li::after { content: " ·end"; }
+div::before { content: "pre-" counter(sec); }
+div::after { content: counter(sec) "-post"; }
+body { counter-reset: sec item; }
+div { counter-increment: sec; }
+li { counter-increment: item; }
+</style></head><body>
+<div id="root"></div>
+<script>
+// Wide deep tree maximizing rayon parallel construction with heavy generated content
+const root = document.getElementById('root');
+let html = '';
+for (let b = 0; b < 60; b++) {
+  html += '<ul>';
+  for (let i = 0; i < 40; i++) {
+    html += `<li><q>item ${b}-${i} with some text</q><div><q>nested</q> content <span>sp</span></div></li>`;
+  }
+  html += '</ul>';
+}
+root.innerHTML = html;
+// force repeated relayouts to stress the parallel construction
+let n = 0;
+function pump() {
+  root.style.width = (400 + (n % 7) * 20) + 'px';
+  root.offsetHeight;
+  n++;
+  if (n < 200) requestAnimationFrame(pump);
+  else document.title = 'DONE';
+}
+pump();
+</script></body></html>

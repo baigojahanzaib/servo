@@ -6,3 +6,5 @@
 fn c_refresh_driver_tests() {
     servo_capi_tests::c_refresh_driver_tests();
 }
+
+    servo_capi_tests::c_api_test(servo_capi_tests::run_c_refresh_driver_tests);

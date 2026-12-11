@@ -1,0 +1,17 @@
+<!DOCTYPE html><meta charset="utf-8"><body>
+<video id="v" width="480" height="270" style="background:#456" src="fragtest.mp4"></video>
+<div id="s" style="font:24px monospace">clicks=0 playclicks=0 state=-</div>
+<div id="b" style="width:200px;height:60px;background:#5aa;font:24px monospace;text-align:center;padding-top:20px">plain-div-button</div>
+<div id="s2" style="font:24px monospace">divclicks=0</div>
+<script>
+let clicks=0, playclicks=0, divclicks=0;
+const v = document.getElementById('v'), s = document.getElementById('s'), s2 = document.getElementById('s2');
+v.addEventListener('click', () => {
+  clicks++;
+  if (v.paused) { playclicks++; v.play(); }
+  s.textContent = `clicks=${clicks} playclicks=${playclicks} state=${v.paused?'paused':'playing'} t=${v.currentTime.toFixed(1)}`;
+});
+document.getElementById('b').addEventListener('click', () => { divclicks++; s2.textContent = `divclicks=${divclicks}`; });
+v.muted = true;
+setInterval(()=>{ s.textContent = `clicks=${clicks} playclicks=${playclicks} state=${v.paused?'paused':'playing'} t=${v.currentTime.toFixed(1)}`; }, 500);
+</script>

@@ -8,13 +8,11 @@ use std::sync::Arc;
 
 use app_units::Au;
 use bitflags::bitflags;
-use fonts::{FontRef, ShapedText, ShapedTextSlice, TrailingWhiteSpace};
+use fonts::{ShapedTextSlice, TrailingWhiteSpace};
 use itertools::Either;
 use servo_base::text::Utf32CodeUnits;
 use style::Zero;
-use style::computed_values::overflow_x::T as ComputedOverflow;
 use style::computed_values::position::T as Position;
-use style::values::specified::text::TextOverflowSide;
 use style::values::computed::BaselineShift;
 use style::values::generics::box_::BaselineShiftKeyword;
 use style::values::specified::align::AlignFlags;
@@ -474,7 +472,7 @@ impl LineItemLayout<'_, '_> {
             FragmentChildren(inner_state.fragments_and_logical_rect),
             // Previously all the fragment's children were positioned relative to the linebox,
             // but they need to be made relative to this fragment.
-            content_rect.size.to_physical_size(containing_block_writing_mode),
+            content_size.to_physical_size(containing_block_writing_mode),
             PhysicalBoxSides::from_logical(padding, border, margin, containing_block_writing_mode),
             None, /* specific_layout_info */
             containing_block_writing_mode,
@@ -548,76 +546,11 @@ impl LineItemLayout<'_, '_> {
         }
     }
 
-    /// Truncate the given glyph slices so that their total advance, including a
-    /// trailing U+2026 ellipsis shaped in the given font, fits within `available_advance`.
-    /// Returns the truncated glyph slices (with the ellipsis appended), their total
-    /// advance, and the number of characters of the original text retained, or `None`
-    /// if the font does not have a glyph for the ellipsis character.
-    fn truncate_glyphs_for_text_overflow(
-        &mut self,
-        font: &FontRef,
-        slices: &[Arc<ShapedTextSlice>],
-        available_advance: Au,
-    ) -> Option<(Vec<Arc<ShapedTextSlice>>, Au, Utf32CodeUnits)> {
-        let ellipsis_glyph_id = font.glyph_index('\u{2026}')?;
-        let ellipsis_advance = Au::from_f64_px(font.glyph_h_advance(ellipsis_glyph_id));
-        let ellipsis_slice = Arc::new(ShapedTextSlice::whole(ShapedText::single_glyph(
-            '\u{2026}',
-            ellipsis_glyph_id,
-            ellipsis_advance,
-            false, /* is_rtl */
-        )));
-
-        let mut remaining_budget = (available_advance - ellipsis_advance).max(Au::zero());
-        let mut truncated_slices = Vec::new();
-        let mut retained_characters = Utf32CodeUnits(0);
-        for slice in slices {
-            if remaining_budget <= Au::zero() {
-                break;
-            }
-            if slice.total_advance() <= remaining_budget {
-                remaining_budget -= slice.total_advance();
-                retained_characters += slice.character_count();
-                truncated_slices.push(slice.clone());
-                continue;
-            }
-            let (truncated_slice, retained_in_slice) = slice.truncate_to_advance(remaining_budget);
-            retained_characters += retained_in_slice;
-            if truncated_slice.glyph_count() > 0 {
-                truncated_slices.push(truncated_slice);
-            }
-            remaining_budget = Au::zero();
-        }
-
-        let mut total_advance: Au = truncated_slices
-            .iter()
-            .map(|slice| slice.total_advance())
-            .sum();
-        total_advance += ellipsis_advance;
-        truncated_slices.push(ellipsis_slice);
-        Some((truncated_slices, total_advance, retained_characters))
-    }
-
     fn layout_text_run(&mut self, text_item: TextRunLineItem) {
         if text_item.shaped_text_slice.is_none() && !text_item.is_empty_for_text_cursor {
             return;
         }
 
-        let vertical_writing_mode = {
-            let writing_mode = self.containing_block().style.writing_mode;
-            writing_mode.is_vertical() && !writing_mode.is_sideways()
-        };
-        // In vertical writing modes, runs in horizontal-only scripts are
-        // rotated ninety degrees clockwise per `text-orientation`; they keep
-        // their horizontal advances and render with rotated glyph bitmaps
-        // exactly like sideways text. Upright runs instead advance by the
-        // font's vertical advance.
-        let rotates_in_vertical = vertical_writing_mode &&
-            super::text_run_rotates_in_vertical(
-                text_item.info.script,
-                self.containing_block().style.writing_mode,
-                *self.containing_block().style.get_text_orientation(),
-            );
         let (mut inline_advance, number_of_justification_opportunities) = text_item
             .shaped_text_slice
             .as_ref()
@@ -629,103 +562,22 @@ impl LineItemLayout<'_, '_> {
             })
             .unwrap_or_default();
 
-        // In vertical writing modes upright glyphs advance along the vertical
-        // inline axis by the font's vertical advance, not by their horizontal
-        // advance (see the matching paint-time handling in the display list
-        // builder). Size the fragment by the same uniform per-glyph vertical
-        // advance so that layout and paint agree.
-        if vertical_writing_mode && !rotates_in_vertical {
-            let vertical_advance = text_item
-                .info
-                .font_info
-                .font
-                .vertical_metrics()
-                .average_advance;
-            inline_advance = text_item
-                .shaped_text_slice
-                .as_ref()
-                .map(|shaped_text_slice| {
-                    vertical_advance.scale_by(shaped_text_slice.glyph_count() as f32)
-                })
-                .unwrap_or_default();
-        }
-
         if !self.justification_adjustment.is_zero() {
             inline_advance += self
                 .justification_adjustment
                 .scale_by(number_of_justification_opportunities as f32);
         }
 
-        // If the inline formatting context root establishes a scroll container (or clips)
-        // with `text-overflow: ellipsis` at the inline end edge, truncate the glyphs of
-        // this run so that they fit within the line box width, appending an ellipsis
-        // shaped in the font of this run. This is a simplified implementation: it only
-        // handles horizontal writing modes, truncating whole glyphs in storage order,
-        // and does not truncate atomic inline-level content.
-        let original_shaped_text_slice = text_item.shaped_text_slice.clone();
-        let mut render_slices = vec![original_shaped_text_slice.clone()];
-        let mut character_range_in_dom_node = text_item.character_range_in_dom_node.clone();
-        let mut truncated_retained_characters = None;
-        let containing_block_style = self.containing_block().style;
-        if containing_block_style.writing_mode.is_horizontal() {
-            let text_overflow = &containing_block_style.get_text().text_overflow;
-            let overflow_is_clipped = matches!(
-                containing_block_style.get_box().overflow_x,
-                ComputedOverflow::Hidden |
-                    ComputedOverflow::Scroll |
-                    ComputedOverflow::Auto |
-                    ComputedOverflow::Clip
-            );
-            let line_box_inline_size = self.containing_block().inline_size();
-            // The inline start of this run in the coordinates of the line. Inside nested
-            // inline boxes `inline_advance` is relative to the box, so the accumulated
-            // parent offsets must be added to get the position in the line.
-            let inline_start = self.current_state.inline_advance +
-                self.current_state.parent_offset.inline;
-            let ellipsis_active = matches!(text_overflow.second, TextOverflowSide::Ellipsis) ||
-                self.layout.clamp_force_ellipsis_on_current_line;
-            if overflow_is_clipped &&
-                ellipsis_active &&
-                inline_start + inline_advance > line_box_inline_size
-            {
-                if inline_start >= line_box_inline_size {
-                    // This run starts beyond the end edge of the container, where an
-                    // ellipsis was already rendered by a previous run. It is entirely
-                    // clipped away, so it should not produce any glyphs of its own.
-                    render_slices.clear();
-                    character_range_in_dom_node.end = character_range_in_dom_node.start;
-                    // Deliberately keep `inline_advance` unchanged: `text-overflow`
-                    // affects only rendering, never layout. The scrollable overflow
-                    // of the container is computed from the line advance, and per
-                    // spec it must reflect the full untruncated content.
-                } else if let Some(original_slice) = original_shaped_text_slice.as_ref() &&
-                    let Some((truncated_slices, _truncated_advance, retained_characters)) =
-                        self.truncate_glyphs_for_text_overflow(
-                            &text_item.info.font_info.font,
-                            std::slice::from_ref(original_slice),
-                            line_box_inline_size - inline_start,
-                        )
-                {
-                    render_slices = truncated_slices.into_iter().map(Some).collect();
-                    // As above: keep the original `inline_advance` so the scrollable
-                    // overflow area matches the untruncated content, per spec.
-                    character_range_in_dom_node.end =
-                        character_range_in_dom_node.start + retained_characters;
-                    truncated_retained_characters = Some(retained_characters);
-                }
-            }
-        }
-
         // The block start of the TextRun is often zero (meaning it has the same font metrics as the
         // inline box's strut), but for children of the inline formatting context root or for
         // fallback fonts that use baseline relative alignment, it might be different.
-        let metrics_type = text_item
+        let typographic_mode = text_item
             .text_fragment_run_data
             .inline_styles
             .style
             .borrow()
-            .font_metrics_type();
-        let font_metrics = text_item.info.font_info.font.metrics(metrics_type);
+            .typographic_mode();
+        let font_metrics = text_item.info.font_info.font.metrics(typographic_mode);
         let start_corner = LogicalVec2 {
             inline: self.current_state.inline_advance,
             block: self.current_state.baseline_offset -
@@ -741,75 +593,29 @@ impl LineItemLayout<'_, '_> {
         };
 
         let font = text_item.info.font_info.font.clone();
-        // For sideways writing modes, glyphs are rotated ninety degrees. Rather
-        // than a display list transform, this uses the glyph orientation flags
-        // baked into the WebRender font instance: TRANSPOSE swaps the glyph axes,
-        // with FLIP_X/FLIP_Y selecting the rotation direction. `sideways-rl`
-        // rotates clockwise; `sideways-lr` counter-clockwise.
-        let sideways_flags = {
-            use webrender_api::FontInstanceFlags;
-            let writing_mode = self.containing_block().style.writing_mode;
-            if writing_mode.is_sideways() {
-                if writing_mode.is_vertical_lr() {
-                    // `sideways-lr` rotates glyphs ninety degrees counter-clockwise.
-                    FontInstanceFlags::TRANSPOSE | FontInstanceFlags::FLIP_Y
-                } else {
-                    // `sideways-rl` rotates glyphs ninety degrees clockwise.
-                    FontInstanceFlags::TRANSPOSE | FontInstanceFlags::FLIP_X
-                }
-            } else if rotates_in_vertical {
-                // Runs in horizontal-only scripts rotate ninety degrees
-                // clockwise in vertical writing modes (`text-orientation:
-                // mixed` / `sideways`) — the same bitmap rotation as
-                // `sideways-rl`.
-                FontInstanceFlags::TRANSPOSE | FontInstanceFlags::FLIP_X
-            } else {
-                FontInstanceFlags::empty()
-            }
-        };
-        let font_key = font.key_with_extra_flags(
+        let font_key = font.key(
             self.layout.layout_context.painter_id,
             &self.layout.layout_context.font_context,
-            sideways_flags,
+            text_item.info.orientation.webrender_font_instance_flags(),
         );
 
         self.current_state.inline_advance += inline_advance;
-        let mut fragment_inline_offset = Au::zero();
-        let ellipsis_character_position = character_range_in_dom_node.end;
-        let render_slice_count = render_slices.len();
-        for (index, shaped_text_slice) in render_slices.into_iter().enumerate() {
-            let mut fragment_rect = content_rect;
-            fragment_rect.start_corner.inline += fragment_inline_offset;
-            if render_slice_count > 1 {
-                if let Some(slice) = shaped_text_slice.as_ref() {
-                    fragment_rect.size.inline = slice.total_advance();
-                    fragment_inline_offset += slice.total_advance();
-                }
-            }
-            let first_slice_has_original_text = index == 0 &&
-                truncated_retained_characters != Some(Utf32CodeUnits(0));
-            let character_range = if first_slice_has_original_text {
-                character_range_in_dom_node.clone()
-            } else {
-                ellipsis_character_position..ellipsis_character_position
-            };
-            self.current_state
-                .fragments_and_logical_rect
-                .push(FragmentAndLogicalRect::new(
-                    Fragment::Text(Arc::new(TextFragment {
-                        base: BaseFragment::new(text_item.base_fragment_info, PhysicalSize::zero()),
-                        run_data: text_item.text_fragment_run_data.clone(),
-                        font: font.clone(),
-                        font_key,
-                        shaped_text_slice,
-                        justification_adjustment: self.justification_adjustment,
-                        character_range_in_dom_node: character_range,
-                        is_empty_for_text_cursor: text_item.is_empty_for_text_cursor,
-                        rotates_in_vertical,
-                    })),
-                    fragment_rect,
-                ));
-        }
+        self.current_state
+            .fragments_and_logical_rect
+            .push(FragmentAndLogicalRect::new(
+                Fragment::Text(Arc::new(TextFragment {
+                    base: BaseFragment::new(text_item.base_fragment_info, PhysicalSize::zero()),
+                    run_data: text_item.text_fragment_run_data,
+                    font,
+                    font_key,
+                    orientation: text_item.info.orientation,
+                    shaped_text_slice: text_item.shaped_text_slice,
+                    justification_adjustment: self.justification_adjustment,
+                    character_range_in_dom_node: text_item.character_range_in_dom_node,
+                    is_empty_for_text_cursor: text_item.is_empty_for_text_cursor,
+                })),
+                content_rect,
+            ));
     }
 
     fn layout_atomic(&mut self, atomic: AtomicLineItem) {

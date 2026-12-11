@@ -329,9 +329,10 @@ pub(crate) struct WorkerGlobalScope {
     #[cfg(feature = "webgl")]
     #[no_trace]
     webgl_chan: Option<WebGLChan>,
-    #[no_trace]
     #[ignore_malloc_size_of = "Shared worker execution control"]
+    #[no_trace]
     shared_worker_control: DomRefCell<Option<SharedWorkerContext>>,
+    /// A handle for communicating messages to the WebGL thread, if available.
     #[no_trace]
     worker_url: DomRefCell<ServoUrl>,
     #[conditional_malloc_size_of]
@@ -506,6 +507,11 @@ impl WorkerGlobalScope {
         self.online.get()
     }
 
+    #[cfg(feature = "webgl")]
+    pub(crate) fn webgl_chan(&self) -> Option<WebGLChan> {
+        self.webgl_chan.clone()
+    }
+
     pub(crate) fn module_map(
         &self,
     ) -> &DomRefCell<HashMapTracedValues<ModuleRequest, ModuleStatus>> {
@@ -621,11 +627,6 @@ impl WorkerGlobalScope {
 
     pub(crate) fn worker_id(&self) -> WorkerId {
         self.worker_id
-    }
-
-    #[cfg(feature = "webgl")]
-    pub(crate) fn webgl_chan(&self) -> Option<WebGLChan> {
-        self.webgl_chan.clone()
     }
 
     /// The debugger global for this worker, if devtools created one.

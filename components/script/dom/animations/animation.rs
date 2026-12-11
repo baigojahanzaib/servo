@@ -1473,28 +1473,32 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
         // > Elements not in the document or in a display:none subtree are not
         // > rendered. Display values are read through the computed style object
         // > so resolving them flushes pending style work first.
-        let mut display_is_none =
-            |element: &crate::dom::types::Element| window
+        fn display_is_none(
+            cx: &mut JSContext,
+            window: &crate::dom::window::Window,
+            element: &crate::dom::types::Element,
+        ) -> bool {
+            window
                 .GetComputedStyle(cx, element, None)
-                .Display(cx.no_gc())
-                .str() == "none";
+                .Display(cx)
+                .str() ==
+                "none"
+        }
         let target_node = target.upcast::<crate::dom::types::Node>();
         let mut not_rendered = !target_node.is_connected();
         if !not_rendered {
             let mut current = target_node.GetParentNode();
-            if target_node
-                .downcast::<crate::dom::types::Element>()
-                .is_some_and(|element| display_is_none(element))
-            {
-                not_rendered = true;
+            if let Some(element) = target_node.downcast::<crate::dom::types::Element>() {
+                if display_is_none(cx, &window, element) {
+                    not_rendered = true;
+                }
             }
             while let Some(node) = current {
-                if node
-                    .downcast::<crate::dom::types::Element>()
-                    .is_some_and(|element| display_is_none(element))
-                {
-                    not_rendered = true;
-                    break;
+                if let Some(element) = node.downcast::<crate::dom::types::Element>() {
+                    if display_is_none(cx, &window, element) {
+                        not_rendered = true;
+                        break;
+                    }
                 }
                 current = node.GetParentNode();
             }
@@ -1518,7 +1522,7 @@ impl AnimationMethods<crate::DomTypeHolder> for Animation {
                 property_names.push(property_name.clone());
                 let value = computed_style
                     .upcast::<CSSStyleDeclaration>()
-                    .GetPropertyValue(cx.no_gc(), property_name.clone().into());
+                    .GetPropertyValue(cx, property_name.clone().into());
                 if value.str().is_empty() {
                     continue;
                 }

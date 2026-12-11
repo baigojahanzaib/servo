@@ -33,6 +33,7 @@ use crate::VERSION;
 /// [experimental features documentation](https://book.servo.org/design-documentation/experimental-features.html).
 pub(crate) static EXPERIMENTAL_PREFS: &[&str] = &[
     "dom_async_clipboard_enabled",
+    "dom_cookiestore_enabled",
     "dom_entries_api_enabled",
     "dom_exec_command_enabled",
     "dom_fontface_enabled",
@@ -775,7 +776,6 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
         sandbox: cmd_args.sandbox,
         random_pipeline_closure_probability: cmd_args.random_pipeline_closure_probability,
         random_pipeline_closure_seed: cmd_args.random_pipeline_closure_seed,
-        config_dir: config_directory,
         temporary_storage,
         storage_directory,
         cache_directory,

@@ -1686,7 +1686,7 @@ impl<'a> TableLayout<'a> {
                     let original_positioning_context_length = positioning_context.len();
                     let WithLogicalRect {
                         fragment: caption_fragment,
-                        logical_rect,
+                        logical_rect: mut logical_caption_rect,
                     } = self.layout_caption(&caption, layout_context, positioning_context);
 
                     // The caption is not placed yet. Construct a rectangle for it in the adjusted containing block
@@ -1704,13 +1704,11 @@ impl<'a> TableLayout<'a> {
                         _ => LogicalVec2::zero(),
                     };
 
-                    let logical_caption_rect = LogicalRect {
-                        start_corner: LogicalVec2 {
-                            inline: offset_from_wrapper.inline_start + caption_pbm.inline_start,
-                            block: current_block_offset + caption_pbm.block_start,
-                        } + caption_relative_offset,
-                        size: logical_rect.size,
-                    };
+                    logical_caption_rect.start_corner = LogicalVec2 {
+                        inline: offset_from_wrapper.inline_start + caption_pbm.inline_start,
+                        block: current_block_offset + caption_pbm.block_start,
+                    } + caption_relative_offset;
+
                     current_block_offset += logical_caption_rect.size.block +
                         LogicalSides::from_physical(
                             &caption_fragment.padding_border_margin(),
@@ -1931,7 +1929,7 @@ impl<'a> TableLayout<'a> {
                     border_line.reverse();
                 }
             }
-            SpecificLayoutInfo::TableGridWithCollapsedBorders(std::sync::Arc::new(SpecificTableGridInfo {
+            SpecificLayoutInfo::TableGridWithCollapsedBorders(Box::new(SpecificTableGridInfo {
                 collapsed_borders: if writing_mode.is_horizontal() {
                     PhysicalVec::new(collapsed_borders.inline, collapsed_borders.block)
                 } else {
@@ -2935,7 +2933,9 @@ impl TableSlotCell {
                 Fragment::Positioning(align_fragment),
                 align_fragment_rect,
             )]),
-            cell_content_rect.size.to_physical_size(containing_block.style.writing_mode),
+            cell_content_rect
+                .size
+                .to_physical_size(containing_block.style.writing_mode),
             PhysicalBoxSides::from_logical(
                 layout.padding,
                 layout.border,

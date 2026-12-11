@@ -12,17 +12,17 @@ use layout_api::{
 use script::layout_dom::ServoLayoutNode;
 use servo_arc::Arc as ServoArc;
 use style::dom::NodeInfo;
+use web_atoms::{local_name as _, ns};
 use style::properties::ComputedValues;
 use style::selector_parser::PseudoElement;
 use style::values::generics::counters::{Content, ContentItem};
 use style::values::specified::Quotes;
-use web_atoms::ns;
 
 use crate::context::LayoutContext;
-use crate::dom::{BoxSlot, DisplayContentsLayoutBox, LayoutBox, NodeExt};
+use crate::dom::{BoxSlot, LayoutBox, NodeExt};
 use crate::flow::inline::SharedInlineStyles;
 use crate::lists::generate_counter_representation;
-use crate::quotes::{QuoteResolution, quote_resolution_for_node, quotes_for_lang};
+use crate::quotes::quotes_for_lang;
 use crate::replaced::ReplacedContents;
 use crate::style_ext::{
     ComputedValuesExt, Display, DisplayGeneratingBox, DisplayInside, DisplayOutside,
@@ -205,16 +205,6 @@ fn traverse_element<'dom>(
     context: &LayoutContext,
     handler: &mut impl TraversalHandler<'dom>,
 ) {
-    // Elements inserted by script after the restyle traversal completed have
-    // no style data yet — restyle will catch them on the next pass. Without
-    // computed style an element cannot generate boxes, so skipping it here is
-    // correct (equivalent to one transient frame of `display: none`) and
-    // strictly better than panicking in `style()`.
-    if let Some(layout_element) = element.as_element() {
-        if layout_element.style_data().is_none() {
-            return;
-        }
-    }
     let style = element.style(&context.style_context);
     let info = NodeAndStyleInfo::new(element, style);
 
@@ -222,9 +212,9 @@ fn traverse_element<'dom>(
         Display::None => {},
         Display::Contents => {
             let shared_inline_styles = SharedInlineStyles::from_info_and_context(&info, context);
-            element.box_slot().set(LayoutBox::DisplayContents(
-                DisplayContentsLayoutBox::new(shared_inline_styles.clone()),
-            ));
+            element
+                .box_slot()
+                .set(LayoutBox::DisplayContents(shared_inline_styles.clone()));
 
             handler.enter_display_contents(shared_inline_styles);
             traverse_children_of(&info, context, handler);
@@ -273,10 +263,7 @@ fn traverse_eager_pseudo_element<'dom>(
             let box_slot = pseudo_element_info.node.box_slot();
             let shared_inline_styles =
                 SharedInlineStyles::from_info_and_context(&pseudo_element_info, context);
-            box_slot.set(LayoutBox::DisplayContents(
-                DisplayContentsLayoutBox::new(shared_inline_styles.clone()),
-            ));
-            store_generated_content_alternative_text(&pseudo_element_info, context);
+            box_slot.set(LayoutBox::DisplayContents(shared_inline_styles.clone()));
 
             handler.enter_display_contents(shared_inline_styles);
             traverse_pseudo_element_contents(&pseudo_element_info, context, handler, items);
@@ -389,97 +376,6 @@ where
     }
 }
 
-/// Resolve the alternative text portion of generated content while layout-time
-/// counter state and counter-style lookup are still available.
-pub(crate) fn generate_pseudo_element_alternative_text(
-    pseudo_element_info: &NodeAndStyleInfo,
-    context: &LayoutContext,
-) -> Option<String> {
-    let Content::Items(items) = &pseudo_element_info.style.get_counters().content else {
-        return None;
-    };
-    if items.alt_start >= items.items.len() {
-        return None;
-    }
-    let is_ltr = pseudo_element_info.style.writing_mode.is_bidi_ltr();
-    let text = items.items[items.alt_start..]
-        .iter()
-        .filter_map(|item| match item {
-            ContentItem::String(string) => Some(string.to_string()),
-            ContentItem::Attr(name, fallback) => {
-                pseudo_element_info
-                    .node
-                    .set_uses_content_attribute_with_attr(true);
-                let attribute_value = pseudo_element_info.node.as_element().and_then(|element| {
-                    element
-                        .attribute_as_str(
-                            &ns!(),
-                            &web_atoms::LocalName::from(name.0.as_ref() as &str),
-                        )
-                        .map(str::to_owned)
-                });
-                attribute_value.or_else(|| fallback.as_ref().map(|value| value.to_string()))
-            },
-            ContentItem::Counter(name, style) => {
-                let value = crate::counters::counter_value_for_node(
-                    context,
-                    pseudo_element_info.node,
-                    &crate::counters::counter_name(name),
-                )
-                .unwrap_or(0);
-                Some(generate_counter_representation(
-                    context,
-                    pseudo_element_info.node,
-                    style,
-                    value,
-                    is_ltr,
-                ))
-            },
-            ContentItem::Counters(name, separator, style) => {
-                let values = crate::counters::nested_counter_values_for_node(
-                    context,
-                    pseudo_element_info.node,
-                    &crate::counters::counter_name(name),
-                );
-                Some(
-                    values
-                        .into_iter()
-                        .map(|value| {
-                            generate_counter_representation(
-                                context,
-                                pseudo_element_info.node,
-                                style,
-                                value,
-                                is_ltr,
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join(separator),
-                )
-            },
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .concat();
-    Some(text)
-}
-
-/// Store pre-resolved generated alternative text on a pseudo-element's layout box.
-/// Accessibility serialization runs after `LayoutContext` is gone, so it consumes this
-/// immutable result instead of attempting to resolve counters itself.
-pub(crate) fn store_generated_content_alternative_text(
-    info: &NodeAndStyleInfo,
-    context: &LayoutContext,
-) {
-    if info.pseudo_element_chain().is_empty() {
-        return;
-    }
-    let alternative_text = generate_pseudo_element_alternative_text(info, context);
-    info.node.with_layout_box(|layout_box| {
-        layout_box.set_generated_content_alternative_text(alternative_text);
-    });
-}
-
 /// <https://www.w3.org/TR/CSS2/generate.html#propdef-content>
 pub(crate) fn generate_pseudo_element_content(
     pseudo_element_info: &NodeAndStyleInfo,
@@ -487,57 +383,23 @@ pub(crate) fn generate_pseudo_element_content(
 ) -> Vec<PseudoElementContentItem> {
     match &pseudo_element_info.style.get_counters().content {
         Content::Items(items) => {
-            let mut quote_occurrence = 0;
             items
                 .items
                 .iter()
-                .take(items.alt_start)
                 .filter_map(|item| {
                     match item {
                         ContentItem::String(s) => {
                             Some(PseudoElementContentItem::Text(s.to_string()))
-                        },
-                        ContentItem::Attr(name, fallback) => {
-                            pseudo_element_info
-                                .node
-                                .set_uses_content_attribute_with_attr(true);
-                            let attribute_value = pseudo_element_info.node.as_element().and_then(|element| {
-                                element
-                                    .attribute_as_str(
-                                        &ns!(),
-                                        &web_atoms::LocalName::from(name.0.as_ref() as &str),
-                                    )
-                                    .map(str::to_owned)
-                            });
-                            attribute_value
-                                .or_else(|| fallback.as_ref().map(|value| value.to_string()))
-                                .map(PseudoElementContentItem::Text)
                         },
                         ContentItem::Image(image) => {
                             ReplacedContents::from_image(pseudo_element_info.node, context, image)
                                 .map(PseudoElementContentItem::Replaced)
                         },
                         ContentItem::OpenQuote | ContentItem::CloseQuote => {
-                            let occurrence = quote_occurrence;
-                            quote_occurrence += 1;
-                            let resolution = quote_resolution_for_node(
-                                context,
-                                pseudo_element_info.node,
-                                occurrence,
-                            )
-                            .unwrap_or(QuoteResolution {
-                                depth: 0,
-                                valid: true,
-                            });
-                            if !resolution.valid {
-                                return None;
-                            }
+                            // TODO(xiaochengh): calculate quote depth
                             let maybe_quote = match &pseudo_element_info.style.get_list().quotes {
                                 Quotes::QuoteList(quote_list) => {
-                                    let index = resolution
-                                        .depth
-                                        .min(quote_list.0.len().saturating_sub(1));
-                                    quote_list.0.get(index).map(|quote_pair| {
+                                    quote_list.0.first().map(|quote_pair| {
                                         get_quote_from_pair(
                                             item,
                                             &*quote_pair.opening,
@@ -545,10 +407,22 @@ pub(crate) fn generate_pseudo_element_content(
                                         )
                                     })
                                 },
+                                // <https://drafts.csswg.org/css-content/#valdef-quotes-auto>
+                                // > A typographically appropriate quotation mark system is automatically chosen
+                                // > by the UA based on the content language of the parent (or, if there is no
+                                // > parent, of the element itself).
+                                //
+                                // Note that "parent" is a bit ambiguous, here we use the parent of the ultimate
+                                // originating element. See <https://github.com/w3c/csswg-drafts/issues/14944>.
                                 Quotes::Auto => {
-                                    let lang = &pseudo_element_info.style.get_font()._x_lang;
-                                    let quotes =
-                                        quotes_for_lang(lang.0.as_ref(), resolution.depth);
+                                    let parent_style = pseudo_element_info
+                                        .node
+                                        .parent_element_style(&context.style_context);
+                                    let lang = parent_style
+                                        .as_ref()
+                                        .unwrap_or(&pseudo_element_info.style)
+                                        .get__x_lang();
+                                    let quotes = quotes_for_lang(lang.0.as_ref(), 0);
                                     Some(get_quote_from_pair(
                                         item,
                                         &quotes.opening,
@@ -558,41 +432,27 @@ pub(crate) fn generate_pseudo_element_content(
                             };
                             maybe_quote.map(PseudoElementContentItem::Text)
                         },
-                        ContentItem::Counter(name, style) => {
-                            let value = crate::counters::counter_value_for_node(
-                                context,
-                                pseudo_element_info.node,
-                                &crate::counters::counter_name(name),
-                            )
-                            .unwrap_or(0);
-                            Some(PseudoElementContentItem::Text(
-                                generate_counter_representation(
-                                    context,
-                                    pseudo_element_info.node,
-                                    style,
-                                    value,
-                                    pseudo_element_info.style.writing_mode.is_bidi_ltr(),
-                                ),
-                            ))
+                        ContentItem::Attr(name, fallback) => {
+                            let attribute_value = pseudo_element_info
+                                .node
+                                .as_element()
+                                .and_then(|element| {
+                                    element
+                                        .attribute_as_str(
+                                            &ns!(),
+                                            &web_atoms::LocalName::from(name.0.as_ref() as &str),
+                                        )
+                                        .map(str::to_owned)
+                                });
+                            attribute_value
+                                .or_else(|| fallback.as_ref().map(|value| value.to_string()))
+                                .map(PseudoElementContentItem::Text)
                         },
-                        ContentItem::Counters(name, separator, style) => {
-                            let values = crate::counters::nested_counter_values_for_node(
-                                context,
-                                pseudo_element_info.node,
-                                &crate::counters::counter_name(name),
-                            );
-                            let text = values
-                                .into_iter()
-                                .map(|value| generate_counter_representation(
-                                    context,
-                                    pseudo_element_info.node,
-                                    style,
-                                    value,
-                                    pseudo_element_info.style.writing_mode.is_bidi_ltr(),
-                                ))
-                                .collect::<Vec<_>>()
-                                .join(separator);
-                            Some(PseudoElementContentItem::Text(text))
+                        ContentItem::Counter(_, style) | ContentItem::Counters(_, _, style) => {
+                            // TODO: Add support for counters, this assumes a value of 0.
+                            Some(PseudoElementContentItem::Text(
+                                generate_counter_representation(style).to_string(),
+                            ))
                         },
                         ContentItem::NoOpenQuote | ContentItem::NoCloseQuote => None,
                     }

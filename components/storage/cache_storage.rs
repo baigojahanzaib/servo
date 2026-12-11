@@ -502,6 +502,18 @@ where
                         error!("Failed to send response to script for KeysCaches message.");
                     }
                 },
+                CacheStorageThreadMessage::CacheNames { origin, callback } => {
+                    let names = self
+                        .engine
+                        .cache_names(origin.clone())
+                        .unwrap_or_default();
+                    if callback
+                        .send(CacheStorageThreadResponse::CacheNames(names))
+                        .is_err()
+                    {
+                        error!("Failed to send response to script for CacheNames message.");
+                    }
+                },
                 CacheStorageThreadMessage::DeleteCache {
                     cache_name,
                     callback,

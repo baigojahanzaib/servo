@@ -1,0 +1,40 @@
+<!DOCTYPE html><meta charset="utf-8"><body>
+<video id="v" width="480" height="360" autoplay muted style="background:#444"></video>
+<div id="s" style="font:22px monospace">loading</div>
+<script>
+const v = document.getElementById('v'), s = document.getElementById('s');
+const ms = new MediaSource();
+v.src = URL.createObjectURL(ms);
+ms.addEventListener('sourceopen', async () => {
+  const sb = ms.addSourceBuffer('video/mp4; codecs="avc1.42E01E"');
+  const init = await (await fetch('frag-init.mp4')).arrayBuffer();
+  sb.appendBuffer(init);
+  // append all 8 segments (0..8s embedded timeline)
+  for (let i = 0; i < 8; i++) {
+    await new Promise(res => {
+      sb.addEventListener('updateend', res, {once:true});
+      fetch(`frag-seg${i}.mp4`).then(r => r.arrayBuffer()).then(b => sb.appendBuffer(b));
+    });
+    await new Promise(r => setTimeout(r, 150));
+  }
+  // second pass: SAME segments again with timestampOffset +8 — sweep-040 shape
+  sb.timestampOffset = 8;
+  for (let i = 0; i < 8; i++) {
+    await new Promise(res => {
+      sb.addEventListener('updateend', res, {once:true});
+      fetch(`frag-seg${i}.mp4`).then(r => r.arrayBuffer()).then(b => sb.appendBuffer(b));
+    });
+    await new Promise(r => setTimeout(r, 150));
+  }
+  ms.endOfStream();
+});
+let lastT = -1, frozen = 0;
+setInterval(()=>{
+  const t = v.currentTime;
+  if (t === lastT) frozen++; else frozen = 0;
+  lastT = t;
+  let buf = '';
+  try { for (let i=0;i<v.buffered.length;i++) buf += `[${v.buffered.start(i).toFixed(1)}-${v.buffered.end(i).toFixed(1)}]`; } catch(e) {}
+  s.textContent = `t=${t.toFixed(1)} rs=${v.readyState} paused=${v.paused} fz=${frozen} dur=${v.duration} ${buf}`;
+}, 400);
+</script>

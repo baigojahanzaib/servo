@@ -1,0 +1,7 @@
+<!DOCTYPE html>
+<body style="font: 30px serif">
+<script>
+document.body.textContent = 'PENDING';
+window.addEventListener('message', (e) => { if (e.data === 'ping') document.body.textContent = 'SELF-MSG-OK'; });
+window.postMessage('ping', '*');
+</script>

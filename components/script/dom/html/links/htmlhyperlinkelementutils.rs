@@ -5,11 +5,13 @@
 use html5ever::{local_name, ns};
 use js::context::{JSContext, NoGC};
 use net_traits::blob_url_store::UrlWithBlobClaim;
+use num_traits::ToPrimitive;
 use script_bindings::cell::DomRefCell;
 use servo_url::ServoUrl;
 
 use crate::dom::activation::Activatable;
 use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
+use crate::dom::bindings::codegen::Bindings::MouseEventBinding::MouseEventMethods;
 use crate::dom::bindings::conversions::DerivedFrom;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::str::{DOMString, USVString};
@@ -605,13 +607,12 @@ impl<T: HyperlinkElement + DerivedFrom<Element> + Castable> Activatable for T {
                 let target_node = target_element.upcast::<Node>();
                 let rect = target_node.border_box(cx).unwrap_or_default();
                 let mouse_event = event.downcast::<MouseEvent>().unwrap();
-                let client_point = mouse_event.client_point().to_f32();
 
                 (
                     // Step 3.3. If x is negative, set x to 0.
-                    (client_point.x - rect.origin.x.to_f32_px()).max(0.0),
+                    (mouse_event.ClientX().to_f32().unwrap() - rect.origin.x.to_f32_px()).max(0.0),
                     // Step 3.4. If y is negative, set y to 0.
-                    (client_point.y - rect.origin.y.to_f32_px()).max(0.0),
+                    (mouse_event.ClientY().to_f32().unwrap() - rect.origin.y.to_f32_px()).max(0.0),
                 )
             } else {
                 // Step 3.1. Let x and y be 0.

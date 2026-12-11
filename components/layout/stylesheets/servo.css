@@ -574,21 +574,3 @@ slot {
 *::selection {
   background: rgba(176, 214, 255, 1.0);
 }
-
-/* Orthogonal flows are supported in block layout (axis-swapped containing
-   blocks), so elements no longer have their writing-mode forced to inherit.
-   Pseudo-elements still inherit it, as they participate in the originating
-   element's writing mode. */
-::before,
-::after,
-::backdrop,
-::file-selector-button,
-::marker,
-::details-content,
-::color-swatch,
-::slider-fill,
-::slider-thumb,
-::slider-track,
-::-moz-progress-bar {
-  writing-mode: inherit !important;
-}

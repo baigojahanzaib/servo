@@ -5,15 +5,12 @@
 //! WebView embedder controls API unit tests.
 mod common;
 
-use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
 
 use euclid::Point2D;
 use servo::{
-    DeviceIntPoint, EmbedderControl, InputEvent, InputMethodType, JSValue, Key, KeyState,
-    KeyboardEvent, Modifiers, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
-    NamedKey, Scroll, WebView, WebViewBuilder, WebViewPoint, WebViewVector,
+    DeviceIntPoint, EmbedderControl, InputMethodType, MouseButton, Scroll, WebViewBuilder,
+    WebViewPoint, WebViewVector,
 };
 use url::Url;
 use webrender_api::units::{DeviceIntSize, DevicePoint};

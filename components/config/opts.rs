@@ -62,9 +62,6 @@ pub struct Opts {
     /// Load shaders from disk.
     pub shaders_path: Option<PathBuf>,
 
-    /// Directory for a default config directory
-    pub config_dir: Option<PathBuf>,
-
     /// Use temporary storage (data on disk will not persist across restarts).
     pub temporary_storage: bool,
 
@@ -266,11 +263,10 @@ impl Default for Opts {
             random_pipeline_closure_seed: None,
             sandbox: false,
             debug: Default::default(),
-            config_dir: None,
-            temporary_storage: false,
             storage_directory: None,
             cache_directory: None,
             shaders_path: None,
+            temporary_storage: false,
             certificate_path: None,
             host_file: None,
             ignore_certificate_errors: false,

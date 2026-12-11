@@ -13,23 +13,20 @@ use malloc_size_of_derive::MallocSizeOf;
 use paint_api::display_list::{
     AxesScrollSensitivity, PaintDisplayListInfo, ReferenceFrameNodeInfo, ScrollType,
     ScrollableNodeInfo, SpatialTreeNodeInfo, StickyNodeInfo, TouchAction,
-    TransformAnimationBinding,
 };
 use servo_base::id::ScrollTreeNodeId;
-use rustc_hash::FxHashSet;
 use servo_base::print_tree::PrintTree;
 use servo_config::opts::{DiagnosticsLogging, DiagnosticsLoggingOption};
 use servo_geometry::{MaxRect, au_rect_to_f32_rect};
 use style::Zero;
 use style::color::AbsoluteColor;
-use style::dom::OpaqueNode;
 use style::computed_values::overflow_x::T as ComputedOverflow;
 use style::computed_values::position::T as ComputedPosition;
 use style::computed_values::text_decoration_style::T as TextDecorationStyle;
 use style::computed_values::text_decoration_thickness::T as TextDecorationThickness;
+use style::dom::OpaqueNode;
 use style::properties::ComputedValues;
 use style::selector_parser::PseudoElement;
-use style::properties::longhands::content_visibility::computed_value::T as ContentVisibility;
 use style::values::computed::angle::Angle;
 use style::values::computed::{ClipRectOrAuto, Length, TextDecorationLine};
 use style::values::generics::box_::{OverflowClipMarginBox, Perspective};
@@ -65,8 +62,8 @@ pub(crate) struct ContainingBlock {
     scroll_node_id: ScrollTreeNodeId,
 
     /// The size of the parent scroll frame of this containing block, used for resolving
-    /// sticky margins. If this is None, then no enclosing scroll frame applies to this
-    /// containing block and sticky positioning isn't taken into account.
+    /// sticky margins. If this is None, then this is a direct descendant of a reference
+    /// frame and sticky positioning isn't taken into account.
     scroll_frame_size: Option<LayoutSize>,
 
     /// The [`ClipId`] to use for the children of this containing block.
@@ -128,10 +125,6 @@ pub(crate) struct StackingContextParentInfo {
     perspective_node: Option<ScrollTreeNodeId>,
     /// The [`ContainerTimingRoots`] established by the parent box.
     container_timing_roots: ContainerTimingRoots,
-    /// Whether an ancestor has `content-visibility: hidden`. Unlike paint traversal state,
-    /// this is captured in tree order so it also applies to positioned descendants that are
-    /// painted through an ancestor stacking context.
-    content_visibility_hidden: bool,
 }
 
 impl StackingContextParentInfo {
@@ -209,8 +202,6 @@ impl StackingContextParentInfo {
                 &self.container_timing_roots,
                 &fragment.base,
             ),
-            content_visibility_hidden: self.content_visibility_hidden ||
-                *style.get_box().get_content_visibility() == ContentVisibility::Hidden,
         }
     }
 }
@@ -230,14 +221,6 @@ pub(crate) struct StackingContextTree {
     /// for things like `overflow`. More clips may be created later during WebRender
     /// display list construction, but they are never added here.
     pub clip_store: StackingContextTreeClipStore,
-
-    /// Nodes whose sole ticking animation is an eligible transform-only animation.
-    transform_animation_nodes: FxHashSet<OpaqueNode>,
-
-    /// Per-pipeline binding-slot allocator. Slots are packed with the pipeline
-    /// index into the high-uid range, keeping keys unique across same-namespace
-    /// pipelines while avoiding the pipeline-id-derived caret key.
-    next_transform_animation_binding_slot: u32,
 }
 
 impl StackingContextTree {
@@ -250,20 +233,10 @@ impl StackingContextTree {
         top_layer_contents: TopLayerContents<'_>,
         first_reflow: bool,
         debug: &DiagnosticsLogging,
-        transform_animation_nodes: FxHashSet<OpaqueNode>,
     ) -> Self {
         let scrollable_overflow = fragment_tree.scrollable_overflow();
         let scroll_area = scrollable_overflow.union(&fragment_tree.initial_containing_block);
-        let scroll_area = LayoutRect::from_origin_and_size(
-            Point2D::new(
-                scroll_area.origin.x.to_f32_px(),
-                scroll_area.origin.y.to_f32_px(),
-            ),
-            Size2D::new(
-                scroll_area.size.width.to_f32_px(),
-                scroll_area.size.height.to_f32_px(),
-            ),
-        );
+        let scroll_area = au_rect_to_f32_rect(scroll_area).to_box2d().cast_unit();
 
         let viewport_size = viewport_details.layout_size();
         let paint_info = PaintDisplayListInfo::new(
@@ -312,8 +285,6 @@ impl StackingContextTree {
             root_stacking_context: StackingContext::root(root_scroll_node_id),
             paint_info,
             clip_store: Default::default(),
-            transform_animation_nodes,
-            next_transform_animation_binding_slot: 0,
         };
 
         let mut root_stacking_context = StackingContext::root(root_scroll_node_id);
@@ -345,67 +316,6 @@ impl StackingContextTree {
         stacking_context_tree
     }
 
-    fn transform_animation_binding_for_box(
-        &mut self,
-        fragment: &BoxFragment,
-    ) -> Option<wr::PropertyBindingKey<LayoutTransform>> {
-        let tag = fragment.base.tag?;
-        let style = fragment.style();
-        if !tag.pseudo_element_chain.is_empty() ||
-            !self.transform_animation_nodes.contains(&tag.node) ||
-            !matches!(style.get_rotate(), GenericRotate::None) ||
-            !matches!(style.get_scale(), GenericScale::None) ||
-            !matches!(style.get_translate(), GenericTranslate::None) ||
-            !matches!(style.get_box().perspective, Perspective::None) ||
-            style.get_box().transform_origin.depth.px() != 0.0 ||
-            !matches!(
-                style.used_transform_style(fragment.base.flags).to_webrender(),
-                wr::TransformStyle::Flat
-            )
-        {
-            return None;
-        }
-
-        let border_rect = fragment.border_rect();
-        let transform_origin = &style.get_box().transform_origin;
-        let transform_origin = LayoutPoint::new(
-            transform_origin
-                .horizontal
-                .to_used_value(border_rect.size.width)
-                .to_f32_px(),
-            transform_origin
-                .vertical
-                .to_used_value(border_rect.size.height)
-                .to_f32_px(),
-        );
-        let border_size = LayoutSize::new(
-            border_rect.size.width.to_f32_px(),
-            border_rect.size.height.to_f32_px(),
-        );
-
-        let slot = self.next_transform_animation_binding_slot;
-        if slot > 0xff {
-            return None;
-        }
-        let wr::PipelineId(namespace, pipeline_index) = self.paint_info.pipeline_id;
-        let encoded_index = pipeline_index.checked_mul(256)?.checked_add(slot)?;
-        if encoded_index >= 0x8000_0000 {
-            return None;
-        }
-        let uid = 0x8000_0000 | encoded_index;
-        self.next_transform_animation_binding_slot = slot.checked_add(1)?;
-        let key = wr::PropertyBindingKey::new(((namespace as u64) << 32) | uid as u64);
-        self.paint_info
-            .transform_animation_bindings
-            .push(TransformAnimationBinding {
-                node: tag.node,
-                key,
-                border_size,
-                transform_origin,
-            });
-        Some(key)
-    }
-
     fn push_reference_frame(
         &mut self,
         origin: LayoutPoint,
@@ -414,16 +324,15 @@ impl StackingContextTree {
         transform_style: wr::TransformStyle,
         transform: LayoutTransform,
         kind: wr::ReferenceFrameKind,
-        transform_animation_binding: Option<wr::PropertyBindingKey<LayoutTransform>>,
     ) -> ScrollTreeNodeId {
         self.paint_info.scroll_tree.add_scroll_tree_node(
             Some(parent_scroll_node_id),
             SpatialTreeNodeInfo::ReferenceFrame(ReferenceFrameNodeInfo {
+                transform_animation_binding: None,
                 origin,
                 frame_origin_for_query,
                 transform_style,
                 transform: transform.into(),
-                transform_animation_binding,
                 kind,
             }),
         )
@@ -459,12 +368,11 @@ impl StackingContextTree {
         margins: SideOffsets2D<Option<f32>, LayoutPixel>,
         vertical_offset_bounds: StickyOffsetBounds,
         horizontal_offset_bounds: StickyOffsetBounds,
-        owner_fragment_id: Option<u64>,
     ) -> ScrollTreeNodeId {
         self.paint_info.scroll_tree.add_scroll_tree_node(
             Some(parent_scroll_node_id),
             SpatialTreeNodeInfo::Sticky(StickyNodeInfo {
-                owner_fragment_id,
+                owner_fragment_id: None,
                 frame_rect,
                 margins,
                 vertical_offset_bounds,
@@ -603,14 +511,6 @@ pub struct StackingContext {
     /// Whether or not this [`StackingContext`] participates in a 3D rendering context.
     /// See <https://www.w3.org/TR/css-transforms-2/#3d-rendering-contexts>
     pub(crate) participates_in_a_3d_rendering_context: bool,
-
-    /// Whether an ancestor in the fragment tree has `content-visibility: hidden`.
-    /// This suppresses the root fragment of this stacking context as well as its contents.
-    pub(crate) content_visibility_hidden: bool,
-
-    /// Whether the root fragment of this stacking context or one of its fragment-tree
-    /// ancestors hides its contents. This does not suppress the root fragment itself.
-    pub(crate) hides_contents: bool,
 }
 
 impl StackingContext {
@@ -627,8 +527,6 @@ impl StackingContext {
             container_timing_roots: None,
             reference_frame_info: None,
             participates_in_a_3d_rendering_context: false,
-            content_visibility_hidden: false,
-            hides_contents: false,
         }
     }
 
@@ -646,9 +544,6 @@ impl StackingContext {
         let z_index = initializing_fragment
             .style()
             .effective_z_index(initializing_fragment.base.flags);
-        let hides_contents = parent_info.content_visibility_hidden ||
-            *initializing_fragment.style().get_box().get_content_visibility() ==
-                ContentVisibility::Hidden;
         Self {
             fragment: StackingContextFragments::Fragment(initializing_fragment),
             context_type,
@@ -662,8 +557,6 @@ impl StackingContext {
             reference_frame_info,
             participates_in_a_3d_rendering_context: parent_info
                 .participates_in_a_3d_rendering_context,
-            content_visibility_hidden: parent_info.content_visibility_hidden,
-            hides_contents,
         }
     }
 
@@ -848,7 +741,6 @@ impl BoxFragment {
                         containing_block_info,
                         parent_stacking_context,
                         None, /* reference_frame_info */
-                        false, /* sticky_frame_created_before_reference_frame */
                         parent_info,
                     );
                 },
@@ -869,41 +761,15 @@ impl BoxFragment {
             )
             .origin
             .to_webrender();
-        let transform_animation_binding = match reference_frame_data.kind {
-            wr::ReferenceFrameKind::Transform { .. } =>
-                stacking_context_tree.transform_animation_binding_for_box(self),
-            _ => None,
-        };
-
-        // Sticky compensation is a position adjustment outside this element's own
-        // transform. Create the sticky node before the reference frame so that it
-        // becomes the reference frame's parent, instead of incorrectly composing the
-        // compensation inside the element-local transform.
-        let new_scroll_frame_size = containing_block_info
-            .for_non_absolute_descendants
-            .scroll_frame_size;
-        let sticky_parent_spatial_node_id = parent_info
-            .perspective_node
-            .unwrap_or(containing_block.scroll_node_id);
-        let sticky_node_id = self.build_sticky_frame_if_necessary(
-            stacking_context_tree,
-            sticky_parent_spatial_node_id,
-            &containing_block.rect,
-            &new_scroll_frame_size,
-            containing_block.established_scroll_frame,
-        );
         let new_spatial_id = stacking_context_tree.push_reference_frame(
             reference_frame_data.origin.to_webrender(),
             frame_origin_for_query,
-            sticky_node_id.unwrap_or_else(|| {
-                parent_info
-                    .perspective_node
-                    .unwrap_or(containing_block.scroll_node_id)
-            }),
+            parent_info
+                .perspective_node
+                .unwrap_or(containing_block.scroll_node_id),
             style.used_transform_style(self.base.flags).to_webrender(),
             reference_frame_data.transform,
             reference_frame_data.kind,
-            transform_animation_binding,
         );
 
         // WebRender reference frames establish a new coordinate system at their
@@ -920,7 +786,7 @@ impl BoxFragment {
         let adjusted_containing_block = ContainingBlock::new(
             containing_block.rect.translate(-reference_frame_offset),
             new_spatial_id,
-            containing_block.scroll_frame_size,
+            None,
             ClipId::INVALID,
             containing_block.accumulated_reference_frame_offset + reference_frame_offset,
             false,
@@ -939,7 +805,6 @@ impl BoxFragment {
             &new_containing_block_info,
             parent_stacking_context,
             Some(reference_frame_info),
-            sticky_node_id.is_some(),
             parent_info,
         );
     }
@@ -951,7 +816,6 @@ impl BoxFragment {
         containing_block_info: &ContainingBlockInfo,
         parent_stacking_context: &mut StackingContext,
         reference_frame_info: Option<StackingContextReferenceFrameInfo>,
-        sticky_frame_created_before_reference_frame: bool,
         parent_info: &StackingContextParentInfo,
     ) {
         let with_style = &self.with_style();
@@ -970,17 +834,13 @@ impl BoxFragment {
         let new_scroll_frame_size = containing_block_info
             .for_non_absolute_descendants
             .scroll_frame_size;
-        let spatial_id = if sticky_frame_created_before_reference_frame {
-            None
-        } else {
-            self.build_sticky_frame_if_necessary(
-                stacking_context_tree,
-                containing_block.scroll_node_id,
-                &containing_block.rect,
-                &new_scroll_frame_size,
-                containing_block.established_scroll_frame,
-            )
-        };
+        let spatial_id = self.build_sticky_frame_if_necessary(
+            stacking_context_tree,
+            containing_block.scroll_node_id,
+            &containing_block.rect,
+            &new_scroll_frame_size,
+            containing_block.established_scroll_frame,
+        );
 
         let clip_id = with_style.build_clip_frame_if_necessary(
             stacking_context_tree,
@@ -1191,7 +1051,6 @@ impl BoxFragmentWithStyle<'_> {
             wr::ReferenceFrameKind::Perspective {
                 scrolling_relative_to,
             },
-            None,
         ))
     }
 
@@ -1316,29 +1175,6 @@ impl BoxFragmentWithStyle<'_> {
             parent_clip_id,
         );
 
-        let touch_action = TouchAction::from(style.get_box().touch_action);
-
-        // `overflow: hidden` never responds to user scroll input, and when its scrollable
-        // overflow fits entirely within its padding box (`scroll_range == (0, 0)`), it
-        // cannot be scrolled programmatically either. When `touch-action: auto` and the
-        // subtree is a small non-sticky subtree (no `position: sticky` descendants that
-        // depend on this box as their scrollport), skip creating a `ScrollTreeNode` so
-        // thousands of clipped labels/cells don't bloat the `ScrollTree` on every rebuild.
-        if overflow.x == ComputedOverflow::Hidden &&
-            overflow.y == ComputedOverflow::Hidden &&
-            touch_action == TouchAction::Auto &&
-            scroll_frame_content_rect.min.x >= scroll_frame_rect.min.x &&
-            scroll_frame_content_rect.min.y >= scroll_frame_rect.min.y &&
-            scroll_frame_content_rect.max.x <= scroll_frame_rect.max.x &&
-            scroll_frame_content_rect.max.y <= scroll_frame_rect.max.y &&
-            Self::has_simple_non_sticky_subtree(&self.children, &mut 16)
-        {
-            return Some(OverflowFrameData {
-                clip_id,
-                scroll_frame_data: None,
-            });
-        }
-
         let tag = self.base.tag?;
         let external_scroll_id = wr::ExternalScrollId(
             tag.to_display_list_fragment_id(),
@@ -1347,6 +1183,7 @@ impl BoxFragmentWithStyle<'_> {
 
         let mut x_sensitivity: ScrollType = overflow.x.into();
         let mut y_sensitivity: ScrollType = overflow.y.into();
+        let touch_action = TouchAction::from(style.get_box().touch_action);
         // `touch-action` only restricts direct touch manipulation; mouse wheel
         // (`InputEvents`) and script-driven scrolling are unaffected, so we only
         // strip `ScrollType::Touch` from the excluded axis.
@@ -1385,37 +1222,6 @@ impl BoxFragmentWithStyle<'_> {
             }),
         })
     }
-
-    fn has_simple_non_sticky_subtree(children: &[Fragment], budget: &mut usize) -> bool {
-        for child in children {
-            if *budget == 0 {
-                return false;
-            }
-            *budget -= 1;
-            match child {
-                Fragment::Text(_) | Fragment::Image(_) => {},
-                Fragment::Box(box_fragment) => {
-                    let position = box_fragment.style().get_box().position;
-                    if position == ComputedPosition::Sticky || position.is_absolutely_positioned() {
-                        return false;
-                    }
-                    if !Self::has_simple_non_sticky_subtree(&box_fragment.children, budget) {
-                        return false;
-                    }
-                },
-                Fragment::Positioning(positioning_fragment) => {
-                    if !Self::has_simple_non_sticky_subtree(
-                        &positioning_fragment.children,
-                        budget,
-                    ) {
-                        return false;
-                    }
-                },
-                _ => return false,
-            }
-        }
-        true
-    }
 }
 
 impl BoxFragment {
@@ -1435,7 +1241,7 @@ impl BoxFragment {
         let scroll_frame_size_for_resolve = match scroll_frame_size {
             Some(size) => size,
             None => {
-                // No enclosing scroll frame applies to this containing block.
+                // This is a direct descendant of a reference frame.
                 &stacking_context_tree
                     .paint_info
                     .viewport_details
@@ -1570,17 +1376,12 @@ impl BoxFragment {
             offsets.left.non_auto().map(|v| v.to_f32_px()),
         );
 
-        let owner_fragment_id = self
-            .base
-            .tag
-            .map(|tag| tag.to_display_list_fragment_id());
         let sticky_node_id = stacking_context_tree.define_sticky_frame(
             parent_scroll_node_id,
             frame_rect,
             margins,
             vertical_offset_bounds,
             horizontal_offset_bounds,
-            owner_fragment_id,
         );
 
         Some(sticky_node_id)

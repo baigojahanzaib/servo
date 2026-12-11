@@ -6,3 +6,5 @@
 fn c_input_tests() {
     servo_capi_tests::c_input_tests();
 }
+
+    servo_capi_tests::c_api_test(servo_capi_tests::run_c_input_tests);

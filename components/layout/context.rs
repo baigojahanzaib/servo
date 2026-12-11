@@ -4,7 +4,6 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use embedder_traits::UntrustedNodeAddress;
 use euclid::Size2D;
@@ -31,9 +30,6 @@ use style_traits::DevicePixel;
 use uuid::Uuid;
 use webrender_api::ImageKey;
 use webrender_api::units::{DeviceIntSize, DeviceSize};
-
-use crate::counters::CounterStates;
-use crate::quotes::QuoteStates;
 
 pub(crate) type CachedImageOrError = Result<CachedImage, ResolveImageError>;
 
@@ -67,35 +63,6 @@ pub(crate) struct LayoutContext<'a> {
 
     /// The device dimensions on which this layout is running, in device pixels.
     pub device_size: Size2D<f32, DevicePixel>,
-
-    /// Set to `true` during style traversal if any visited element resolves to a
-    /// size-containment `container-type`, allowing `handle_reflow` to skip the
-    /// full-DOM `collect_container_sizes` walk on documents with no size containers.
-    pub saw_size_container: AtomicBool,
-
-    /// Lazily-computed document-order CSS counter snapshots for this layout pass.
-    pub counter_states: Mutex<Option<CounterStates>>,
-
-    /// Lazily-computed document-order generated-content quote depth snapshots.
-    pub quote_states: Mutex<Option<QuoteStates>>,
-
-    /// Current scroll offsets keyed by external scroll id, carried forward
-    /// from the previous frame's scroll tree so anchor-dependent visibility
-    /// can be evaluated against live scroll positions during layout.
-    pub scroll_offsets:
-        rustc_hash::FxHashMap<webrender_api::ExternalScrollId, webrender_api::units::LayoutVector2D>,
-
-    /// Shared last-successful `position-try` memory, owned by the layout
-    /// thread and persisted across reflows.
-    pub position_try_memory:
-        Arc<Mutex<rustc_hash::FxHashMap<style::dom::OpaqueNode, (usize, usize)>>>,
-
-    /// Set during layout when any absolutely-positioned element's
-    /// `position-visibility` evaluation captures an anchor inside a scroll
-    /// container, meaning scroll offset changes can flip visibility and
-    /// scroll-driven reflows must re-run layout rather than reuse the
-    /// fragment tree.
-    pub scroll_dependent_visibility_observed: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl LayoutContext<'_> {
@@ -326,10 +293,6 @@ impl ImageResolver {
                     .and_then(|rasterized_image| rasterized_image.id)
             }),
         }
-    }
-
-    pub(crate) fn last_rasterized_svg_image(&self, svg_id: &Uuid) -> Option<RasterImage> {
-        self.image_cache.last_rasterized_svg_image(svg_id)
     }
 
     pub(crate) fn queue_svg_element_for_serialization(&self, element: ServoLayoutNode<'_>) {

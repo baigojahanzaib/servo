@@ -4,7 +4,6 @@
 
 use dom_struct::dom_struct;
 use js::context::JSContext;
-use js::realm::CurrentRealm;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
 use servo_media::{ServoMedia, SupportsMediaType};
 
@@ -49,9 +48,10 @@ impl MediaCapabilitiesMethods<crate::DomTypeHolder> for MediaCapabilities {
     /// <https://w3c.github.io/media-capabilities/#dom-mediacapabilities-decodinginfo>
     fn DecodingInfo(
         &self,
-        realm: &mut CurrentRealm,
+        realm: &mut JSContext,
         configuration: &MediaDecodingConfiguration,
     ) -> Fallible<RootedPromise> {
+        let realm = &mut js::realm::CurrentRealm::assert(realm);
         // Step 1. If configuration is not a valid MediaDecodingConfiguration,
         // throw a TypeError: exactly one of video or audio must be present.
         if configuration.video.is_some() == configuration.audio.is_some() {

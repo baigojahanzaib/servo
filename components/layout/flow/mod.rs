@@ -57,7 +57,6 @@ use crate::style_ext::{
 mod construct;
 pub mod float;
 pub mod inline;
-mod shape_outside;
 mod root;
 mod same_formatting_context_block;
 
@@ -339,16 +338,13 @@ impl BlockLevelBox {
         }
 
         let get_inline_content_sizes = || {
-            // sec-spec-comp-2: non-replaced aspect-ratio — the same helper
-            // the taffy/flexbox paths already use.
-            let preferred_aspect_ratio =
-                style.preferred_aspect_ratio_for_non_replaced(&pbm.padding_border_sums);
-            let mut constraint_space = if has_quirky_block_size {
+            // TODO: support preferred aspect ratios on non-replaced boxes
+            let preferred_aspect_ratio = None;
+            let constraint_space = if has_quirky_block_size {
                 ConstraintSpace::new_quirky(tentative_block_size, style, preferred_aspect_ratio)
             } else {
                 ConstraintSpace::new(tentative_block_size, style, preferred_aspect_ratio)
             };
-            constraint_space.containing_block_inline_size = Some(containing_block.inline_size());
             self.inline_content_sizes(layout_context, &constraint_space)
                 .sizes
         };
@@ -418,9 +414,8 @@ impl OutsideMarker {
     ) -> FragmentAndLogicalRect {
         let style = &self.context.base.style;
         let preferred_aspect_ratio = self.context.preferred_aspect_ratio(&LogicalVec2::zero());
-        let mut constraint_space =
+        let constraint_space =
             ConstraintSpace::new(SizeConstraint::default(), style, preferred_aspect_ratio);
-        constraint_space.containing_block_inline_size = Some(containing_block.inline_size());
         let content_sizes = self
             .context
             .inline_content_sizes(layout_context, &constraint_space);
@@ -497,7 +492,9 @@ impl OutsideMarker {
         node: &ServoLayoutNode,
         new_style: &ServoArc<ComputedValues>,
     ) {
-        self.list_item_style = node.parent_style(context);
+        self.list_item_style = node
+            .parent_style(context)
+            .expect("::marker must have an originatign element");
         self.context.repair_style(context, node, new_style);
     }
 }
@@ -854,11 +851,7 @@ fn compute_inline_content_sizes_for_block_level_boxes(
                     false,               /* is_replaced */
                     !is_anonymous_block, /* establishes_containing_block */
                     skippable_for_block_percentage_quirk(layout_context, base, None),
-                    // sec-spec-comp-2: non-replaced aspect-ratio.
-                    |padding_border_sums| {
-                        base.style
-                            .preferred_aspect_ratio_for_non_replaced(padding_border_sums)
-                    },
+                    |_| None, /* TODO: support preferred aspect ratios on non-replaced boxes */
                     |constraint_space| {
                         base.inline_content_sizes(layout_context, constraint_space, contents)
                     },
@@ -1378,7 +1371,6 @@ impl IndependentFormattingContext {
         let layout_style = self.layout_style();
         let ContainingBlockPaddingAndBorder {
             containing_block: containing_block_for_children,
-            containing_block_axis_inline_size,
             pbm,
             block_sizes,
             depends_on_block_constraints,
@@ -1407,7 +1399,7 @@ impl IndependentFormattingContext {
             layout_style.is_table(),
             compute_ratio_dependent_block_size(
                 preferred_aspect_ratio,
-                containing_block_axis_inline_size,
+                containing_block_for_children.inline_size(),
             ),
         );
 
@@ -1422,18 +1414,8 @@ impl IndependentFormattingContext {
 
         let inline_size = layout
             .content_inline_size_for_table
-            .unwrap_or(containing_block_axis_inline_size);
-        // Non-replaced aspect-ratio transfer: when the inline size is definite
-        // (it always is at this point in normal flow) and the block size is
-        // automatic, the preferred aspect ratio determines the block size
-        // instead of content. The transferred size only reaches the resolution
-        // when the block size is actually automatic, since `LazySize::resolve`
-        // ignores the intrinsic value otherwise.
-        let block_size = lazy_block_size.resolve(|| {
-            preferred_aspect_ratio.map_or(layout.content_block_size, |ratio| {
-                ratio.compute_dependent_size(LogicalAxis::Block, inline_size)
-            })
-        });
+            .unwrap_or(containing_block_for_children.inline_size());
+        let block_size = lazy_block_size.resolve(|| layout.content_block_size);
 
         let ResolvedMargins {
             margin,
@@ -1590,7 +1572,7 @@ impl IndependentFormattingContext {
 
         // With the tentative block size we can compute the inline min/max-content sizes.
         let get_inline_content_sizes = |cache: &Cache| {
-            let mut constraint_space = if cache.has_quirky_block_size {
+            let constraint_space = if cache.has_quirky_block_size {
                 ConstraintSpace::new_quirky(
                     cache.tentative_block_size,
                     style,
@@ -1599,7 +1581,6 @@ impl IndependentFormattingContext {
             } else {
                 ConstraintSpace::new(cache.tentative_block_size, style, preferred_aspect_ratio)
             };
-            constraint_space.containing_block_inline_size = Some(containing_block.inline_size());
             self.inline_content_sizes(layout_context, &constraint_space)
                 .sizes
         };
@@ -1670,11 +1651,7 @@ impl IndependentFormattingContext {
             );
 
             content_size = LogicalVec2 {
-                block: lazy_block_size.resolve(|| {
-                    preferred_aspect_ratio.map_or(layout.content_block_size, |ratio| {
-                        ratio.compute_dependent_size(LogicalAxis::Block, inline_size)
-                    })
-                }),
+                block: lazy_block_size.resolve(|| layout.content_block_size),
                 inline: layout.content_inline_size_for_table.unwrap_or(inline_size),
             };
 
@@ -1865,12 +1842,6 @@ impl IndependentFormattingContext {
 
 struct ContainingBlockPaddingAndBorder<'a> {
     containing_block: ContainingBlock<'a>,
-    /// The resolved inline size in the axis of the box's own containing block.
-    /// In an orthogonal flow this differs from `containing_block.inline_size()`,
-    /// which is transposed into the box's own writing mode for its children;
-    /// the box's own fragment geometry is expressed in the containing block's
-    /// axis instead.
-    containing_block_axis_inline_size: Au,
     pbm: PaddingBorderMargin,
     block_sizes: Sizes,
     depends_on_block_constraints: bool,
@@ -1915,7 +1886,6 @@ fn solve_containing_block_padding_and_border_for_in_flow_box<'a>(
         // <https://drafts.csswg.org/css2/#anonymous-block-level>
         // > Anonymous block boxes are ignored when resolving percentage values that would
         // > refer to it: the closest non-anonymous ancestor box is used instead.
-        let containing_block_axis_inline_size = containing_block.inline_size();
         let containing_block_for_children = ContainingBlock {
             size: containing_block.size.clone(),
             style,
@@ -1924,7 +1894,6 @@ fn solve_containing_block_padding_and_border_for_in_flow_box<'a>(
         // > Non-inherited properties have their initial value.
         return ContainingBlockPaddingAndBorder {
             containing_block: containing_block_for_children,
-            containing_block_axis_inline_size,
             pbm: PaddingBorderMargin::zero(),
             block_sizes: Sizes::default(),
             depends_on_block_constraints: false,
@@ -1948,20 +1917,7 @@ fn solve_containing_block_padding_and_border_for_in_flow_box<'a>(
     } = layout_style.content_box_sizes_and_padding_border_margin(&containing_block.into());
 
     let pbm_sums = pbm.sums_auto_is_zero(ignore_block_margins_for_stretch);
-    // <https://drafts.csswg.org/css-writing-modes/#orthogonal-flows>
-    // Orthogonal boxes shrink-wrap in their inline axis rather than stretching
-    // into the containing block, so they get no inline stretch size. Sizing
-    // properties themselves already resolve correctly: logical sizing
-    // properties are resolved to physical ones in the element's own writing
-    // mode during the cascade, and physical percentage bases are unaffected
-    // by orthogonality.
-    let is_orthogonal =
-        style.writing_mode.is_horizontal() != containing_block.style.writing_mode.is_horizontal();
-    let inline_stretch_size = if is_orthogonal {
-        None
-    } else {
-        containing_block.inline_stretch_size(pbm_sums.inline)
-    };
+    let inline_stretch_size = containing_block.inline_stretch_size(pbm_sums.inline);
     let block_stretch_size = containing_block.block_stretch_size(pbm_sums.block);
     let automatic_block_size = automatic_block_size(layout_context, base);
 
@@ -1975,19 +1931,9 @@ fn solve_containing_block_padding_and_border_for_in_flow_box<'a>(
 
     // https://drafts.csswg.org/css2/#the-height-property
     // https://drafts.csswg.org/css2/visudet.html#min-max-heights
-    let tentative_block_content_size = match context {
-        Some(context) =>
-            context.tentative_block_content_size(preferred_aspect_ratio, inline_stretch_size),
-        // Conservative in-flow transfer: only from a definite inline stretch
-        // size, avoiding cyclic dependencies on content-driven inline sizes.
-        None => preferred_aspect_ratio.and_then(|ratio| {
-            inline_stretch_size.map(|inline_size| {
-                ratio
-                    .compute_dependent_size(LogicalAxis::Block, inline_size)
-                    .into()
-            })
-        }),
-    };
+    let tentative_block_content_size = context.and_then(|context| {
+        context.tentative_block_content_size(preferred_aspect_ratio, inline_stretch_size)
+    });
     let mut tentative_block_size = if let Some(block_content_size) = tentative_block_content_size {
         SizeConstraint::Definite(content_box_sizes.block.resolve(
             LogicalAxis::Block,
@@ -2016,13 +1962,11 @@ fn solve_containing_block_padding_and_border_for_in_flow_box<'a>(
     // https://drafts.csswg.org/css2/#the-width-property
     // https://drafts.csswg.org/css2/visudet.html#min-max-widths
     let get_inline_content_sizes = || {
-        let mut constraint_space = if has_quirky_block_size {
+        get_inline_content_sizes(&if has_quirky_block_size {
             ConstraintSpace::new_quirky(block_size_for_children, style, preferred_aspect_ratio)
         } else {
             ConstraintSpace::new(block_size_for_children, style, preferred_aspect_ratio)
-        };
-        constraint_space.containing_block_inline_size = Some(containing_block.inline_size());
-        get_inline_content_sizes(&constraint_space)
+        })
     };
     let justify_self = resolve_justify_self(style, containing_block.style, has_inline_parent);
     let inline_size = content_box_sizes.inline.resolve(
@@ -2053,36 +1997,17 @@ fn solve_containing_block_padding_and_border_for_in_flow_box<'a>(
         has_quirky_block_size = false;
     }
 
-    // <https://drafts.csswg.org/css-writing-modes/#orthogonal-flows>
-    // In an orthogonal flow the children's inline axis is the box's physical
-    // vertical axis, so the containing block handed to the children must
-    // transpose the axes: the child-mode inline size is the physical height
-    // (the parent-mode block size) and vice versa. This covers the definite
-    // case; an indefinite physical height depending on content needs the
-    // multi-pass shrink-to-fit rules for orthogonal flows and is left
-    // untransposed for now.
-    let transpose_for_orthogonal = is_orthogonal && block_size_for_children.is_definite();
-    let (children_inline_size, children_block_size) = if transpose_for_orthogonal {
-        (
-            block_size_for_children
-                .to_definite()
-                .expect("checked to be definite above"),
-            SizeConstraint::Definite(inline_size),
-        )
-    } else {
-        (inline_size, block_size_for_children)
-    };
     let containing_block_for_children = ContainingBlock {
         size: if has_quirky_block_size {
-            ContainingBlockSize::new_quirky(children_inline_size, children_block_size)
+            ContainingBlockSize::new_quirky(inline_size, block_size_for_children)
         } else {
-            ContainingBlockSize::new(children_inline_size, children_block_size)
+            ContainingBlockSize::new(inline_size, block_size_for_children)
         },
         style,
     };
+    // TODO: https://drafts.csswg.org/css-writing-modes/#orthogonal-flows
     ContainingBlockPaddingAndBorder {
         containing_block: containing_block_for_children,
-        containing_block_axis_inline_size: inline_size,
         pbm,
         block_sizes: content_box_sizes.block,
         depends_on_block_constraints,
@@ -2599,15 +2524,7 @@ impl IndependentFormattingContext {
         let preferred_aspect_ratio = self.preferred_aspect_ratio(&pbm.padding_border_sums);
         let is_table = self.is_table();
 
-        // <https://drafts.csswg.org/css-writing-modes/#orthogonal-flows>
-        // Orthogonal boxes shrink-wrap in their inline axis rather than stretching.
-        let is_orthogonal = style.writing_mode.is_horizontal() !=
-            containing_block.style.writing_mode.is_horizontal();
-        let inline_stretch_size = if is_orthogonal {
-            None
-        } else {
-            containing_block.inline_stretch_size(pbm_sums.inline_sum())
-        };
+        let inline_stretch_size = containing_block.inline_stretch_size(pbm_sums.inline_sum());
         let block_stretch_size = containing_block.block_stretch_size(pbm_sums.block_sum());
 
         let automatic_block_size = Size::FitContent;
@@ -2640,12 +2557,11 @@ impl IndependentFormattingContext {
         }
 
         let get_content_size = || {
-            let mut constraint_space = if has_quirky_block_size {
+            let constraint_space = if has_quirky_block_size {
                 ConstraintSpace::new_quirky(tentative_block_size, style, preferred_aspect_ratio)
             } else {
                 ConstraintSpace::new(tentative_block_size, style, preferred_aspect_ratio)
             };
-            constraint_space.containing_block_inline_size = Some(containing_block.inline_size());
             self.inline_content_sizes(layout_context, &constraint_space)
                 .sizes
         };
@@ -2660,33 +2576,16 @@ impl IndependentFormattingContext {
             || None, /* ratio_dependent_block_size */
         );
 
-        // <https://drafts.csswg.org/css-writing-modes/#orthogonal-flows>
-        // In an orthogonal flow the children's inline axis is the box's
-        // physical vertical axis, so the containing block handed to the
-        // children must transpose the axes — mirroring the in-flow solver's
-        // handling (servo#1245). This covers the definite case; an indefinite
-        // block size depending on content needs the multi-pass shrink-to-fit
-        // rules for orthogonal flows and is left untransposed for now.
-        let transpose_for_orthogonal = is_orthogonal && tentative_block_size.is_definite();
-        let (children_inline_size, children_block_size) = if transpose_for_orthogonal {
-            (
-                tentative_block_size
-                    .to_definite()
-                    .expect("checked to be definite above"),
-                SizeConstraint::Definite(inline_size),
-            )
-        } else {
-            (inline_size, tentative_block_size)
-        };
-
         let containing_block_for_children = ContainingBlock {
             size: if has_quirky_block_size {
-                ContainingBlockSize::new_quirky(children_inline_size, children_block_size)
+                ContainingBlockSize::new_quirky(inline_size, tentative_block_size)
             } else {
-                ContainingBlockSize::new(children_inline_size, children_block_size)
+                ContainingBlockSize::new(inline_size, tentative_block_size)
             },
             style,
         };
+
+        // TODO: https://drafts.csswg.org/css-writing-modes/#orthogonal-flows
 
         let lazy_block_size = LazySize::new(
             &content_box_sizes_and_pbm.content_box_sizes.block,

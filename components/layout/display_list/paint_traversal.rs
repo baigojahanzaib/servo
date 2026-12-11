@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use app_units::Au;
 use servo_base::id::ScrollTreeNodeId;
-use style::properties::longhands::content_visibility::computed_value::T as ContentVisibility;
 use style::values::computed::TextDecorationLine;
 
 use crate::display_list::{
@@ -25,71 +24,16 @@ pub(crate) struct PaintTraversal<'a, Handler: PaintTraversalHandler> {
     handler: &'a mut Handler,
     outlines: Vec<(TraversalState, Arc<BoxFragment>)>,
     floats: Vec<(TraversalState, Arc<BoxFragment>)>,
-    /// Optional per-`ScrollTreeNodeId` cull rects (indexed by `ScrollTreeNodeId::index`)
-    /// in each scroll node's content coordinate space. Non-stacking-context `BoxFragment`
-    /// subtrees whose `border_rect U scrollable_overflow` is completely disjoint from their
-    /// spatial node's cull rect are skipped during display-list construction.
-    cull_rects: Vec<Option<PhysicalRect<Au>>>,
-    /// Parallel flags indexed by `ScrollTreeNodeId::index` recording which scroll nodes
-    /// actually had at least one box culled during this traversal.
-    culled_nodes: Vec<bool>,
 }
 
 impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
     pub(crate) fn traverse(root_stacking_context: &StackingContext, handler: &'a mut Handler) {
-        let _ = Self::traverse_with_cull_rects(root_stacking_context, handler, Vec::new());
-    }
-
-    pub(crate) fn traverse_with_cull_rects(
-        root_stacking_context: &StackingContext,
-        handler: &'a mut Handler,
-        cull_rects: Vec<Option<PhysicalRect<Au>>>,
-    ) -> Vec<bool> {
-        let culled_nodes = vec![false; cull_rects.len()];
-        let mut traversal = Self {
+        Self {
             handler,
             outlines: Vec::new(),
             floats: Vec::new(),
-            cull_rects,
-            culled_nodes,
-        };
-        traversal.traverse_stacking_context(&TraversalState::default(), root_stacking_context);
-        traversal.culled_nodes
-    }
-
-    #[inline]
-    fn is_box_culled(
-        &mut self,
-        state: &TraversalState,
-        box_fragment: &BoxFragmentWithStyle<'_>,
-    ) -> bool {
-        if state.content_visibility_hidden {
-            return true;
         }
-        if self.handler.should_skip_box(state, box_fragment) {
-            return true;
-        }
-        let Some(cull_rect) = self
-            .cull_rects
-            .get(state.spatial_id.index)
-            .and_then(|rect| *rect)
-        else {
-            return false;
-        };
-        let bounds = box_fragment
-            .border_rect()
-            .union(&box_fragment.scrollable_overflow())
-            .translate(state.origin.to_vector());
-        let intersects = bounds.max_x() >= cull_rect.min_x() &&
-            bounds.min_x() <= cull_rect.max_x() &&
-            bounds.max_y() >= cull_rect.min_y() &&
-            bounds.min_y() <= cull_rect.max_y();
-        if !intersects {
-            self.culled_nodes[state.spatial_id.index] = true;
-            true
-        } else {
-            false
-        }
+        .traverse_stacking_context(&TraversalState::default(), root_stacking_context);
     }
 
     /// <https://drafts.csswg.org/css-position-4/#paint-a-stacking-context>
@@ -100,9 +44,6 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
     ) {
         let old_outlines_length = self.outlines.len();
         let state = state.push_stacking_context(stacking_context);
-        if state.content_visibility_hidden || stacking_context.content_visibility_hidden {
-            return;
-        }
         let stacking_context_state = self.handler.visit_stacking_context(stacking_context);
 
         // > Step 1: If root is an element, paint a stacking context given root’s principal
@@ -124,16 +65,7 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
         let root_fragment = root_fragment
             .as_ref()
             .map(|root_fragment| root_fragment.with_style());
-        let descendant_state = if stacking_context.hides_contents {
-            state.with_hidden_contents()
-        } else {
-            state.clone()
-        };
-        let skip_root_subtree = root_fragment
-            .as_ref()
-            .is_some_and(|root_fragment| self.handler.should_skip_box(&state, root_fragment));
-        if !skip_root_subtree &&
-            let Some(root_fragment) = &root_fragment &&
+        if let Some(root_fragment) = &root_fragment &&
             !root_fragment.is_inline_box()
         {
             self.handle_box(&state, root_fragment);
@@ -145,12 +77,12 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
         let mut children = stacking_context.children.iter().peekable();
         while children.peek().is_some_and(|child| child.z_index < 0) {
             self.traverse_stacking_context(
-                &descendant_state,
+                &state,
                 children.next().expect("Should have a value due to peek."),
             );
         }
 
-        if !skip_root_subtree && let Some(root_fragment) = &root_fragment {
+        if let Some(root_fragment) = &root_fragment {
             self.traverse_stacking_context_inner(&state, root_fragment);
         }
 
@@ -166,7 +98,7 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
         // > tree order, and paint a stacking context given each descendant and canvas.
         for child in children {
             assert!(child.z_index >= 0);
-            self.traverse_stacking_context(&descendant_state, child);
+            self.traverse_stacking_context(&state, child);
         }
 
         // > Step 11: If the UA uses out-of-band outlines, draw all of root’s outlines
@@ -314,10 +246,6 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                     return false;
                 }
 
-                if self.is_box_culled(state, box_fragment) {
-                    return false;
-                }
-
                 // We will process inline atomics during the inline level and replaced traversal.
                 if box_fragment.is_atomic_inline_level() || box_fragment.is_flex_or_grid_item() {
                     return true;
@@ -438,13 +366,9 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                 if box_fragment.stacking_context_type().is_some() {
                     return;
                 }
-                let box_fragment = &box_fragment.with_style();
-                if self.is_box_culled(state, box_fragment) {
-                    return;
-                }
                 self.traverse_line_boxes_and_replaced_for_box(
                     state,
-                    box_fragment,
+                    &box_fragment.with_style(),
                     at_root_of_stacking_context,
                 );
             },
@@ -493,9 +417,7 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                 false, /* at_stacking_context_root */
             ),
             Fragment::Text(text_fragment) => {
-                if !state.content_visibility_hidden {
-                    self.handler.visit_text(state, line_box_rect, text_fragment);
-                }
+                self.handler.visit_text(state, line_box_rect, text_fragment);
             },
             Fragment::AbsoluteOrFixedPositionedPlaceholder(..) | Fragment::Float(..) => {},
             Fragment::Positioning(..) => {
@@ -578,17 +500,13 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                     );
                 },
                 Fragment::Image(image_fragment) => {
-                    if !state.content_visibility_hidden {
-                        let containing_block =
-                            PhysicalRect::new(state.origin, box_fragment.content_rect().size);
-                        self.handler
-                            .visit_image(state, containing_block, image_fragment);
-                    }
+                    let containing_block =
+                        PhysicalRect::new(state.origin, box_fragment.content_rect().size);
+                    self.handler
+                        .visit_image(state, containing_block, image_fragment);
                 },
                 Fragment::IFrame(iframe_fragment) => {
-                    if !state.content_visibility_hidden {
-                        self.handler.visit_iframe(state, iframe_fragment);
-                    }
+                    self.handler.visit_iframe(state, iframe_fragment);
                 },
                 Fragment::Box(box_fragment) => {
                     self.traverse_stacking_container(
@@ -603,9 +521,6 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
     }
 
     fn handle_box(&mut self, state: &TraversalState, fragment: &BoxFragmentWithStyle<'_>) {
-        if state.content_visibility_hidden {
-            return;
-        }
         if fragment.has_outline() {
             self.outlines
                 .push((state.clone(), fragment.box_fragment.clone()));
@@ -626,16 +541,6 @@ pub(crate) trait PaintTraversalHandler {
         state: &TraversalState,
         stacking_context_state: Self::StackingContextState,
     );
-
-    /// Return `true` to prune `fragment` and its in-flow subtree during traversal
-    /// (for example, bounding-box/clip pruning during hit testing).
-    fn should_skip_box(
-        &mut self,
-        _state: &TraversalState,
-        _fragment: &BoxFragmentWithStyle<'_>,
-    ) -> bool {
-        false
-    }
 
     fn visit_box(&mut self, state: &TraversalState, fragment: &BoxFragmentWithStyle<'_>);
     fn visit_iframe(&mut self, _state: &TraversalState, _fragment: &Arc<IFrameFragment>) {}
@@ -682,9 +587,6 @@ pub(crate) struct TraversalState {
     /// Note that this does not include the box currently being visited, see
     /// [`Self::container_timing_roots_including`].
     pub container_timing_roots: ContainerTimingRoots,
-    /// Whether an already-entered ancestor has `content-visibility: hidden`.
-    /// The hidden element itself is still painted; this suppresses its contents.
-    pub content_visibility_hidden: bool,
 }
 
 impl Default for TraversalState {
@@ -697,7 +599,6 @@ impl Default for TraversalState {
             accumulated_opacity: 1.0,
             containing_element_tag: Default::default(),
             container_timing_roots: Default::default(),
-            content_visibility_hidden: false,
         }
     }
 }
@@ -763,8 +664,6 @@ impl TraversalState {
             } else {
                 self.containing_element_tag
             },
-            content_visibility_hidden: self.content_visibility_hidden ||
-                *style.get_box().get_content_visibility() == ContentVisibility::Hidden,
         }
     }
 
@@ -775,12 +674,6 @@ impl TraversalState {
         box_fragment: &BoxFragment,
     ) -> ContainerTimingRoots {
         ContainerTimingRootChain::for_contents_of(&self.container_timing_roots, &box_fragment.base)
-    }
-
-    pub(crate) fn with_hidden_contents(&self) -> Self {
-        let mut state = self.clone();
-        state.content_visibility_hidden = true;
-        state
     }
 
     pub(crate) fn without_text_decorations(&self) -> Self {
@@ -804,7 +697,6 @@ impl TraversalState {
                 positioning_fragment.style.borrow().slow_clone_opacity(),
             containing_element_tag: self.containing_element_tag,
             container_timing_roots: self.container_timing_roots.clone(),
-            content_visibility_hidden: self.content_visibility_hidden,
         }
     }
 
@@ -820,7 +712,6 @@ impl TraversalState {
                     .map_or(1.0, |fragment| fragment.style().slow_clone_opacity()),
             containing_element_tag: self.containing_element_tag,
             container_timing_roots: stacking_context.container_timing_roots.clone(),
-            content_visibility_hidden: self.content_visibility_hidden,
         }
     }
 }

@@ -23,8 +23,10 @@ include = [
     "ServoMouseButtonAction",
     "ServoWheelMode",
 ]
+    "ServoJavaScriptEvaluationError",
 
 [export.rename]
 "DiagnosticsLoggingOption" = "ServoDiagnosticsLoggingOption"
 "LoadStatus" = "ServoLoadStatus"
 "ScreenshotCaptureError" = "ServoScreenshotCaptureError"
+"ServoJavaScriptEvaluationError" = "ServoJavascriptEvaluationError"

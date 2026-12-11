@@ -229,6 +229,9 @@ impl CacheStorage {
                     },
                     Err(err) => promise.reject_error(cx, Error::Operation(Some(err))),
                 }
+            }
+            CacheStorageThreadResponse::CacheNames(_) => {
+                debug_assert!(false, "Unexpected CacheNames response; script uses KeysCaches protocol.");
             },
             CacheStorageThreadResponse::KeysResult(_) => debug_assert!(
                 false,
@@ -476,4 +479,5 @@ impl CacheStorageMethods<crate::DomTypeHolder> for CacheStorage {
         // Step 4: Return cacheJobPromise.
         promise
     }
+
 }

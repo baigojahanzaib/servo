@@ -21,7 +21,7 @@ use crate::context::LayoutContext;
 use crate::dom::{BoxSlot, LayoutBox, NodeExt};
 use crate::dom_traversal::{
     BoxTreeString, Contents, NodeAndStyleInfo, NonReplacedContents, PseudoElementContentItem,
-    TraversalHandler, store_generated_content_alternative_text,
+    TraversalHandler,
 };
 use crate::flow::float::FloatBox;
 use crate::flow::same_formatting_context_block::SameFormattingContextBlock;
@@ -101,6 +101,7 @@ impl BlockLevelCreator {
         display_inside: DisplayInside,
         contents: Contents,
         propagated_data: PropagatedBoxTreeData,
+        parent_box_style: &ComputedValues,
     ) -> Self {
         match contents {
             Contents::NonReplaced(contents) => match display_inside {
@@ -110,7 +111,8 @@ impl BlockLevelCreator {
                     // already checked that the former is not the case.
                     // TODO(#39932): empty flags are wrong when propagating `overflow` to the viewport.
                     if !info.style.establishes_block_formatting_context(
-                        FragmentFlags::empty()
+                        FragmentFlags::empty(),
+                        parent_box_style,
                     ) =>
                 {
                     Self::SameFormattingContextBlock(
@@ -556,7 +558,6 @@ impl<'dom> BlockContainerBuilder<'dom, '_> {
                     .ensure_inline_formatting_context_builder()
                     .push_atomic(construction_callback, old_layout_box);
                 box_slot.set(LayoutBox::InlineLevel(atomic));
-                store_generated_content_alternative_text(info, context);
                 return;
             },
         };
@@ -569,7 +570,6 @@ impl<'dom> BlockContainerBuilder<'dom, '_> {
             old_layout_box,
         );
         box_slot.set(LayoutBox::InlineLevel(inline_item));
-        store_generated_content_alternative_text(info, context);
 
         if info.node.is_html_wbr_element() {
             inline_builder.push_soft_wrap_opportunity();
@@ -608,6 +608,7 @@ impl<'dom> BlockContainerBuilder<'dom, '_> {
             display_inside,
             contents,
             propagated_data,
+            &self.info.style,
         );
         let job = BlockLevelJob {
             info: info.clone(),
@@ -757,7 +758,6 @@ impl BlockLevelJob<'_> {
             Some(LayoutBox::BlockLevel(block_level_box)) => Some(block_level_box.clone()),
             _ => None,
         } {
-            store_generated_content_alternative_text(info, context);
             return block_level_box;
         }
 
@@ -838,7 +838,6 @@ impl BlockLevelJob<'_> {
         };
         self.box_slot
             .set(LayoutBox::BlockLevel(block_level_box.clone()));
-        store_generated_content_alternative_text(info, context);
         block_level_box
     }
 }

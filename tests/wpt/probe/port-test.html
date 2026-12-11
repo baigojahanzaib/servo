@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<body style="font: 40px serif">
+<script>
+document.body.textContent = 'PENDING';
+const ch = new MessageChannel();
+ch.port1.onmessage = (e) => { document.body.textContent = 'GOT:' + e.data; };
+ch.port2.postMessage('hello');
+setTimeout(() => { if (document.body.textContent === 'PENDING') document.body.textContent = 'MISSING'; }, 1500);
+</script>

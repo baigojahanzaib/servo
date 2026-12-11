@@ -12,7 +12,9 @@ use std::time::{Duration, SystemTime};
 use async_recursion::async_recursion;
 use content_security_policy::percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 #[cfg(feature = "devtools")]
-use devtools_traits::{DevtoolsControlMsg, HttpResponseBody as DevtoolsHttpResponseBody};
+use devtools_traits::DevtoolsControlMsg;
+#[cfg(feature = "devtools")]
+use devtools_traits::HttpResponseBody as DevtoolsHttpResponseBody;
 use embedder_traits::{AuthenticationResponse, GenericEmbedderProxy};
 use futures::{TryFutureExt, TryStreamExt, future};
 use headers::authorization::Basic;
@@ -2445,7 +2447,8 @@ async fn wait_for_inflight_requests(done_chan: &mut DoneChannel, response: &mut 
 
         loop {
             match ch.1.recv().await {
-                Some(Data::ContentLength(_)) | Some(Data::Payload(_, _)) | Some(Data::Error(_)) => {},
+                Some(Data::ContentLength(_)) | Some(Data::Payload(_, _)) | Some(Data::Error(_)) => {
+                },
                 Some(Data::Done) => break, // Return the full response as if it was initially cached as such.
                 Some(Data::Cancelled) => {
                     // The response was cancelled while the fetch was ongoing.
@@ -2850,7 +2853,9 @@ async fn http_network_fetch(
         ) {
             let cancellation_notified =
                 Box::pin(cancellation_listener.clone().cancellation_notified());
+
             let (guard, guard_receiver) = BackpressureGuard::new();
+
             Some(BackpressureState {
                 cancellation_notified,
                 backpressure_receiver: backpressure_receiver.clone(),
@@ -3052,10 +3057,11 @@ async fn handle_response_stream(
         }
         debug!("finished response for {:?}", url);
         let mut body = response_body.lock();
-        // A body stream that errors mid-response is truncated, not complete.
-        // Finalizing it as Done poisons the http cache and can permanently wedge
-        // pages on truncated js/css. Incomplete entries must never be served or persisted.
-        *body = ResponseBody::Empty;
+        let completed_body = match *body {
+            ResponseBody::Receiving(ref mut body) => std::mem::take(body),
+            _ => vec![],
+        };
+        *body = ResponseBody::Done(completed_body);
         timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
         let _ = done_sender.send(Data::Done);
     });

@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::{OnceCell, RefCell};
+use std::ops::Range;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
 
@@ -10,16 +11,14 @@ use app_units::{AU_PER_PX, Au};
 use clip::Clip;
 pub(crate) use clip::ClipId;
 use euclid::{Box2D, Point2D, Rect, Scale, SideOffsets2D, Size2D, UnknownUnit, Vector2D};
-use fonts::{FontContext, FontMetrics, FontMetricsType, ShapedTextSlice};
+use fonts::{FontMetrics, ShapedTextSlice, TypographicMode};
 use gradient::WebRenderGradient;
 use layout_api::ReflowStatistics;
-use paint_api::{DisplayListClipMask, HIT_TEST_FLAG_NON_PASSIVE_WHEEL};
 use paint_api::display_list::{PaintDisplayListInfo, SpatialTreeNodeInfo};
-use rustc_hash::FxHashSet;
 use servo_arc::Arc as ServoArc;
 use servo_base::cross_process_instant::CrossProcessInstant;
-use servo_base::generic_channel::GenericSharedMemory;
 use servo_base::id::{PipelineId, ScrollTreeNodeId};
+use servo_base::text::Utf32CodeUnits;
 use servo_config::opts::{DiagnosticsLogging, DiagnosticsLoggingOption};
 use servo_config::{pref, prefs};
 use servo_url::ServoUrl;
@@ -43,11 +42,10 @@ use style::values::computed::{
 use style::values::generics::NonNegative;
 use style::values::generics::color::ColorOrAuto;
 use style::values::generics::rect::Rect as StyleRect;
-use style::values::specified::TextAlignLast;
-use style::values::specified::text::{TextAlignKeyword, TextDecorationLine};
+use style::values::specified::text::TextDecorationLine;
 use style_traits::{CSSPixel as StyloCSSPixel, DevicePixel as StyloDevicePixel};
 use webrender_api::units::{
-    DeviceIntSize, DevicePixel, LayoutPixel, LayoutPoint, LayoutRect, LayoutSideOffsets, LayoutSize,
+    DeviceIntSize, DevicePixel, LayoutPixel, LayoutRect, LayoutSideOffsets, LayoutSize,
 };
 use webrender_api::{
     self as wr, BorderDetails, BorderRadius, BorderSide, BoxShadowClipMode, BuiltDisplayList,
@@ -56,6 +54,7 @@ use webrender_api::{
     PropertyBinding, PropertyBindingKey, RasterSpace, SpatialId, StackingContextFlags,
     TransformStyle, units,
 };
+use wr::LineOrientation;
 use wr::units::LayoutVector2D;
 
 use crate::context::{ImageResolver, ResolvedImage};
@@ -63,8 +62,7 @@ use crate::display_list::background::BackgroundPainter;
 use crate::display_list::conversions::FilterToWebRender;
 pub(crate) use crate::display_list::conversions::ToWebRender;
 use crate::display_list::paint_traversal::{PaintTraversal, PaintTraversalHandler, TraversalState};
-use crate::flow::inline::line_height_for_style;
-use crate::flow::inline::text_run::get_font_for_first_font_for_style;
+use crate::flow::inline::TypesetOrientation;
 use crate::fragment_tree::{
     BackgroundMode, BaseFragment, BoxFragment, BoxFragmentWithStyle,
     CumulativeContentRectCalculation, Fragment, FragmentFlags, FragmentStatus, FragmentTree,
@@ -145,9 +143,6 @@ pub(crate) struct DisplayListBuilder<'a> {
     /// display list.
     clip_map: Vec<ClipChainId>,
 
-    /// Exclusive masks for this list, not yet uploaded to the renderer.
-    clip_masks: Vec<DisplayListClipMask>,
-
     /// An [`ImageResolver`] to use during display list construction.
     image_resolver: Arc<ImageResolver>,
 
@@ -176,14 +171,6 @@ pub(crate) struct DisplayListBuilder<'a> {
     /// Glyphs of the text fragment being built, reused across fragments to avoid
     /// an allocation per fragment.
     glyph_buffer: Vec<GlyphInstance>,
-
-    /// Connected DOM nodes with non-passive `wheel` listeners whose hit-test
-    /// items should be tagged with `HIT_TEST_FLAG_NON_PASSIVE_WHEEL`.
-    non_passive_wheel_nodes: &'a FxHashSet<OpaqueNode>,
-
-    /// The font context used to resolve font metrics for caret geometry that is
-    /// not attached to a text fragment.
-    font_context: &'a FontContext,
 }
 
 struct InspectorHighlight {
@@ -236,13 +223,7 @@ impl DisplayListBuilder<'_> {
         paint_timing_handler: &mut PaintTimingHandler,
         reflow_statistics: &mut ReflowStatistics,
         frame_focused: bool,
-        non_passive_wheel_nodes: &FxHashSet<OpaqueNode>,
-        font_context: &FontContext,
-    ) -> (
-        BuiltDisplayList,
-        Option<(Vec<(ScrollTreeNodeId, LayoutVector2D)>, f32, f32)>,
-        Vec<DisplayListClipMask>,
-    ) {
+    ) -> BuiltDisplayList {
         // Build the rest of the display list which inclues all of the WebRender primitives.
         let paint_info = &mut stacking_context_tree.paint_info;
         let pipeline_id = paint_info.pipeline_id;
@@ -279,7 +260,6 @@ impl DisplayListBuilder<'_> {
             inspector_highlight: highlighted_dom_node.map(InspectorHighlight::for_node),
             paint_body_background: true,
             clip_map: Default::default(),
-            clip_masks: Vec::new(),
             image_resolver,
             device_pixel_ratio,
             paint_timing_handler,
@@ -289,8 +269,6 @@ impl DisplayListBuilder<'_> {
             shell_background_color,
             frame_focused,
             glyph_buffer: Vec::new(),
-            non_passive_wheel_nodes,
-            font_context,
         };
 
         // Clear any caret color from previous display list constructions.
@@ -315,118 +293,10 @@ impl DisplayListBuilder<'_> {
             (0, 0), /* tag */
         );
 
-        let root_scroll_node_id = builder.paint_info.root_scroll_node_id;
-        let viewport_layout_size = builder.paint_info.viewport_details.layout_size();
-        let (cull_rects, cull_thresholds) = if highlighted_dom_node.is_none() &&
-            viewport_layout_size.width > 0.0 &&
-            viewport_layout_size.height > 0.0
-        {
-            let scroll_tree = &builder.paint_info.scroll_tree;
-            let scroll_offset = scroll_tree
-                .get_node(root_scroll_node_id)
-                .offset()
-                .unwrap_or_default();
-            // Hysteresis quick win (mega-audit paint P1-4): the rebuild trigger
-            // is margin*0.5, so 2x vh margins force a full display-list rebuild
-            // every 1x vh of scroll — periodic 8-25ms hitch spikes on long feeds.
-            // 3x vh margins move the trigger to 1.5x vh and enlarge the retained
-            // window, at the cost of more upfront raster outside the viewport.
-            let margin_x = (viewport_layout_size.width * 1.0).max(800.0);
-            let margin_y = (viewport_layout_size.height * 3.0).max(2400.0);
-            let root_cull_rect = PhysicalRect::new(
-                PhysicalPoint::new(
-                    Au::from_f32_px(scroll_offset.x - margin_x),
-                    Au::from_f32_px(scroll_offset.y - margin_y),
-                ),
-                PhysicalSize::new(
-                    Au::from_f32_px(viewport_layout_size.width + margin_x * 2.0),
-                    Au::from_f32_px(viewport_layout_size.height + margin_y * 2.0),
-                ),
-            );
-            let mut cull_rects = vec![None; scroll_tree.nodes.len()];
-            if root_scroll_node_id.index < cull_rects.len() {
-                cull_rects[root_scroll_node_id.index] = Some(root_cull_rect);
-                // Propagate the viewport cull rect into descendant Scroll/overflow
-                // frames (skipping ReferenceFrame and Sticky subtrees conservatively).
-                let mut stack = vec![root_scroll_node_id];
-                while let Some(parent_id) = stack.pop() {
-                    let Some(parent_cull_rect) = cull_rects[parent_id.index] else {
-                        continue;
-                    };
-                    for &child_id in &scroll_tree.get_node(parent_id).children {
-                        if child_id.index >= cull_rects.len() {
-                            continue;
-                        }
-                        if let paint_api::display_list::SpatialTreeNodeInfo::Scroll(ref info) =
-                            scroll_tree.get_node(child_id).info
-                        {
-                            let offset = crate::geom::PhysicalVec::new(
-                                Au::from_f32_px(info.offset.x),
-                                Au::from_f32_px(info.offset.y),
-                            );
-                            cull_rects[child_id.index] = Some(parent_cull_rect.translate(offset));
-                            stack.push(child_id);
-                        }
-                    }
-                }
-            }
-            (cull_rects, Some((margin_x * 0.5, margin_y * 0.5)))
-        } else {
-            (Vec::new(), None)
-        };
-
-        let culled_nodes = PaintTraversal::traverse_with_cull_rects(
-            &stacking_context_tree.root_stacking_context,
-            &mut builder,
-            cull_rects,
-        );
+        PaintTraversal::traverse(&stacking_context_tree.root_stacking_context, &mut builder);
         builder.paint_dom_inspector_highlight();
 
-        let culled_origins = cull_thresholds.and_then(|(thresh_x, thresh_y)| {
-            let origins: Vec<(ScrollTreeNodeId, LayoutVector2D)> = culled_nodes
-                .into_iter()
-                .enumerate()
-                .filter_map(|(index, was_culled)| {
-                    if !was_culled {
-                        return None;
-                    }
-                    let node_id = ScrollTreeNodeId { index };
-                    let offset =
-                        Self::cumulative_scroll_offset(&builder.paint_info.scroll_tree, node_id);
-                    Some((node_id, offset))
-                })
-                .collect();
-            if origins.is_empty() {
-                None
-            } else {
-                Some((origins, thresh_x, thresh_y))
-            }
-        });
-
-        let clip_masks = std::mem::take(&mut builder.clip_masks);
-        (webrender_display_list_builder.end().1, culled_origins, clip_masks)
-    }
-
-    /// Sum of scroll offsets along the ancestor chain from `node_id` up to the root
-    /// of `scroll_tree`. Used by Lever C culling invalidation so that scrolling any
-    /// ancestor (e.g. the root page) or combining outer + inner scroll deltas triggers
-    /// a display-list rebuild before culled content can enter the viewport.
-    pub(crate) fn cumulative_scroll_offset(
-        scroll_tree: &paint_api::display_list::ScrollTree,
-        mut node_id: ScrollTreeNodeId,
-    ) -> LayoutVector2D {
-        let mut total = LayoutVector2D::zero();
-        while node_id.index < scroll_tree.nodes.len() {
-            let node = scroll_tree.get_node(node_id);
-            if let Some(offset) = node.offset() {
-                total += offset;
-            }
-            match node.parent {
-                Some(parent_id) if parent_id != node_id => node_id = parent_id,
-                _ => break,
-            }
-        }
-        total
+        webrender_display_list_builder.end().1
     }
 
     fn wr(&mut self) -> &mut wr::DisplayListBuilder {
@@ -479,16 +349,11 @@ impl DisplayListBuilder<'_> {
 
             mapping.push(match &node.info {
                 SpatialTreeNodeInfo::ReferenceFrame(info) => {
-                    let transform = *info.transform.to_transform();
-                    let property_binding = match info.transform_animation_binding {
-                        Some(key) => PropertyBinding::Binding(key, transform),
-                        None => PropertyBinding::Value(transform),
-                    };
                     let spatial_id = self.wr().push_reference_frame(
                         info.origin,
                         *parent_spatial_node_id,
                         info.transform_style,
-                        property_binding,
+                        PropertyBinding::Value(*info.transform.to_transform()),
                         info.kind,
                     );
                     self.wr().pop_reference_frame();
@@ -538,46 +403,7 @@ impl DisplayListBuilder<'_> {
         );
 
         let spatial_id = self.spatial_id(clip.parent_scroll_node_id);
-        let new_clip_id = if let Some((ref points, evenodd)) = clip.polygon {
-            // Polygon clip-path. Webrender consumes image masks but does not
-            // rasterize polygons itself (inc-103 correction), so layout rasterizes
-            // the polygon coverage into an alpha mask and attaches it to this
-            // display list. Coverage outside the polygon is transparent; inside opaque.
-            match rasterize_polygon_clip_mask(points, clip.rect, evenodd).and_then(
-                |(width, height, rgba)| {
-                    let key = self.image_resolver.image_cache.get_image_key()?;
-                    self.clip_masks.push(DisplayListClipMask {
-                        key,
-                        descriptor: wr::ImageDescriptor::new(
-                            width,
-                            height,
-                            wr::ImageFormat::RGBA8,
-                            wr::ImageDescriptorFlags::empty(),
-                        ),
-                        pixels: GenericSharedMemory::from_vec(rgba),
-                    });
-                    Some(key)
-                },
-            ) {
-                Some(image) => {
-                    let image_mask = webrender_api::ImageMask {
-                        image,
-                        rect: clip.rect,
-                    };
-                    self.wr().define_clip_image_mask(
-                        spatial_id,
-                        image_mask,
-                        &[],
-                        webrender_api::FillRule::Nonzero,
-                    )
-                },
-                None => {
-                    // Mask upload unavailable: degrade to the bounding rect (loose
-                    // but strictly better than no clipping at all).
-                    self.wr().define_clip_rect(spatial_id, clip.rect)
-                },
-            }
-        } else if clip.radii.is_zero() {
+        let new_clip_id = if clip.radii.is_zero() {
             self.wr().define_clip_rect(spatial_id, clip.rect)
         } else {
             self.wr().define_clip_rounded_rect(
@@ -625,7 +451,6 @@ impl DisplayListBuilder<'_> {
             rect,
             parent_scroll_node_id: state.spatial_id,
             parent_clip_id: state.clip_id,
-            polygon: None,
         }))
     }
 
@@ -1145,101 +970,17 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
             .clip
             .translate(containing_block.origin.to_vector())
             .to_webrender();
-        let mut common = self.common_properties(state, clip, &style);
-
-        // sec-spec-comp-1: planar video repaints at frame rate — without a
-        // compositor surface, every frame invalidates and re-rasterizes the
-        // overlapping 512x512 picture-cache tiles (player chrome included).
-        // `yuv_uv_key` is the exact video signal (only media fragments carry
-        // chroma plane keys). WebRender auto-demotes the flag to a normal
-        // picture-cache draw when clips/effects prevent surface promotion,
-        // so setting it unconditionally here is a safe no-op in those cases.
-        // Canvas promotion is a documented follow-up — canvas fragments share
-        // the plain-image path and need a type tag plumbed from replaced.rs.
-        const MIN_SURFACE_AREA_PX: f32 = 64.0 * 64.0;
-        if fragment.yuv_uv_key.is_some() &&
-            rect.size().width * rect.size().height >= MIN_SURFACE_AREA_PX
-        {
-            common.flags |= wr::PrimitiveFlags::PREFER_COMPOSITOR_SURFACE;
-        }
+        let common = self.common_properties(state, clip, &style);
 
         if let Some(image_key) = fragment.image_key {
-            if let Some(uv_key) = fragment.yuv_uv_key {
-                // Planar video: webrender converts YUV to RGB in its
-                // brush shader during rasterization. HD video is BT.709
-                // limited-range in practice; see the colorspace caveat in
-                // docs/video-compositing-scoping.md.
-                // PlanarYCbCr (all-R8 planes) rather than NV12 (RG8 chroma):
-                // RG8 panics webrender's shared texture cache (sec1zt).
-                let yuv_data = if let Some(v_key) = fragment.yuv_v_key {
-                    wr::YuvData::PlanarYCbCr(image_key, uv_key, v_key)
-                } else {
-                    wr::YuvData::NV12(image_key, uv_key)
-                };
-                self.wr().push_yuv_image(
-                    &common,
-                    rect,
-                    yuv_data,
-                    wr::ColorDepth::Color8,
-                    wr::YuvColorSpace::Rec709,
-                    wr::ColorRange::Limited,
-                    image_rendering,
-                );
-            } else {
-                self.wr().push_image(
-                    &common,
-                    rect,
-                    image_rendering,
-                    wr::AlphaType::PremultipliedAlpha,
-                    image_key,
-                    wr::ColorF::WHITE,
-                );
-            }
-
-            if *pixels::IMGMEM_ENABLED {
-                // Verdict against the CURRENT scroll position — rebuilds
-                // happen mid-scroll (lazy images, DOM mutations), and an
-                // unscrolled verdict would transiently unprotect the images
-                // actually on screen until the next scroll event, exposing
-                // them to eviction. Scroll offsets live in the same
-                // paint_info the builder already carries.
-                let viewport_h = self.paint_info.viewport_details.size.height;
-                let scroll_y = self
-                    .paint_info
-                    .scroll_tree
-                    .scroll_offsets()
-                    .values()
-                    .map(|offset| offset.y)
-                    .fold(0.0f32, f32::max);
-                let tight = viewport_h;
-                let wide = viewport_h * 2.0;
-                let near = rect.max.y > scroll_y - tight &&
-                    rect.min.y < scroll_y + viewport_h + tight;
-                let protected = rect.max.y > scroll_y - wide &&
-                    rect.min.y < scroll_y + viewport_h + wide;
-                let mut registry = pixels::IMAGE_GEOMETRY.write().unwrap();
-                // The same image key can be painted by several fragments
-                // (repeated avatars/icons). Last-write-wins would let an
-                // offscreen copy unprotect the visible one — merge
-                // conservatively: protected/near if ANY copy qualifies.
-                match registry.entry(image_key) {
-                    std::collections::hash_map::Entry::Occupied(mut e) => {
-                        let r = e.get_mut();
-                        r.pipeline_id = self.paint_info.pipeline_id;
-                        r.content_rect = [rect.min.x, rect.min.y, rect.max.x, rect.max.y];
-                        r.near_viewport |= near;
-                        r.eviction_protected |= protected;
-                    },
-                    std::collections::hash_map::Entry::Vacant(e) => {
-                        e.insert(pixels::ImageGeometryRecord {
-                            pipeline_id: self.paint_info.pipeline_id,
-                            content_rect: [rect.min.x, rect.min.y, rect.max.x, rect.max.y],
-                            near_viewport: near,
-                            eviction_protected: protected,
-                        });
-                    },
-                }
-            }
+            self.wr().push_image(
+                &common,
+                rect,
+                image_rendering,
+                wr::AlphaType::PremultipliedAlpha,
+                image_key,
+                wr::ColorF::WHITE,
+            );
 
             if self
                 .paint_timing_handler
@@ -1390,19 +1131,10 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
             &fragment,
             self.fragment_tree.initial_containing_block.origin,
         );
-        // css-backgrounds-3: the canvas's background positioning area is the
-        // initial containing block (viewport), not the root fragment's own
-        // box. Without this override, gradient geometry derives from the root
-        // fragment's padding rect — degenerate for empty/small-content pages,
-        // compressing gradients into tiny repeated tiles or nothing at all.
-        let positioning_area = self
-            .fragment_tree
-            .initial_containing_block
-            .to_webrender();
         let painter = BackgroundPainter {
             style: &source_style,
             painting_area_override: Some(painting_area),
-            positioning_area_override: Some(positioning_area),
+            positioning_area_override: None,
         };
         fragment_builder.build_background_image(self, state, &painter);
     }
@@ -1468,69 +1200,68 @@ impl InspectorHighlight {
 }
 
 impl Fragment {
+    /// Build the display list components of a text fragment.
+    ///
+    /// The order of painting text components (CSS Text Decoration Module Level 3) is:
+    /// shadows, underline, overline, text, text-emphasis, and then line-through.
     fn build_display_list_for_text_fragment(
         fragment: &TextFragment,
         builder: &mut DisplayListBuilder,
         state: &TraversalState,
         line_box_rect: &PhysicalRect<Au>,
     ) {
-        // NB: The order of painting text components (CSS Text Decoration Module Level 3) is:
-        // shadows, underline, overline, text, text-emphasis, and then line-through.
+        let parent_style = fragment.style();
+        let typographic_mode = parent_style.typographic_mode();
+        let metrics = fragment.font.metrics(typographic_mode);
         let rect = fragment.base.rect().translate(state.origin.to_vector());
-        let sideways = fragment.style().writing_mode.is_sideways();
-        // Runs rotated by `text-orientation` in vertical writing modes position
-        // exactly like `sideways-rl` text: the bitmaps carry the rotation in
-        // the font instance and the advances progress downwards.
-        let rotated = sideways || fragment.rotates_in_vertical;
-        let upright_vertical = !rotated && fragment.style().writing_mode.is_vertical();
-        let clockwise = rotated &&
-            (fragment.rotates_in_vertical || !fragment.style().writing_mode.is_vertical_lr());
-        let mut baseline_origin = rect.origin;
-        if upright_vertical {
-            // Upright vertical text: the central baseline runs down the middle
-            // of the fragment's cross size. Glyphs are drawn unrotated and
-            // centered on it per-glyph in `collect_glyphs_oriented`; the first
-            // glyph's alphabetic baseline sits one horizontal ascent below the
-            // fragment's inline-start (its physical top).
-            baseline_origin.x += rect.size.width / 2;
-            baseline_origin.y += fragment.font.horizontal_metrics().ascent;
-        } else if rotated {
-            // The baseline rotates with the writing mode. For `sideways-rl` the
-            // inline progression goes downwards: the first glyph is at the fragment
-            // top and the ascent direction points right. For `sideways-lr` the
-            // inline progression goes upwards: the first glyph is at the fragment
-            // bottom and the ascent direction points left.
-            if clockwise {
-                baseline_origin.x += fragment.font.horizontal_metrics().descent;
-            } else {
-                baseline_origin.x += rect.size.width - fragment.font.horizontal_metrics().descent;
-                baseline_origin.y += rect.size.height;
-            }
-        } else {
-            baseline_origin.y += fragment.font.horizontal_metrics().ascent;
-        }
+        let orientation = fragment.orientation;
 
-        let orientation = match (rotated, clockwise, upright_vertical) {
-            (_, _, true) => SidewaysOrientation::Upright,
-            (false, _, false) => SidewaysOrientation::None,
-            (true, true, false) => SidewaysOrientation::Clockwise,
-            (true, false, false) => SidewaysOrientation::CounterClockwise,
-        };
-        let vertical_advance = if upright_vertical {
-            fragment.font.vertical_metrics().average_advance
+        // This is the calculation of the baseline of the entire `TextRun`. In vertical typographic
+        // mode this baseline is *always* the central baseline.
+        let mut text_run_baseline_origin = orientation.line_left_and_line_over_corner(&rect) +
+            orientation.line_under_offset_to_physical(metrics.ascent);
+        let inline_size = if orientation == TypesetOrientation::Horizontal {
+            rect.width()
         } else {
-            Au::zero()
+            rect.height()
         };
+        let text_run_baseline = Box2D::from_points([
+            text_run_baseline_origin,
+            text_run_baseline_origin + orientation.line_right_advance_to_physical(inline_size),
+        ]);
+
+        // The baseline for this fragment might be different from the baseline of the entire
+        // `TextRun`. If the line was laid out in a vertical writing mode with `text-orientation:
+        // mixed` and this fragment contains glyphs rotated sideways clockwise, we need to move the
+        // baseline to the alphabetic baseline.
+        //
+        // This *only* happens when:
+        //  - The writing mode is either `vertical-rl` / `vertical-lr`.
+        //  - The text is composed of characters with a rotated vertical orientation Unicode
+        //    property (e.g. Latin text).
+        //
+        // `sideways-rl` / `sideways-lr` *always* use the baseline from the horizontal typographic
+        // mode so they do not need adjustment even if `text-orientation` is `mixed`.
+        //
+        // `fragment_baseline` is used to position glyphs and `text_run_baseline` is used to
+        // position text decorations which should be continuous across the entire `TextRun`. That is
+        // why this code does not adjust `text_run_baseline`.
+        if orientation == TypesetOrientation::VerticalSidewaysRight &&
+            typographic_mode == TypographicMode::Vertical
+        {
+            text_run_baseline_origin +=
+                Vector2D::new(fragment.font.vertical_baselines().alphabetic, Au::zero());
+        };
+
         let shaped_text_slice = fragment.shaped_text_slice.as_ref();
         let largest_advance = shaped_text_slice
             .map(|shaped_text_slice| {
-                collect_glyphs_oriented(
+                collect_glyphs(
                     &mut builder.glyph_buffer,
                     shaped_text_slice,
-                    baseline_origin,
-                    fragment.justification_adjustment,
+                    text_run_baseline_origin,
                     orientation,
-                    vertical_advance,
+                    fragment.justification_adjustment,
                 )
             })
             .unwrap_or_default();
@@ -1541,22 +1272,16 @@ impl Fragment {
             return;
         };
 
-        let parent_style = fragment.style();
         // Gecko gets the text bounding box based on the ink overflow bounds. Since
         // we don't need to calculate this yet (as we do not implement `contain:
         // paint`), we just need to make sure these boundaries are big enough to
         // contain the inked portion of the glyphs. We assume that the descent and
         // ascent are big enough and then just expand the advance-based boundaries by
-        // twice the size of the biggest advance in the advance dimention.
-        // Upright vertical glyphs advance downwards by their vertical advance,
-        // which the horizontal-advance-sized fragment does not yet account for,
-        // so inflate the ink bounds along the vertical axis as well.
-        let glyph_bounds = if upright_vertical {
-            rect.inflate(largest_advance * 2, vertical_advance * 2)
-        } else {
-            rect.inflate(largest_advance * 2, Au::zero())
-        }
-        .to_webrender();
+        // twice the size of the biggest advance in the advance dimension.
+        let inflation = orientation.line_right_advance_to_physical(largest_advance * 2);
+        let glyph_bounds = rect
+            .inflate(inflation.x.abs(), inflation.y.abs())
+            .to_webrender();
         let common = builder.common_properties(state, glyph_bounds, &parent_style);
 
         // Shadows. According to CSS-BACKGROUNDS, text shadows render in *reverse* order (front to
@@ -1583,12 +1308,11 @@ impl Fragment {
             TextDecorationLine::GRAMMAR_ERROR,
             TextDecorationLine::OVERLINE,
         ] {
-            Self::build_display_list_for_text_decoration_line(
+            fragment.build_text_decoration_line(
                 state,
-                &parent_style,
                 builder,
-                rect,
-                fragment.font.horizontal_metrics(),
+                &text_run_baseline,
+                metrics,
                 decoration,
             );
         }
@@ -1646,164 +1370,16 @@ impl Fragment {
             }
         }
 
-        Self::build_display_list_for_text_decoration_line(
+        fragment.build_text_decoration_line(
             state,
-            &parent_style,
             builder,
-            rect,
-            fragment.font.horizontal_metrics(),
+            &text_run_baseline,
+            metrics,
             TextDecorationLine::LINE_THROUGH,
         );
 
         if !shadows.0.is_empty() {
             builder.wr().pop_all_shadows();
-        }
-    }
-
-    fn build_display_list_for_text_decoration_line(
-        state: &TraversalState,
-        parent_style: &ServoArc<ComputedValues>,
-        builder: &mut DisplayListBuilder,
-        rect: PhysicalRect<Au>,
-        font_metrics: &FontMetrics,
-        text_decoration_line: TextDecorationLine,
-    ) {
-        if state.text_decorations.is_empty() {
-            return;
-        }
-
-        let font_size = parent_style.get_font().font_size;
-        let dppx = builder.device_pixel_ratio.get();
-        let resolve_thickness = |thickness: &TextDecorationThickness| -> Au {
-            let resolved = match thickness {
-                TextDecorationThickness::LengthPercentage(length_percentage) => {
-                    length_percentage.resolve(font_size.computed_size.0).px()
-                },
-                TextDecorationThickness::Auto | TextDecorationThickness::FromFont => {
-                    font_metrics.underline_size.to_f32_px()
-                },
-            };
-
-            // If zero, return zero.
-            // Else round down to the nearest physical pixel; floor at 1 physical pixel.
-            // See: <https://drafts.csswg.org/css-values-4/#snap-as-a-line-width>
-            if resolved == 0.0 {
-                Au::zero()
-            } else {
-                Au::from_f32_px((resolved * dppx).floor().max(1.0) / dppx)
-            }
-        };
-
-        for text_decoration in state.text_decorations.iter() {
-            if !text_decoration.line.contains(text_decoration_line) {
-                continue;
-            }
-
-            let (color, style, y_offset, height) = match text_decoration_line {
-                // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-underline>
-                TextDecorationLine::UNDERLINE => (
-                    text_decoration.color,
-                    text_decoration.style,
-                    underline_position(font_metrics, text_decoration.underline_offset),
-                    resolve_thickness(&text_decoration.thickness),
-                ),
-                // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-spelling-error>
-                //
-                // From <https://drafts.csswg.org/css-text-decor-4/#text-decoration-line-property>
-                // > When spelling-error or grammar-error apply, the user agent must disregard the other
-                // > sub-properties of text-decoration, as well any other properties typically affecting
-                // > the appearance of line decorations (such as text-underline-position, color, stroke,
-                // > or fill) when rendering these decorations. However, the user agent may take into
-                // > account the accent-color property.
-                //
-                // This is why color and style are ignored here and for grammar errors.
-                TextDecorationLine::SPELLING_ERROR => (
-                    AbsoluteColor::srgb_legacy(255, 0, 0, 1.0),
-                    ComputedTextDecorationStyle::Wavy,
-                    font_metrics.ascent - font_metrics.underline_offset,
-                    resolve_thickness(&TextDecorationThickness::Auto),
-                ),
-                // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-grammar-error>
-                TextDecorationLine::GRAMMAR_ERROR => (
-                    AbsoluteColor::srgb_legacy(0, 128, 0, 1.0),
-                    ComputedTextDecorationStyle::Wavy,
-                    font_metrics.ascent - font_metrics.underline_offset,
-                    resolve_thickness(&TextDecorationThickness::Auto),
-                ),
-                // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-line-through>
-                TextDecorationLine::LINE_THROUGH => (
-                    text_decoration.color,
-                    text_decoration.style,
-                    font_metrics.ascent - font_metrics.strikeout_offset,
-                    resolve_thickness(&text_decoration.thickness),
-                ),
-                // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-overline>
-                TextDecorationLine::OVERLINE => (
-                    text_decoration.color,
-                    text_decoration.style,
-                    Au::zero(),
-                    resolve_thickness(&text_decoration.thickness),
-                ),
-                _ => unreachable!("Got unexpected text decoration line"),
-            };
-
-            if style == ComputedTextDecorationStyle::None {
-                continue;
-            }
-
-            let mut rect = rect;
-            rect.origin.y += y_offset;
-            rect.size.height = height;
-
-            let mut rect = rect.to_webrender();
-            let wavy_line_thickness = rect.height().ceil();
-            if style == ComputedTextDecorationStyle::Wavy {
-                rect = rect.inflate(0.0, wavy_line_thickness);
-            }
-
-            let common_properties = builder.common_properties(state, rect, parent_style);
-
-            // In Servo, text decorations can span multiple text fragments. In order to have dots,
-            // dashes, and wavy line segments match up between multiple fragments, this code extends
-            // the painting rect for the decoration types for which this matters to the origin. As
-            // the rectangle starts at the origin, all painted decorations will be in phase. As the
-            // clipping rectangle is left unchanged, the actual painted region remains the size of
-            // the original rectangle.
-            if matches!(
-                style,
-                ComputedTextDecorationStyle::Dotted |
-                    ComputedTextDecorationStyle::Dashed |
-                    ComputedTextDecorationStyle::Wavy,
-            ) {
-                rect.min.x = rect.min.x.min(0.0);
-            }
-
-            builder.wr().push_line(
-                &common_properties,
-                &rect,
-                wavy_line_thickness,
-                wr::LineOrientation::Horizontal,
-                &rgba(color),
-                style.to_webrender(),
-            );
-
-            if style == ComputedTextDecorationStyle::Double {
-                let half_height = (rect.height() / 2.0).floor().max(1.0);
-                let y_offset = match text_decoration_line {
-                    TextDecorationLine::OVERLINE => -rect.height() - half_height,
-                    _ => rect.height() + half_height,
-                };
-                let rect = rect.translate(Vector2D::new(0.0, y_offset));
-                let common_properties = builder.common_properties(state, rect, parent_style);
-                builder.wr().push_line(
-                    &common_properties,
-                    &rect,
-                    wavy_line_thickness,
-                    wr::LineOrientation::Horizontal,
-                    &rgba(color),
-                    style.to_webrender(),
-                );
-            }
         }
     }
 
@@ -1831,40 +1407,6 @@ impl Fragment {
         );
     }
 
-    fn push_caret_display_item(
-        builder: &mut DisplayListBuilder<'_>,
-        state: &TraversalState,
-        insertion_point_rect: LayoutRect,
-        parent_style: &ComputedValues,
-    ) {
-        let caret_color = match parent_style.get_caret_color().0 {
-            ColorOrAuto::Color(ref caret_color) => parent_style.resolve_color(caret_color),
-            ColorOrAuto::Auto => *parent_style.get_color(),
-        };
-        let insertion_point_common =
-            builder.common_properties(state, insertion_point_rect, parent_style);
-        let caret_color = rgba(caret_color);
-        let property_binding = if prefs::get().editing_caret_blink_time().is_some() {
-            // It's okay to always use the same property binding key for this pipeline, as
-            // there is currently only a single thing that animates in this way (the caret).
-            // This code should be updated if we ever add more paint-side animations.
-            let pipeline_id: PipelineId = builder.paint_info.pipeline_id.into();
-            let property_binding_key = PropertyBindingKey::new(pipeline_id.into());
-            builder.paint_info.caret_property_binding = Some((property_binding_key, caret_color));
-            PropertyBinding::Binding(property_binding_key, caret_color)
-        } else {
-            PropertyBinding::Value(caret_color)
-        };
-
-        builder.wr().push_rect_with_animation(
-            &insertion_point_common,
-            insertion_point_rect,
-            property_binding,
-        );
-    }
-
-    // TODO: This caret/text selection implementation currently does not account for vertical text
-    // and RTL text properly.
     fn build_display_list_for_text_selection(
         fragment: &TextFragment,
         builder: &mut DisplayListBuilder<'_>,
@@ -1899,82 +1441,16 @@ impl Fragment {
             return;
         }
 
-        let mut current_character_index = fragment.character_range_in_dom_node.start;
-        let mut current_advance = Au::zero();
-        let mut start_advance = None;
-        let mut end_advance = None;
-        if let Some(shaped_text_slice) = &fragment.shaped_text_slice {
-            for glyph in shaped_text_slice.glyphs() {
-                if current_character_index >= selection_character_range.start {
-                    start_advance = start_advance.or(Some(current_advance));
-                }
-
-                current_character_index += glyph.character_count();
-                current_advance += glyph.advance();
-                if glyph.char_is_word_separator() {
-                    current_advance += fragment.justification_adjustment;
-                }
-
-                if current_character_index <= selection_character_range.end {
-                    end_advance = Some(current_advance);
-                }
-            }
-        }
-
-        let start_x = start_advance.unwrap_or(current_advance);
-        let end_x = end_advance.unwrap_or(current_advance);
-
-        let fragment_rect = fragment.base.rect();
-        let fragment_origin =
-            (state.origin + fragment_rect.origin.to_vector()) + Vector2D::new(start_x, Au::zero());
-
-        let parent_style = fragment.style();
         if !selection_character_range.is_empty() {
-            let selection_rect = Rect::new(
-                Point2D::new(fragment_origin.x, line_box_rect.min_y()),
-                Size2D::new(end_x - start_x, line_box_rect.height()),
-            )
-            .to_webrender();
-
-            let unfocused_color = *UNFOCUSED_SELECTION_COLOR;
-            let selected_style = fragment.selected_style();
-            let selection_color = if builder.frame_focused {
-                selected_style
-                    .get_background_color()
-                    .as_absolute()
-                    .unwrap_or(&unfocused_color)
-            } else {
-                &unfocused_color
-            };
-
-            let selection_common = builder.common_properties(state, selection_rect, &parent_style);
-            builder
-                .wr()
-                .push_rect(&selection_common, selection_rect, rgba(*selection_color));
-
-            return;
+            fragment.build_text_selection_rectangle(
+                builder,
+                state,
+                selection_character_range,
+                line_box_rect,
+            );
+        } else {
+            fragment.build_text_selection_caret(builder, state, selection_character_range.start)
         }
-
-        if !fragment.run_data.paints_caret.load(Ordering::Relaxed) {
-            return;
-        }
-
-        // Never paint a caret when the WebView does not have system focus. This matches
-        // the behavior of other browsers.
-        if !builder.frame_focused {
-            return;
-        }
-
-        let insertion_point_rect = Rect::new(
-            fragment_origin,
-            Size2D::new(
-                INSERTION_POINT_LOGICAL_WIDTH,
-                fragment.font.horizontal_metrics().line_height,
-            ),
-        )
-        .to_webrender();
-
-        Self::push_caret_display_item(builder, state, insertion_point_rect, &parent_style);
     }
 }
 
@@ -2103,130 +1579,6 @@ impl<'a> BuilderForBoxFragment<'a> {
         maybe_clip
     }
 
-    fn build_empty_editable_caret(
-        &mut self,
-        builder: &mut DisplayListBuilder,
-        state: &TraversalState,
-    ) {
-        let Some(caret_state) = self.fragment.empty_editable_caret_state() else {
-            return;
-        };
-        if !caret_state.load(Ordering::Relaxed) || !builder.frame_focused {
-            return;
-        }
-
-        let style = self.fragment.style();
-        let font_metrics = get_font_for_first_font_for_style(&style, builder.font_context);
-        let mut line_height = font_metrics.as_ref().map_or_else(
-            || line_height_for_style(&style, &FontMetrics::default()),
-            |font| line_height_for_style(&style, font.metrics(FontMetricsType::Horizontal)),
-        );
-        if line_height <= Au::zero() {
-            line_height = style.get_font().font_size.computed_size().into();
-        }
-        let line_height = line_height.to_f32_px();
-
-        let content_rect = *self.content_rect();
-        let min_x = content_rect.min.x;
-        let max_x = content_rect.max.x;
-        let min_y = content_rect.min.y;
-        let max_y = content_rect.max.y;
-
-        let mut text_align_keyword = style.get_text_align();
-        text_align_keyword = match style.get_text_align_last() {
-            TextAlignLast::Auto if text_align_keyword == &TextAlignKeyword::Justify => {
-                &TextAlignKeyword::Start
-            },
-            TextAlignLast::Auto => text_align_keyword,
-            TextAlignLast::Start => &TextAlignKeyword::Start,
-            TextAlignLast::End => &TextAlignKeyword::End,
-            TextAlignLast::Left => &TextAlignKeyword::Left,
-            TextAlignLast::Right => &TextAlignKeyword::Right,
-            TextAlignLast::Center => &TextAlignKeyword::Center,
-            TextAlignLast::Justify => &TextAlignKeyword::Justify,
-        };
-        enum EmptyLineAlign {
-            Start,
-            Center,
-            End,
-        }
-        let align = match text_align_keyword {
-            TextAlignKeyword::Start | TextAlignKeyword::Justify => EmptyLineAlign::Start,
-            TextAlignKeyword::Center | TextAlignKeyword::MozCenter => EmptyLineAlign::Center,
-            TextAlignKeyword::End => EmptyLineAlign::End,
-            TextAlignKeyword::Left | TextAlignKeyword::MozLeft => {
-                if style.writing_mode.line_left_is_inline_start() {
-                    EmptyLineAlign::Start
-                } else {
-                    EmptyLineAlign::End
-                }
-            },
-            TextAlignKeyword::Right | TextAlignKeyword::MozRight => {
-                if style.writing_mode.line_left_is_inline_start() {
-                    EmptyLineAlign::End
-                } else {
-                    EmptyLineAlign::Start
-                }
-            },
-        };
-
-        let inline_size = if style.writing_mode.is_vertical() {
-            Au::from_f32_px(content_rect.height())
-        } else {
-            Au::from_f32_px(content_rect.width())
-        };
-        let text_indent = style
-            .get_inherited_text()
-            .text_indent
-            .length
-            .to_used_value(inline_size);
-        let inline_offset = match align {
-            EmptyLineAlign::Start => text_indent,
-            EmptyLineAlign::End => inline_size.max(text_indent),
-            EmptyLineAlign::Center => (inline_size + text_indent)
-                .scale_by(0.5)
-                .max(text_indent),
-        }
-        .to_f32_px();
-
-        let insertion_point_rect = if style.writing_mode.is_vertical() {
-            let y = if style.writing_mode.is_inline_tb() {
-                min_y + inline_offset
-            } else {
-                max_y - inline_offset
-            };
-            let (x, width) = if style.writing_mode.is_vertical_lr() {
-                (min_x, line_height)
-            } else {
-                (max_x - line_height, line_height)
-            };
-            Box2D::new(
-                Point2D::new(x, y - INSERTION_POINT_LOGICAL_WIDTH.to_f32_px()),
-                Point2D::new(x + width, y),
-            )
-        } else {
-            let x = if style.writing_mode.is_bidi_ltr() {
-                min_x + inline_offset
-            } else {
-                max_x - inline_offset
-            };
-            Box2D::new(
-                Point2D::new(x, min_y),
-                Point2D::new(
-                    x + INSERTION_POINT_LOGICAL_WIDTH.to_f32_px(),
-                    min_y + line_height,
-                ),
-            )
-        };
-
-        Fragment::push_caret_display_item(
-            builder,
-            state,
-            insertion_point_rect,
-            &style,
-        );
-    }
-
     fn build(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
         if self
             .fragment
@@ -2243,8 +1595,6 @@ impl<'a> BuilderForBoxFragment<'a> {
         if !self.fragment.is_table_grid_with_collapsed_borders() {
             self.build_border(builder, state);
         }
-        self.build_gap_rules(builder, state);
-        self.build_empty_editable_caret(builder, state);
 
         let overflow = self
             .fragment
@@ -2252,17 +1602,9 @@ impl<'a> BuilderForBoxFragment<'a> {
             .effective_overflow(self.fragment.base.flags);
         let scrolls_via_user_input =
             |overflow| matches!(overflow, ComputedOverflow::Scroll | ComputedOverflow::Auto);
-        let is_non_passive_wheel_node = !builder.non_passive_wheel_nodes.is_empty() &&
-            self.fragment
-                .base
-                .tag
-                .is_some_and(|tag| builder.non_passive_wheel_nodes.contains(&tag.node));
-        let is_scroll_container =
-            scrolls_via_user_input(overflow.x) || scrolls_via_user_input(overflow.y);
-        if (is_scroll_container || is_non_passive_wheel_node) &&
-            (is_non_passive_wheel_node ||
-                self.fragment.style().get_inherited_ui().pointer_events !=
-                    style::computed_values::pointer_events::T::None)
+        if (scrolls_via_user_input(overflow.x) || scrolls_via_user_input(overflow.y)) &&
+            self.fragment.style().get_inherited_ui().pointer_events !=
+                style::computed_values::pointer_events::T::None
         {
             let mut inner_state = state.clone();
             inner_state.spatial_id = self
@@ -2271,17 +1613,11 @@ impl<'a> BuilderForBoxFragment<'a> {
                 .unwrap_or(state.spatial_id);
             inner_state.clip_id = self.fragment.generated_clip_id().unwrap_or(state.clip_id);
 
-            let hit_rect = if is_scroll_container {
-                self.fragment.scrollable_overflow()
-            } else {
-                self.fragment
-                    .border_rect()
-                    .union(&self.fragment.scrollable_overflow())
-            };
             self.build_hit_test(
                 builder,
                 &inner_state,
-                hit_rect
+                self.fragment
+                    .scrollable_overflow()
                     .translate(self.containing_block_origin.to_vector())
                     .to_webrender(),
             );
@@ -2298,23 +1634,13 @@ impl<'a> BuilderForBoxFragment<'a> {
             .paint_info
             .external_scroll_id_for_scroll_tree_node(state.spatial_id);
 
-        let hit_flags = if !builder.non_passive_wheel_nodes.is_empty() &&
-            self.fragment
-                .base
-                .tag
-                .is_some_and(|tag| builder.non_passive_wheel_nodes.contains(&tag.node))
-        {
-            HIT_TEST_FLAG_NON_PASSIVE_WHEEL
-        } else {
-            0
-        };
         let common = builder.common_properties(state, rect, self.fragment.style());
         builder.wr().push_hit_test(
             common.clip_rect,
             common.clip_chain_id,
             common.spatial_id,
             common.flags,
-            (external_scroll_node_id.0, hit_flags), /* tag */
+            (external_scroll_node_id.0, 0), /* tag */
         );
     }
 
@@ -2405,7 +1731,7 @@ impl<'a> BuilderForBoxFragment<'a> {
         // the order that they are expected to be painted for table cells (where this feature
         // is used).
         if let BackgroundMode::Extra(ref extra_backgrounds) = self.fragment.background_mode {
-            for extra_background in extra_backgrounds.iter() {
+            for extra_background in extra_backgrounds {
                 let positioning_area = extra_background.rect;
                 let painter = BackgroundPainter {
                     style: &extra_background.style.borrow_mut(),
@@ -2736,945 +2062,6 @@ impl<'a> BuilderForBoxFragment<'a> {
         }
     }
 
-
-    /// Paint css-gaps-1 gap decorations (rules) for grid containers.
-    /// <https://drafts.csswg.org/css-gaps-1/#gap-decoration-painting>
-    /// Paint css-gaps-1 gap decorations (rules) for grid containers.
-    /// <https://drafts.csswg.org/css-gaps-1/#gap-decoration-painting>
-    fn build_gap_rules(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
-        use style::values::computed::column::{GapRuleBreak, GapRuleVisibilityItems};
-        use style::values::computed::BorderStyle as ComputedBorderStyle;
-        use style::values::generics::gap_rule::{
-            GenericGapList, GenericGapListItem, GenericGapRepeatCount,
-        };
-
-        let style = self.fragment.style();
-        let column = style.get_column();
-
-        let paint_columns = !gap_rule_painting::styles_all_none(&column.column_rule_style);
-        let paint_rows = !gap_rule_painting::styles_all_none(&column.row_rule_style);
-        if !paint_columns && !paint_rows {
-            return;
-        }
-
-    // Flex containers have no retained track structure: the gutter geometry
-    // is derived at paint time from the positioned item fragments instead.
-    let is_flex_container = matches!(
-        crate::style_ext::Display::from(style.get_box().display),
-        crate::style_ext::Display::GeneratingBox(
-            crate::style_ext::DisplayGeneratingBox::OutsideInside {
-                inside: crate::style_ext::DisplayInside::Flex,
-                ..
-            }
-        )
-    );
-
-    if is_flex_container && self.fragment.grid_info().is_none() {
-        self.build_flex_gap_rules(builder, state, &column);
-        return;
-    }
-
-    let Some(grid_info) = self.fragment.grid_info() else {
-        return;
-    };
-    let columns = &grid_info.info.columns.positions;
-    let rows = &grid_info.info.rows.positions;
-    if columns.len() < 2 && rows.len() < 2 {
-        return;
-    }
-
-        /// One logical gutter: a maximal run of physical gutter slots merged
-        /// across collapsed tracks.
-        struct LogicalGutter {
-            span_start: f32,
-            span_end: f32,
-            start_track: usize,
-            end_track: usize,
-        }
-
-        let compute_gutters = |
-            positions: &[taffy::Line<f32>],
-            collapsed: &[std::ops::Range<usize>],
-        | -> Vec<LogicalGutter> {
-            let is_collapsed =
-                |track: usize| collapsed.iter().any(|range| range.contains(&track));
-            let mut gutters = Vec::new();
-            let slot_count = positions.len().saturating_sub(1);
-            let mut slot = 0;
-            while slot < slot_count {
-                // Gutters separated only by collapsed (zero-size) tracks
-                // overlap: they merge into a single logical gutter consuming
-                // one gap decoration.
-                let mut end_slot = slot;
-                while end_slot + 1 < positions.len() && is_collapsed(end_slot + 1) {
-                    end_slot += 1;
-                    if end_slot >= slot_count {
-                        break;
-                    }
-                }
-                let end_slot = end_slot.min(slot_count - 1);
-                gutters.push(LogicalGutter {
-                    span_start: positions[slot].end,
-                    span_end: positions[end_slot + 1].start,
-                    start_track: slot,
-                    end_track: end_slot + 1,
-                });
-                slot = end_slot + 1;
-            }
-            gutters
-        };
-
-        let column_gutters = compute_gutters(columns, &grid_info.info.columns.collapsed_tracks);
-        let row_gutters = compute_gutters(rows, &grid_info.info.rows.collapsed_tracks);
-
-        // Item rectangles in border-box-relative physical coordinates,
-        // resolved from the items' grid line spans.
-        struct ItemRect {
-            x0: f32,
-            y0: f32,
-            x1: f32,
-            y1: f32,
-        }
-        let track_span = |positions: &[taffy::Line<f32>], start_line: u16, end_line: u16| -> Option<(f32, f32)> {
-            // Lines are 1-indexed; an item spanning lines [start, end)
-            // covers tracks start-1 ..= end-2.
-            let first_track = (start_line as usize).saturating_sub(1);
-            let last_track = (end_line as usize).saturating_sub(2);
-            if last_track < first_track || first_track >= positions.len() {
-                return None;
-            }
-            let last_track = last_track.min(positions.len() - 1);
-            Some((positions[first_track].start, positions[last_track].end))
-        };
-        let item_rects: Vec<ItemRect> = grid_info
-            .info
-            .items
-            .iter()
-            .filter_map(|item| {
-                let x = track_span(columns, item.column_start, item.column_end);
-                let y = track_span(rows, item.row_start, item.row_end);
-                x.zip(y).map(|((x0, x1), (y0, y1))| ItemRect { x0, y0, x1, y1 })
-            })
-            .collect();
-
-        let border_rect = self.border_rect;
-
-        // The extent of column rules spans the row tracks and vice versa.
-        let column_extent = rows
-            .first()
-            .zip(rows.last())
-            .map(|(first, last)| (first.start, last.end));
-        let row_extent = columns
-            .first()
-            .zip(columns.last())
-            .map(|(first, last)| (first.start, last.end));
-
-        // Crossing bands for a gutter: the junction bands are the
-        // cross-axis gutters' spans along this gutter's direction. For a
-        // column gutter the bands are the row gutters' vertical spans.
-        let row_bands: Vec<(f32, f32)> = row_gutters
-            .iter()
-            .map(|gutter| (gutter.span_start, gutter.span_end))
-            .collect();
-        let column_bands: Vec<(f32, f32)> = column_gutters
-            .iter()
-            .map(|gutter| (gutter.span_start, gutter.span_end))
-            .collect();
-
-        let item_tuples: Vec<(f32, f32, f32, f32)> = item_rects
-            .iter()
-            .map(|rect| (rect.x0, rect.y0, rect.x1, rect.y1))
-            .collect();
-
-        let col_widths = gap_rule_painting::expand_gap_values(&column.column_rule_width, column_gutters.len());
-        let col_styles = gap_rule_painting::expand_gap_values(&column.column_rule_style, column_gutters.len());
-        let col_colors = gap_rule_painting::expand_gap_values(&column.column_rule_color, column_gutters.len());
-        let row_widths = gap_rule_painting::expand_gap_values(&column.row_rule_width, row_gutters.len());
-        let row_styles = gap_rule_painting::expand_gap_values(&column.row_rule_style, row_gutters.len());
-        let row_colors = gap_rule_painting::expand_gap_values(&column.row_rule_color, row_gutters.len());
-
-        // Per-segment visibility: occupancy of the adjacent track within
-        // the segment's own span along the gutter.
-        let segment_visible = |
-            visibility: GapRuleVisibilityItems,
-            segment: (f32, f32),
-            along_columns: bool,
-            gutter: &LogicalGutter,
-            item_rects: &[(f32, f32, f32, f32)],
-            track_positions: &[taffy::Line<f32>],
-        | -> bool {
-            match visibility {
-                GapRuleVisibilityItems::All | GapRuleVisibilityItems::Normal => true,
-                GapRuleVisibilityItems::Around | GapRuleVisibilityItems::Between => {
-                    // An adjacent area is occupied when an item overlaps
-                    // the segment's span within the track on that side of
-                    // the gutter.
-                    let side_occupied = |track_index: usize| -> bool {
-                        let Some(track) = track_positions.get(track_index) else {
-                            return false;
-                        };
-                        item_rects.iter().any(|&(x0, y0, x1, y1)| {
-                            let (cross0, cross1, along0, along1) = if along_columns {
-                                (x0, x1, y0, y1)
-                            } else {
-                                (y0, y1, x0, x1)
-                            };
-                            // Item overlaps the adjacent track in the
-                            // cross dimension and the segment's span in
-                            // the along dimension.
-                            cross1 > track.start &&
-                                cross0 < track.end &&
-                                along1 > segment.0 &&
-                                along0 < segment.1
-                        })
-                    };
-                    let start_occupied = side_occupied(gutter.start_track);
-                    let end_occupied = side_occupied(gutter.end_track);
-                    match visibility {
-                        GapRuleVisibilityItems::Around => start_occupied || end_occupied,
-                        _ => start_occupied && end_occupied,
-                    }
-                },
-            }
-        };
-
-        #[allow(clippy::too_many_arguments)]
-        let paint_axis = |
-            builder: &mut DisplayListBuilder,
-            state: &TraversalState,
-            gutters: &[LogicalGutter],
-            extent: Option<(f32, f32)>,
-            cross_bands: &[(f32, f32)],
-            widths: &[app_units::Au],
-            styles: &[ComputedBorderStyle],
-            colors: &[style::values::computed::Color],
-            visibility: GapRuleVisibilityItems,
-            rule_break: GapRuleBreak,
-            insets: &gap_rule_painting::GapRuleInsets,
-            horizontal_rules: bool,
-            track_positions: &[taffy::Line<f32>],
-        | {
-            let Some((extent_start, extent_end)) = extent else {
-                return;
-            };
-            for (index, gutter) in gutters.iter().enumerate() {
-                if matches!(
-                    styles[index],
-                    ComputedBorderStyle::None | ComputedBorderStyle::Hidden
-                ) {
-                    continue;
-                }
-                let center = (gutter.span_start + gutter.span_end) / 2.0;
-                let gap_width = gutter.span_end - gutter.span_start;
-                let segments = gap_rule_painting::decoration_segments(
-                    extent_start,
-                    extent_end,
-                    cross_bands,
-                    gutter.span_start,
-                    gutter.span_end,
-                    !horizontal_rules,
-                    &item_tuples,
-                    rule_break,
-                );
-                for segment in segments {
-                    if !segment_visible(
-                        visibility,
-                        segment,
-                        !horizontal_rules,
-                        gutter,
-                        &item_tuples,
-                        track_positions,
-                    ) {
-                        continue;
-                    }
-                    // Apply rule-inset offsets: positive values inset the
-                    // decoration's endpoints inward (shrinking it), negative
-                    // values extend them outward into junctions. Percentages
-                    // resolve against the crossing gap width at junction
-                    // endpoints and zero at cap (container-edge) endpoints.
-                    let resolve_inset = |inset: &style::values::computed::column::GapRuleInsetValue,
-                                         at_cap: bool|
-                     -> f32 {
-                        use style::values::generics::gap_rule::GenericGapRuleInsetValue;
-                        match inset {
-                            GenericGapRuleInsetValue::OverlapJoin => 0.0,
-                            GenericGapRuleInsetValue::LengthPercentage(lp) => {
-                                let basis = if at_cap { 0.0 } else { gap_width };
-                                lp.resolve(style::values::computed::CSSPixelLength::new(basis)).px()
-                            },
-                        }
-                    };
-                    let start_at_cap = segment.0 <= extent_start;
-                    let end_at_cap = segment.1 >= extent_end;
-                    let start_inset = resolve_inset(
-                        if start_at_cap { insets.cap_start } else { insets.junction_start },
-                        start_at_cap,
-                    );
-                    let end_inset = resolve_inset(
-                        if end_at_cap { insets.cap_end } else { insets.junction_end },
-                        end_at_cap,
-                    );
-                    let segment = (
-                        segment.0 + start_inset,
-                        segment.1 - end_inset,
-                    );
-                    if segment.1 <= segment.0 {
-                        continue;
-                    }
-                    gap_rule_painting::paint_segment(
-                        builder,
-                        state,
-                        border_rect,
-                        horizontal_rules,
-                        center,
-                        segment,
-                        widths[index].to_f32_px(),
-                        styles[index],
-                        style.resolve_color(&colors[index]),
-                        style,
-                    );
-                }
-            }
-        };
-
-        // rule-overlap controls which axis' rules paint on top;
-        // row-over-column (the initial value) paints rows last.
-        let rows_on_top = column.rule_overlap ==
-            style::values::computed::column::GapRuleOverlap::RowOverColumn;
-
-        if !rows_on_top {
-            paint_axis(
-                builder,
-                state,
-                &row_gutters,
-                row_extent,
-                &column_bands,
-                &row_widths,
-                &row_styles,
-                &row_colors,
-                column.row_rule_visibility_items,
-                column.row_rule_break,
-                &gap_rule_painting::GapRuleInsets {
-                    cap_start: &column.row_rule_inset_cap_start,
-                    cap_end: &column.row_rule_inset_cap_end,
-                    junction_start: &column.row_rule_inset_junction_start,
-                    junction_end: &column.row_rule_inset_junction_end,
-                },
-                true,
-                rows,
-            );
-        }
-        paint_axis(
-            builder,
-            state,
-            &column_gutters,
-            column_extent,
-            &row_bands,
-            &col_widths,
-            &col_styles,
-            &col_colors,
-            column.column_rule_visibility_items,
-            column.column_rule_break,
-            &gap_rule_painting::GapRuleInsets {
-                cap_start: &column.column_rule_inset_cap_start,
-                cap_end: &column.column_rule_inset_cap_end,
-                junction_start: &column.column_rule_inset_junction_start,
-                junction_end: &column.column_rule_inset_junction_end,
-            },
-            false,
-            columns,
-        );
-        if rows_on_top {
-            paint_axis(
-                builder,
-                state,
-                &row_gutters,
-                row_extent,
-                &column_bands,
-                &row_widths,
-                &row_styles,
-                &row_colors,
-                column.row_rule_visibility_items,
-                column.row_rule_break,
-                &gap_rule_painting::GapRuleInsets {
-                    cap_start: &column.row_rule_inset_cap_start,
-                    cap_end: &column.row_rule_inset_cap_end,
-                    junction_start: &column.row_rule_inset_junction_start,
-                    junction_end: &column.row_rule_inset_junction_end,
-                },
-                true,
-                rows,
-            );
-        }
-    }
-
-
-    /// Paint css-gaps-1 gap decorations for flex containers. Unlike grid,
-    /// flex retains no track structure after layout, so the gutter geometry
-    /// is derived from the positioned item fragments: items cluster into
-    /// lines by cross-axis overlap, gutters form between adjacent items
-    /// within each line, and gutters form between consecutive line bands.
-    /// Every flex gutter is flanked by items by construction, so
-    /// rule-visibility-items is trivially satisfied, and rule-break: normal
-    /// behaves as none in flex containers, so decorations are continuous.
-    /// <https://drafts.csswg.org/css-gaps-1/#gap-decoration-painting>
-    fn build_flex_gap_rules(
-        &mut self,
-        builder: &mut DisplayListBuilder,
-        state: &TraversalState,
-        column: &style::properties::style_structs::Column,
-    ) {
-        use style::values::computed::BorderStyle as ComputedBorderStyle;
-
-        let style = self.fragment.style();
-
-        // Collect the item fragments' border rectangles. Children rects
-        // are relative to the container's content box.
-        let mut items: Vec<(f32, f32, f32, f32)> = Vec::new();
-        for child in self.fragment.children.iter() {
-            let box_fragment = match child {
-                crate::fragment_tree::Fragment::Box(box_fragment) => box_fragment,
-                _ => continue,
-            };
-            let rect = box_fragment.border_rect();
-            items.push((
-                rect.origin.x.to_f32_px(),
-                rect.origin.y.to_f32_px(),
-                rect.max_x().to_f32_px(),
-                rect.max_y().to_f32_px(),
-            ));
-        }
-        if items.len() < 2 {
-            return;
-        }
-
-        let content_rect = self.fragment.content_rect();
-        let content_width = content_rect.size.width.to_f32_px();
-        let content_height = content_rect.size.height.to_f32_px();
-
-        let row_direction = matches!(
-            style.get_position().flex_direction.clone(),
-            style::values::computed::position::FlexDirection::Row |
-                style::values::computed::position::FlexDirection::RowReverse
-        );
-
-        // Orient items as (main0, cross0, main1, cross1) so one clustering
-        // routine serves both flex directions.
-        let oriented: Vec<(f32, f32, f32, f32)> = items
-            .iter()
-            .map(|&(x0, y0, x1, y1)| {
-                if row_direction {
-                    (x0, y0, x1, y1)
-                } else {
-                    (y0, x0, y1, x1)
-                }
-            })
-            .collect();
-
-        // Cluster items into lines by cross-axis overlap.
-        let mut sorted = oriented.clone();
-        sorted.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
-        let mut lines: Vec<Vec<(f32, f32, f32, f32)>> = Vec::new();
-        let mut line_cross_end = f32::NEG_INFINITY;
-        for item in sorted {
-            if !lines.is_empty() && item.1 < line_cross_end {
-                lines.last_mut().expect("non-empty").push(item);
-                line_cross_end = line_cross_end.max(item.3);
-            } else {
-                line_cross_end = item.3;
-                lines.push(vec![item]);
-            }
-        }
-
-        struct Band {
-            cross_start: f32,
-            cross_end: f32,
-            items: Vec<(f32, f32, f32, f32)>,
-        }
-        let mut bands: Vec<Band> = lines
-            .into_iter()
-            .map(|line_items| Band {
-                cross_start: line_items
-                    .iter()
-                    .map(|item| item.1)
-                    .fold(f32::INFINITY, f32::min),
-                cross_end: line_items
-                    .iter()
-                    .map(|item| item.3)
-                    .fold(f32::NEG_INFINITY, f32::max),
-                items: line_items,
-            })
-            .collect();
-        bands.sort_by(|a, b| {
-            a.cross_start
-                .partial_cmp(&b.cross_start)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-
-        let content_main_size = if row_direction {
-            content_width
-        } else {
-            content_height
-        };
-        let content_cross_size = if row_direction {
-            content_height
-        } else {
-            content_width
-        };
-
-        /// A gutter in oriented space: positioned across [span_start,
-        /// span_end] in the axis perpendicular to its run, running along
-        /// [extent_start, extent_end].
-        struct OrientedGutter {
-            span_start: f32,
-            span_end: f32,
-            extent_start: f32,
-            extent_end: f32,
-            /// Bands along the gutter's extent where perpendicular gutters
-            /// abut it, forming visible T-intersections. Decorations break
-            /// at these bands under rule-break: intersection. The third
-            /// element is the placement-order index of a perpendicular
-            /// gutter forming the band, used to resolve the crossing
-            /// decoration's width for overlap-join.
-            junctions: Vec<(f32, f32, usize)>,
-        }
-
-        // Decoration values are assigned in placement order rather than
-        // visual order, so reversed directions iterate the geometrically
-        // sorted gutters backwards.
-        let raw_direction_reversed = matches!(
-            style.get_position().flex_direction.clone(),
-            style::values::computed::position::FlexDirection::RowReverse |
-                style::values::computed::position::FlexDirection::ColumnReverse
-        );
-        // In row-direction containers the placement order follows the
-        // inline direction: rtl composes with the reversal, flipping the
-        // effective iteration order.
-        let inline_rtl = row_direction &&
-            style.get_inherited_box().direction ==
-                style::computed_values::direction::T::Rtl;
-        let direction_reversed = raw_direction_reversed != inline_rtl;
-        let wrap_reversed =
-            style.get_position().flex_wrap.contains(
-                style::values::computed::FlexWrap::WRAP_REVERSE,
-            );
-
-        // Compute the within-line gutter spans of each band first, in
-        // geometric order, so the between-line gutters can derive their
-        // T-intersection junction bands from the abutting gutters of both
-        // adjacent lines.
-        let per_band_spans: Vec<Vec<(f32, f32)>> = bands
-            .iter()
-            .map(|band| {
-                let mut line_items = band.items.clone();
-                line_items.sort_by(|a, b| {
-                    a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
-                });
-                let mut spans = Vec::new();
-                for pair in line_items.windows(2) {
-                    let span_start = pair[0].2.min(pair[1].2);
-                    let span_end = pair[0].0.max(pair[1].0);
-                    if span_end >= span_start {
-                        spans.push((span_start, span_end));
-                    }
-                }
-                spans
-            })
-            .collect();
-
-        // Gutters between line bands run along the main axis. Their
-        // junction bands are the merged spans of the within-line gutters
-        // abutting them from either adjacent line.
-        let mut between_line_gutters: Vec<OrientedGutter> = Vec::new();
-        for index in 0..bands.len().saturating_sub(1) {
-            let span_start = bands[index].cross_end;
-            let span_end = bands[index + 1].cross_start;
-            if span_end < span_start {
-                continue;
-            }
-            // Attach the placement-order width index of each within-line
-            // gutter to its span: placement order iterates bands in band
-            // order and spans in geometric order, reversed within each
-            // band when the direction is reversed.
-            let mut junctions: Vec<(f32, f32, usize)> = Vec::new();
-            for line_index in [index, index + 1] {
-                let span_count = per_band_spans[line_index].len();
-                let base: usize = per_band_spans[..line_index]
-                    .iter()
-                    .map(|spans| spans.len())
-                    .sum();
-                for (geometric_position, span) in per_band_spans[line_index].iter().enumerate() {
-                    let position = if direction_reversed {
-                        span_count - 1 - geometric_position
-                    } else {
-                        geometric_position
-                    };
-                    junctions.push((span.0, span.1, base + position));
-                }
-            }
-            junctions.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-            let mut merged: Vec<(f32, f32, usize)> = Vec::new();
-            for span in junctions {
-                if let Some(last) = merged.last_mut() {
-                    if span.0 <= last.1 {
-                        last.1 = last.1.max(span.1);
-                        continue;
-                    }
-                }
-                merged.push(span);
-            }
-            between_line_gutters.push(OrientedGutter {
-                span_start,
-                span_end,
-                extent_start: 0.0,
-                extent_end: content_main_size,
-                junctions: merged,
-            });
-        }
-
-        if wrap_reversed {
-            between_line_gutters.reverse();
-        }
-
-        // Gutters between adjacent items within a line run along the cross
-        // axis, spanning their line's band. Lines are visited in placement
-        // order and items within each line in main-axis placement order.
-        let mut within_line_gutters: Vec<OrientedGutter> = Vec::new();
-        let band_order: Vec<usize> = if wrap_reversed {
-            (0..bands.len()).rev().collect()
-        } else {
-            (0..bands.len()).collect()
-        };
-        for band_index in band_order {
-            let band = &bands[band_index];
-            let mut spans = per_band_spans[band_index].clone();
-            if direction_reversed {
-                spans.reverse();
-            }
-            for (span_start, span_end) in spans {
-                within_line_gutters.push(OrientedGutter {
-                    span_start,
-                    span_end,
-                    extent_start: band.cross_start,
-                    extent_end: band.cross_end,
-                    junctions: Vec::new(),
-                });
-            }
-        }
-
-        // Column-rule gutters are the ones perpendicular to the text
-        // inline axis — vertical channels in horizontal writing modes. In
-        // row-flex those are the within-line gutters; in column-flex they
-        // are the between-line gutters. The channel runs along its own
-        // direction: a column rule is a vertical line in physical space,
-        // a row rule horizontal.
-        let (column_gutters, row_gutters) = if row_direction {
-            (&within_line_gutters, &between_line_gutters)
-        } else {
-            (&between_line_gutters, &within_line_gutters)
-        };
-
-        let col_widths = gap_rule_painting::expand_gap_values(
-            &column.column_rule_width,
-            column_gutters.len(),
-        );
-        let col_styles = gap_rule_painting::expand_gap_values(
-            &column.column_rule_style,
-            column_gutters.len(),
-        );
-        let col_colors = gap_rule_painting::expand_gap_values(
-            &column.column_rule_color,
-            column_gutters.len(),
-        );
-        let row_widths = gap_rule_painting::expand_gap_values(
-            &column.row_rule_width,
-            row_gutters.len(),
-        );
-        let row_styles = gap_rule_painting::expand_gap_values(
-            &column.row_rule_style,
-            row_gutters.len(),
-        );
-        let row_colors = gap_rule_painting::expand_gap_values(
-            &column.row_rule_color,
-            row_gutters.len(),
-        );
-
-        let border_rect = self.border_rect;
-        let border = self.fragment.border();
-        let padding = self.fragment.padding();
-        let content_offset_x = (border.left + padding.left).to_f32_px();
-        let content_offset_y = (border.top + padding.top).to_f32_px();
-
-        // Paint one set of oriented gutters. Column gutters paint as
-        // vertical lines (horizontal_rules=false) and row gutters as
-        // horizontal lines, in physical space. In row-direction containers
-        // the oriented axes match the physical axes; in column-direction
-        // containers they transpose, and the gutter geometry transposes
-        // with them.
-        #[allow(clippy::too_many_arguments)]
-        let paint_flex_axis = |
-            builder: &mut DisplayListBuilder,
-            state: &TraversalState,
-            gutters: &[OrientedGutter],
-            widths: &[app_units::Au],
-            styles: &[ComputedBorderStyle],
-            colors: &[style::values::computed::Color],
-            insets: &gap_rule_painting::GapRuleInsets,
-            rule_break: style::values::computed::column::GapRuleBreak,
-            column_rules: bool,
-            perpendicular_widths: &[app_units::Au],
-            perpendicular_gutters: &[OrientedGutter],
-            extent_reversed: bool,
-        | {
-            for (index, gutter) in gutters.iter().enumerate() {
-                if matches!(
-                    styles[index],
-                    ComputedBorderStyle::None | ComputedBorderStyle::Hidden
-                ) {
-                    continue;
-                }
-                let width = widths[index].to_f32_px();
-                if width <= 0.0 {
-                    continue;
-                }
-                let gap_width = gutter.span_end - gutter.span_start;
-                let center = (gutter.span_start + gutter.span_end) / 2.0;
-                // Inset percentages resolve against the crossing gap width
-                // at junction endpoints — in flex that is the width of the
-                // junction band the endpoint abuts — and there is no
-                // crossing gap at caps, so the basis is zero there.
-                // overlap-join extends into the junction by half the
-                // crossing gap width plus half the crossing decoration's
-                // used width, producing a neat join.
-                let junction_info = |endpoint: f32, at_start: bool| -> (f32, f32) {
-                    gutter
-                        .junctions
-                        .iter()
-                        .find(|&&(band_start, band_end, _)| {
-                            let band_edge = if at_start { band_end } else { band_start };
-                            (band_edge - endpoint).abs() < 0.6
-                        })
-                        .map(|&(band_start, band_end, width_index)| {
-                            (
-                                band_end - band_start,
-                                perpendicular_widths
-                                    .get(width_index)
-                                    .map(|width| width.to_f32_px())
-                                    .unwrap_or(0.0),
-                            )
-                        })
-                        .unwrap_or_else(|| {
-                            // Within-line gutters carry no junction bands:
-                            // their junction endpoints abut a crossing
-                            // gutter at the line edge, found by span-edge
-                            // coincidence in the cross axis.
-                            perpendicular_gutters
-                                .iter()
-                                .enumerate()
-                                .find(|(_, crossing)| {
-                                    (crossing.span_start - endpoint).abs() < 0.6 ||
-                                    (crossing.span_end - endpoint).abs() < 0.6
-                                })
-                                .map(|(crossing_index, crossing)| {
-                                    (
-                                        crossing.span_end - crossing.span_start,
-                                        perpendicular_widths
-                                            .get(crossing_index)
-                                            .map(|width| width.to_f32_px())
-                                            .unwrap_or(0.0),
-                                    )
-                                })
-                                .unwrap_or((gap_width, 0.0))
-                        })
-                };
-                let resolve_inset = |
-                    inset: &style::values::computed::column::GapRuleInsetValue,
-                    crossing: (f32, f32),
-                | -> f32 {
-                    use style::values::generics::gap_rule::GenericGapRuleInsetValue;
-                    let (crossing_width, crossing_rule_width) = crossing;
-                    match inset {
-                        GenericGapRuleInsetValue::OverlapJoin => {
-                            -(crossing_width + crossing_rule_width) / 2.0
-                        },
-                        GenericGapRuleInsetValue::LengthPercentage(lp) => lp
-                            .resolve(style::values::computed::CSSPixelLength::new(crossing_width))
-                            .px(),
-                    }
-                };
-                // Segmentation: under rule-break: intersection the
-                // decoration breaks at every visible T-intersection —
-                // in flex these are the bands where perpendicular gutters
-                // abut, interior to this gutter's extent. Otherwise the
-                // decoration is a single continuous segment.
-                let base_segments: Vec<(f32, f32)> = if rule_break ==
-                    style::values::computed::column::GapRuleBreak::Intersection &&
-                    !gutter.junctions.is_empty()
-                {
-                    let mut segments = Vec::new();
-                    let mut cursor = gutter.extent_start;
-                    for &(band_start, band_end, _) in &gutter.junctions {
-                        let band_start = band_start.max(gutter.extent_start);
-                        let band_end = band_end.min(gutter.extent_end);
-                        if band_start > cursor {
-                            segments.push((cursor, band_start));
-                        }
-                        cursor = cursor.max(band_end);
-                    }
-                    if cursor < gutter.extent_end {
-                        segments.push((cursor, gutter.extent_end));
-                    }
-                    segments
-                } else {
-                    vec![(gutter.extent_start, gutter.extent_end)]
-                };
-
-                for base_segment in base_segments {
-                    // Endpoint classification: an endpoint at the gutter's
-                    // extent edge is a cap (container edge or line edge);
-                    // an interior endpoint sits at a junction. Within-line
-                    // gutter endpoints are junctions where they abut a
-                    // crossing gutter interiorly and caps at the
-                    // container's cross edges.
-                    // Whether this gutter sits within a line: in
-                    // row-direction containers the within-line gutters
-                    // take column-rules, in column-direction the
-                    // assignment transposes.
-                    let within_line = column_rules == row_direction;
-                    let (start_at_cap, end_at_cap) = if within_line {
-                        // Within-line gutters: caps at the container's
-                        // cross edges, junctions where they abut crossing
-                        // gutters interiorly.
-                        (
-                            base_segment.0 <= 0.0,
-                            base_segment.1 >= content_cross_size - 0.5,
-                        )
-                    } else {
-                        // Between-line gutters: caps at their extent edges
-                        // (the container's main edges), junctions at
-                        // interior segment breaks.
-                        (
-                            base_segment.0 <= gutter.extent_start,
-                            base_segment.1 >= gutter.extent_end,
-                        )
-                    };
-                    let start_crossing = if start_at_cap {
-                        (0.0, 0.0)
-                    } else {
-                        junction_info(base_segment.0, true)
-                    };
-                    let end_crossing = if end_at_cap {
-                        (0.0, 0.0)
-                    } else {
-                        junction_info(base_segment.1, false)
-                    };
-                    // Inset start/end follow placement order along the
-                    // gutter's extent, not geometric order: when the
-                    // axis direction is reversed the geometric start of
-                    // the segment is the placement-order end.
-                    let (start_inset, end_inset) = if extent_reversed {
-                        (
-                            resolve_inset(
-                                if start_at_cap { insets.cap_end } else { insets.junction_end },
-                                start_crossing,
-                            ),
-                            resolve_inset(
-                                if end_at_cap { insets.cap_start } else { insets.junction_start },
-                                end_crossing,
-                            ),
-                        )
-                    } else {
-                        (
-                            resolve_inset(
-                                if start_at_cap { insets.cap_start } else { insets.junction_start },
-                                start_crossing,
-                            ),
-                            resolve_inset(
-                                if end_at_cap { insets.cap_end } else { insets.junction_end },
-                                end_crossing,
-                            ),
-                        )
-                    };
-                    let segment = (
-                        base_segment.0 + start_inset,
-                        base_segment.1 - end_inset,
-                    );
-                    if segment.1 <= segment.0 {
-                        continue;
-                    }
-
-                    // Column rules always paint as vertical lines and
-                    // row rules as horizontal ones: the gutter-set
-                    // assignment transposes for column-direction
-                    // containers, so the oriented coordinates map
-                    // uniformly — a vertical line takes its center as x
-                    // and its segment as a y-span, transposed otherwise.
-                    let horizontal_rule = !column_rules;
-                    let (phys_center, phys_segment) = if !horizontal_rule {
-                        (
-                            center + content_offset_x,
-                            (segment.0 + content_offset_y, segment.1 + content_offset_y),
-                        )
-                    } else {
-                        (
-                            center + content_offset_y,
-                            (segment.0 + content_offset_x, segment.1 + content_offset_x),
-                        )
-                    };
-                    gap_rule_painting::paint_segment(
-                        builder,
-                        state,
-                        border_rect,
-                        horizontal_rule,
-                        phys_center,
-                        phys_segment,
-                        width,
-                        styles[index],
-                        style.resolve_color(&colors[index]),
-                        style,
-                    );
-                }
-            }
-        };
-
-        let rows_on_top = column.rule_overlap ==
-            style::values::computed::column::GapRuleOverlap::RowOverColumn;
-        if !rows_on_top {
-            paint_flex_axis(
-                builder, state, row_gutters, &row_widths, &row_styles, &row_colors,
-                &gap_rule_painting::GapRuleInsets {
-                    cap_start: &column.row_rule_inset_cap_start,
-                    cap_end: &column.row_rule_inset_cap_end,
-                    junction_start: &column.row_rule_inset_junction_start,
-                    junction_end: &column.row_rule_inset_junction_end,
-                }, column.row_rule_break, false, &col_widths, column_gutters,
-                if row_direction { direction_reversed } else { wrap_reversed },
-            );
-        }
-        paint_flex_axis(
-            builder, state, column_gutters, &col_widths, &col_styles, &col_colors,
-            &gap_rule_painting::GapRuleInsets {
-                cap_start: &column.column_rule_inset_cap_start,
-                cap_end: &column.column_rule_inset_cap_end,
-                junction_start: &column.column_rule_inset_junction_start,
-                junction_end: &column.column_rule_inset_junction_end,
-            }, column.column_rule_break, true, &row_widths, row_gutters,
-            if row_direction { false } else { direction_reversed },
-        );
-        if rows_on_top {
-            paint_flex_axis(
-                builder, state, row_gutters, &row_widths, &row_styles, &row_colors,
-                &gap_rule_painting::GapRuleInsets {
-                    cap_start: &column.row_rule_inset_cap_start,
-                    cap_end: &column.row_rule_inset_cap_end,
-                    junction_start: &column.row_rule_inset_junction_start,
-                    junction_end: &column.row_rule_inset_junction_end,
-                }, column.row_rule_break, false, &col_widths, column_gutters,
-                if row_direction { direction_reversed } else { wrap_reversed },
-            );
-        }
-    }
-
     fn build_border(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
         if self.fragment.has_collapsed_borders() {
             // Avoid painting borders for tables and table parts in collapsed-borders mode,
@@ -3696,106 +2083,6 @@ impl<'a> BuilderForBoxFragment<'a> {
         }
 
         let style_color = BorderStyleColor::from_style(style);
-
-        // The rendered legend of a fieldset straddles its top border: the border
-        // must have a gap behind the legend. Webrender borders cannot express
-        // partial side segments, so for solid top borders the border is pushed
-        // without its top side and the top edge is painted as two solid segments
-        // covering everything except the legend's inline span.
-        // NOTE: only solid-style top borders get the gap; other styles (incl. the
-        // UA-default groove) still paint through behind the legend.
-        // <https://html.spec.whatwg.org/multipage/#the-fieldset-and-legend-elements>
-        // Legend gap applies to every border style: solid uses flat rect segments,
-        // all other styles (incl. the UA-default groove) paint each segment as its
-        // own thin border strip so webrender applies the correct shading.
-        if self.fragment
-            .base
-            .flags
-            .contains(FragmentFlags::IS_FIELDSET)
-        {
-            if let Some(legend_rect) = self.fragment.children.iter().find_map(|child| {
-                child
-                    .base()
-                    .filter(|base| base.flags.contains(FragmentFlags::IS_LEGEND))
-                    .map(|base| base.rect())
-            }) {
-                let top_color = rgba(style_color.top.color.clone());
-                let radius = self.border_radius();
-                let details = wr::BorderDetails::Normal(wr::NormalBorder {
-                    top: wr::BorderSide {
-                        color: top_color,
-                        style: wr::BorderStyle::None,
-                    },
-                    right: self.build_border_side(style_color.right.clone()),
-                    bottom: self.build_border_side(style_color.bottom.clone()),
-                    left: self.build_border_side(style_color.left.clone()),
-                    radius,
-                    do_aa: true,
-                });
-                let mut widths_without_top = border_widths;
-                widths_without_top.top = 0.0;
-                let common = builder.common_properties(state, self.border_rect, style);
-                builder
-                    .wr()
-                    .push_border(&common, self.border_rect, widths_without_top, details);
-
-                // Legend rects are relative to the fieldset's content box; convert
-                // to border-box coordinates by the left padding+border inset.
-                let inset_x = (self.fragment.border().left + self.fragment.padding().left).to_f32_px();
-                let legend_wr = legend_rect.to_webrender();
-                let legend_x0 = self.border_rect.min.x + inset_x + legend_wr.min.x;
-                let legend_x1 = legend_x0 + legend_wr.size().width;
-                let border_top = self.border_rect.min.y;
-                let top_thickness = border_widths.top;
-                let left_end = legend_x0.max(self.border_rect.min.x);
-                let right_start = legend_x1.min(self.border_rect.min.x + self.border_rect.max.x - self.border_rect.min.x);
-                let is_solid = border.border_top_style == BorderStyle::Solid;
-                for (x0, x1) in [
-                    (self.border_rect.min.x, left_end),
-                    (right_start, self.border_rect.min.x + self.border_rect.max.x - self.border_rect.min.x),
-                ] {
-                    if x1 > x0 {
-                        let seg = units::LayoutRect::from_origin_and_size(
-                            units::LayoutPoint::new(x0, border_top),
-                            units::LayoutSize::new(x1 - x0, top_thickness),
-                        );
-                        let common = builder.common_properties(state, seg, style);
-                        if is_solid {
-                            builder.wr().push_rect(&common, seg, top_color);
-                        } else {
-                            // Non-solid style: draw the segment as a thin border
-                            // strip with only the top side, so groove/inset/outset
-                            // shading is applied by webrender.
-                            let seg_widths = units::LayoutSideOffsets::new(
-                                top_thickness, 0.0, 0.0, 0.0,
-                            );
-                            let seg_details = wr::BorderDetails::Normal(wr::NormalBorder {
-                                top: self.build_border_side(style_color.top.clone()),
-                                right: wr::BorderSide {
-                                    color: top_color,
-                                    style: wr::BorderStyle::None,
-                                },
-                                bottom: wr::BorderSide {
-                                    color: top_color,
-                                    style: wr::BorderStyle::None,
-                                },
-                                left: wr::BorderSide {
-                                    color: top_color,
-                                    style: wr::BorderStyle::None,
-                                },
-                                radius: wr::BorderRadius::zero(),
-                                do_aa: true,
-                            });
-                            builder
-                                .wr()
-                                .push_border(&common, seg, seg_widths, seg_details);
-                        }
-                    }
-                }
-                return;
-            }
-        }
-
         let details = wr::BorderDetails::Normal(wr::NormalBorder {
             top: self.build_border_side(style_color.top),
             right: self.build_border_side(style_color.right),
@@ -4068,7 +2355,7 @@ impl<'a> BuilderForBoxFragment<'a> {
     }
 }
 
-pub(crate) fn rgba(color: AbsoluteColor) -> wr::ColorF {
+fn rgba(color: AbsoluteColor) -> wr::ColorF {
     let rgba = color.to_color_space(ColorSpace::Srgb);
     wr::ColorF::new(
         rgba.components.0.clamp(0.0, 1.0),
@@ -4078,455 +2365,40 @@ pub(crate) fn rgba(color: AbsoluteColor) -> wr::ColorF {
     )
 }
 
-/// Shared helpers for css-gaps-1 gap-decoration painting.
-mod gap_rule_painting {
-    pub(crate) use super::{rgba, DisplayListBuilder};
-    pub(crate) use super::paint_traversal::TraversalState;
-    pub(crate) use style::properties::ComputedValues;
-
-    /// The four resolved rule-inset values of one axis, selected per
-    /// segment endpoint: cap values apply at endpoints where no other
-    /// painted decoration touches the junction, junction values where
-    /// they do.
-    pub(crate) struct GapRuleInsets<'a> {
-        pub cap_start: &'a style::values::computed::column::GapRuleInsetValue,
-        pub cap_end: &'a style::values::computed::column::GapRuleInsetValue,
-        pub junction_start: &'a style::values::computed::column::GapRuleInsetValue,
-        pub junction_end: &'a style::values::computed::column::GapRuleInsetValue,
-    }
-
-    pub(crate) use webrender_api as wr;
-    pub(crate) use webrender_api::units::{
-        LayoutPoint, LayoutRect, LayoutSideOffsets, LayoutSize,
-    };
-    pub(crate) use style::values::computed::BorderStyle as ComputedBorderStyle;
-    pub(crate) use style::values::computed::column::GapRuleBreak;
-    pub(crate) use style::values::generics::gap_rule::{
-        GenericGapList, GenericGapListItem, GenericGapRepeatCount,
-    };
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn paint_segment(
-    builder: &mut DisplayListBuilder,
-    state: &TraversalState,
-    border_rect: LayoutRect,
-    horizontal_rules: bool,
-    center: f32,
-    segment: (f32, f32),
-    width: f32,
-    rule_style: ComputedBorderStyle,
-    color: style::color::AbsoluteColor,
-    style_for_wr: &ComputedValues,
-) {
-    if width <= 0.0 || segment.1 <= segment.0 {
-        return;
-    }
-    let rule_start = center - width / 2.0;
-    let (origin, size) = if horizontal_rules {
-        (
-            LayoutPoint::new(
-                border_rect.min.x + segment.0,
-                border_rect.min.y + rule_start,
-            ),
-            LayoutSize::new(segment.1 - segment.0, width),
-        )
-    } else {
-        (
-            LayoutPoint::new(
-                border_rect.min.x + rule_start,
-                border_rect.min.y + segment.0,
-            ),
-            LayoutSize::new(width, segment.1 - segment.0),
-        )
-    };
-    let rect = LayoutRect::from_origin_and_size(origin, size);
-    if rect.size().width <= 0.0 || rect.size().height <= 0.0 {
-        return;
-    }
-    let common = builder.common_properties(state, rect, style_for_wr);
-    let color = rgba(color);
-    if rule_style == ComputedBorderStyle::Solid {
-        builder.wr().push_rect(&common, rect, color);
-        return;
-    }
-    let border_style = match rule_style {
-        ComputedBorderStyle::None => wr::BorderStyle::None,
-        ComputedBorderStyle::Solid => wr::BorderStyle::Solid,
-        ComputedBorderStyle::Double => wr::BorderStyle::Double,
-        ComputedBorderStyle::Dotted => wr::BorderStyle::Dotted,
-        ComputedBorderStyle::Dashed => wr::BorderStyle::Dashed,
-        ComputedBorderStyle::Hidden => wr::BorderStyle::Hidden,
-        ComputedBorderStyle::Groove => wr::BorderStyle::Groove,
-        ComputedBorderStyle::Ridge => wr::BorderStyle::Ridge,
-        ComputedBorderStyle::Inset => wr::BorderStyle::Inset,
-        ComputedBorderStyle::Outset => wr::BorderStyle::Outset,
-    };
-    let none_side = wr::BorderSide {
-        color,
-        style: wr::BorderStyle::None,
-    };
-    let rule_side = wr::BorderSide {
-        color,
-        style: border_style,
-    };
-    let (widths, details) = if horizontal_rules {
-        (
-            LayoutSideOffsets::new(0.0, 0.0, width, 0.0),
-            wr::BorderDetails::Normal(wr::NormalBorder {
-                top: none_side,
-                right: none_side,
-                bottom: rule_side,
-                left: none_side,
-                radius: wr::BorderRadius::zero(),
-                do_aa: true,
-            }),
-        )
-    } else {
-        (
-            LayoutSideOffsets::new(0.0, 0.0, 0.0, width),
-            wr::BorderDetails::Normal(wr::NormalBorder {
-                top: none_side,
-                right: none_side,
-                bottom: none_side,
-                left: rule_side,
-                radius: wr::BorderRadius::zero(),
-                do_aa: true,
-            }),
-        )
-    };
-    builder.wr().push_border(&common, rect, widths, details);
-}
-
-
-/// Expand a gap-decoration value list to exactly `gap_count` values
-/// per the spec's assignment algorithm: integer repeaters expand,
-/// a lone auto repeater fills the middle, and a list without an
-/// auto repeater cycles over the gaps.
-/// <https://drafts.csswg.org/css-gaps-1/#assigning-gap-decoration-values>
-pub(crate) fn expand_gap_values<T: Clone>(
-    list: &GenericGapList<T, style::values::computed::PositiveInteger>,
-    gap_count: usize,
-) -> Vec<T> {
-    let mut leading: Vec<T> = Vec::new();
-    let mut trailing: Vec<T> = Vec::new();
-    let mut auto_values: Option<Vec<T>> = None;
-    for item in list.0.iter() {
-        let target = if auto_values.is_some() {
-            &mut trailing
-        } else {
-            &mut leading
-        };
-        match item {
-            GenericGapListItem::Simple(value) => target.push(value.clone()),
-            GenericGapListItem::Repeat { count, values } => match count {
-                GenericGapRepeatCount::Auto => {
-                    auto_values = Some(values.iter().cloned().collect());
-                },
-                GenericGapRepeatCount::Count(count) => {
-                    for _ in 0..count.0 {
-                        target.extend(values.iter().cloned());
-                    }
-                },
-            },
-        }
-    }
-    let mut result = Vec::with_capacity(gap_count);
-    match auto_values {
-        None => {
-            if leading.is_empty() {
-                return result;
-            }
-            for index in 0..gap_count {
-                result.push(leading[index % leading.len()].clone());
-            }
-        },
-        Some(auto_values) => {
-            let trailing_count = trailing.len();
-            for value in leading.iter().take(gap_count) {
-                result.push(value.clone());
-            }
-            let trailing_start = gap_count.saturating_sub(trailing_count);
-            let auto_end = trailing_start.max(result.len());
-            if !auto_values.is_empty() {
-                for index in result.len()..auto_end {
-                    let cycle_index = index - leading.len().min(gap_count);
-                    result
-                        .push(auto_values[cycle_index % auto_values.len()].clone());
-                }
-            }
-            for index in trailing_start..gap_count {
-                result.push(trailing[index - trailing_start].clone());
-            }
-        },
-    }
-    result
-}
-
-
-/// Whether every value in a style list is `none` (or the list is
-/// empty), meaning no decoration is painted in that axis.
-pub(crate) fn styles_all_none(
-    list: &GenericGapList<
-        ComputedBorderStyle,
-        style::values::computed::PositiveInteger,
-    >,
-) -> bool {
-    list.0.iter().all(|item| match item {
-        GenericGapListItem::Simple(style) => {
-            *style == ComputedBorderStyle::None ||
-                *style == ComputedBorderStyle::Hidden
-        },
-        GenericGapListItem::Repeat { values, .. } => values.iter().all(|style| {
-            *style == ComputedBorderStyle::None ||
-                *style == ComputedBorderStyle::Hidden
-        }),
-    })
-}
-
-
-/// The decoration segments of one gutter, per the spec's
-/// segment-determination algorithms: base segments form between the
-/// gap's bounds and the junction bands of crossing gutters, then
-/// join across junctions unless discontiguous (the gap-width strip
-/// through the junction intersects an item) or, for
-/// `rule-break: intersection`, not flanked by spanning items.
-/// <https://drafts.csswg.org/css-gaps-1/#gap-decoration-segments>
-pub(crate) fn decoration_segments(
-    extent_start: f32,
-    extent_end: f32,
-    cross_bands: &[(f32, f32)],
-    gap_span_start: f32,
-    gap_span_end: f32,
-    along_columns: bool,
-    item_rects: &[(f32, f32, f32, f32)],
-    rule_break: GapRuleBreak,
-) -> Vec<(f32, f32)> {
-    if extent_end <= extent_start {
-        return Vec::new();
-    }
-    // Base segments: the complement of the junction bands within
-    // the gutter's extent.
-    let mut segments: Vec<(f32, f32)> = Vec::new();
-    let mut cursor = extent_start;
-    for &(band_start, band_end) in cross_bands {
-        let band_start = band_start.max(extent_start);
-        let band_end = band_end.min(extent_end);
-        if band_start > cursor {
-            segments.push((cursor, band_start));
-        }
-        cursor = cursor.max(band_end);
-    }
-    if cursor < extent_end {
-        segments.push((cursor, extent_end));
-    }
-    if segments.is_empty() {
-        return Vec::new();
-    }
-    if rule_break == GapRuleBreak::None {
-        return vec![(extent_start, extent_end)];
-    }
-
-    // Whether the gap-width strip spanning [y0, y1] along the
-    // gutter intersects any item.
-    let strip_blocked = |strip_start: f32, strip_end: f32| -> bool {
-        if strip_end <= strip_start {
-            return false;
-        }
-        // The strip spans the gutter exactly: flush item edges do
-        // not count as intersections, and using the gutter's own
-        // span bounds keeps the comparison exact in floating point.
-        let (sx0, sy0, sx1, sy1) = if along_columns {
-            // Column gutter: vertical strip.
-            (gap_span_start, strip_start, gap_span_end, strip_end)
-        } else {
-            (strip_start, gap_span_start, strip_end, gap_span_end)
-        };
-        item_rects.iter().any(|&(x0, y0, x1, y1)| {
-            x1 > sx0 && x0 < sx1 && y1 > sy0 && y0 < sy1
-        })
-    };
-
-    // Whether the junction between two consecutive segments is
-    // flanked by spanning items: items on opposing sides of the
-    // gap that span across the junction band.
-    let flanked = |_junction_start: f32, _junction_end: f32| -> bool {
-        // Conservative approximation: a junction is flanked when
-        // the strip through it is not blocked but items exist on
-        // both sides of the gap overlapping the junction span.
-        // Full spec text requires items spanning across all
-        // perpendicular gaps on opposing sides; in grid practice
-        // this reduces to occupancy on both adjacent tracks within
-        // the junction band, which the discontiguity test already
-        // approximates. Treated as flanked when unblocked.
-        true
-    };
-
-    let mut result: Vec<(f32, f32)> = Vec::new();
-    let mut current = segments[0];
-    if strip_blocked(current.0, current.1) {
-        // A segment whose own span is blocked is skipped entirely.
-        // (The loop below re-enters through the same logic.)
-    }
-    let mut have_current = !strip_blocked(current.0, current.1);
-    for index in 1..segments.len() {
-        let next = segments[index];
-        let junction_start = current.1;
-        let junction_end = next.0;
-        let candidate_blocked = strip_blocked(junction_start, junction_end) ||
-            strip_blocked(next.0, next.1);
-        let break_here = candidate_blocked ||
-            (rule_break == GapRuleBreak::Intersection &&
-                !flanked(junction_start, junction_end));
-        if break_here {
-            if have_current {
-                result.push(current);
-            }
-            current = next;
-            have_current = !strip_blocked(next.0, next.1);
-        } else {
-            current = (current.0, next.1);
-            if !have_current {
-                have_current = true;
-                current = next;
-            }
-        }
-    }
-    if have_current {
-        result.push(current);
-    }
-    result
-}
-
-}
-
 /// Clear `glyphs` and fill it with a [`GlyphInstance`] for every glyph in the given
 /// `shaped_text_slice`. Return the largest advance encountered.
 fn collect_glyphs(
     glyphs: &mut Vec<GlyphInstance>,
     shaped_text_slice: &ShapedTextSlice,
     mut baseline_origin: PhysicalPoint<Au>,
+    orientation: TypesetOrientation,
     justification_adjustment: Au,
-) -> Au {
-    collect_glyphs_oriented(
-        glyphs,
-        shaped_text_slice,
-        baseline_origin,
-        justification_adjustment,
-        SidewaysOrientation::None,
-        Au::zero(),
-    )
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum SidewaysOrientation {
-    None,
-    /// `sideways-rl`: glyphs advance downwards, rotated ninety degrees clockwise.
-    Clockwise,
-    /// `sideways-lr`: glyphs advance upwards, rotated ninety degrees counter-clockwise.
-    CounterClockwise,
-    /// Upright glyphs in a vertical writing mode (`vertical-rl` / `vertical-lr`
-    /// without `sideways`): bitmaps are not rotated, but advances progress
-    /// downwards along the vertical inline axis.
-    Upright,
-}
-
-/// Collect glyphs for a text run. In sideways writing modes the glyph bitmaps are
-/// rotated by the font instance TRANSPOSE/FLIP flags, so the positions must advance
-/// along the vertical axis rather than the horizontal one, and per-glyph offsets
-/// rotate with the glyphs.
-fn collect_glyphs_oriented(
-    glyphs: &mut Vec<GlyphInstance>,
-    shaped_text_slice: &ShapedTextSlice,
-    mut baseline_origin: PhysicalPoint<Au>,
-    justification_adjustment: Au,
-    orientation: SidewaysOrientation,
-    vertical_advance: Au,
 ) -> Au {
     glyphs.clear();
-    let sideways = orientation == SidewaysOrientation::Clockwise ||
-        orientation == SidewaysOrientation::CounterClockwise;
-    let upright = orientation == SidewaysOrientation::Upright;
-    let direction = match orientation {
-        SidewaysOrientation::Clockwise => 1.0,
-        SidewaysOrientation::CounterClockwise => -1.0,
-        _ => 0.0,
-    };
     let mut largest_advance = Au::zero();
+
     for glyph in shaped_text_slice.glyphs() {
-        let advance = glyph.advance();
         let glyph_offset = glyph.offset().unwrap_or(Point2D::zero());
-        let (offset_x, offset_y) = if sideways {
-            // The glyph offsets rotate with the glyph: the horizontal component of
-            // the offset advances the glyph along the baseline (now vertical) and
-            // the vertical component shifts it across the baseline (now horizontal).
-            (
-                -glyph_offset.y.to_f32_px(),
-                direction * glyph_offset.x.to_f32_px(),
-            )
-        } else {
-            (glyph_offset.x.to_f32_px(), glyph_offset.y.to_f32_px())
-        };
-        // For upright vertical text the unrotated glyph is centered on the
-        // vertical central baseline of the line: shift it back by half its
-        // horizontal advance.
-        let upright_centering = if upright {
-            advance.to_f32_px() / 2.0
-        } else {
-            0.0
-        };
-        let point = LayoutPoint::new(
-            baseline_origin.x.to_f32_px() + offset_x - upright_centering,
-            baseline_origin.y.to_f32_px() + offset_y,
-        );
+        let point = baseline_origin + orientation.glyph_offset_to_physical(glyph_offset);
         let glyph_instance = GlyphInstance {
             index: glyph.id(),
-            point,
+            point: point.map(Au::to_f32_px).cast_unit(),
         };
         glyphs.push(glyph_instance);
 
-        let signed = |length: Au| {
-            if direction < 0.0 {
-                -length
-            } else {
-                length
-            }
-        };
+        let mut advance = glyph.advance();
         if glyph.char_is_word_separator() {
-            if sideways || upright {
-                baseline_origin.y += signed(justification_adjustment);
-            } else {
-                baseline_origin.x += justification_adjustment;
-            }
+            advance += justification_adjustment;
         }
 
-        if sideways {
-            baseline_origin.y += signed(advance);
-        } else if upright {
-            baseline_origin.y += vertical_advance;
-        } else {
-            baseline_origin.x += advance;
-        }
+        baseline_origin += orientation.line_right_advance_to_physical(advance);
         largest_advance.max_assign(advance);
     }
+
     largest_advance
 }
 
-/// The position of an underline relative to the top of the text fragment box.
-/// <https://drafts.csswg.org/css-text-decor-4/#text-underline-position-property>
-/// <https://drafts.csswg.org/css-text-decor-4/#underline-offset>
-fn underline_position(font_metrics: &FontMetrics, underline_offset: AuOrAuto) -> Au {
-    // `text-underline-offset` sets the offset of underlines from their "zero position".
-    // TODO: Now we always set the "zero position" at the baseline, this will need refinement
-    // once we support `text-underline-position`.
-    let zero_position = font_metrics.ascent;
-    zero_position +
-        match underline_offset {
-            AuOrAuto::Auto => -font_metrics.underline_offset,
-            AuOrAuto::LengthPercentage(offset) => offset,
-        }
-}
-
-// Given a set of corner radii for a rectangle, this function returns the corresponding radii
+/// Given a set of corner radii for a rectangle, this function returns the corresponding radii
 /// for the [outer rectangle][`Rect::outer_rect`] resulting from expanding the original
 /// rectangle by the given offsets.
 fn offset_radii(mut radii: BorderRadius, offsets: LayoutSideOffsets) -> BorderRadius {
@@ -4769,89 +2641,374 @@ impl BaseFragment {
     }
 }
 
+impl TextFragment {
+    fn inline_advance_of_selection_offset(&self, selection_character_offset: Utf32CodeUnits) -> Au {
+        let Some(shaped_text_slice) = &self.shaped_text_slice else {
+            return Au::zero();
+        };
+        let is_rtl = shaped_text_slice.is_rtl();
+        shaped_text_slice
+            .glyph_character_range_and_offsets(
+                self.character_range_in_dom_node.start,
+                self.justification_adjustment,
+            )
+            .filter(|(character_range, _)| match is_rtl {
+                true => character_range.start >= selection_character_offset,
+                false => character_range.end <= selection_character_offset,
+            })
+            .map(|(_, advance)| advance)
+            .sum()
+    }
 
-/// Rasterize polygon coverage within `bounding_rect` into an RGBA mask bitmap at
-/// CSS-pixel resolution (1px granularity), using scanline even-odd/nonzero fill.
-/// Returns (width, height, RGBA bytes) or None for empty/degenerate output.
-/// Pixels inside the polygon are opaque white; outside are transparent.
-fn rasterize_polygon_clip_mask(
-    contours: &[Vec<webrender_api::units::LayoutPoint>],
-    bounding_rect: webrender_api::units::LayoutRect,
-    evenodd: bool,
-) -> Option<(i32, i32, Vec<u8>)> {
-    if contours.iter().all(|c| c.len() < 3) {
-        return None;
+    /// Get the text selection rectangle given the inline start and inline end lengths in this
+    /// [`TextFragment`]. The `rect_for_block` argument is used to limit the rectangle in the block
+    /// direction, for instance so that it takes the entire line rect for non-empty selections.
+    fn text_selection_rectangle(
+        &self,
+        state: &TraversalState,
+        inline_start: Au,
+        inline_end: Au,
+        rect_for_block: &PhysicalRect<Au>,
+    ) -> LayoutRect {
+        let orientation = self.orientation;
+        let paint_origin = orientation
+            .line_left_and_line_over_corner(&self.base.rect().translate(state.origin.to_vector()));
+        let start = paint_origin + orientation.line_right_advance_to_physical(inline_start);
+        let end = paint_origin + orientation.line_right_advance_to_physical(inline_end);
+        if orientation == TypesetOrientation::Horizontal {
+            Box2D::from_points([
+                Point2D::new(start.x, rect_for_block.min_y()),
+                Point2D::new(end.x, rect_for_block.max_y()),
+            ])
+        } else {
+            Box2D::from_points([
+                Point2D::new(rect_for_block.min_x(), start.y),
+                Point2D::new(rect_for_block.max_x(), end.y),
+            ])
+        }
+        .to_webrender()
     }
-    let width = bounding_rect.width().ceil() as i32;
-    let height = bounding_rect.height().ceil() as i32;
-    if width <= 0 || height <= 0 || width > 4096 || height > 4096 {
-        return None;
+
+    fn build_text_selection_rectangle(
+        &self,
+        builder: &mut DisplayListBuilder<'_>,
+        state: &TraversalState,
+        selection_character_range: Range<Utf32CodeUnits>,
+        line_box_rect: &PhysicalRect<Au>,
+    ) {
+        if self.shaped_text_slice.is_none() {
+            return;
+        }
+
+        let inline_start = self.inline_advance_of_selection_offset(selection_character_range.start);
+        let inline_end = self.inline_advance_of_selection_offset(selection_character_range.end);
+        let selection_rect =
+            self.text_selection_rectangle(state, inline_start, inline_end, line_box_rect);
+
+        let unfocused_color = *UNFOCUSED_SELECTION_COLOR;
+        let selected_style = self.selected_style();
+        let selection_color = if builder.frame_focused {
+            selected_style
+                .get_background_color()
+                .as_absolute()
+                .unwrap_or(&unfocused_color)
+        } else {
+            &unfocused_color
+        };
+
+        let style = &self.style();
+        let selection_common = builder.common_properties(state, selection_rect, style);
+        builder
+            .wr()
+            .push_rect(&selection_common, selection_rect, rgba(*selection_color));
     }
-    // Normalize points relative to the bounding rect origin, per contour.
-    let origin = bounding_rect.min;
-    let contour_pts: Vec<Vec<(f32, f32)>> = contours
-        .iter()
-        .map(|contour| {
-            contour
-                .iter()
-                .map(|p| (p.x - origin.x, p.y - origin.y))
-                .collect()
-        })
-        .collect();
-    let mut rgba = vec![0u8; (width * height * 4) as usize];
-    for py in 0..height {
-        let y = py as f32 + 0.5;
-        // Collect edge intersections with this scanline, with winding directions.
-        let mut crossings: Vec<(f32, i32)> = Vec::new();
-        for pts in &contour_pts {
-            if pts.len() < 2 {
+
+    fn build_text_selection_caret(
+        &self,
+        builder: &mut DisplayListBuilder<'_>,
+        state: &TraversalState,
+        selection_offset: Utf32CodeUnits,
+    ) {
+        // Never paint a caret when the WebView does not have system focus. This matches
+        // the behavior of other browsers.
+        if !self.run_data.paints_caret.load(Ordering::Relaxed) || !builder.frame_focused {
+            return;
+        }
+
+        let fragment_rect = self.base.rect().translate(state.origin.to_vector());
+        let inline_offset = self.inline_advance_of_selection_offset(selection_offset);
+        let caret_rect = self.text_selection_rectangle(
+            state,
+            inline_offset,
+            inline_offset + INSERTION_POINT_LOGICAL_WIDTH,
+            &fragment_rect,
+        );
+
+        let style = &self.style();
+        let caret_color = match style.get_caret_color().0 {
+            ColorOrAuto::Color(ref caret_color) => style.resolve_color(caret_color),
+            ColorOrAuto::Auto => *style.get_color(),
+        };
+        let common = builder.common_properties(state, caret_rect, style);
+
+        let caret_color = rgba(caret_color);
+        let property_binding = if prefs::get().editing_caret_blink_time().is_some() {
+            // It's okay to always use the same property binding key for this pipeline, as
+            // there is currently only a single thing that animates in this way (the caret).
+            // This code should be updated if we ever add more paint-side animations.
+            let pipeline_id: PipelineId = builder.paint_info.pipeline_id.into();
+            let property_binding_key = PropertyBindingKey::new(pipeline_id.into());
+            builder.paint_info.caret_property_binding = Some((property_binding_key, caret_color));
+            PropertyBinding::Binding(property_binding_key, caret_color)
+        } else {
+            PropertyBinding::Value(caret_color)
+        };
+
+        builder
+            .wr()
+            .push_rect_with_animation(&common, caret_rect, property_binding);
+    }
+
+    fn build_text_decoration_line(
+        &self,
+        state: &TraversalState,
+        builder: &mut DisplayListBuilder,
+        baseline: &Box2D<Au, StyloCSSPixel>,
+        font_metrics: &FontMetrics,
+        text_decoration_line: TextDecorationLine,
+    ) {
+        if state.text_decorations.is_empty() {
+            return;
+        }
+
+        let style = self.style();
+        let font_size = style.get_font().font_size;
+        let dppx = builder.device_pixel_ratio.get();
+        let resolve_thickness = |thickness: &TextDecorationThickness| -> Au {
+            let resolved = match thickness {
+                TextDecorationThickness::LengthPercentage(length_percentage) => {
+                    length_percentage.resolve(font_size.computed_size.0).px()
+                },
+                TextDecorationThickness::Auto | TextDecorationThickness::FromFont => {
+                    font_metrics.underline_size.to_f32_px()
+                },
+            };
+
+            // <https://drafts.csswg.org/css-values-4/#snap-as-a-line-width>
+            // > Step 1. If len is an integer number of device pixels, do nothing.
+            // > Step 2. If the absolute value of len is greater than zero, but less than 1 device
+            // > pixel, round it away from zero to 1 or -1 device pixel.
+            // > Step 3. If the absolute value of len is greater than 1 device pixel, round it towards
+            // > zero to the nearest integer number of device pixels.
+            if resolved == 0.0 {
+                Au::zero()
+            } else {
+                Au::from_f32_px((resolved * dppx).floor().max(1.0) / dppx)
+            }
+        };
+
+        for text_decoration in state.text_decorations.iter() {
+            if !text_decoration.line.contains(text_decoration_line) {
                 continue;
             }
-            for i in 0..pts.len() {
-                let (x0, y0) = pts[i];
-                let (x1, y1) = pts[(i + 1) % pts.len()];
-                if (y0 <= y && y1 > y) || (y1 <= y && y0 > y) {
-                    let t = (y - y0) / (y1 - y0);
-                    let x = x0 + t * (x1 - x0);
-                    let dir = if y1 > y0 { 1 } else { -1 };
-                    crossings.push((x, dir));
-                }
+
+            let (color, text_decoration_style, block_offset, thickness) = match text_decoration_line
+            {
+                // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-underline>
+                TextDecorationLine::UNDERLINE => (
+                    text_decoration.color,
+                    text_decoration.style,
+                    self.underline_position(font_metrics, text_decoration.underline_offset),
+                    resolve_thickness(&text_decoration.thickness),
+                ),
+                // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-spelling-error>
+                //
+                // From <https://drafts.csswg.org/css-text-decor-4/#text-decoration-line-property>
+                // > When spelling-error or grammar-error apply, the user agent must disregard the other
+                // > sub-properties of text-decoration, as well any other properties typically affecting
+                // > the appearance of line decorations (such as text-underline-position, color, stroke,
+                // > or fill) when rendering these decorations. However, the user agent may take into
+                // > account the accent-color property.
+                //
+                // This is why color and style are ignored here and for grammar errors.
+                TextDecorationLine::SPELLING_ERROR => (
+                    AbsoluteColor::srgb_legacy(255, 0, 0, 1.0),
+                    ComputedTextDecorationStyle::Wavy,
+                    self.underline_position(font_metrics, AuOrAuto::Auto),
+                    resolve_thickness(&TextDecorationThickness::Auto),
+                ),
+                // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-grammar-error>
+                TextDecorationLine::GRAMMAR_ERROR => (
+                    AbsoluteColor::srgb_legacy(0, 128, 0, 1.0),
+                    ComputedTextDecorationStyle::Wavy,
+                    self.underline_position(font_metrics, AuOrAuto::Auto),
+                    resolve_thickness(&TextDecorationThickness::Auto),
+                ),
+                // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-line-through>
+                TextDecorationLine::LINE_THROUGH => {
+                    let center_of_line =
+                        -font_metrics.strikeout_offset + font_metrics.strikeout_size.scale_by(0.5);
+                    let thickness = resolve_thickness(&text_decoration.thickness);
+                    (
+                        text_decoration.color,
+                        text_decoration.style,
+                        center_of_line - thickness.scale_by(0.5),
+                        thickness,
+                    )
+                },
+                // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-overline>
+                TextDecorationLine::OVERLINE => (
+                    text_decoration.color,
+                    text_decoration.style,
+                    -font_metrics.ascent,
+                    resolve_thickness(&text_decoration.thickness),
+                ),
+                _ => unreachable!("Got unexpected text decoration line"),
+            };
+            if text_decoration_style == ComputedTextDecorationStyle::None {
+                continue;
             }
-        }
-        if crossings.is_empty() {
-            continue;
-        }
-        crossings.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-        let mut winding = 0i32;
-        let mut inside = false;
-        let mut x_start = 0.0f32;
-        for (x, dir) in &crossings {
-            let was_inside = if evenodd { inside } else { winding != 0 };
-            if evenodd {
-                inside = !inside;
+
+            let wavy_line_thickness = thickness.to_f32_px().ceil();
+            let block_range = if text_decoration_style == ComputedTextDecorationStyle::Wavy {
+                let extra_thickness_for_wavy = Au::from_f32_px(wavy_line_thickness);
+                block_offset - extra_thickness_for_wavy..
+                    block_offset + thickness + extra_thickness_for_wavy
             } else {
-                winding += dir;
-            }
-            let now_inside = if evenodd { inside } else { winding != 0 };
-            if !was_inside && now_inside {
-                x_start = *x;
-            } else if was_inside && !now_inside {
-                // Fill [x_start, x) on this scanline.
-                let px_start = x_start.max(0.0).floor() as i32;
-                let px_end = x.min(width as f32).ceil() as i32;
-                for px in px_start.max(0)..px_end.min(width) {
-                    // Center-sample: pixel is inside if its center is within [x_start, x).
-                    let center = px as f32 + 0.5;
-                    if center >= x_start && center < *x {
-                        let idx = ((py * width + px) * 4) as usize;
-                        rgba[idx] = 255;
-                        rgba[idx + 1] = 255;
-                        rgba[idx + 2] = 255;
-                        rgba[idx + 3] = 255;
-                    }
+                block_offset..block_offset + thickness
+            };
+            let mut line_rect = self
+                .rect_relative_to_baseline(baseline, block_range)
+                .to_webrender();
+            let common_properties = builder.common_properties(state, line_rect, &style);
+
+            let line_orientation = if style.writing_mode.is_horizontal() {
+                LineOrientation::Horizontal
+            } else {
+                LineOrientation::Vertical
+            };
+
+            // In Servo, text decorations can span multiple text fragments. In order to have dots,
+            // dashes, and wavy line segments match up between multiple fragments, this code extends
+            // the painting rect for the decoration types for which this matters to the origin. As
+            // the rectangle starts at the origin, all painted decorations will be in phase. As the
+            // clipping rectangle is left unchanged, the actual painted region remains the size of
+            // the original rectangle.
+            if matches!(
+                text_decoration_style,
+                ComputedTextDecorationStyle::Dotted |
+                    ComputedTextDecorationStyle::Dashed |
+                    ComputedTextDecorationStyle::Wavy,
+            ) {
+                if line_orientation == LineOrientation::Horizontal {
+                    line_rect.min.x = line_rect.min.x.min(0.0);
+                } else {
+                    line_rect.min.y = line_rect.min.y.min(0.0);
                 }
+            }
+
+            builder.wr().push_line(
+                &common_properties,
+                &line_rect,
+                wavy_line_thickness,
+                line_orientation,
+                &rgba(color),
+                text_decoration_style.to_webrender(),
+            );
+
+            if text_decoration_style == ComputedTextDecorationStyle::Double {
+                let gap = Au::from_f32_px(
+                    thickness
+                        .scale_by(0.5)
+                        .to_nearest_pixel(builder.device_pixel_ratio.get())
+                        .max(1.0),
+                );
+                let block_range = if text_decoration_line == TextDecorationLine::OVERLINE {
+                    let end = block_offset - gap;
+                    end - thickness..end
+                } else {
+                    let start = block_offset + thickness + gap;
+                    start..start + thickness
+                };
+                let line_rect = self
+                    .rect_relative_to_baseline(baseline, block_range)
+                    .to_webrender();
+
+                let common_properties = builder.common_properties(state, line_rect, &style);
+                builder.wr().push_line(
+                    &common_properties,
+                    &line_rect,
+                    wavy_line_thickness,
+                    line_orientation,
+                    &rgba(color),
+                    text_decoration_style.to_webrender(),
+                );
             }
         }
     }
-    Some((width, height, rgba))
+
+    /// Given a baseline (the line defined by the two points of `baseline`) and a block range offset
+    /// (where positive values move toward the line-under side of the line), create a rectangle that
+    /// spans the entire inline width of the baseline and has one edge at `block_range.start` and
+    /// one edge at `block_range.end`.
+    fn rect_relative_to_baseline(
+        &self,
+        baseline: &Box2D<Au, StyloCSSPixel>,
+        block_range: Range<Au>,
+    ) -> Box2D<Au, StyloCSSPixel> {
+        let start_corner = self
+            .orientation
+            .line_left_and_line_over_corner(&baseline.to_rect());
+        // `baseline` has no size in the block direction, so the block values for `start_corner` and
+        // `end_corner` are the same.
+        let end_corner = self
+            .orientation
+            .line_right_and_line_under_corner(&baseline.to_rect());
+        Box2D::from_points([
+            start_corner +
+                self.orientation
+                    .line_under_offset_to_physical(block_range.start),
+            end_corner +
+                self.orientation
+                    .line_under_offset_to_physical(block_range.end),
+        ])
+    }
+
+    /// Find the "zero position" of the underline relative to the baseline of this text fragment,
+    /// with positive values moving toward line-under side.
+    ///
+    /// <https://drafts.csswg.org/css-text-decor-4/#text-underline-position-property>
+    ///
+    /// TODO: For now, we always hard-code the "zero position" to be at the baseline, this will
+    /// need refinement once we support `text-underline-position`.
+    fn underline_zero_position(&self, metrics: &FontMetrics) -> Au {
+        match self.style().typographic_mode() {
+            TypographicMode::Horizontal => Au::zero(),
+            // This matches Gecko's calculation of the underline position for vertical text.
+            TypographicMode::Vertical => metrics.em_size.scale_by(0.5),
+        }
+    }
+
+    /// Find the default underline gap relative to the baseline of this text fragment, with
+    /// positive values moving toward line-under side.
+    fn underline_gap(&self, metrics: &FontMetrics) -> Au {
+        match self.style().typographic_mode() {
+            TypographicMode::Horizontal => -metrics.underline_offset,
+            // This matches Gecko's calculation of the underline gap for vertical text.
+            TypographicMode::Vertical => -metrics.underline_offset.scale_by(0.5),
+        }
+    }
+
+    /// The position of an underline relative to the baseline of this text fragment with positive
+    /// values moving toward line-under side.
+    ///
+    /// <https://drafts.csswg.org/css-text-decor-4/#underline-offset>
+    fn underline_position(&self, metrics: &FontMetrics, underline_offset: AuOrAuto) -> Au {
+        // `text-underline-offset` sets the offset of underlines from their "zero position".
+        self.underline_zero_position(metrics) +
+            match underline_offset {
+                AuOrAuto::Auto => self.underline_gap(metrics),
+                AuOrAuto::LengthPercentage(offset) => offset,
+            }
+    }
 }

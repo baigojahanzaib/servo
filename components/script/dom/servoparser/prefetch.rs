@@ -24,10 +24,10 @@ use servo_base::id::{PipelineId, WebViewId};
 use servo_url::ServoUrl;
 
 use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
+use crate::dom::GlobalScope;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::trace::{CustomTraceable, JSTraceable};
 use crate::dom::document::Document;
-use crate::dom::globalscope::GlobalScope;
 use crate::url::ensure_blob_referenced_by_url_is_kept_alive;
 use crate::dom::html::htmlscriptelement::{SCRIPT_JS_MIMES, script_fetch_request};
 use crate::dom::processingoptions::determine_cors_settings_for_token;
@@ -77,7 +77,6 @@ impl Tokenizer {
                     base_url: RefCell::new(None),
                     document_url: document.url(),
                     referrer: global.get_referrer(),
-                    referrer_policy: document.get_referrer_policy(),
                     resource_threads: document.loader().resource_threads().clone(),
                     // Initially we set prefetching to false, and only set it
                     // true after the first script tag, since that is what will
@@ -116,8 +115,6 @@ struct PrefetchSink {
     base_url: RefCell<Option<ServoUrl>>,
     #[no_trace]
     referrer: Referrer,
-    #[no_trace]
-    referrer_policy: ReferrerPolicy,
     #[no_trace]
     resource_threads: ResourceThreads,
     prefetching: Cell<bool>,

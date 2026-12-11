@@ -236,29 +236,6 @@ impl<T: Clone> LogicalVec2<T> {
     }
 }
 
-impl LogicalVec2<Au> {
-    /// Convert the vector to an offset in the parent container.
-    pub(crate) fn to_physical_offset(self, mode: WritingMode) -> PhysicalVec<Au> {
-        let inline = if mode.is_inline_flipped() {
-            -self.inline
-        } else {
-            self.inline
-        };
-        let block = if mode.is_block_flipped() {
-            -self.block
-        } else {
-            self.block
-        };
-
-        if mode.is_horizontal() {
-            PhysicalVec::new(inline, block)
-        } else {
-            debug_assert!(mode.is_vertical());
-            PhysicalVec::new(block, inline)
-        }
-    }
-}
-
 impl<T: Clone> LogicalSides<T> {
     pub(crate) fn from_physical(sides: &PhysicalSides<T>, mode: WritingMode) -> Self {
         // https://drafts.csswg.org/css-writing-modes/#logical-to-physical

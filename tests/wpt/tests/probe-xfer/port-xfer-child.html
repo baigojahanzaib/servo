@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<script>
+// Child: receive the outer port, then listen for the inner transfer-bearing message.
+let outer = null;
+window.addEventListener('message', (e) => {
+  if (e.data && e.data.type === 'take-port' && e.ports.length) {
+    outer = e.ports[0];
+    outer.onmessage = (ev) => {
+      if (ev.data && ev.data.type === 'xfer-inside') {
+        if (ev.ports.length) {
+          parent.postMessage('child-got-inner-port', '*');
+        } else {
+          parent.postMessage('child-error:no-inner-port', '*');
+        }
+      }
+    };
+    outer.onmessageerror = () => parent.postMessage('child-error:messageerror', '*');
+    parent.postMessage('child-got-port', '*');
+  }
+});
+parent.postMessage('child-ready', '*');
+</script>

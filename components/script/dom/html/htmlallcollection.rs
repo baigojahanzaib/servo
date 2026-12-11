@@ -69,12 +69,12 @@ impl HTMLAllCollection {
 
 impl HTMLAllCollectionMethods<crate::DomTypeHolder> for HTMLAllCollection {
     /// <https://html.spec.whatwg.org/multipage/common-dom-interfaces.html#dom-htmlcollection-length>
-    fn Length(&self, cx: &JSContext) -> u32 {
+    fn Length(&self, cx: &mut JSContext) -> u32 {
         self.collection.Length(cx)
     }
 
     /// <https://html.spec.whatwg.org/multipage/common-dom-interfaces.html#dom-htmlallcollection-item>
-    fn Item(&self, cx: &JSContext, index: u32) -> Option<DomRoot<Element>> {
+    fn Item(&self, cx: &mut JSContext, index: u32) -> Option<DomRoot<Element>> {
         self.collection.Item(cx, index)
     }
 
@@ -113,7 +113,7 @@ impl HTMLAllCollectionMethods<crate::DomTypeHolder> for HTMLAllCollection {
     }
 
     /// <https://html.spec.whatwg.org/multipage/common-dom-interfaces.html#dom-htmlallcollection-item>
-    fn IndexedGetter(&self, cx: &JSContext, index: u32) -> Option<DomRoot<Element>> {
+    fn IndexedGetter(&self, cx: &mut JSContext, index: u32) -> Option<DomRoot<Element>> {
         self.Item(cx, index)
     }
 

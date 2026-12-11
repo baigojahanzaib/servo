@@ -30,7 +30,7 @@ use net_traits::request::{
 use rand::random;
 use script_bindings::interfaces::HasOrigin;
 use servo_base::generic_channel::{GenericReceiver, GenericSend, GenericSender, RoutedReceiver};
-use servo_base::id::{PipelineId, ScriptEventLoopId, ServiceWorkerId};
+use servo_base::id::{PipelineId, ScriptEventLoopId, ServiceWorkerId, ServiceWorkerRegistrationId};
 use servo_config::pref;
 use servo_constellation_traits::{
     ScopeThings, ServiceWorkerMsg, WorkerGlobalScopeInit, WorkerScriptLoadOrigin,
@@ -50,7 +50,9 @@ use crate::dom::bindings::codegen::Bindings::WorkerBinding::WorkerType;
 use crate::dom::bindings::codegen::UnionTypes::ClientOrServiceWorkerOrMessagePort;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
-use crate::dom::bindings::root::DomRoot;
+use crate::dom::bindings::root::{DomRoot, MutNullableDom};
+use crate::dom::CookieStore;
+use crate::dom::serviceworker::serviceworkerregistration::ServiceWorkerRegistration;
 use crate::dom::bindings::str::DOMString;
 use crate::dom::bindings::structuredclone;
 use crate::dom::bindings::trace::CustomTraceable;
@@ -196,6 +198,14 @@ pub(crate) struct ServiceWorkerGlobalScope {
     #[no_trace]
     scope_url: ServoUrl,
 
+    /// Used to mimic the intent of
+    /// <https://w3c.github.io/ServiceWorker/#dfn-containing-service-worker-registration>
+    #[no_trace]
+    registration_id: ServiceWorkerRegistrationId,
+
+    /// <https://cookiestore.spec.whatwg.org/#globals>
+    cookie_store: MutNullableDom<CookieStore>,
+
     /// A receiver of control messages,
     /// currently only used to signal shutdown.
     #[no_trace]
@@ -259,6 +269,7 @@ impl ServiceWorkerGlobalScope {
         time_out_port: Receiver<Instant>,
         swmanager_sender: GenericSender<ServiceWorkerMsg>,
         scope_url: ServoUrl,
+        registration_id: ServiceWorkerRegistrationId,
         control_receiver: Receiver<ServiceWorkerControlMsg>,
         closing: Arc<AtomicBool>,
         font_context: Arc<FontContext>,
@@ -285,6 +296,8 @@ impl ServiceWorkerGlobalScope {
             time_out_port,
             swmanager_sender,
             scope_url,
+            registration_id,
+            cookie_store: Default::default(),
             control_receiver,
             worker_id,
         }
@@ -301,6 +314,7 @@ impl ServiceWorkerGlobalScope {
         time_out_port: Receiver<Instant>,
         swmanager_sender: GenericSender<ServiceWorkerMsg>,
         scope_url: ServoUrl,
+        registration_id: ServiceWorkerRegistrationId,
         control_receiver: Receiver<ServiceWorkerControlMsg>,
         closing: Arc<AtomicBool>,
         font_context: Arc<FontContext>,
@@ -318,6 +332,7 @@ impl ServiceWorkerGlobalScope {
             time_out_port,
             swmanager_sender,
             scope_url,
+            registration_id,
             control_receiver,
             closing,
             font_context,
@@ -340,6 +355,7 @@ impl ServiceWorkerGlobalScope {
     #[expect(unsafe_code)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn run_serviceworker_scope(
+        registration_id: ServiceWorkerRegistrationId,
         scope_things: ScopeThings,
         own_sender: Sender<ServiceWorkerScriptMsg>,
         receiver: Receiver<ServiceWorkerScriptMsg>,
@@ -430,6 +446,7 @@ impl ServiceWorkerGlobalScope {
                     time_out_port,
                     swmanager_sender,
                     scope_url,
+                    registration_id,
                     control_receiver,
                     closing,
                     font_context,
@@ -705,6 +722,10 @@ impl ServiceWorkerGlobalScope {
         ScriptEventLoopSender::ServiceWorker(self.own_sender.clone())
     }
 
+    pub(crate) fn scope_url(&self) -> ServoUrl {
+        self.scope_url.clone()
+    }
+
     fn dispatch_activate(&self, cx: &mut CurrentRealm) {
         let event = ExtendableEvent::new(cx, self, atom!("activate"), false, false);
         let event = (*event).upcast::<Event>();
@@ -844,9 +865,37 @@ unsafe extern "C" fn interrupt_callback(cx: *mut RawJSContext) -> bool {
 }
 
 impl ServiceWorkerGlobalScopeMethods<crate::DomTypeHolder> for ServiceWorkerGlobalScope {
+    /// <https://w3c.github.io/ServiceWorker/#dom-serviceworkerglobalscope-registration>
+    fn Registration(&self, cx: &mut JSContext) -> DomRoot<ServiceWorkerRegistration> {
+        // > The registration getter steps are to return the result of
+        // > getting the service worker registration object representing
+        // > this's service worker's containing service worker registration
+        // > in this's relevant settings object.
+        let scope_url = self.scope_url();
+        self.upcast::<GlobalScope>().get_serviceworker_registration(
+            cx,
+            &scope_url, // Pass in dummy value as `script_url` which is actually unused
+            &scope_url,
+            self.registration_id,
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// <https://cookiestore.spec.whatwg.org/#ServiceWorkerGlobalScope>
+    fn CookieStore(&self, cx: &mut JSContext) -> DomRoot<CookieStore> {
+        self.cookie_store
+            .or_init(|| CookieStore::new(cx, self.upcast::<GlobalScope>()))
+    }
+
+    // https://cookiestore.spec.whatwg.org/#dom-serviceworkerglobalscope-oncookiechange
+    event_handler!(cookiechange, GetOncookiechange, SetOncookiechange);
+
     /// <https://w3c.github.io/ServiceWorker/#service-worker-global-scope-skipwaiting>
-    fn SkipWaiting(&self, cx: &mut CurrentRealm) -> RootedPromise {
-        let promise = Promise::new_in_realm(cx);
+    fn SkipWaiting(&self, cx: &mut JSContext) -> RootedPromise {
+        let realm = &mut js::realm::CurrentRealm::assert(cx);
+        let promise = Promise::new_in_realm(realm);
         // Fire-and-forget into the manager: activation is retried bypassing
         // the no-controlled-clients wait. Deviation from spec: the promise
         // resolves immediately rather than after activation completes —

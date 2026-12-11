@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<body style="font: 20px serif">
+<script>
+// Cross-origin iframe (different port = different origin = separate process in -M mode).
+// Transfer a MessagePort into it, then post a TRANSFER-BEARING message (a second port)
+// across the boundary. Report each step into the DOM.
+const log = [];
+function report(s) { log.push(s); document.body.textContent = log.join('|'); }
+const ifr = document.createElement('iframe');
+ifr.src = 'port-xfer-child-so.html';
+ifr.width = 100; ifr.height = 40;
+document.body.appendChild(ifr);
+const ch1 = new MessageChannel(); // channel to talk to child
+const ch2 = new MessageChannel(); // port to be transferred inside a message (transfer-bearing class)
+window.addEventListener('message', (e) => {
+  if (e.data === 'child-ready') {
+    // transfer ch1.port2 to the child cross-process
+    ifr.contentWindow.postMessage({type:'take-port'}, '*', [ch1.port2]);
+    report('sent-port');
+  }
+  if (e.data === 'child-got-port') {
+    report('child-has-port');
+    // now send a transfer-bearing message THROUGH ch1 to the child:
+    // transferring ch2.port1 — this is the class that degraded pre-fix.
+    ch1.port1.postMessage({type:'xfer-inside'}, [ch2.port1]);
+    report('sent-xfer-inside');
+  }
+  if (e.data === 'child-got-inner-port') {
+    report('SUCCESS-inner-port-delivered');
+  }
+  if (e.data && e.data.startsWith && e.data.startsWith('child-error')) {
+    report('ERR:' + e.data);
+  }
+});
+setTimeout(() => report('timeout-state'), 6000);
+report('boot');
+</script>

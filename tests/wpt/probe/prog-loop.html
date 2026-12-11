@@ -1,0 +1,13 @@
+<!DOCTYPE html><meta charset="utf-8"><body>
+<video width="480" height="360" autoplay muted loop src="fragtest.mp4" style="background:#444"></video>
+<div id="s" style="font:22px monospace">x</div>
+<script>
+const v = document.querySelector('video'), s = document.getElementById('s');
+let lastT=-1, frozen=0;
+setInterval(()=>{
+  const t=v.currentTime;
+  if(t===lastT)frozen++;else frozen=0;
+  lastT=t;
+  s.textContent=`t=${t.toFixed(1)} rs=${v.readyState} paused=${v.paused} ended=${v.ended} fz=${frozen} dur=${v.duration}`;
+},400);
+</script>

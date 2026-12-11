@@ -38,6 +38,7 @@ canplaythrough
 canvas
 center
 change
+cookiechange
 characteristicvaluechanged
 checkbox
 click

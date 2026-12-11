@@ -1,0 +1,33 @@
+<!DOCTYPE html><meta charset="utf-8"><body>
+<video id="v" width="480" height="360" autoplay muted loop style="background:#444"></video>
+<div id="s" style="font:22px monospace">loading</div>
+<script>
+const v = document.getElementById('v'), s = document.getElementById('s');
+const ms = new MediaSource();
+v.src = URL.createObjectURL(ms);
+const NSEG = 8;
+let appended = false;
+ms.addEventListener('sourceopen', async () => {
+  if (appended) return;
+  appended = true;
+  const sb = ms.addSourceBuffer('video/mp4; codecs="avc1.42E01E"');
+  const init = await (await fetch('frag-init.mp4')).arrayBuffer();
+  sb.appendBuffer(init);
+  let i = 0;
+  const pump = async () => {
+    if (i >= NSEG) { ms.endOfStream(); return; }
+    const seg = await (await fetch(`frag-seg${i}.mp4`)).arrayBuffer();
+    i++;
+    sb.addEventListener('updateend', () => setTimeout(pump, 300), {once:true});
+    sb.appendBuffer(seg);
+  };
+  sb.addEventListener('updateend', () => setTimeout(pump, 100), {once:true});
+});
+let lastT = -1, frozen = 0;
+setInterval(()=>{
+  const t = v.currentTime;
+  if (t === lastT) frozen++; else frozen = 0;
+  lastT = t;
+  s.textContent = `t=${t.toFixed(1)} rs=${v.readyState} paused=${v.paused} ended=${v.ended} frozen_ticks=${frozen}`;
+}, 400);
+</script>

@@ -1190,7 +1190,15 @@ impl<'dom> LayoutDom<'dom, HTMLInputElement> {
             return None;
         }
         let text_input = element.text_input.lock().unwrap();
-        text_input.selection_for_layout
+        let selection = text_input.selection_for_layout;
+        selection.map(|selection| {
+            let state = self.upcast::<Element>().get_state_for_layout();
+            if state.contains(ElementState::PLACEHOLDER_SHOWN) {
+                RangeAny::collapsed_at(Utf32CodeUnits(0))
+            } else {
+                selection
+            }
+        })
     }
 
     pub(crate) fn checkedness_for_layout(self) -> bool {
@@ -1449,6 +1457,7 @@ impl TextControlElement for HTMLInputElement {
             .dirty(cx.no_gc(), NodeDamage::ContentOrHeritage);
         self.upcast::<Node>()
             .add_pending_accessibility_damage(cx.no_gc(), AccessibilityDamage::Node);
+        self.maybe_queue_compositionend_event_for_interrupted_composition();
     }
 
     fn handle_key_reaction(&self, cx: &mut JSContext, action: KeyReaction) {

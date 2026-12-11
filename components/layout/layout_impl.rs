@@ -18,7 +18,7 @@ use embedder_traits::{
 };
 use encoding_rs::ISO_8859_8;
 use euclid::{Point2D, Rect, Scale, Size2D};
-use fonts::{FontContext, FontContextWebFontMethods, FontMetricsType};
+use fonts::{FontContext, FontContextWebFontMethods, TypographicMode};
 use fonts_traits::{StylesheetWebFontLoadFinishedCallback, WebFontSetDifference};
 use icu_locale_core::subtags::Language;
 use layout_api::{
@@ -27,7 +27,6 @@ use layout_api::{
     LayoutConfig, LayoutDamage, LayoutElement, LayoutFactory, LayoutNode, NodeRenderingType,
     OffsetParentResponse, PhysicalSides, QueryMsg, ReflowGoal, ReflowPhasesRun, ReflowRequest,
     ReflowRequestAccessibility, ReflowRequestRestyle, ReflowResult, ReflowStatistics,
-    RestyleReason,
     ScrollContainerQueryFlags, ScrollContainerResponse, SegmentGranularity, TrustedNodeAddress,
     with_layout_state,
 };
@@ -42,7 +41,7 @@ use profile_traits::time::{
     self as profile_time, TimerMetadata, TimerMetadataFrameType, TimerMetadataReflowType,
 };
 use profile_traits::{path, time_profile};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use script::HTML_INPUT_TYPE_SUBMIT_DEFAULT_VALUE;
 use script::layout_dom::{
     ServoDangerousStyleDocument, ServoDangerousStyleElement, ServoLayoutElement, ServoLayoutNode,
@@ -104,7 +103,6 @@ use crate::query::{
     process_resolved_font_style_query, process_resolved_style_request,
     process_scroll_container_query,
 };
-use crate::quotes::subtree_uses_generated_document_order_state;
 use crate::selection::PositionInInlineFormattingContext;
 use crate::traversal::{RecalcStyle, compute_damage_and_rebuild_box_tree};
 use crate::{BoxTree, FragmentTree};
@@ -189,11 +187,6 @@ pub struct LayoutThread {
     /// layout trees remain the same.
     need_new_display_list: Cell<bool>,
 
-    /// If the most recently built display list culled off-screen fragments in one or more
-    /// scroll frames, stores `(culled_scroll_origins, threshold_x, threshold_y)` so we mark
-    /// `need_new_display_list` once any culled scroll node moves past half the cull margin.
-    culled_display_list_origins: RefCell<Option<(Vec<(servo_base::id::ScrollTreeNodeId, LayoutVector2D)>, f32, f32)>>,
-
     /// Whether or not cumulative containing blocks offsets have been set into the
     /// [`FragmentTree`]. This typically happens during [`StackingContextTree`]
     /// construction, but if a layout query needs these value beforehand, they are
@@ -206,33 +199,14 @@ pub struct LayoutThread {
     /// to preserve scroll offsets from the old tree to the new one.
     need_new_stacking_context_tree: Cell<bool>,
 
-    /// Sticky once set: the document has absolutely-positioned elements whose
-    /// `position-visibility` evaluation depends on scroll offsets, so
-    /// scroll-driven reflows must re-run layout rather than reuse fragments.
-    scroll_dependent_anchor_visibility: Cell<bool>,
-
-    /// Whether the previous stylesheet flush observed any custom counter-style rules.
-    had_counter_style_rules: Cell<bool>,
-
     /// The box tree.
     box_tree: RefCell<Option<Arc<BoxTree>>>,
 
     /// The fragment tree.
-    pub(crate) fragment_tree: RefCell<Option<Rc<FragmentTree>>>,
-
-    /// The last successful `position-try` option for each element, persisted
-    /// across reflows (spec: the remembered option wins when nothing fits).
-    /// `usize::MAX` encodes the base position. Cleared entries are simply absent.
-    pub(crate) position_try_memory:
-        Arc<parking_lot::Mutex<rustc_hash::FxHashMap<style::dom::OpaqueNode, (usize, usize)>>>,
+    fragment_tree: RefCell<Option<Rc<FragmentTree>>>,
 
     /// The [`StackingContextTree`] cached from previous layouts.
     stacking_context_tree: RefCell<Option<StackingContextTree>>,
-
-    /// The animation eligibility input used for the most recent reflow-driven
-    /// stacking-context tree. Query-driven tree construction reuses this
-    /// conservative snapshot because it has no current animation input.
-    transform_animation_nodes: RefCell<FxHashSet<OpaqueNode>>,
 
     // A cache that maps image resources specified in CSS (e.g as the `url()` value
     // for `background-image` or `content` properties) to either the final resolved
@@ -278,12 +252,6 @@ pub struct LayoutThread {
     /// See [Layout::force_accessibility_update()].
     force_accessibility_update_if_active: Cell<bool>,
 
-    /// Whether a layout query performed layout without collecting the resulting
-    /// accessibility damage. Layout queries intentionally do not push accessibility
-    /// updates while script is still running, but the next update must recover the
-    /// layout damage that would otherwise have been lost.
-    accessibility_layout_damage_lost: Cell<bool>,
-
     /// Accessibility action requests which have arrived from assistive technology since the last
     /// reflow, in chronological order.
     /// This will be `None` unless [`Self::accessibility_active`] is true.
@@ -293,21 +261,6 @@ pub struct LayoutThread {
 
     /// A callback to run whenever a web font from a `@font-face` rule finishes loading.
     web_font_finished_loading_callback: StylesheetWebFontLoadFinishedCallback,
-
-    /// Whether the document may currently contain any element with a size-containment
-    /// `container-type`. Set when style traversal sees a size container and cleared
-    /// only when `collect_container_sizes` observes none remaining.
-    has_size_containers: Cell<bool>,
-
-    /// The converged container sizes from the previous reflow, persisted across
-    /// reflows (sec-spec-comp-2). Without persistence the convergence loop below
-    /// started empty every time, so iteration 1 always differed and the root
-    /// element was unconditionally restyled — an O(page) full-DOM restyle on
-    /// every DOM mutation for any page using size containers. Stale entries
-    /// for removed containers drop out naturally: the fresh measurement is
-    /// persisted wholesale at each convergence point.
-    previous_container_sizes:
-        RefCell<Vec<(OpaqueNode, euclid::default::Size2D<Option<Au>>)>>,
 }
 
 pub struct LayoutFactoryImpl();
@@ -320,9 +273,6 @@ impl LayoutFactory for LayoutFactoryImpl {
 
 impl Drop for LayoutThread {
     fn drop(&mut self) {
-        // Scroll-time eviction scans the process-wide geometry registry.
-        // Retire this pipeline's records now that it cannot publish again.
-        pixels::remove_pipeline_image_geometry(self.id.into());
         let (keys, instance_keys) = self
             .font_context
             .collect_unused_webrender_resources(true /* all */);
@@ -332,6 +282,13 @@ impl Drop for LayoutThread {
 }
 
 impl Layout for LayoutThread {
+    fn drop_cached_layout_trees(&mut self) {
+        self.box_tree.borrow_mut().take();
+        self.fragment_tree.borrow_mut().take();
+        self.stacking_context_tree.borrow_mut().take();
+    }
+
+
     fn device(&self) -> &Device {
         self.stylist.device()
     }
@@ -396,21 +353,6 @@ impl Layout for LayoutThread {
     fn remove_cached_image(&mut self, url: &ServoUrl) {
         let mut resolved_images_cache = self.resolved_images_cache.write();
         resolved_images_cache.remove(url);
-    }
-
-    fn drop_cached_layout_trees(&mut self) {
-        self.box_tree.borrow_mut().take();
-        self.fragment_tree.borrow_mut().take();
-        self.stacking_context_tree.borrow_mut().take();
-        // Discard the map allocation as well as its entries. Keep the
-        // shared lock/Arc so existing resolver owners see the same reset.
-        *self.resolved_images_cache.write() = HashMap::new();
-        // These measurements refer to the layout data being discarded.
-        // Starting the next reflow with the previous sizes could make the
-        // convergence check stop even though style was resolved without
-        // usable boxes. Keep has_size_containers so the first real layout
-        // can measure sizes and re-evaluate size-dependent styles.
-        *self.previous_container_sizes.borrow_mut() = Vec::new();
     }
 
     fn node_rendering_type(
@@ -804,14 +746,6 @@ impl Layout for LayoutThread {
     }
 
     fn reflow(&mut self, reflow_request: ReflowRequest) -> Option<ReflowResult> {
-        {
-            static REFLOW_N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            let n = REFLOW_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-            static IMGPROF_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            if *IMGPROF_ENABLED.get_or_init(|| std::env::var("FEATHER_IMGPROF").is_ok()) && n % 20 == 0 {
-                eprintln!("IMGPROF reflow#{}", n);
-            }
-        }
         time_profile!(
             profile_time::ProfilerCategory::Layout,
             self.profiler_metadata(),
@@ -827,10 +761,7 @@ impl Layout for LayoutThread {
             {
                 return;
             }
-            self.build_stacking_context_tree(
-                viewport_details,
-                self.transform_animation_nodes.borrow().clone(),
-            );
+            self.build_stacking_context_tree(viewport_details);
         })
     }
 
@@ -856,57 +787,6 @@ impl Layout for LayoutThread {
             .paint_info
             .scroll_tree
             .set_all_scroll_offsets(scroll_states);
-        self.maybe_invalidate_culled_display_list_for_scroll(&stacking_context_tree.paint_info);
-
-        if *pixels::IMGMEM_ENABLED {
-            // Dominant-scroller approximation: the maximum vertical scroll offset
-            // across scroll nodes positions the viewport in content space.
-            let scroll_y = scroll_states
-                .values()
-                .map(|offset| offset.y)
-                .fold(0.0f32, f32::max);
-            let viewport_h = stacking_context_tree
-                .paint_info
-                .viewport_details
-                .size
-                .height;
-            // Hysteresis: re-upload margin (1x viewport) is tighter than the
-            // eviction margin (2x) so edge images don't oscillate.
-            let tight = viewport_h;
-            let wide = viewport_h * 2.0;
-            let image_cache = self.image_cache.clone();
-            let mut reupload_keys = Vec::new();
-            {
-                let mut registry = pixels::IMAGE_GEOMETRY.write().unwrap();
-                for (key, record) in registry.iter_mut() {
-                    // Records are per-pipeline: a scrolling iframe must not
-                    // rewrite verdicts for the parent document's images
-                    // (different content space, different scroll offset),
-                    // which exposed on-screen parent images to eviction.
-                    if record.pipeline_id != stacking_context_tree.paint_info.pipeline_id {
-                        continue;
-                    }
-                    let near = record.content_rect[3] > scroll_y - tight &&
-                        record.content_rect[1] < scroll_y + viewport_h + tight;
-                    // Level-triggered, not edge-triggered (see the other
-                    // scroll-update site): mid-scroll reflows mark records
-                    // near without changing eviction state.
-                    if near {
-                        reupload_keys.push(*key);
-                    }
-                    record.near_viewport = near;
-                    record.eviction_protected = record.content_rect[3] > scroll_y - wide &&
-                        record.content_rect[1] < scroll_y + viewport_h + wide;
-                }
-            }
-            if !reupload_keys.is_empty() {
-                image_cache.reupload_evicted_images(reupload_keys);
-            }
-            // Eviction protection is scroll-dependent; enforce the resident
-            // byte budget here as well as on decode completion, otherwise
-            // images that scroll far offscreen after loading are never evicted.
-            image_cache.enforce_memory_budgets();
-        }
 
         // Accessibility node bounds are relative to the viewport origin, so a renderer scroll
         // makes every one of them stale without any reflow occurring. Requesting an accessibility
@@ -966,9 +846,7 @@ impl Layout for LayoutThread {
         if !self.accessibility_active() {
             return false;
         }
-        if self.force_accessibility_update_if_active.get() ||
-            self.accessibility_layout_damage_lost.get()
-        {
+        if self.force_accessibility_update_if_active.get() {
             return true;
         }
         if !self.pending_accessibility_actions.borrow().is_empty() {
@@ -1050,22 +928,15 @@ impl LayoutThread {
             image_cache: config.image_cache,
             font_context: config.font_context,
             have_added_user_agent_stylesheets: false,
-            has_size_containers: Cell::new(false),
-            previous_container_sizes: RefCell::new(Vec::new()),
             have_ever_generated_display_list: Cell::new(false),
             last_display_list_was_empty: Cell::new(true),
             device_has_changed: false,
             need_containing_block_calculation: Cell::new(false),
             need_new_display_list: Cell::new(false),
-            culled_display_list_origins: RefCell::new(None),
             need_new_stacking_context_tree: Cell::new(false),
-            scroll_dependent_anchor_visibility: Cell::new(false),
-            had_counter_style_rules: Cell::new(false),
             box_tree: Default::default(),
             fragment_tree: Default::default(),
-            position_try_memory: Arc::default(),
             stacking_context_tree: Default::default(),
-            transform_animation_nodes: Default::default(),
             paint_api: config.paint_api,
             stylist: Stylist::new(device, QuirksMode::NoQuirks),
             resolved_images_cache: Default::default(),
@@ -1078,7 +949,6 @@ impl LayoutThread {
             accessibility_active: Cell::new(false),
             accessibility_tree: Default::default(),
             force_accessibility_update_if_active: Cell::new(false),
-            accessibility_layout_damage_lost: Cell::new(false),
             pending_accessibility_actions: RefCell::new(vec![]),
             web_font_finished_loading_callback: Arc::new(web_font_finished_loading_callback)
                 as StylesheetWebFontLoadFinishedCallback,
@@ -1112,14 +982,6 @@ impl LayoutThread {
     fn can_skip_reflow_request_entirely(&self, reflow_request: &ReflowRequest) -> bool {
         // If a restyle is necessary, restyle and reflow is a necessity.
         if reflow_request.restyle.is_some() {
-            return false;
-        }
-        // Scroll-driven reflows must re-run layout when anchor visibility
-        // depends on scroll offsets: evaluation happens during layout, so a
-        // fragment-reuse pass can never re-evaluate it.
-        if self.scroll_dependent_anchor_visibility.get() &&
-            matches!(reflow_request.reflow_goal, ReflowGoal::UpdateScrollNode(..))
-        {
             return false;
         }
         // We always need to at least build a fragment tree.
@@ -1196,16 +1058,9 @@ impl LayoutThread {
         let Some(reflow_accessibility) = reflow_accessibility else {
             return false;
         };
-        let Some(mut damage) = accessibility_damage else {
+        let Some(damage) = accessibility_damage else {
             return false;
         };
-        if self.accessibility_layout_damage_lost.get() {
-            damage
-                .entry(root_element.opaque())
-                .or_insert((*root_element, AccessibilityDamage::empty()))
-                .1
-                .insert(AccessibilityDamage::Layout);
-        }
         if !self.needs_accessibility_update() && damage.is_empty() {
             return false;
         }
@@ -1257,79 +1112,10 @@ impl LayoutThread {
         reflow_statistics.nodes_in_tree_update = counters.nodes_in_tree_update;
 
         self.force_accessibility_update_if_active.set(false);
-        self.accessibility_layout_damage_lost.set(false);
 
         *pending_accessibility_actions = accessibility_tree.take_pending_actions();
 
         true
-    }
-
-    /// Collect the sizes of all size-containment containers in the tree, as of
-    /// the most recently completed layout pass. Container size queries are
-    /// evaluated during style resolution using these persisted sizes, so the
-    /// result of one layout pass feeds the query evaluation of the next; the
-    /// container-query restyle loop in `handle_reflow` iterates this to a
-    /// fixed point.
-    fn collect_container_sizes(
-        node: ServoLayoutNode,
-        out: &mut Vec<(OpaqueNode, euclid::default::Size2D<Option<Au>>)>,
-    ) {
-        use style::dom::TElement as _;
-        if let Some(element) = node.as_element() {
-            // Safety: this runs inside the layout thread's exclusive access
-            // window, same as the style traversal itself.
-            let dangerous = unsafe { element.dangerous_style_element() };
-            let is_size_container = dangerous
-                .borrow_data()
-                .map(|data| {
-                    data.styles
-                        .primary()
-                        .get_box()
-                        .get_container_type()
-                        .is_size_container_type()
-                })
-                .unwrap_or(false);
-            if is_size_container {
-                let size = node
-                    .layout_data()
-                    .map(|data| data.primary_box_content_size())
-                    .unwrap_or(euclid::default::Size2D::new(None, None));
-                out.push((node.opaque(), size));
-            }
-        }
-        for child in node.flat_tree_children() {
-            Self::collect_container_sizes(child, out);
-        }
-    }
-
-    /// Mark the given container elements (by OpaqueNode) with restyle_subtree,
-    /// so container-query convergence restyles only the affected subtrees
-    /// instead of the whole document.
-    fn mark_containers_for_restyle(node: ServoLayoutNode, targets: &[OpaqueNode]) {
-        if targets.is_empty() {
-            return;
-        }
-        if let Some(element) = node.as_element() {
-            if targets.contains(&node.opaque()) {
-                // Safety: same exclusive-access window as collect_container_sizes.
-                let dangerous = unsafe { element.dangerous_style_element() };
-                if let Some(mut data) = dangerous.mutate_data() {
-                    data.hint.insert(RestyleHint::restyle_subtree());
-                }
-                // ElementData hints are not enough to make the traversal reach this
-                // container: the dirty-descendants bit must be set on its ancestors.
-                // Otherwise a convergence restyle can be skipped as a no-op when the
-                // root itself has no hint or damage.
-                let mut current = dangerous.traversal_parent();
-                while let Some(parent) = current.take() {
-                    unsafe { parent.set_dirty_descendants() };
-                    current = parent.traversal_parent();
-                }
-            }
-        }
-        for child in node.flat_tree_children() {
-            Self::mark_containers_for_restyle(child, targets);
-        }
     }
 
     /// The high-level routine that performs layout.
@@ -1343,89 +1129,7 @@ impl LayoutThread {
     fn handle_reflow(&mut self, mut reflow_request: ReflowRequest) -> Option<ReflowResult> {
         self.maybe_print_reflow_event(&reflow_request);
 
-        // Post-skip accounting for the layout-thrash feasibility dig:
-        // how many layout queries hit the clean fast path vs trigger real
-        // recomputation — now per-VARIANT (the youtube 9,100/sec query-storm
-        // decomposition: which measurement APIs dominate and whether each
-        // hits the cache). Gated on SERVO_SCRIPTPROF like the script-side
-        // counters. The ratio decides whether a fast-path improvement has
-        // any value at all.
-        thread_local! {
-            static SKIP_PROF: std::cell::RefCell<(u32, u32, Option<std::time::Instant>)> =
-                std::cell::RefCell::new((0, 0, None));
-            static VARIANT_PROF: std::cell::RefCell<(
-                std::collections::HashMap<&'static str, (u32, u32)>,
-                u32,
-                Option<std::time::Instant>,
-            )> = std::cell::RefCell::new((std::collections::HashMap::new(), 0, None));
-        }
-        static SCRIPTPROF_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let prof_enabled = *SCRIPTPROF_ENABLED.get_or_init(|| std::env::var("SERVO_SCRIPTPROF").is_ok());
-        let query_variant = match &reflow_request.reflow_goal {
-            ReflowGoal::LayoutQuery(query) => Some(match query {
-                QueryMsg::BoxArea => "BoxArea",
-                QueryMsg::BoxAreas => "BoxAreas",
-                QueryMsg::ClientRectQuery => "ClientRect",
-                QueryMsg::CurrentCSSZoomQuery => "CSSZoom",
-                QueryMsg::EffectiveOverflow => "EffectiveOverflow",
-                QueryMsg::ElementInnerOuterTextQuery => "InnerOuterText",
-                QueryMsg::ElementsFromPoint => "ElementsFromPoint",
-                QueryMsg::InnerWindowDimensionsQuery => "InnerWindowDim",
-                QueryMsg::NodesFromPointQuery => "NodesFromPoint",
-                QueryMsg::OffsetParentQuery => "OffsetParent",
-                QueryMsg::ScrollParentQuery => "ScrollParent",
-                QueryMsg::ResolvedFontStyleQuery => "ResolvedFontStyle",
-                QueryMsg::ResolvedStyleQuery(_) => "ResolvedStyle",
-                QueryMsg::ScrollingAreaOrOffsetQuery => "ScrollAreaOrOffset",
-                QueryMsg::StyleQuery => "Style",
-                QueryMsg::TextIndexOrSegmentQuery => "TextIndex",
-                QueryMsg::PaddingQuery => "Padding",
-                QueryMsg::FlushForUpdateTheRenderingQuery => "FlushForRendering",
-                QueryMsg::AccessKitNodeQuery => "AccessKit",
-            }),
-            _ => None,
-        };
-        let goal_is_query = query_variant.is_some();
-
         if self.can_skip_reflow_request_entirely(&reflow_request) {
-            if prof_enabled {
-                SKIP_PROF.with(|c| {
-                    let mut t = c.borrow_mut();
-                    if goal_is_query {
-                        t.0 += 1;
-                    }
-                    let now = std::time::Instant::now();
-                    let start = t.2.unwrap_or(now);
-                    if t.2.is_none() {
-                        t.2 = Some(now);
-                    } else if (now - start).as_secs() >= 10 {
-                        eprintln!("[layoutskip] 10s: queries-skipped-clean={} real-layout-work={}", t.0, t.1);
-                        *t = (0, 0, Some(now));
-                    }
-                });
-                if let Some(variant) = query_variant {
-                    VARIANT_PROF.with(|c| {
-                        let mut t = c.borrow_mut();
-                        let entry = t.0.entry(variant).or_insert((0, 0));
-                        entry.0 += 1; // skipped-clean
-                        let now = std::time::Instant::now();
-                        let start = t.2.unwrap_or(now);
-                        if t.2.is_none() {
-                            t.2 = Some(now);
-                        } else if (now - start).as_secs() >= 10 {
-                            let mut rows: Vec<_> = t.0.iter().collect();
-                            rows.sort_by_key(|(_, counts)| std::cmp::Reverse(counts.0 + counts.1));
-                            let summary: Vec<String> = rows
-                                .iter()
-                                .take(8)
-                                .map(|(name, (skip, work))| format!("{name}: skip={skip} work={work}"))
-                                .collect();
-                            eprintln!("[queryhist] 10s: rendering-work={} | {}", t.1, summary.join(" | "));
-                            *t = (std::collections::HashMap::new(), 0, Some(now));
-                        }
-                    });
-                }
-            }
             // We can skip layout, but we might need to update a scroll node.
             return self
                 .handle_update_scroll_node_request(&reflow_request)
@@ -1433,27 +1137,6 @@ impl LayoutThread {
                     reflow_phases_run: ReflowPhasesRun::UpdatedScrollNodeOffset,
                     ..Default::default()
                 });
-        }
-        if prof_enabled {
-            SKIP_PROF.with(|c| {
-                let mut t = c.borrow_mut();
-                t.1 += 1;
-            });
-            if let Some(variant) = query_variant {
-                VARIANT_PROF.with(|c| {
-                    let mut t = c.borrow_mut();
-                    let entry = t.0.entry(variant).or_insert((0, 0));
-                    entry.1 += 1; // forced real layout work
-                    if query_variant.is_none() {
-                        t.1 += 1;
-                    }
-                });
-            } else {
-                VARIANT_PROF.with(|c| {
-                    let mut t = c.borrow_mut();
-                    t.1 += 1; // rendering-driven work count for the header column
-                });
-            }
         }
 
         let document = unsafe { ServoLayoutNode::new(&reflow_request.document) };
@@ -1484,102 +1167,24 @@ impl LayoutThread {
                 .map(|accessibility| std::mem::take(&mut accessibility.damage)),
         );
 
-        // Container query convergence loop: size queries are evaluated during
-        // style resolution against box sizes persisted by the *previous* layout
-        // pass. Whenever those sizes changed (or boxes did not exist yet), mark
-        // the subtree dirty and run one more restyle+layout pass so that queries
-        // re-evaluate against fresh sizes. Bounded to a few iterations; static
-        // content converges in two passes (first pass has no sizes at all).
-        let (mut reflow_phases_run, iframe_sizes, changed_web_fonts) = {
-            let mut result = self.restyle_and_build_trees(
+        let (mut reflow_phases_run, iframe_sizes, changed_web_fonts) = self
+            .restyle_and_build_trees(
                 &mut reflow_request,
                 document,
                 root_element,
                 &image_resolver,
                 accessibility_damage.as_mut(),
             );
-            // Seed from the persisted previous-reflow sizes: when nothing
-            // changed, iteration 0 compares equal and the loop breaks with
-            // zero restyles.
-            let mut previous_container_sizes = self.previous_container_sizes.borrow().clone();
-            let mut iteration = 0;
-            if self.has_size_containers.get() {
-                loop {
-                    let mut container_sizes = Vec::new();
-                    Self::collect_container_sizes(root_element.as_node(), &mut container_sizes);
-                    if container_sizes.is_empty() {
-                        self.has_size_containers.set(false);
-                        self.previous_container_sizes.borrow_mut().clear();
-                        break;
-                    }
-                    if container_sizes == previous_container_sizes || iteration >= 4 {
-                        // Converged (or hit the oscillation cap): persist the
-                        // final sizes so the next reflow can fast-path.
-                        *self.previous_container_sizes.borrow_mut() =
-                            container_sizes.clone();
-                        break;
-                    }
-                    // Diff per-container: restyle ONLY the subtrees of the
-                    // containers whose size actually changed. The previous
-                    // implementation marked the ROOT element with
-                    // restyle_subtree — turning every container-query
-                    // convergence step into a full-document restyle (up to 4x
-                    // per reflow), a major scroll-wave saturation amplifier
-                    // on container-using pages.
-                    let changed: Vec<OpaqueNode> = container_sizes
-                        .iter()
-                        .filter(|(opaque, size)| {
-                            !previous_container_sizes
-                                .iter()
-                                .any(|(prev_opaque, prev_size)| {
-                                    prev_opaque == opaque && prev_size == size
-                                })
-                        })
-                        .map(|(opaque, _)| *opaque)
-                        .collect();
-                    previous_container_sizes = container_sizes;
-                    iteration += 1;
-                    if iteration > 1 {
-                        // Re-running because container sizes keep changing; log so
-                        // oscillating layouts are visible in diagnostics.
-                        debug!(
-                            "layout: container-query restyle iteration {}",
-                            iteration
-                        );
-                    }
-                    Self::mark_containers_for_restyle(root_element.as_node(), &changed);
-                    self.need_new_display_list.set(true);
-                    result = self.restyle_and_build_trees(
-                        &mut reflow_request,
-                        document,
-                        root_element,
-                        &image_resolver,
-                        accessibility_damage.as_mut(),
-                    );
-                }
-            }
-            result
-        };
 
         if self.build_stacking_context_tree_for_reflow(&reflow_request) {
             reflow_phases_run.insert(ReflowPhasesRun::BuiltStackingContextTree);
         }
-        {
-            let _phase_guard_dl = phase_prof::guard(phase_prof::DISPLAY_LIST);
-            if self.build_display_list(&reflow_request, &image_resolver, &mut reflow_statistics) {
-                reflow_phases_run.insert(ReflowPhasesRun::BuiltDisplayList);
-            }
+        if self.build_display_list(&reflow_request, &image_resolver, &mut reflow_statistics) {
+            reflow_phases_run.insert(ReflowPhasesRun::BuiltDisplayList);
         }
         if self.handle_update_scroll_node_request(&reflow_request) {
             reflow_phases_run.insert(ReflowPhasesRun::UpdatedScrollNodeOffset);
         }
-        if self.accessibility_active() &&
-            reflow_accessibility.is_none() &&
-            reflow_phases_run.contains(ReflowPhasesRun::RanLayout)
-        {
-            self.accessibility_layout_damage_lost.set(true);
-        }
-
         let mut pending_accessibility_actions = vec![];
         if self.handle_accessibility_tree_update(
             &root_element.as_node(),
@@ -1611,17 +1216,8 @@ impl LayoutThread {
             .map(|handler| handler.largest_contentful_paint_candidate())
             .unwrap_or_default();
 
-        let transform_animation_bindings = reflow_phases_run
-            .contains(ReflowPhasesRun::BuiltDisplayList)
-            .then(|| {
-                self.stacking_context_tree
-                    .borrow()
-                    .as_ref()
-                    .map(|tree| tree.paint_info.transform_animation_bindings.clone())
-                    .unwrap_or_default()
-            });
-
         Some(ReflowResult {
+            transform_animation_bindings: None,
             reflow_phases_run,
             pending_images,
             pending_rasterization_images,
@@ -1634,7 +1230,6 @@ impl LayoutThread {
             container_timing_records: std::mem::take(
                 &mut *self.pending_container_timing_records.borrow_mut(),
             ),
-            transform_animation_bindings,
         })
     }
 
@@ -1681,14 +1276,7 @@ impl LayoutThread {
             self.have_added_user_agent_stylesheets = true;
         }
 
-        // Only opaque stylesheet edits (CSSOM rule mutations, media attribute
-        // changes) require fully invalidating the author origin. Sheet-level
-        // additions and removals are already mirrored exactly into the stylist's
-        // stylesheet set, so `flush` below computes fine-grained per-selector
-        // invalidations for them — avoiding a full-document restyle_subtree on
-        // every <style> insertion (YouTube/Polymer insert sheets during scroll;
-        // restyle is 70-80% of saturated layout cost).
-        if reflow_request.stylesheets_force_invalidated() {
+        if reflow_request.stylesheets_changed() {
             self.stylist
                 .force_stylesheet_origins_dirty(Origin::Author.into());
         }
@@ -1728,41 +1316,6 @@ impl LayoutThread {
         image_resolver: &Arc<ImageResolver>,
         mut accessibility_damage: Option<&mut AccessibilityDamageMap<'dom>>,
     ) -> (ReflowPhasesRun, IFrameSizes, WebFontSetDifference) {
-        // Generated counters and quote depth are document-order state. Even a style-only
-        // counter/content mutation can invalidate clean following siblings, while structural
-        // damage can remove the element that used to establish that state. Pending restyles do
-        // not record which property changed, so any restyle in a document using this state is
-        // conservatively treated as potentially document-order-significant.
-        let document_order_damage_pending = reflow_request
-            .restyle
-            .as_ref()
-            .is_some_and(|restyle| !restyle.pending_restyles.is_empty());
-        // Scroll-driven visibility re-evaluation requires the box tree
-        // rebuild below, but script scrolls never dirty styles: the reflow
-        // carries no restyle, the early return below would skip everything,
-        // and an empty traversal token would skip the rest. Synthesize a
-        // full-tree restyle with a subtree hint so the machinery reaches the
-        // rebuild path; the cascade re-runs but produces unchanged styles.
-        // This rare heavy path is gated on documents already known to be
-        // scroll-dependent.
-        let scroll_visibility_relayout = self.scroll_dependent_anchor_visibility.get() &&
-            matches!(reflow_request.reflow_goal, ReflowGoal::UpdateScrollNode(..));
-        if scroll_visibility_relayout {
-            if let Some(mut data) = unsafe { root_element.dangerous_style_element() }
-                .mutate_data()
-            {
-                data.hint.insert(RestyleHint::restyle_subtree());
-            }
-            if reflow_request.restyle.is_none() {
-                reflow_request.restyle = Some(ReflowRequestRestyle {
-                    reason: RestyleReason::DOMChanged,
-                    dirty_root: Some(root_element.as_node().trusted_node_address()),
-                    stylesheets_changed: false,
-                    stylesheets_force_invalidated: false,
-                    pending_restyles: Vec::new(),
-                });
-            }
-        }
         let mut snapshot_map = SnapshotMap::new();
         let _snapshot_setter = match reflow_request.restyle.as_mut() {
             Some(restyle) => SnapshotSetter::new(restyle, &mut snapshot_map),
@@ -1800,38 +1353,6 @@ impl LayoutThread {
             &guards,
             &user_agent_stylesheets,
         );
-        let has_counter_style_rules = self
-            .stylist
-            .iter_extra_data_origins()
-            .any(|(data, _)| !data.counter_styles.is_empty());
-        let counter_styles_may_have_changed = (reflow_request.stylesheets_changed() ||
-            reflow_request.stylesheets_force_invalidated()) &&
-            (self.had_counter_style_rules.get() || has_counter_style_rules);
-        self.had_counter_style_rules.set(has_counter_style_rules);
-        // `@position-try` rules are cascade-resolved into per-option styles when the box
-        // tree is built, so changes to their contents (or to layer ordering, which affects
-        // which rule wins) do not alter any element's computed style and normal stylesheet
-        // invalidation leaves every element clean. The stylist computes exactly which rule
-        // names changed; force a restyle when any did, with box damage added below so cached
-        // resolved styles cannot survive reconstruction.
-        let position_try_rules_changed = !stylist_update
-            .invalidation_set
-            .cascade_data_difference
-            .changed_position_try_names
-            .is_empty() ||
-            stylist_update
-                .invalidation_set
-                .cascade_data_difference
-                .layer_order_changed;
-        if (counter_styles_may_have_changed || position_try_rules_changed) &&
-            let Some(mut data) = dangerous_root_element.mutate_data()
-        {
-            // Counter-style rules format generated-content and list-marker text during box-tree
-            // construction. Their changes do not alter element computed styles, so normal
-            // stylesheet invalidation can leave every element clean. Force a restyle; box damage is
-            // added below so cached pseudo-element boxes cannot survive reconstruction.
-            data.hint.insert(RestyleHint::restyle_subtree());
-        }
         stylist_update
             .invalidation_set
             .process_style(dangerous_root_element, Some(&snapshot_map));
@@ -1850,7 +1371,6 @@ impl LayoutThread {
                 .clone_from(&reflow_request.new_top_layer);
         }
 
-        let scroll_visibility_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let layout_context = LayoutContext {
             style_context: self.build_shared_style_context(
                 guards,
@@ -1870,44 +1390,7 @@ impl LayoutThread {
             parallelism_job_count_minimum: pref!(layout_parallelism_job_count_minimum) as usize,
             parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
             device_size: reflow_request.viewport_details.device_size.cast_unit(),
-            saw_size_container: std::sync::atomic::AtomicBool::new(false),
-            counter_states: Mutex::default(),
-            quote_states: Mutex::default(),
-            scroll_offsets: {
-                let mut offsets = self
-                    .stacking_context_tree
-                    .borrow()
-                    .as_ref()
-                    .map(|tree| tree.paint_info.scroll_tree.non_zero_scroll_offsets())
-                    .unwrap_or_default();
-                // The scroll tree update for this reflow's own scroll request
-                // is only applied after layout, so overlay it here: visibility
-                // evaluation must see the post-scroll offset, not lag a frame.
-                if let ReflowGoal::UpdateScrollNode(external_scroll_id, offset) =
-                    reflow_request.reflow_goal
-                {
-                    offsets.insert(external_scroll_id, offset);
-                }
-                offsets
-            },
-            position_try_memory: self.position_try_memory.clone(),
-            scroll_dependent_visibility_observed: scroll_visibility_flag.clone(),
         };
-
-        // Generated quote depth and counter values are document-order state, so restyle or
-        // structural damage can invalidate generated text in later siblings that remain otherwise
-        // clean. When damage is pending in a document using that state, start damage propagation at
-        // the root with full box damage so reused per-DOM boxes cannot preserve stale text.
-        let invalidates_generated_document_order_state = document_order_damage_pending &&
-            subtree_uses_generated_document_order_state(&layout_context, root_element.as_node());
-        if invalidates_generated_document_order_state {
-            if let Some(mut data) = dangerous_root_element.mutate_data() {
-                data.hint.insert(RestyleHint::restyle_subtree());
-            }
-            if let Some(restyle) = reflow_request.restyle.as_mut() {
-                restyle.dirty_root = Some(root_element.as_node().trusted_node_address());
-            }
-        }
 
         let restyle = reflow_request
             .restyle
@@ -1918,7 +1401,6 @@ impl LayoutThread {
         let dirty_root;
         {
             let _span = profile_traits::trace_span!("Styling").entered();
-            let _phase_guard = phase_prof::guard(phase_prof::STYLING);
 
             let original_dirty_root = unsafe {
                 ServoLayoutNode::new(&restyle.dirty_root.unwrap())
@@ -1937,65 +1419,21 @@ impl LayoutThread {
 
             if !token.should_traverse() {
                 layout_context.style_context.stylist.rule_tree().maybe_gc();
-                return (
-                    ReflowPhasesRun::empty(),
-                    IFrameSizes::default(),
-                    stylist_update.changed_web_fonts,
-                );
+                return Default::default();
             }
 
             dirty_root = driver::traverse_dom(&recalc_style_traversal, token, rayon_pool).as_node();
-            if layout_context
-                .saw_size_container
-                .load(std::sync::atomic::Ordering::Relaxed)
-            {
-                self.has_size_containers.set(true);
-            }
         }
 
         let root_node = root_element.as_node();
-        let mut damage_from_environment = if device_has_changed {
+        let damage_from_environment = if device_has_changed {
             LayoutDamage::Relayout
         } else {
             LayoutDamage::empty()
         };
-        if counter_styles_may_have_changed || position_try_rules_changed || invalidates_generated_document_order_state {
-            // Counter-style and `@position-try` rule changes do not necessarily change any
-            // element's computed style, and generated document-order state can depend on
-            // structurally dirty earlier siblings. In these cases data is baked into boxes
-            // (generated text, resolved try-fallback styles), so force box damage to prevent
-            // reuse of stale boxes during box-tree reconstruction.
-            damage_from_environment.insert(LayoutDamage::BoxDamage);
-        }
 
-        // Scroll-driven re-evaluation of `position-visibility` happens during
-        // layout, and fragment reuse cannot re-run it — same staleness shape
-        // as `@position-try` rule mutation, so drop and rebuild wholesale.
-        // Script scrolls on anchor-dependent pages are the rare case this
-        // heavy path is gated on.
         let mut box_tree = self.box_tree.borrow_mut();
-        if (position_try_rules_changed || scroll_visibility_relayout) && box_tree.is_some() {
-            // `position-try` fallback styles are resolved into the box tree when it is
-            // built, so changes to `@position-try` rule contents must rebuild the boxes of
-            // elements referencing them. Incremental damage propagation does not reach
-            // absolutely-positioned descendants nested inside isolating formatting contexts,
-            // and construction reuses boxes that were never explicitly unset — so damage
-            // alone cannot evict their stale resolved styles. Rule mutations are rare, so
-            // drop the box tree outright and let the traversal reconstruct it wholesale.
-            *box_tree = None;
-            // Construction reuses boxes still set on their nodes, so explicitly unset
-            // every box in the tree — damage propagation does not reach descendants of
-            // isolating formatting contexts on its own.
-            let mut stack = vec![root_node];
-            while let Some(node) = stack.pop() {
-                node.unset_all_boxes();
-                for child in node.flat_tree_children() {
-                    stack.push(child);
-                }
-            }
-        }
         let mut layout_roots = Vec::new();
-        let _phase_guard_boxtree = phase_prof::guard(phase_prof::BOX_TREE);
         let damage = {
             let box_tree = &mut *box_tree;
             let mut compute_damage_and_build_box_tree = || {
@@ -2016,8 +1454,6 @@ impl LayoutThread {
             }
         };
 
-        drop(_phase_guard_boxtree);
-        let _phase_guard_fragment = phase_prof::guard(phase_prof::FRAGMENT_LAYOUT);
         if damage.contains(LayoutDamage::RebuildStackingContextTree) {
             self.need_new_stacking_context_tree.set(true);
         }
@@ -2114,9 +1550,6 @@ impl LayoutThread {
         }
 
         // GC the rule tree if some heuristics are met.
-        if scroll_visibility_flag.load(std::sync::atomic::Ordering::Relaxed) {
-            self.scroll_dependent_anchor_visibility.set(true);
-        }
         layout_context.style_context.stylist.rule_tree().maybe_gc();
 
         let mut iframe_sizes = layout_context.iframe_sizes.lock();
@@ -2137,81 +1570,11 @@ impl LayoutThread {
             return false;
         }
 
-        let transform_animation_nodes = if pref!(layout_compositor_transform_animations_enabled) {
-            reflow_request
-                .animations
-                .sets
-                .read()
-                .iter()
-                .filter_map(|(key, animation_set)| {
-                    if key.pseudo_element.is_none() &&
-                        animation_set.sole_ticking_transform_animation().is_some()
-                    {
-                        Some(key.node)
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        } else {
-            FxHashSet::default()
-        };
-        *self.transform_animation_nodes.borrow_mut() = transform_animation_nodes.clone();
-        self.build_stacking_context_tree(
-            reflow_request.viewport_details,
-            transform_animation_nodes,
-        )
+        self.build_stacking_context_tree(reflow_request.viewport_details)
     }
 
     #[servo_tracing::instrument(name = "Stacking Context Tree Construction", skip_all)]
-    fn build_stacking_context_tree(
-        &self,
-        viewport_details: ViewportDetails,
-        transform_animation_nodes: FxHashSet<OpaqueNode>,
-    ) -> bool {
-        let sct_build_start = std::time::Instant::now();
-        let result =
-            self.build_stacking_context_tree_inner(viewport_details, transform_animation_nodes);
-        // Rebuild-cost telemetry for the rank-2 saturation measurement: count +
-        // cumulative ms per 10s window, gated on SERVO_SCRIPTPROF. This is the
-        // before/after instrument deciding whether geometry-query decoupling
-        // is worth its multi-day rewrite cost.
-        static SCT_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *SCT_ENABLED.get_or_init(|| std::env::var("SERVO_SCRIPTPROF").is_ok()) {
-            use std::sync::atomic::{AtomicU64, Ordering};
-            static SCT_COUNT: AtomicU64 = AtomicU64::new(0);
-            static SCT_NS: AtomicU64 = AtomicU64::new(0);
-            static SCT_WINDOW_START: AtomicU64 = AtomicU64::new(0);
-            let elapsed_ns = sct_build_start.elapsed().as_nanos() as u64;
-            let count = SCT_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
-            let total = SCT_NS.fetch_add(elapsed_ns, Ordering::Relaxed) + elapsed_ns;
-            let now_secs = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let window_start = SCT_WINDOW_START.load(Ordering::Relaxed);
-            if window_start == 0 {
-                SCT_WINDOW_START.store(now_secs, Ordering::Relaxed);
-            } else if now_secs - window_start >= 10 {
-                eprintln!(
-                    "[scriptprof] stacking-context-tree rebuilds: count={} total={}ms avg={:.1}ms in last window",
-                    count,
-                    total / 1_000_000,
-                    (total as f64 / 1_000_000.0) / count as f64
-                );
-                SCT_COUNT.store(0, Ordering::Relaxed);
-                SCT_NS.store(0, Ordering::Relaxed);
-                SCT_WINDOW_START.store(now_secs, Ordering::Relaxed);
-            }
-        }
-        result
-    }
-
-    fn build_stacking_context_tree_inner(
-        &self,
-        viewport_details: ViewportDetails,
-        transform_animation_nodes: FxHashSet<OpaqueNode>,
-    ) -> bool {
+    fn build_stacking_context_tree(&self, viewport_details: ViewportDetails) -> bool {
         let Some(fragment_tree) = &*self.fragment_tree.borrow() else {
             return false;
         };
@@ -2219,7 +1582,7 @@ impl LayoutThread {
         let mut stacking_context_tree = self.stacking_context_tree.borrow_mut();
         let old_scroll_offsets = stacking_context_tree
             .as_ref()
-            .map(|tree| tree.paint_info.scroll_tree.non_zero_scroll_offsets());
+            .map(|tree| tree.paint_info.scroll_tree.scroll_offsets());
 
         // This will be done during `StackingContextTree::new` below
         self.need_containing_block_calculation.set(false);
@@ -2234,7 +1597,6 @@ impl LayoutThread {
             TopLayerContents::new(&self.top_layer.borrow()),
             !self.have_ever_generated_display_list.get(),
             &self.debug,
-            transform_animation_nodes,
         );
 
         // When a new StackingContextTree is built, it contains a freshly built
@@ -2311,7 +1673,7 @@ impl LayoutThread {
             },
         };
 
-        let (built_display_list, culled_origins, clip_masks) = DisplayListBuilder::build(
+        let built_display_list = DisplayListBuilder::build(
             stacking_context_tree,
             fragment_tree,
             image_resolver.clone(),
@@ -2321,23 +1683,17 @@ impl LayoutThread {
             paint_timing_handler,
             reflow_statistics,
             reflow_request.frame_focused,
-            &reflow_request.non_passive_wheel_nodes,
-            &self.font_context,
         );
-        *self.culled_display_list_origins.borrow_mut() = culled_origins;
 
-        stacking_context_tree.paint_info.wheel_listener_generation =
-            reflow_request.wheel_listener_generation;
         stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
-        stacking_context_tree.paint_info.paint_timing_report = paint_timing_handler
-            .mark_paint_timing(
-                reflow_request.paint_timing_eligible,
-                reflow_request.halt_lcp,
-            );
+        let (paint_timing_report, lcp_candidate) = paint_timing_handler.mark_paint_timing(
+            reflow_request.paint_timing_eligible,
+            reflow_request.halt_lcp,
+        );
+        stacking_context_tree.paint_info.paint_timing_report = paint_timing_report;
 
-        if let Some(lcp_candidate) = paint_timing_handler.largest_contentful_paint_candidate() {
-            stacking_context_tree.paint_info.lcp_candidate =
-                Some((lcp_candidate.id, lcp_candidate.area));
+        if let Some(candidate) = &lcp_candidate {
+            stacking_context_tree.paint_info.lcp_candidate = Some((candidate.id, candidate.size));
         } else {
             stacking_context_tree.paint_info.lcp_candidate = None;
         }
@@ -2351,11 +1707,10 @@ impl LayoutThread {
             .collect();
         *self.pending_container_timing_records.borrow_mut() = container_timing_records;
 
-        self.paint_api.send_display_list_with_clip_masks(
+        self.paint_api.send_display_list(
             self.webview_id,
             &stacking_context_tree.paint_info,
             built_display_list,
-            clip_masks,
         );
 
         let (keys, instance_keys) = self
@@ -2369,39 +1724,6 @@ impl LayoutThread {
         self.previously_highlighted_dom_node
             .set(reflow_request.highlighted_dom_node);
         true
-    }
-
-    fn maybe_invalidate_culled_display_list_for_scroll(
-        &self,
-        paint_info: &paint_api::display_list::PaintDisplayListInfo,
-    ) {
-        let mut culled = self.culled_display_list_origins.borrow_mut();
-        let Some((origins, thresh_x, thresh_y)) = culled.as_ref() else {
-            return;
-        };
-        let exceeded = origins.iter().any(|(node_id, origin)| {
-            if node_id.index >= paint_info.scroll_tree.nodes.len() {
-                return true;
-            }
-            let current = DisplayListBuilder::cumulative_scroll_offset(
-                &paint_info.scroll_tree,
-                *node_id,
-            );
-            (current.x - origin.x).abs() >= *thresh_x || (current.y - origin.y).abs() >= *thresh_y
-        });
-        if exceeded {
-            // Do NOT clear the culled-origins record here: it is the only
-            // trigger for rebuilding the display list, and the rebuild is not
-            // guaranteed to happen (the script thread may be saturated, the
-            // reflow render-blocked, or the flag consumed by an intermediate
-            // pass). Clearing it before the rebuild completes loses the
-            // invalidation permanently — newly-exposed content then never
-            // rasterizes (observed as permanent blank below-fold regions on
-            // YouTube-class pages). The record is overwritten wholesale at
-            // the next build_display_list anyway, so keeping it costs at most
-            // one spurious re-invalidation.
-            self.need_new_display_list.set(true);
-        }
     }
 
     fn set_scroll_offset_from_script(
@@ -2423,7 +1745,6 @@ impl LayoutThread {
                 ScrollType::Script,
             )
         {
-            self.maybe_invalidate_culled_display_list_for_scroll(&stacking_context_tree.paint_info);
             self.paint_api.scroll_node_by_delta(
                 self.webview_id,
                 self.id.into(),
@@ -2439,53 +1760,6 @@ impl LayoutThread {
                 // Ensure the scroll updates are applied in the accessibility tree and sent to the
                 // embedder, even if there are no other changes which affect the accessibility tree.
                 self.set_force_accessibility_update_if_active();
-            }
-
-            if *pixels::IMGMEM_ENABLED {
-                let scroll_y = stacking_context_tree
-                    .paint_info
-                    .scroll_tree
-                    .scroll_offsets()
-                    .values()
-                    .map(|offset| offset.y)
-                    .fold(0.0f32, f32::max);
-                let viewport_h = stacking_context_tree
-                    .paint_info
-                    .viewport_details
-                    .size
-                    .height;
-                let tight = viewport_h;
-                let wide = viewport_h * 2.0;
-                let mut reupload_keys = Vec::new();
-                {
-                    let mut registry = pixels::IMAGE_GEOMETRY.write().unwrap();
-                    for (key, record) in registry.iter_mut() {
-                        // Per-pipeline records: only this pipeline's entries
-                        // are recomputed on its scroll (see site above).
-                        if record.pipeline_id != stacking_context_tree.paint_info.pipeline_id {
-                            continue;
-                        }
-                        let near = record.content_rect[3] > scroll_y - tight &&
-                            record.content_rect[1] < scroll_y + viewport_h + tight;
-                        // Level-triggered, not edge-triggered: reflows that
-                        // happen mid-scroll already mark records near
-                        // without the eviction state changing, so an
-                        // edge-only trigger leaves those images blank.
-                        // reupload_evicted_images no-ops for resident keys.
-                        if near {
-                            reupload_keys.push(*key);
-                        }
-                        record.near_viewport = near;
-                        record.eviction_protected = record.content_rect[3] > scroll_y - wide &&
-                            record.content_rect[1] < scroll_y + viewport_h + wide;
-                    }
-                }
-                if !reupload_keys.is_empty() {
-                    self.image_cache.reupload_evicted_images(reupload_keys);
-                }
-                // See above: scroll-driven enforcement of the image-memory
-                // resident byte budget.
-                self.image_cache.enforce_memory_budgets();
             }
             true
         } else {
@@ -2727,12 +2001,12 @@ impl FontMetricsProvider for LayoutFontMetricsProvider {
             return Default::default();
         };
 
-        let metrics_type = if vertical {
-            FontMetricsType::Vertical
+        let typographic_mode = if vertical {
+            TypographicMode::Vertical
         } else {
-            FontMetricsType::Horizontal
+            TypographicMode::Horizontal
         };
-        let first_font_metrics = first_font.metrics(metrics_type);
+        let first_font_metrics = first_font.metrics(typographic_mode);
 
         // Only use the x-height of this font if it is non-zero. Some fonts return
         // inaccurate metrics, which shouldn't be used.
@@ -2750,7 +2024,7 @@ impl FontMetricsProvider for LayoutFontMetricsProvider {
                 }
                 font_group
                     .find_by_codepoint(font_context, '0', None, Language::UNKNOWN)?
-                    .metrics(metrics_type)
+                    .metrics(typographic_mode)
                     .zero_advance
             })
             .map(CSSPixelLength::from);
@@ -2765,18 +2039,18 @@ impl FontMetricsProvider for LayoutFontMetricsProvider {
                 }
                 font_group
                     .find_by_codepoint(font_context, '\u{6C34}', None, Language::UNKNOWN)?
-                    .metrics(metrics_type)
+                    .metrics(typographic_mode)
                     .ic_advance
             })
             .map(CSSPixelLength::from);
 
         FontMetrics {
+            line_height: first_font_metrics.line_height.into(),
             x_height,
             zero_advance_measure,
             cap_height: None,
             ic_width,
             ascent: first_font_metrics.ascent.into(),
-            line_height: first_font_metrics.line_height.into(),
             script_percent_scale_down: None,
             script_script_percent_scale_down: None,
         }
@@ -2846,94 +2120,6 @@ impl Drop for SnapshotSetter<'_> {
         for element in &self.elements_with_snapshot {
             element.unset_snapshot_flags();
         }
-    }
-}
-
-/// Layout phase-composition telemetry: windowed cumulative wall-time per
-/// pipeline phase (styling / box-tree / fragment-layout / display-list),
-/// gated on SERVO_SCRIPTPROF. Measure-first instrumentation deciding where
-/// the intrinsic layout cost (87-97% of saturated script-thread windows)
-/// actually lives before any reduction work is attempted.
-mod phase_prof {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{Duration, Instant};
-
-    pub const STYLING: usize = 0;
-    pub const BOX_TREE: usize = 1;
-    pub const FRAGMENT_LAYOUT: usize = 2;
-    pub const DISPLAY_LIST: usize = 3;
-    const NAMES: [&str; 4] = ["styling", "box-tree", "fragment-layout", "display-list"];
-    const N: usize = 4;
-
-    static NS: [AtomicU64; N] = [
-        AtomicU64::new(0),
-        AtomicU64::new(0),
-        AtomicU64::new(0),
-        AtomicU64::new(0),
-    ];
-    static WINDOW_START: AtomicU64 = AtomicU64::new(0);
-
-    pub fn enabled() -> bool {
-        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ENABLED.get_or_init(|| std::env::var("SERVO_SCRIPTPROF").is_ok())
-    }
-
-    pub struct Guard {
-        phase: usize,
-        start: Instant,
-        enabled: bool,
-    }
-
-    pub fn guard(phase: usize) -> Guard {
-        Guard {
-            phase,
-            start: Instant::now(),
-            enabled: enabled(),
-        }
-    }
-
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            if !self.enabled {
-                return;
-            }
-            let elapsed_ns = self.start.elapsed().as_nanos() as u64;
-            NS[self.phase].fetch_add(elapsed_ns, Ordering::Relaxed);
-            let now_secs = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let window_start = WINDOW_START.load(Ordering::Relaxed);
-            if window_start == 0 {
-                WINDOW_START
-                    .compare_exchange(0, now_secs, Ordering::Relaxed, Ordering::Relaxed)
-                    .ok();
-            } else if now_secs.saturating_sub(window_start) >= 10 {
-                if WINDOW_START
-                    .compare_exchange(window_start, now_secs, Ordering::Relaxed, Ordering::Relaxed)
-                    .is_ok()
-                {
-                    let mut parts = Vec::new();
-                    let mut total_ms = 0u64;
-                    for i in 0..N {
-                        let ms = NS[i].swap(0, Ordering::Relaxed) / 1_000_000;
-                        total_ms += ms;
-                        parts.push(format!("{}={}ms", NAMES[i], ms));
-                    }
-                    eprintln!(
-                        "[layoutphase] 10s window: {} | total={}ms",
-                        parts.join(" "),
-                        total_ms
-                    );
-                }
-            }
-        }
-    }
-
-    #[allow(dead_code)]
-    pub fn record(phase: usize, dur: Duration) {
-        let _ = dur;
-        let _ = phase;
     }
 }
 
