@@ -1039,13 +1039,22 @@ impl ServoInner {
                     };
                     webview.delegate().request_navigation(webview, request);
                 } else {
-                    // The navigation stays parked in the constellation's
-                    // pending_approval_navigations forever when this fires —
-                    // no NavigationRequest is ever constructed, so the Drop-based
-                    // auto-allow can't rescue it. This is the suspected mechanism
-                    // behind page-initiated auxiliary navigations never fetching.
+                    // No delegate exists to answer this request, so the only
+                    // choices are silently parking the navigation in the
+                    // constellation's pending_approval_navigations forever
+                    // (wedging the pipeline — every later navigation hits the
+                    // Occupied early-return and dies too) or treating it like an
+                    // unanswered NavigationRequest, whose documented default is
+                    // allow. The webview may simply not be registered yet on
+                    // this embedder's event-loop ordering; denying by silence is
+                    // never correct.
                     log::error!(
-                        "AllowNavigationRequest for unregistered webview {webview_id:?}                          (pipeline {pipeline_id:?}, url {servo_url:?}) — navigation will never proceed"
+                        "AllowNavigationRequest for unregistered webview {webview_id:?}                          (pipeline {pipeline_id:?}, url {servo_url:?}) — auto-allowing"
+                    );
+                    self.constellation_proxy.send(
+                        EmbedderToConstellationMessage::AllowNavigationResponse(
+                            pipeline_id, true,
+                        ),
                     );
                 }
             },
