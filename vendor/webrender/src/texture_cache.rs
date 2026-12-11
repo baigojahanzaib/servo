@@ -601,6 +601,26 @@ pub struct TextureCache {
     bytes_allocated: [usize ; BudgetType::COUNT],
 }
 
+/// Feather: atlas units are lazily created but sized by config regardless of
+/// how little content they hold — a single surviving glyph or image pins the
+/// whole unit (2048² BGRA = 16.8MB). Measured on wikipedia: 2 units = 33.6MB
+/// for a few MB of actual content; capped at 512 the same content occupies
+/// 3MB total. Content too big for a unit gets exact-size standalone textures,
+/// which are memory-tight by construction. FEATHER_WR_ATLAS_SIZE overrides
+/// the cap for measurement.
+fn atlas_config_override(config: &TextureCacheConfig) -> TextureCacheConfig {
+    let mut out = config.clone();
+    let cap = std::env::var("FEATHER_WR_ATLAS_SIZE")
+        .ok()
+        .and_then(|v| v.parse::<i32>().ok())
+        .unwrap_or(512)
+        .max(512);
+    out.color8_linear_texture_size = out.color8_linear_texture_size.min(cap);
+    out.color8_glyph_texture_size = out.color8_glyph_texture_size.min(cap);
+    out.alpha8_glyph_texture_size = out.alpha8_glyph_texture_size.min(cap);
+    out
+}
+
 impl TextureCache {
     /// The maximum number of items that will be evicted per frame. This limit helps avoid jank
     /// on frames where we want to evict a large number of items. Instead, we'd prefer to drop
@@ -627,7 +647,7 @@ impl TextureCache {
         let next_texture_id = CacheTextureId(1);
 
         TextureCache {
-            shared_textures: SharedTextures::new(color_formats, config),
+            shared_textures: SharedTextures::new(color_formats, &atlas_config_override(config)),
             max_texture_size,
             tiling_threshold,
             swizzle,
