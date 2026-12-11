@@ -174,6 +174,10 @@ pub struct LayoutThread {
     /// If it has, a restyle is pending.
     device_has_changed: bool,
 
+    /// Last-successful `position-try` memory persisted across reflows.
+    position_try_memory:
+        Arc<Mutex<rustc_hash::FxHashMap<style::dom::OpaqueNode, (usize, usize)>>>,
+
     /// Is this the first reflow in this LayoutThread?
     have_ever_generated_display_list: Cell<bool>,
 
@@ -931,6 +935,7 @@ impl LayoutThread {
             have_ever_generated_display_list: Cell::new(false),
             last_display_list_was_empty: Cell::new(true),
             device_has_changed: false,
+            position_try_memory: Default::default(),
             need_containing_block_calculation: Cell::new(false),
             need_new_display_list: Cell::new(false),
             need_new_stacking_context_tree: Cell::new(false),
@@ -1392,6 +1397,7 @@ impl LayoutThread {
             device_size: reflow_request.viewport_details.device_size.cast_unit(),
             viewport_size: reflow_request.viewport_details.size,
             scroll_offsets: Default::default(),
+            position_try_memory: self.position_try_memory.clone(),
         };
 
         let restyle = reflow_request

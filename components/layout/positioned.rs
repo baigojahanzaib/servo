@@ -15,6 +15,9 @@ use style::Zero;
 use style::computed_values::position::T as Position;
 use style::logical_geometry::{LogicalAxis, PhysicalSide, WritingMode};
 use style::properties::ComputedValues;
+use style::values::computed::{Inset, Length};
+use style::values::specified::box_::Visibility;
+use style::values::specified::position::PositionVisibility;
 use style::values::specified::align::AlignFlags;
 
 use crate::PropagatedBoxTreeData;
@@ -25,6 +28,8 @@ use crate::containing_block::{
     ConstraintSpace, ContainingBlock, ContainingBlockSize, DefiniteContainingBlock,
 };
 use crate::context::LayoutContext;
+use script::layout_dom::ServoLayoutNode;
+use layout_api::{LayoutElement as _, LayoutNode as _};
 use crate::dom_traversal::{Contents, NodeAndStyleInfo};
 use crate::formatting_contexts::IndependentFormattingContext;
 use crate::fragment_tree::{
@@ -41,6 +46,86 @@ use crate::style_ext::{
     Clamp, ComputedValuesExt, ContentBoxSizesAndPBM, DisplayInside, LayoutStyle,
     PaddingBorderMargin,
 };
+
+/// Resolve the `position-try-fallbacks` options of this element into fully
+/// cascaded styles, one per applicable option in list order. This runs at
+/// construction time because stylo's `resolve_position_try` needs the DOM
+/// element (for tree-scoped `@position-try` rule lookup) and layout proper is
+/// DOM-agnostic. Options that fail to resolve are dropped, matching the
+/// spec's treatment of invalid fallback entries.
+#[allow(unsafe_code)]
+pub(crate) fn resolve_position_try_styles(
+    context: &LayoutContext,
+    node_info: &NodeAndStyleInfo,
+) -> Vec<ServoArc<ComputedValues>> {
+    if !pref!(layout_css_anchor_positioning_enabled) {
+        return Vec::new();
+    }
+    let style = &node_info.style;
+    let fallbacks = &style.get_position().position_try_fallbacks.value.0;
+    if fallbacks.is_empty() {
+        return Vec::new();
+    }
+
+
+    let Some(element) = node_info.node.as_element() else {
+        return Vec::new();
+    };
+    // SAFETY: box construction runs on the layout thread with exclusive DOM
+    // access, and the resolution below only reads style and cascade data.
+    let element = unsafe { element.dangerous_style_element() };
+    let stylist = context.style_context.stylist;
+    let guards = &context.style_context.guards;
+    fallbacks
+        .iter()
+        .filter_map(|item| {
+            stylist.resolve_position_try(
+                style,
+                guards,
+                style::rule_tree::CascadeLevel::same_tree_author_normal(),
+                element,
+                item,
+            )
+        })
+        .collect()
+}
+
+
+/// Re-resolution entry point for in-place style repair: mutations do not
+/// rebuild the box tree, so the pre-resolved fallback styles must be
+/// recomputed when the element's style is repaired in place.
+#[allow(unsafe_code)]
+pub(crate) fn resolve_position_try_styles_for_repair(
+    context: &style::context::SharedStyleContext,
+    node: &ServoLayoutNode,
+    style: &ServoArc<ComputedValues>,
+) -> Vec<ServoArc<ComputedValues>> {
+    if !pref!(layout_css_anchor_positioning_enabled) {
+        return Vec::new();
+    }
+    let fallbacks = &style.get_position().position_try_fallbacks.value.0;
+    if fallbacks.is_empty() {
+        return Vec::new();
+    }
+    let Some(element) = node.as_element() else {
+        return Vec::new();
+    };
+    // SAFETY: style repair runs on the layout thread with exclusive DOM
+    // access, and the resolution below only reads style and cascade data.
+    let element = unsafe { element.dangerous_style_element() };
+    fallbacks
+        .iter()
+        .filter_map(|item| {
+            context.stylist.resolve_position_try(
+                style,
+                &context.guards,
+                style::rule_tree::CascadeLevel::same_tree_author_normal(),
+                element,
+                item,
+            )
+        })
+        .collect()
+}
 
 #[derive(Debug, MallocSizeOf)]
 pub(crate) struct AbsolutelyPositionedBox {
@@ -155,16 +240,20 @@ impl AbsolutelyPositionedBox {
         contents: Contents,
     ) -> Self {
         Self {
-            context: IndependentFormattingContext::construct(
-                context,
-                node_info,
-                display_inside,
-                contents,
-                // Text decorations are not propagated to any out-of-flow descendants. In addition,
-                // absolutes don't affect the size of ancestors so it is fine to allow descendent
-                // tables to resolve percentage columns.
-                PropagatedBoxTreeData::default(),
-            ),
+            context: {
+                let mut context_ifc = IndependentFormattingContext::construct(
+                    context,
+                    node_info,
+                    display_inside,
+                    contents,
+                    // Text decorations are not propagated to any out-of-flow descendants. In addition,
+                    // absolutes don't affect the size of ancestors so it is fine to allow descendent
+                    // tables to resolve percentage columns.
+                    PropagatedBoxTreeData::default(),
+                );
+                context_ifc.position_try_styles = resolve_position_try_styles(context, node_info);
+                context_ifc
+            },
         }
     }
 
@@ -493,6 +582,91 @@ impl HoistedAbsolutelyPositionedBox {
             .in_top_layer()
     }
 
+    fn position_try_memory_key(&self) -> Option<style::dom::OpaqueNode> {
+        self.absolutely_positioned_box
+            .borrow()
+            .context
+            .base
+            .base_fragment_info
+            .tag
+            .map(|tag| tag.node)
+    }
+
+    fn position_visibility_no_overflow(&self) -> bool {
+        self.absolutely_positioned_box
+            .borrow()
+            .context
+            .style()
+            .get_position()
+            .position_visibility
+            .contains(PositionVisibility::NO_OVERFLOW)
+    }
+
+    fn hidden_visibility_style(&self) -> ServoArc<ComputedValues> {
+        let mut style = self
+            .absolutely_positioned_box
+            .borrow()
+            .context
+            .style()
+            .clone();
+        ServoArc::make_mut(&mut style)
+            .mutate_inherited_box()
+            .set_visibility(Visibility::Hidden);
+        style
+    }
+
+    /// Compute the inset-modified containing block rect used by the
+    /// `position-try-order` metric: the (position-area-adjusted) containing
+    /// block contracted by the resolved insets, with auto inset values
+    /// treated as zero per
+    /// <https://drafts.csswg.org/css-anchor-position-1/#position-try-order>.
+    /// This is a pure function of style resolution — no layout is required.
+    fn measure_inset_modified_containing_block(
+        &self,
+        absolute_containing_block: &AbsoluteContainingBlock,
+        preceding_fragments: &[Fragment],
+        try_style_override: Option<ServoArc<ComputedValues>>,
+    ) -> PhysicalRect<Au> {
+        let absolutely_positioned_box = self.absolutely_positioned_box.borrow();
+        let independent_formatting_context = &absolutely_positioned_box.context;
+        let containing_block_style = absolute_containing_block.style();
+        let input_style = try_style_override
+            .as_deref()
+            .unwrap_or_else(|| independent_formatting_context.style());
+        let original_containing_block_rect =
+            absolute_containing_block.rect_for_item(input_style);
+        let scroll_dependent_visibility_observed = std::sync::atomic::AtomicBool::new(false);
+        let resolved_style = if pref!(layout_css_anchor_positioning_enabled) &&
+            !input_style.in_top_layer() &&
+            !independent_formatting_context.layout_style().is_table() &&
+            matches!(
+                input_style.get_box().position,
+                Position::Absolute | Position::Fixed
+            )
+        {
+            anchor_positioning::resolve_absolute_style(
+                input_style,
+                &containing_block_style,
+                original_containing_block_rect,
+                preceding_fragments,
+                &self.fragment,
+                try_style_override.is_some(),
+                &Default::default(),
+                &scroll_dependent_visibility_observed,
+            )
+        } else {
+            None
+        };
+        let containing_block_rect = resolved_style.as_ref().map_or(
+            original_containing_block_rect, |resolved| resolved.containing_rect,
+        );
+        let inset_source = resolved_style
+            .as_ref()
+            .map(|resolved| &resolved.style)
+            .unwrap_or(input_style);
+        inset_modified_containing_block(containing_block_rect, inset_source)
+    }
+
     fn layout_many(
         layout_context: &LayoutContext,
         mut boxes: Vec<Self>,
@@ -565,13 +739,210 @@ impl HoistedAbsolutelyPositionedBox {
         absolute_containing_block: &AbsoluteContainingBlock,
         preceding_fragments: &[Fragment],
     ) -> Fragment {
+        // Position-try fallback: lay out with the base style first, and if
+        // the margin box overflows the inset-modified containing block, try
+        // each fallback option's pre-resolved style in order. The first fully
+        // contained option wins; if none fits, the base layout is kept, per
+        // the fallback algorithm's final step. The styles were cascade-resolved
+        // at box construction time (including `@position-try` rules and try
+        // tactics, which the cascade applies exactly). Scroll-offset memory
+        // and position-try-order remain future work.
+        let fallbacks: Vec<ServoArc<ComputedValues>> = if pref!(layout_css_anchor_positioning_enabled) {
+            self.absolutely_positioned_box
+                .borrow()
+                .context
+                .position_try_styles
+                .clone()
+        } else {
+            Vec::new()
+        };
+
+        use style::values::specified::position::PositionTryOrder;
+        let order = self
+            .absolutely_positioned_box
+            .borrow()
+            .context
+            .style()
+            .get_position()
+            .position_try_order;
+
+        let (fragment, base_contained, _) = self.layout_once(
+            layout_context,
+            hoisted_absolutes_from_children,
+            absolute_containing_block,
+            preceding_fragments,
+            None,
+        );
+        // With a non-normal `position-try-order` the base position is just one
+        // entry in the sorted options list, so it gets no first-try priority.
+        if base_contained && !fallbacks.is_empty() {
+            if let Some(key) = self.position_try_memory_key() {
+                let fingerprint = &*fallbacks[0] as *const _ as usize;
+                layout_context
+                    .position_try_memory
+                    .lock()
+                    .insert(key, (usize::MAX, fingerprint));
+            }
+        }
+        if fallbacks.is_empty() || (base_contained && order == PositionTryOrder::Normal) {
+            // `position-visibility: no-overflow` hides the box when even its
+            // final position overflows the inset-modified containing block —
+            // including when there are no fallback options at all.
+            if !base_contained && self.position_visibility_no_overflow() {
+                return self.layout_once(
+                    layout_context,
+                    hoisted_absolutes_from_children,
+                    absolute_containing_block,
+                    preceding_fragments,
+                    Some(self.hidden_visibility_style()),
+                )
+                .0;
+            }
+            return fragment;
+        }
+
+        if order == PositionTryOrder::Normal {
+            for (index, try_style) in fallbacks.iter().enumerate() {
+                let (retry, contained, _) = self.layout_once(
+                    layout_context,
+                    hoisted_absolutes_from_children,
+                    absolute_containing_block,
+                    preceding_fragments,
+                    Some(try_style.clone()),
+                );
+                if contained {
+                    if let Some(key) = self.position_try_memory_key() {
+                        let fingerprint = &*fallbacks[0] as *const _ as usize;
+                        layout_context
+                            .position_try_memory
+                            .lock()
+                            .insert(key, (index, fingerprint));
+                    }
+                    return retry;
+                }
+            }
+        } else {
+            // `position-try-order` stably sorts the entire position options
+            // list — the base position included — by the inset-modified
+            // containing block size each option produces, largest first
+            // (spec: <https://drafts.csswg.org/css-anchor-position-1/#position-try-order>).
+            let writing_mode = absolute_containing_block.style().writing_mode;
+            let metric = |imcb_rect: &PhysicalRect<Au>| {
+                let size = imcb_rect.size;
+                match order {
+                    PositionTryOrder::MostWidth => size.width,
+                    PositionTryOrder::MostHeight => size.height,
+                    PositionTryOrder::MostInlineSize => {
+                        if writing_mode.is_vertical() {
+                            size.height
+                        } else {
+                            size.width
+                        }
+                    },
+                    PositionTryOrder::MostBlockSize => {
+                        if writing_mode.is_vertical() {
+                            size.width
+                        } else {
+                            size.height
+                        }
+                    },
+                    PositionTryOrder::Normal => unreachable!(),
+                }
+            };
+            // The ordering metric is the inset-modified containing block size
+            // "with auto inset values treated as zero" — a pure function of
+            // the resolved style, so no trial layout is needed to sort. Once
+            // sorted, the usual first-fully-contained rule applies, with the
+            // base position as an ordinary list entry.
+            let mut options: Vec<(Option<ServoArc<ComputedValues>>, Au)> = std::iter::once(None)
+                .chain(fallbacks.iter().map(|style| Some(style.clone())))
+                .map(|try_style| {
+                    let rect = self.measure_inset_modified_containing_block(
+                        absolute_containing_block,
+                        preceding_fragments,
+                        try_style.clone(),
+                    );
+                    (try_style, metric(&rect))
+                })
+                .collect();
+            options.sort_by(|a, b| b.1.cmp(&a.1));
+            for (try_style, _) in options {
+                let Some(try_style) = try_style else {
+                    if base_contained {
+                        return fragment;
+                    }
+                    continue;
+                };
+                let (retry, contained, _) = self.layout_once(
+                    layout_context,
+                    hoisted_absolutes_from_children,
+                    absolute_containing_block,
+                    preceding_fragments,
+                    Some(try_style),
+                );
+                if contained {
+                    return retry;
+                }
+            }
+        }
+
+        // No option was fully contained. The spec's final step keeps the
+        // last successful position-try option (the remembered fallback)
+        // rather than reverting to the base position.
+        // Memory invalidates when the fallback list is re-resolved (mutation
+        // produces fresh style arcs, detected by fingerprint mismatch).
+        let remembered = self
+            .position_try_memory_key()
+            .and_then(|key| layout_context.position_try_memory.lock().get(&key).copied())
+            .filter(|(_, fingerprint)| {
+                !fallbacks.is_empty() && &*fallbacks[0] as *const _ as usize == *fingerprint
+            })
+            .map(|(index, _)| index);
+        if let Some(index) = remembered {
+            if index != usize::MAX && index < fallbacks.len() {
+                return self.layout_once(
+                    layout_context,
+                    hoisted_absolutes_from_children,
+                    absolute_containing_block,
+                    preceding_fragments,
+                    Some(fallbacks[index].clone()),
+                )
+                .0;
+            }
+        }
+        // `position-visibility: no-overflow` forces the box strongly hidden
+        // when even its final position overflows the inset-modified containing
+        // block — including when there are no fallback options at all.
+        let hidden_style = self
+            .position_visibility_no_overflow()
+            .then(|| self.hidden_visibility_style());
+        self.layout_once(
+            layout_context,
+            hoisted_absolutes_from_children,
+            absolute_containing_block,
+            preceding_fragments,
+            hidden_style,
+        )
+        .0
+    }
+
+    fn layout_once(
+        &mut self,
+        layout_context: &LayoutContext,
+        hoisted_absolutes_from_children: &mut Vec<HoistedAbsolutelyPositionedBox>,
+        absolute_containing_block: &AbsoluteContainingBlock,
+        preceding_fragments: &[Fragment],
+        try_style_override: Option<ServoArc<ComputedValues>>,
+    ) -> (Fragment, bool, PhysicalRect<Au>) {
         let absolutely_positioned_box = self.absolutely_positioned_box.borrow();
         let independent_formatting_context = &absolutely_positioned_box.context;
 
         let containing_block_style = absolute_containing_block.style();
         // Use a private used-value style for the anchor-dependent longhands.
         // Keep the author/computed style on the layout box and final fragment.
-        let input_style = independent_formatting_context.style();
+        let input_style = try_style_override
+            .as_deref()
+            .unwrap_or_else(|| independent_formatting_context.style());
         let original_containing_block_rect =
             absolute_containing_block.rect_for_item(input_style);
         let scroll_dependent_visibility_observed = std::sync::atomic::AtomicBool::new(false);
@@ -589,7 +960,7 @@ impl HoistedAbsolutelyPositionedBox {
                 original_containing_block_rect,
                 preceding_fragments,
                 &self.fragment,
-                false,
+                try_style_override.is_some(),
                 &layout_context.scroll_offsets,
                 &scroll_dependent_visibility_observed,
             )
@@ -745,7 +1116,45 @@ impl HoistedAbsolutelyPositionedBox {
             })
         });
 
-        fragment
+        // The `position-try-order` metric is the inset-modified containing
+        // block size "with auto inset values treated as zero" — unlike actual
+        // layout, which resolves auto insets to static positions. When anchor
+        // resolution ran, the resolved style carries anchor()-resolved inset
+        // values with auto preserved; otherwise the input style's insets are
+        // used directly.
+        let inset_source = resolved_style
+            .as_ref()
+            .map(|resolved| &resolved.style)
+            .unwrap_or(input_style);
+        let inset_modified_rect =
+            inset_modified_containing_block(containing_block_rect, inset_source);
+
+        // The overflow test measures the margin box against the containing
+        // block in scroll-adjusted (visual) coordinates when anchor resolution
+        // captured an enclosing scroll container.
+        let scroll_shift = resolved_style
+            .as_ref()
+            .and_then(|resolved| resolved.anchor_scroll_offset)
+            .map(|offset| crate::geom::PhysicalVec::new(
+                Au::from_f32_px(offset.x),
+                Au::from_f32_px(offset.y),
+            ))
+            .unwrap_or_else(crate::geom::PhysicalVec::zero);
+        let containment_rect = containing_block_rect.translate(scroll_shift);
+        let contained = fragment
+            .retrieve_box_fragment()
+            .map(|box_fragment| {
+                let margin_rect = box_fragment.margin_rect();
+                margin_rect.origin.x >= containment_rect.origin.x &&
+                    margin_rect.origin.y >= containment_rect.origin.y &&
+                    margin_rect.origin.x + margin_rect.size.width <=
+                        containment_rect.origin.x + containment_rect.size.width &&
+                    margin_rect.origin.y + margin_rect.size.height <=
+                        containment_rect.origin.y + containment_rect.size.height
+            })
+            .unwrap_or(true);
+
+        (fragment, contained, inset_modified_rect)
     }
 
     fn static_position_rect(&self) -> StaticPositionRect {
@@ -1474,6 +1883,36 @@ impl AbsoluteAxisSolver {
             .max(self.containing_size - offsets.end) - size;
         origin.clamp_between_extremums(min, Some(max))
     }
+}
+
+fn inset_modified_containing_block(
+    containing_block_rect: PhysicalRect<Au>,
+    style: &ComputedValues,
+) -> PhysicalRect<Au> {
+    let position = style.get_position();
+    let width_basis = Length::new(containing_block_rect.size.width.to_f32_px());
+    let height_basis = Length::new(containing_block_rect.size.height.to_f32_px());
+    let resolve_inset = |inset: &Inset, basis: Length| -> Au {
+        match inset {
+            Inset::LengthPercentage(length_percentage) =>
+                Au::from_f32_px(length_percentage.resolve(basis).px()),
+            _ => Au::zero(),
+        }
+    };
+    let left = resolve_inset(&position.left, width_basis);
+    let right = resolve_inset(&position.right, width_basis);
+    let top = resolve_inset(&position.top, height_basis);
+    let bottom = resolve_inset(&position.bottom, height_basis);
+    PhysicalRect::new(
+        PhysicalPoint::new(
+            containing_block_rect.origin.x + left,
+            containing_block_rect.origin.y + top,
+        ),
+        PhysicalSize::new(
+            (containing_block_rect.size.width - left - right).max(Au::zero()),
+            (containing_block_rect.size.height - top - bottom).max(Au::zero()),
+        ),
+    )
 }
 
 /// <https://drafts.csswg.org/css2/visuren.html#relative-positioning>
