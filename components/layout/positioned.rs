@@ -35,7 +35,9 @@ use crate::geom::{
 };
 use crate::layout_box_base::{IndependentFormattingContextLayoutResult, LayoutBoxBase};
 use crate::sizing::{LazySize, Size, SizeConstraint, Sizes, compute_ratio_dependent_block_size};
-use crate::style_ext::{Clamp, ComputedValuesExt, ContentBoxSizesAndPBM, DisplayInside};
+use crate::style_ext::{
+    Clamp, ComputedValuesExt, ContentBoxSizesAndPBM, DisplayInside, PaddingBorderMargin,
+};
 
 #[derive(Debug, MallocSizeOf)]
 pub(crate) struct AbsolutelyPositionedBox {
@@ -672,16 +674,77 @@ impl IndependentFormattingContext {
         resolved_alignment: LogicalVec2<AlignFlags>,
         original_parent_writing_mode: WritingMode,
     ) -> (Arc<BoxFragment>, LogicalRect<Au>, PositioningContext) {
-        let cbis = containing_block.size.inline;
-        let cbbs = containing_block.size.block;
         let containing_block_writing_mode = containing_block.style.writing_mode;
         let style = self.style().clone();
+        // <https://drafts.csswg.org/css-writing-modes/#orthogonal-flows>
+        // For a box orthogonal to its containing block the axes transpose: the
+        // box's logical inline axis lies along the containing block's block axis
+        // and vice versa. Sizing constraints and percentages for each of the
+        // box's logical axes therefore resolve against the transposed
+        // containing block size.
+        // The axis solvers below operate in the containing block's logical axes,
+        // which coincide with the physical axes only when the containing block is
+        // horizontal. Absolutely positioned sizing constraints are defined on
+        // physical axes (the horizontal constraint involves the horizontal
+        // insets, margins and sizes), so when the containing block is vertical
+        // every solver input is transposed to realign with the physical axes.
+        let is_orthogonal = containing_block_writing_mode.is_vertical() &&
+            style.writing_mode.is_horizontal();
+        let (cbis, cbbs) = if is_orthogonal {
+            (containing_block.size.block, containing_block.size.inline)
+        } else {
+            (containing_block.size.inline, containing_block.size.block)
+        };
         let layout_style = self.layout_style();
         let ContentBoxSizesAndPBM {
             content_box_sizes,
             pbm,
             ..
         } = layout_style.content_box_sizes_and_padding_border_margin(&containing_block.into());
+
+        // <https://drafts.csswg.org/css-writing-modes/#orthogonal-flows>
+        // The sizes and padding/border/margin sides produced above are expressed
+        // in the containing block's writing mode. For a box orthogonal to its
+        // containing block, the axis solvers below operate in the box's own
+        // logical axes (the box's inline axis lies along the containing block's
+        // block axis), so all solver inputs are transposed into the box's own
+        // writing mode. Margins, padding and borders are physically invariant:
+        // converting them is a direction-aware re-expression of the same
+        // physical values. The fragment's physical size and sides are then
+        // converted back with the box's own writing mode at construction.
+        let box_writing_mode = style.writing_mode;
+        let transpose_sides = |sides: &LogicalSides<Au>| {
+            LogicalSides::from_physical(
+                &sides.to_physical(containing_block_writing_mode),
+                box_writing_mode,
+            )
+        };
+        let transpose_margin = |sides: &LogicalSides<AuOrAuto>| {
+            LogicalSides::from_physical(
+                &sides.to_physical(containing_block_writing_mode),
+                box_writing_mode,
+            )
+        };
+        let (content_box_sizes, pbm) = if is_orthogonal {
+            (
+                LogicalVec2 {
+                    inline: content_box_sizes.block,
+                    block: content_box_sizes.inline,
+                },
+                PaddingBorderMargin {
+                    padding: transpose_sides(&pbm.padding),
+                    border: transpose_sides(&pbm.border),
+                    margin: transpose_margin(&pbm.margin),
+                    padding_border_sums: LogicalVec2 {
+                        inline: pbm.padding_border_sums.block,
+                        block: pbm.padding_border_sums.inline,
+                    },
+                },
+            )
+        } else {
+            (content_box_sizes, pbm)
+        };
+
         let is_table = layout_style.is_table();
         let is_table_or_replaced = is_table || self.is_replaced();
         let preferred_aspect_ratio = self.preferred_aspect_ratio(&pbm.padding_border_sums);
@@ -689,8 +752,14 @@ impl IndependentFormattingContext {
         let box_offset = style.box_offsets(containing_block.style.writing_mode);
 
         // When the "static-position rect" doesn't come into play, we do not do any alignment
-        // in the inline axis.
-        let inline_box_offsets = box_offset.inline_sides().percentages_relative_to(cbis);
+        // in the inline axis. For orthogonal boxes the box's logical axes transpose against
+        // the containing block's, so the insets applying to each of the box's logical axes
+        // come from the containing block's opposite logical axis.
+        let inline_box_offsets = if is_orthogonal {
+            box_offset.block_sides().percentages_relative_to(cbis)
+        } else {
+            box_offset.inline_sides().percentages_relative_to(cbis)
+        };
         let inline_alignment = match inline_box_offsets.either_specified() {
             true => style.get_justify_self().0,
             false => resolved_alignment.inline,
@@ -705,7 +774,11 @@ impl IndependentFormattingContext {
             computed_sizes: content_box_sizes.inline,
             avoid_negative_margin_start: true,
             box_offsets: inline_box_offsets,
-            static_position_rect_axis: static_position_rect.get_axis(LogicalAxis::Inline),
+            static_position_rect_axis: static_position_rect.get_axis(if is_orthogonal {
+                LogicalAxis::Block
+            } else {
+                LogicalAxis::Inline
+            }),
             alignment: inline_alignment,
             flip_anchor: original_parent_writing_mode.is_bidi_ltr() !=
                 containing_block_writing_mode.is_bidi_ltr(),
@@ -714,7 +787,11 @@ impl IndependentFormattingContext {
 
         // When the "static-position rect" doesn't come into play, we re-resolve "align-self"
         // against this containing block.
-        let block_box_offsets = box_offset.block_sides().percentages_relative_to(cbbs);
+        let block_box_offsets = if is_orthogonal {
+            box_offset.inline_sides().percentages_relative_to(cbbs)
+        } else {
+            box_offset.block_sides().percentages_relative_to(cbbs)
+        };
         let block_alignment = match block_box_offsets.either_specified() {
             true => style.get_align_self().0,
             false => resolved_alignment.block,
@@ -728,7 +805,11 @@ impl IndependentFormattingContext {
             computed_sizes: content_box_sizes.block,
             avoid_negative_margin_start: false,
             box_offsets: block_box_offsets,
-            static_position_rect_axis: static_position_rect.get_axis(LogicalAxis::Block),
+            static_position_rect_axis: static_position_rect.get_axis(if is_orthogonal {
+                LogicalAxis::Inline
+            } else {
+                LogicalAxis::Block
+            }),
             alignment: block_alignment,
             flip_anchor: false,
             is_table_or_replaced,
@@ -851,8 +932,35 @@ impl IndependentFormattingContext {
             },
             size: content_size,
         };
+        // Fragment logical rects are expressed in the containing block's writing
+        // mode (they are converted to physical geometry with the containing
+        // block's writing mode downstream). For a box orthogonal to its
+        // containing block the axes transpose: the box's logical inline extent
+        // lies along the containing block's block axis and vice versa.
+        let content_rect = if is_orthogonal {
+            LogicalRect {
+                start_corner: LogicalVec2 {
+                    inline: content_rect.start_corner.block,
+                    block: content_rect.start_corner.inline,
+                },
+                size: LogicalVec2 {
+                    inline: content_rect.size.block,
+                    block: content_rect.size.inline,
+                },
+            }
+        } else {
+            content_rect
+        };
 
-        let physical_content_size = content_size.to_physical_size(containing_block_writing_mode);
+        // Logical values are expressed in the solver axes: the box's own writing
+        // mode when they were transposed for a vertical containing block, the
+        // containing block's writing mode otherwise.
+        let fragment_writing_mode = if is_orthogonal {
+            box_writing_mode
+        } else {
+            containing_block_writing_mode
+        };
+        let physical_content_size = content_size.to_physical_size(fragment_writing_mode);
 
         if is_cached &&
             let Some(old_fragment) = self.base.fragments().first() &&
@@ -872,7 +980,7 @@ impl IndependentFormattingContext {
             style,
             fragments,
             physical_content_size,
-            PhysicalBoxSides::from_pbm(&pbm, margin, containing_block_writing_mode),
+            PhysicalBoxSides::from_pbm(&pbm, margin, fragment_writing_mode),
             specific_layout_info,
         );
 
