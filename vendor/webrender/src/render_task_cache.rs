@@ -282,6 +282,23 @@ impl RenderTaskCache {
     ) -> (RenderTaskId, bool) {
         let frame_id = self.frame_id;
         let size = key.size;
+        if std::env::var_os("WR_RT_CACHE_STATS").is_some() && !self.map.contains_key(&key) {
+            let bytes = size.width as i64 * size.height as i64 * 4;
+            let kind_name = match &key.kind {
+                RenderTaskCacheKeyKind::BoxShadow(..) => "boxshadow",
+                RenderTaskCacheKeyKind::Image(..) => "image",
+                RenderTaskCacheKeyKind::BorderSegment(..) => "border",
+                RenderTaskCacheKeyKind::LineDecoration(..) => "linedec",
+                RenderTaskCacheKeyKind::Snapshot(..) => "snapshot",
+                RenderTaskCacheKeyKind::Quad(..) => "quad",
+            };
+            eprintln!(
+                "[rtcache] INSERT kind={} {}x{} ~{:.2}MB",
+                kind_name,
+                size.width, size.height,
+                bytes as f64 / 1_048_576.0
+            );
+        }
         // Get the texture cache handle for this cache key,
         // or create one.
         let cache_entries = &mut self.cache_entries;
