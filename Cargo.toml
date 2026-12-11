@@ -483,6 +483,7 @@ stylo_static_prefs = { path = "vendor/stylo/stylo_static_prefs" }
 stylo_traits = { path = "vendor/stylo/style_traits" }
 
 [patch.crates-io]
+ipc-channel = { path = "vendor/ipc-channel" }
 accesskit = { path = "vendor/accesskit" }
 accesskit_consumer = { path = "vendor/accesskit_consumer" }
 accesskit_atspi_common = { path = "vendor/accesskit_atspi_common" }
