@@ -148,6 +148,14 @@ impl ShapeContour {
                     if dy.abs() > 1.0 {
                         continue;
                     }
+                    // Only the quarter of the ellipse facing the rectangle
+                    // corner is part of the rounded shape: top corners span
+                    // dy in [-1, 0], bottom corners dy in [0, 1]. The mirrored
+                    // quarter is inside the shape's straight-edge region, where
+                    // the contour edge is the rectangle edge itself.
+                    if (index <= 1 && dy > 0.0) || (index >= 2 && dy < 0.0) {
+                        continue;
+                    }
                     let dx = rx * (1.0 - dy * dy).max(0.0).sqrt();
                     match index {
                         0 | 3 => left = left.max(center_x - dx),
