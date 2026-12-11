@@ -215,6 +215,12 @@ pub(crate) struct BoxFragment {
     /// used to for determining final viewport size and position of this node and will
     /// also be used in the future for hit testing.
     pub spatial_tree_node: AtomicOptionScrollTreeNodeId,
+
+    /// Anchor names whose fragments were dropped when this box was strong-hidden
+    /// by `position-visibility`. The scan matches these to propagate the hidden
+    /// state to descendants anchored into this subtree.
+    #[ignore_malloc_size_of = "stylo types do not implement MallocSizeOf"]
+    pub hidden_anchor_names: Option<Box<Vec<style::values::DashedIdent>>>,
 }
 
 impl BoxFragment {
@@ -266,6 +272,7 @@ impl BoxFragment {
             rare_data,
             block_level_layout_info: None,
             spatial_tree_node: Default::default(),
+            hidden_anchor_names: None,
         }
     }
 

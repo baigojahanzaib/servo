@@ -68,6 +68,11 @@ pub(crate) struct LayoutContext<'a> {
     /// initial containing block, unlike `device_size` which describes the
     /// device the viewport is displayed within.
     pub viewport_size: Size2D<f32, CSSPixel>,
+
+    /// Scroll offsets of all scrollable nodes, mirrored from the renderer's
+    /// scroll tree at layout start, for scroll-dependent anchor visibility.
+    pub scroll_offsets:
+        rustc_hash::FxHashMap<webrender_api::ExternalScrollId, webrender_api::units::LayoutVector2D>,
 }
 
 impl LayoutContext<'_> {
