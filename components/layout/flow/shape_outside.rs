@@ -347,19 +347,28 @@ fn resolve_shape_radius(
     center_block: f32,
     box_inline: f32,
     box_block: f32,
+    // css-shapes: for circles, closest/farthest-side consider all four sides;
+    // for ellipses, each radius considers only the sides in its own dimension
+    // (`Some(true)` for the inline radius, `Some(false)` for the block radius,
+    // `None` for the circle's single radius).
+    single_axis: Option<bool>,
 ) -> f32 {
     let distance_to_min_inline = center_inline;
     let distance_to_max_inline = box_inline - center_inline;
     let distance_to_min_block = center_block;
     let distance_to_max_block = box_block - center_block;
+    let sides = |pick: fn(f32, f32) -> f32| {
+        let inline = pick(distance_to_min_inline, distance_to_max_inline);
+        let block = pick(distance_to_min_block, distance_to_max_block);
+        match single_axis {
+            Some(true) => inline,
+            Some(false) => block,
+            None => pick(inline, block),
+        }
+    };
     match radius {
-        GenericShapeRadius::FarthestSide => distance_to_min_inline
-            .max(distance_to_max_inline)
-            .max(distance_to_min_block.max(distance_to_max_block)),
-        GenericShapeRadius::ClosestSide => distance_to_min_inline
-            .min(distance_to_max_inline)
-            .min(distance_to_min_block.min(distance_to_max_block))
-            .max(0.0),
+        GenericShapeRadius::FarthestSide => sides(f32::max),
+        GenericShapeRadius::ClosestSide => sides(f32::min).max(0.0),
         GenericShapeRadius::FarthestCorner => {
             let inline = distance_to_min_inline.max(distance_to_max_inline);
             let block = distance_to_min_block.max(distance_to_max_block);
@@ -739,12 +748,14 @@ fn basic_shape_geometry(
         .resolve(Length::new(box_inline))
         .px();
     let center_block = position.vertical.resolve(Length::new(box_block)).px();
+    let is_circle = matches!(shape, BasicShape::Circle(_));
     let radius_inline = resolve_shape_radius(
         semiaxis_x,
         center_inline,
         center_block,
         box_inline,
         box_block,
+        if is_circle { None } else { Some(true) },
     );
     let radius_block = resolve_shape_radius(
         semiaxis_y,
@@ -752,6 +763,7 @@ fn basic_shape_geometry(
         center_block,
         box_inline,
         box_block,
+        if is_circle { None } else { Some(false) },
     );
     Some((center_inline, center_block, radius_inline, radius_block))
 }
