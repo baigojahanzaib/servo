@@ -3779,6 +3779,14 @@ impl ScriptThread {
         // TODO: This should only dirty nodes that are waiting for a web font to finish loading!
         document.dirty_all_nodes(no_gc);
 
+        // The restyle triggered by dirtying these nodes must actually be performed,
+        // which requires a rendering update. Rendering updates are otherwise only
+        // scheduled in response to timer or renderer ticks, so a static page whose
+        // web font finishes loading after the first layout would never repaint with
+        // the correct font metrics — the display list would remain stale forever.
+        self.set_needs_rendering_update();
+        self.schedule_update_the_rendering_timer_if_necessary(std::time::Duration::ZERO);
+
         document
             .window()
             .font_context()

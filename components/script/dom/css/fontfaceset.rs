@@ -157,6 +157,15 @@ impl FontFaceSet {
                         .add_template_to_font_context(family_name, template);
                     if let Some(window) = global.downcast::<Window>() {
                         window.Document().dirty_all_nodes(cx.no_gc());
+                        // Dirtying must be followed by an actual rendering update or
+                        // the restyle never happens on a static page and paint stays
+                        // stale. See handle_web_font_loaded in the script thread.
+                        let script_thread = window.script_thread();
+                        script_thread.set_needs_rendering_update();
+                        script_thread
+                            .schedule_update_the_rendering_timer_if_necessary(
+                                std::time::Duration::ZERO,
+                            );
                     }
                 }
                 self.maybe_switch_worker_set_to_loaded(cx);
