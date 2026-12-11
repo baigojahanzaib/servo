@@ -6334,6 +6334,12 @@ where
             let _ = event_loop.send(ScriptThreadMessage::TriggerGarbageCollection);
         }
 
+        // Forward the pressure signal to the paint layer so WebRender flushes
+        // what it can — the render-target pool alone is tens of MB per content
+        // process and otherwise never shrinks below its 64MB GC threshold.
+        self.paint_proxy.send(PaintMessage::MemoryPressure);
+        eprintln!("[mempres-diag] constellation forwarded to paint");
+
         // Return clean allocator-held pages to the OS as part of process-wide
         // memory pressure relief. This is safe for live allocations and is
         // intentionally restricted to this coarse embedder-triggered event.

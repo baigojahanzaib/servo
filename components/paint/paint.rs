@@ -478,6 +478,11 @@ impl Paint {
                     painter.notify_pipeline_exited(webview_id, pipeline_id, pipeline_exit_source);
                 }
             },
+            PaintMessage::MemoryPressure => {
+                for painter in &self.painters {
+                    painter.borrow().webrender_api.notify_memory_pressure();
+                }
+            },
             PaintMessage::NewWebRenderFrameReady(..) => {
                 unreachable!("New WebRender frames should be handled in the caller.");
             },

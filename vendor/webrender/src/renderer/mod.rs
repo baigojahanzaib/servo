@@ -1990,6 +1990,16 @@ impl Renderer {
                 );
             }
 
+            let rt_stats = std::env::var_os("WR_RT_CACHE_STATS").is_some();
+            if rt_stats {
+                for allocation in &update_list.allocations {
+                    if let TextureCacheAllocationKind::Alloc(info) = &allocation.kind {
+                        if matches!(info.category, TextureCacheCategory::RenderTarget | TextureCacheCategory::PictureTile) {
+                            eprintln!("[rtalloc] {:?} {}x{} fmt={:?} ~{:.1}MB", info.category, info.width, info.height, info.format, info.width as f64 * info.height as f64 * 4.0 / 1048576.0);
+                        }
+                    }
+                }
+            }
             // Find any textures that will need to be deleted in this group of allocations.
             let mut pending_deletes = Vec::new();
             for allocation in &update_list.allocations {

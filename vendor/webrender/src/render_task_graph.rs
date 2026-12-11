@@ -412,6 +412,23 @@ impl RenderTaskGraphBuilder {
         max_shared_surface_size: i32,
         memory: &FrameMemory,
     ) -> RenderTaskGraph {
+        // Feather: shared surfaces are allocated at this size regardless of how
+        // small the packed content is — at the upstream default of 2048, tasks as
+        // small as 2x2 pixels ride in 16.8MB RGBA surfaces (measured: 36MB of
+        // render targets + 18MB of depth for a single wikipedia article, of which
+        // ~5% was actual content area). 512 keeps the packing benefit for small
+        // tasks while larger tasks fall back to exact content-sized allocations,
+        // which are memory-tight by construction. Env-overridable for measurement.
+        let max_shared_surface_size = std::env::var("FEATHER_WR_MAX_SURFACE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| 512.min(max_shared_surface_size));
+        static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) &&
+            std::env::var_os("WR_RT_CACHE_STATS").is_some()
+        {
+            eprintln!("[rttask] effective max_shared_surface_size = {}", max_shared_surface_size);
+        }
         // Copy the render tasks over to the immutable graph output
         let task_count = self.tasks.len();
 
@@ -538,6 +555,7 @@ impl RenderTaskGraphBuilder {
 
                 match task_location {
                     RenderTaskLocation::Unallocated { size } => {
+                        let task_name_dbg: &'static str = graph.tasks[task_id.index as usize].kind.as_str();
                         let task = &mut graph.tasks[task_id.index as usize];
 
                         let mut location = None;
@@ -588,6 +606,9 @@ impl RenderTaskGraphBuilder {
                                 )
                             };
 
+                            if std::env::var_os("WR_RT_CACHE_STATS").is_some() {
+                                eprintln!("[rttask] {} need={}x{} shared_ok={} surf={}x{}", task_name_dbg, size.width, size.height, can_use_shared_surface, surface_size.width, surface_size.height);
+                            }
                             if surface_size.is_empty() {
                                 // We would panic in the guillotine allocator. Instead, panic here
                                 // with some context.

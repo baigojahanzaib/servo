@@ -36,6 +36,7 @@ mod from_constellation {
                 Self::NewWebRenderFrameReady(..) => target!("NewWebRenderFrameReady"),
                 Self::PaintThreadFrameReady(..) => target!("PaintThreadFrameReady"),
                 Self::PipelineExited(..) => target!("PipelineExited"),
+                Self::MemoryPressure => target!("MemoryPressure"),
                 Self::SendInitialTransaction(..) => target!("SendInitialTransaction"),
                 Self::ScrollNodeByDelta(..) => target!("ScrollNodeByDelta"),
                 Self::ScrollViewportByDelta(..) => target!("ScrollViewportByDelta"),

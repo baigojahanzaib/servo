@@ -2078,6 +2078,10 @@ impl ResourceCache {
         target.is_active = false;
     }
 
+    pub fn render_target_pool_len(&self) -> usize {
+        self.render_target_pool.len()
+    }
+
     /// Clear all current render targets (e.g. on memory pressure)
     fn clear_render_target_pool(
         &mut self,
