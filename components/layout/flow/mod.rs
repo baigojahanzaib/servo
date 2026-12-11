@@ -1965,7 +1965,14 @@ fn solve_containing_block_padding_and_border_for_in_flow_box<'a>(
         pbm,
         depends_on_block_constraints,
         ..
-    } = layout_style.content_box_sizes_and_padding_border_margin(containing_block_for_sizing);
+    } = layout_style.content_box_sizes_and_padding_border_margin_with_pbm_basis(
+        containing_block_for_sizing,
+        // Margin and padding percentages always resolve against the containing
+        // block's inline size in the containing block's own writing mode, even
+        // for orthogonal boxes whose sizing percentages transpose. For
+        // non-orthogonal boxes this is identical to the sizing basis.
+        is_orthogonal.then(|| containing_block.inline_size()),
+    );
 
     let pbm_sums = pbm.sums_auto_is_zero(ignore_block_margins_for_stretch);
     // For an orthogonal box the available space in its inline axis is the containing
@@ -2668,8 +2675,13 @@ impl IndependentFormattingContext {
             indefinite_containing_block = containing_block.into();
             &indefinite_containing_block
         };
-        let content_box_sizes_and_pbm =
-            layout_style.content_box_sizes_and_padding_border_margin(containing_block_for_sizing);
+        let content_box_sizes_and_pbm = layout_style
+            .content_box_sizes_and_padding_border_margin_with_pbm_basis(
+                containing_block_for_sizing,
+                // As in the in-flow solver: margin and padding percentages resolve
+                // against the containing block's untransposed inline size.
+                is_orthogonal.then(|| containing_block.inline_size()),
+            );
         let pbm = &content_box_sizes_and_pbm.pbm;
         let margin = pbm.margin.auto_is(Au::zero);
         let pbm_sums = pbm.padding + pbm.border + margin;
