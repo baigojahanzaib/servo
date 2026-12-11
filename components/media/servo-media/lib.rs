@@ -10,7 +10,6 @@ pub extern crate servo_media_webrtc as webrtc;
 
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::thread;
 
 use audio::context::{AudioContext, AudioContextOptions};
 use audio::sink::AudioSinkError;
@@ -95,20 +94,45 @@ pub enum SupportsMediaType {
     Probably,
 }
 
+type BackendFactory = Box<dyn Fn() -> Box<dyn Backend> + Send + Sync>;
+static BACKEND_FACTORY: OnceLock<BackendFactory> = OnceLock::new();
+
 impl ServoMedia {
     pub fn init<B: BackendInit>() {
-        thread::spawn(|| INSTANCE.get_or_init(|| Arc::new(ServoMedia(B::init()))));
+        Self::init_with_backend(|| B::init());
     }
 
+    /// Register the backend factory. Initialization itself is lazy: it runs on
+    /// the first `get()` that actually uses media, not at process startup.
+    /// Measured motivation: eagerly initializing GStreamer loads 63 plugin
+    /// DLLs (~20MB of images plus registry/heap allocations) into every
+    /// content process including ones that never play media — the dominant
+    /// reducible chunk of the per-process memory floor on Windows.
     pub fn init_with_backend<F>(backend_factory: F)
     where
-        F: Fn() -> Box<dyn Backend> + Send + 'static,
+        F: Fn() -> Box<dyn Backend> + Send + Sync + 'static,
     {
-        thread::spawn(move || INSTANCE.get_or_init(|| Arc::new(ServoMedia(backend_factory()))));
+        let _ = BACKEND_FACTORY.set(Box::new(backend_factory));
+    }
+
+    /// Non-initializing variant for callers that only interact with already-
+    /// created media instances (suspend/resume of a document's media): if no
+    /// media was ever used in this process there is nothing to suspend, and
+    /// triggering backend initialization here would defeat the lazy-init
+    /// memory win for media-less pages.
+    pub fn get_if_initialized() -> Option<Arc<ServoMedia>> {
+        INSTANCE.get().cloned()
     }
 
     pub fn get() -> Arc<ServoMedia> {
-        INSTANCE.wait().clone()
+        INSTANCE
+            .get_or_init(|| {
+                let factory = BACKEND_FACTORY
+                    .get()
+                    .expect("ServoMedia backend factory never registered");
+                Arc::new(ServoMedia(factory()))
+            })
+            .clone()
     }
 }
 
