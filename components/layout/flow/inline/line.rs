@@ -285,7 +285,86 @@ impl LineItemLayout<'_, '_> {
         iterator(line_items)
     }
 
+    /// Compute the inline advance that each absolutely positioned line item would have
+    /// if the line were laid out in document order, without any BiDi reordering. The
+    /// static position of an absolutely positioned box depends on where it would have
+    /// been placed in the flow of the content that precedes it in tree order, so this
+    /// value must not depend on the visual reordering applied for bidirectional text.
+    fn logical_order_inline_advances(
+        &self,
+        line_items: &[LineItem],
+    ) -> rustc_hash::FxHashMap<usize, Au> {
+        let mut advances = rustc_hash::FxHashMap::default();
+        // A lightweight shadow of the inline box nesting stack used during layout.
+        // Each frame tracks the accumulated inline advance within that nesting level.
+        // Since advance accumulation is purely additive, the values computed here in
+        // tree order match what the real layout would produce if items were not
+        // reordered for BiDi.
+        let mut stack: Vec<(Option<InlineBoxIdentifier>, Au)> = vec![(None, Au::zero())];
+        for item in line_items {
+            match item.inline_box_identifier() {
+                None => {
+                    while stack.len() > 1 {
+                        self.close_shadow_frame(&mut stack);
+                    }
+                },
+                Some(target) => {
+                    let current = stack.last().map(|frame| frame.0);
+                    if current != Some(Some(target)) {
+                        let path = self
+                            .layout
+                            .ifc
+                            .inline_boxes
+                            .get_path(stack.last().unwrap().0, target);
+                        for token in path {
+                            match token {
+                                InlineBoxTreePathToken::Start(identifier) => {
+                                    stack.push((Some(identifier), Au::zero()));
+                                },
+                                InlineBoxTreePathToken::End(_) => {
+                                    self.close_shadow_frame(&mut stack);
+                                },
+                            }
+                        }
+                    }
+                },
+            }
+
+            let advance = &mut stack.last_mut().unwrap().1;
+            match item {
+                LineItem::TextRun(_, text_run) => {
+                    if let Some(shaped_text_slice) = &text_run.shaped_text_slice {
+                        *advance += shaped_text_slice.total_advance();
+                    }
+                },
+                LineItem::Atomic(_, atomic) => *advance += atomic.size.inline,
+                LineItem::Tab { advance: tab_advance, .. } => *advance += *tab_advance,
+                LineItem::AbsolutelyPositioned(_, absolute) => {
+                    advances.insert(
+                        absolute.absolutely_positioned_box.as_ptr() as usize,
+                        *advance,
+                    );
+                },
+                _ => {},
+            }
+        }
+        advances
+    }
+
+    fn close_shadow_frame(&self, stack: &mut Vec<(Option<InlineBoxIdentifier>, Au)>) {
+        let Some((Some(identifier), inner_advance)) = stack.pop() else {
+            return;
+        };
+        let inline_box_state =
+            &*self.layout.inline_box_states[identifier.index_in_inline_boxes as usize];
+        let pbm = inline_box_state.pbm_inline_start() + inline_box_state.pbm_inline_end();
+        if let Some(frame) = stack.last_mut() {
+            frame.1 += inner_advance + pbm;
+        }
+    }
+
     pub(super) fn layout(&mut self, line_items: Vec<LineItem>) -> Vec<FragmentAndLogicalRect> {
+        let logical_order_advances = self.logical_order_inline_advances(&line_items);
         let line_item_iterator = self.reorder_line_items_for_bidi(line_items);
         for item in line_item_iterator.into_iter().by_ref() {
             // When preparing to lay out a new line item, start and end inline boxes, so that the current
@@ -311,7 +390,9 @@ impl LineItemLayout<'_, '_> {
                 },
                 LineItem::TextRun(_, text_run) => self.layout_text_run(text_run),
                 LineItem::Atomic(_, atomic) => self.layout_atomic(atomic),
-                LineItem::AbsolutelyPositioned(_, absolute) => self.layout_absolute(absolute),
+                LineItem::AbsolutelyPositioned(_, absolute) => {
+                    self.layout_absolute(absolute, &logical_order_advances)
+                },
                 LineItem::Float(_, float) => self.layout_float(float),
                 LineItem::BlockLevel(_, block_level) => self.layout_block_level(block_level),
                 LineItem::Tab { advance, .. } => self.layout_tab(advance),
@@ -672,9 +753,22 @@ impl LineItemLayout<'_, '_> {
             ));
     }
 
-    fn layout_absolute(&mut self, absolute: AbsolutelyPositionedLineItem) {
+    fn layout_absolute(
+        &mut self,
+        absolute: AbsolutelyPositionedLineItem,
+        logical_order_advances: &rustc_hash::FxHashMap<usize, Au>,
+    ) {
         let absolutely_positioned_box = (*absolute.absolutely_positioned_box).borrow();
         let style = absolutely_positioned_box.context.style();
+
+        // The static position of an absolutely positioned element depends on the tree
+        // order of the content preceding it, not the visual order after any BiDi
+        // reordering, so prefer the advance computed in tree order. Fall back to the
+        // current advance if the item was missing from the scan for any reason.
+        let static_inline_advance = logical_order_advances
+            .get(&(absolute.absolutely_positioned_box.as_ptr() as usize))
+            .copied()
+            .unwrap_or(self.current_state.inline_advance);
 
         // From https://drafts.csswg.org/css2/#abs-non-replaced-width
         // > The static-position containing block is the containing block of a
@@ -694,7 +788,7 @@ impl LineItemLayout<'_, '_> {
             if style.get_box().original_display.outside() == DisplayOutside::Inline {
                 // Top of the line at the current inline position.
                 LogicalVec2 {
-                    inline: self.current_state.inline_advance,
+                    inline: static_inline_advance,
                     block: block_position,
                 }
             } else {
