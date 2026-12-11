@@ -1475,10 +1475,25 @@ impl IndependentFormattingContext {
                 margin_flow.inline_start,
                 LogicalRect {
                     start_corner: LogicalVec2 {
+                        // Table interior layout deliberately ignores direction
+                        // inversion (see the comment in `do_final_cell_layout`),
+                        // so a table's content area must stay anchored at the
+                        // box's own logical start for consistency with its
+                        // interior; other boxes transpose border direction-aware
+                        // like padding and margins.
                         inline: padding_flow.inline_start +
-                            pbm.border.block_start +
+                            if layout_style.is_table() {
+                                pbm.border.block_start
+                            } else {
+                                border_flow.inline_start
+                            } +
                             margin_flow.inline_start,
-                        block: padding_flow.block_start + pbm.border.inline_start,
+                        block: padding_flow.block_start +
+                            if layout_style.is_table() {
+                                pbm.border.inline_start
+                            } else {
+                                border_flow.block_start
+                            },
                     },
                     size: LogicalVec2 {
                         inline: content_size.block,
