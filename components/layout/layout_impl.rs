@@ -1396,7 +1396,23 @@ impl LayoutThread {
             parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
             device_size: reflow_request.viewport_details.device_size.cast_unit(),
             viewport_size: reflow_request.viewport_details.size,
-            scroll_offsets: Default::default(),
+            scroll_offsets: {
+                let mut offsets = self
+                    .stacking_context_tree
+                    .borrow()
+                    .as_ref()
+                    .map(|tree| tree.paint_info.scroll_tree.non_zero_scroll_offsets())
+                    .unwrap_or_default();
+                // The scroll tree update for this reflow's own scroll request
+                // is only applied after layout, so overlay it here: visibility
+                // evaluation must see the post-scroll offset, not lag a frame.
+                if let ReflowGoal::UpdateScrollNode(external_scroll_id, offset) =
+                    reflow_request.reflow_goal
+                {
+                    offsets.insert(external_scroll_id, offset);
+                }
+                offsets
+            },
             position_try_memory: self.position_try_memory.clone(),
         };
 
