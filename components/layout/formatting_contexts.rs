@@ -47,6 +47,7 @@ pub(crate) struct IndependentFormattingContext {
     contents: IndependentFormattingContextContents,
     /// Data that was originally propagated down to this [`IndependentFormattingContext`]
     /// during creation. This is used during incremental layout.
+    pub position_try_styles: Vec<Arc<ComputedValues>>,
     pub propagated_data: PropagatedBoxTreeData,
     /// If this [`IndependentFormattingContext`] was a layout root, this stores the data
     /// necessary to lay it out again.
@@ -124,6 +125,7 @@ impl IndependentFormattingContext {
         Self {
             base,
             contents,
+            position_try_styles: Vec::new(),
             propagated_data,
             layout_root_layout_inputs: None.into(),
         }
@@ -187,6 +189,7 @@ impl IndependentFormattingContext {
             contents,
             propagated_data,
             layout_root_layout_inputs: None.into(),
+            position_try_styles: Vec::new(),
         }
     }
 
