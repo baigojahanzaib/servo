@@ -1391,6 +1391,7 @@ impl LayoutThread {
             parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
             device_size: reflow_request.viewport_details.device_size.cast_unit(),
             viewport_size: reflow_request.viewport_details.size,
+            scroll_offsets: Default::default(),
         };
 
         let restyle = reflow_request
