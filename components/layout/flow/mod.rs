@@ -1428,17 +1428,7 @@ impl IndependentFormattingContext {
             block: block_size,
             inline: inline_size,
         };
-        let content_rect = LogicalRect {
-            start_corner: LogicalVec2 {
-                block: pbm.padding.block_start + pbm.border.block_start,
-                inline: pbm.padding.inline_start +
-                    pbm.border.inline_start +
-                    effective_margin_inline_start,
-            },
-            size: content_size,
-        };
 
-        let block_margins_collapsed_with_children = CollapsedBlockMargins::from_margin(&margin);
         let containing_block_writing_mode = containing_block.style.writing_mode;
         let box_writing_mode = self.style().writing_mode;
 
@@ -1447,25 +1437,65 @@ impl IndependentFormattingContext {
         // mode (they are converted to physical geometry with the parent's writing
         // mode in `into_physical_fragments`). For a box orthogonal to its
         // containing block the axes transpose: the box's logical inline extent
-        // lies along the containing block's block axis and vice versa. The
-        // fragment's physical content size and padding/border/margin sides are
-        // resolved in the box's own writing mode and convert with it instead.
+        // lies along the containing block's block axis and vice versa. Margins,
+        // padding and border are physically invariant, so transposing them into
+        // the containing block's writing mode is a direction-aware conversion of
+        // the same physical values. After transposition, positioning and margin
+        // collapsing consume them correctly in parent axes.
         let is_orthogonal =
             box_writing_mode.is_horizontal() != containing_block_writing_mode.is_horizontal();
-        let content_rect = if is_orthogonal {
-            LogicalRect {
-                start_corner: LogicalVec2 {
-                    inline: content_rect.start_corner.block,
-                    block: content_rect.start_corner.inline,
-                },
-                size: LogicalVec2 {
-                    inline: content_rect.size.block,
-                    block: content_rect.size.inline,
-                },
-            }
-        } else {
-            content_rect
+        let transpose_sides = |sides: &LogicalSides<Au>| {
+            LogicalSides::from_physical(
+                &sides.to_physical(box_writing_mode),
+                containing_block_writing_mode,
+            )
         };
+        // `margin_flow` is expressed in the containing block's writing mode and
+        // drives positioning and margin collapsing in the parent flow. The
+        // fragment's physical sides and size are invariant and convert with the
+        // box's own writing mode from the original untransposed values.
+        //
+        // The content rect's start corner is axis-transposed but *not*
+        // direction-inverted: the interior layout of the box is anchored at the
+        // box's own logical start corner, so the content area insets keep the
+        // box's own logical-start semantics (a pure axis swap), while margins
+        // position the box in the parent flow and must be direction-aware.
+        let (margin_flow, effective_margin_inline_start, content_rect) = if is_orthogonal {
+            let margin_flow = transpose_sides(&margin);
+            (
+                margin_flow.clone(),
+                margin_flow.inline_start,
+                LogicalRect {
+                    start_corner: LogicalVec2 {
+                        inline: pbm.padding.block_start +
+                            pbm.border.block_start +
+                            margin_flow.inline_start,
+                        block: pbm.padding.inline_start + pbm.border.inline_start,
+                    },
+                    size: LogicalVec2 {
+                        inline: content_size.block,
+                        block: content_size.inline,
+                    },
+                },
+            )
+        } else {
+            (
+                margin.clone(),
+                effective_margin_inline_start,
+                LogicalRect {
+                    start_corner: LogicalVec2 {
+                        block: pbm.padding.block_start + pbm.border.block_start,
+                        inline: pbm.padding.inline_start +
+                            pbm.border.inline_start +
+                            effective_margin_inline_start,
+                    },
+                    size: content_size.clone(),
+                },
+            )
+        };
+
+
+        let block_margins_collapsed_with_children = CollapsedBlockMargins::from_margin(&margin_flow);
 
         let mut base_fragment_info = self.base.base_fragment_info;
         if depends_on_block_constraints {
