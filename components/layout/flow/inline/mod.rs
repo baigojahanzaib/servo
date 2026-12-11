@@ -1651,11 +1651,30 @@ impl InlineFormattingContextLayout<'_> {
         potential_line_size: &LogicalVec2<Au>,
     ) -> bool {
         let containing_block = self.containing_block();
+        // When any float has a shape-outside contour, intrusion varies
+        // continuously with block position and range, so a placement computed
+        // for a smaller (or zero-height) potential line cannot be reused as
+        // the line grows — unlike rectangular floats, whose intrusion is
+        // constant within each band. Recompute the placement for every
+        // potential line size in that case.
+        let has_shaped_floats = self
+            .sequential_layout_state
+            .as_ref()
+            .is_some_and(|state| !state.floats.shaped_floats.is_empty());
+        let shaped_fresh_placement = if has_shaped_floats && self.sequential_layout_state.is_some() {
+            Some(self.place_line_among_floats(potential_line_size))
+        } else {
+            None
+        };
         let available_line_space = if self.sequential_layout_state.is_some() {
-            self.current_line
-                .placement_among_floats
-                .get_or_init(|| self.place_line_among_floats(potential_line_size))
-                .size
+            if let Some(fresh) = &shaped_fresh_placement {
+                fresh.size
+            } else {
+                self.current_line
+                    .placement_among_floats
+                    .get_or_init(|| self.place_line_among_floats(potential_line_size))
+                    .size
+            }
         } else {
             LogicalVec2 {
                 inline: containing_block.inline_size(),
@@ -1679,9 +1698,11 @@ impl InlineFormattingContextLayout<'_> {
             // Even if we cannot break, adding content to this line might change its position.
             // In that case we need to redo our placement among floats.
             if self.sequential_layout_state.is_some() &&
-                (inline_would_overflow || block_would_overflow)
+                (inline_would_overflow || block_would_overflow || has_shaped_floats)
             {
-                let new_placement = self.place_line_among_floats(potential_line_size);
+                let new_placement = shaped_fresh_placement
+                    .clone()
+                    .unwrap_or_else(|| self.place_line_among_floats(potential_line_size));
                 self.current_line
                     .replace_placement_among_floats(new_placement);
             }
@@ -1710,6 +1731,27 @@ impl InlineFormattingContextLayout<'_> {
                 self.current_line
                     .replace_placement_among_floats(new_placement);
                 return false;
+            }
+        }
+
+        // When shaped floats are present, the fresh placement used for measurement
+        // may have slid downward past the contour — but a line that already has
+        // content cannot slide, it can only break. If the fresh placement moved
+        // the line start, the content does not fit at the line's current position.
+        if has_shaped_floats {
+            if let Some(fresh) = &shaped_fresh_placement {
+                let ifc_offset_block = self
+                    .sequential_layout_state
+                    .as_ref()
+                    .map(|state| state.floats.containing_block_info.block_start +
+                        state.current_containing_block_offset())
+                    .unwrap_or_else(|| Au::zero());
+                let line_start_in_float_container =
+                    self.current_line_block_start_considering_placement_among_floats() +
+                        ifc_offset_block;
+                if fresh.start_corner.block != line_start_in_float_container {
+                    return true;
+                }
             }
         }
 
