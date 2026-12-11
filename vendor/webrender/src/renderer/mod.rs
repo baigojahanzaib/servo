@@ -1994,8 +1994,9 @@ impl Renderer {
             if rt_stats {
                 for allocation in &update_list.allocations {
                     if let TextureCacheAllocationKind::Alloc(info) = &allocation.kind {
-                        if matches!(info.category, TextureCacheCategory::RenderTarget | TextureCacheCategory::PictureTile) {
-                            eprintln!("[rtalloc] {:?} {}x{} fmt={:?} ~{:.1}MB", info.category, info.width, info.height, info.format, info.width as f64 * info.height as f64 * 4.0 / 1048576.0);
+                        if matches!(info.category, TextureCacheCategory::RenderTarget | TextureCacheCategory::PictureTile | TextureCacheCategory::Atlas) {
+                            let bpp = match info.format { api::ImageFormat::R8 | api::ImageFormat::RG8 => 1.0, api::ImageFormat::R16 => 2.0, _ => 4.0 };
+                            eprintln!("[rtalloc] {:?} {}x{} fmt={:?} ~{:.1}MB", info.category, info.width, info.height, info.format, info.width as f64 * info.height as f64 * bpp / 1048576.0);
                         }
                     }
                 }
