@@ -610,7 +610,8 @@ impl ComputedValuesExt for ComputedValues {
         !self.get_box().transform.0.is_empty() ||
             self.get_box().scale != GenericScale::None ||
             self.get_box().rotate != GenericRotate::None ||
-            self.get_box().translate != GenericTranslate::None
+            self.get_box().translate != GenericTranslate::None ||
+            crate::motion_path::has_motion_path(self)
     }
 
     /// Returns true if this style has a transform or perspective property set, and

@@ -1463,7 +1463,14 @@ impl BoxFragment {
             .to_f32_px();
         let transform_origin_z = transform_origin.depth.px();
 
-        Some(transform.change_basis(transform_origin_x, transform_origin_y, transform_origin_z))
+        let transform = transform.change_basis(transform_origin_x, transform_origin_y, transform_origin_z);
+        // css-motion-1: the motion-path transform positions the element's anchor
+        // at the offset distance along the path and composes outside the
+        // element's own transform chain.
+        match crate::motion_path::motion_transform(&style, self) {
+            Some(motion) => Some(motion.then(&transform)),
+            None => Some(transform),
+        }
     }
 
     /// Returns the 4D matrix representing this fragment's perspective.

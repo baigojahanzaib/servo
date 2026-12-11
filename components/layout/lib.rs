@@ -22,6 +22,7 @@ mod fragment_tree;
 pub mod geom;
 mod layout_box_base;
 mod layout_impl;
+mod motion_path;
 mod taffy;
 #[macro_use]
 mod construct_modern;
