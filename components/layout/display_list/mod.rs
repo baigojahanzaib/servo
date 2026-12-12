@@ -31,6 +31,7 @@ use style::computed_values::overflow_x::T as ComputedOverflow;
 use style::computed_values::text_decoration_style::T as ComputedTextDecorationStyle;
 use style::computed_values::text_decoration_thickness::T as TextDecorationThickness;
 use style::dom::OpaqueNode;
+use style::logical_geometry::WritingMode;
 use style::properties::ComputedValues;
 use style::properties::longhands::visibility::computed_value::T as Visibility;
 use style::properties::style_structs::Border;
@@ -69,11 +70,11 @@ use crate::fragment_tree::{
     IFrameFragment, ImageFragment, PositioningFragment, SpecificLayoutInfo, Tag, TextFragment,
 };
 use crate::geom::{
-    AuOrAuto, LengthPercentageOrAuto, LogicalVec2, PhysicalPoint, PhysicalRect, PhysicalSides,
-    PhysicalSize,
+    AuOrAuto, LengthPercentageOrAuto, LogicalRect, LogicalVec2, PhysicalPoint, PhysicalRect,
+    PhysicalSides, PhysicalSize,
 };
 use crate::replaced::NaturalSizes;
-use crate::style_ext::{BorderStyleColor, ComputedValuesExt};
+use crate::style_ext::{resolve_gap_rule_value, BorderStyleColor, ComputedValuesExt};
 
 mod background;
 mod clip;
@@ -2038,9 +2039,152 @@ impl<'a> BuilderForBoxFragment<'a> {
         }
     }
 
+    /// Compute gap decoration segments for a grid container at paint time
+    /// from the taffy detailed grid info: track positions already account
+    /// for gaps, alignment, border and padding, and are relative to the
+    /// container's border box, so the gutter geometry falls out directly.
+    /// Lane-1 geometry: column rules are centered in column gutters and span
+    /// the grid content block extent; row rules are centered in row gutters
+    /// and span the grid content inline extent.
+    fn compute_grid_gap_segments(
+        &self,
+        grid_info: &crate::taffy::SpecificTaffyGridInfo,
+    ) -> crate::fragment_tree::SpecificFlexGapDecorationsInfo {
+        use crate::fragment_tree::{
+            SpecificFlexGapDecorationsInfo, SpecificFlexGapSegment,
+        };
+
+        let style = self.fragment.style();
+        let column_style = style.get_column();
+        let border = self.fragment.border();
+        let padding = self.fragment.padding();
+        let content_offset_x = border.left + padding.left;
+        let content_offset_y = border.top + padding.top;
+        let content_size = self.fragment.content_rect().size;
+
+        // Physical geometry: taffy positions are physical x/y in the
+        // container's border-box coordinate space. Lane 1 assumes
+        // horizontal-tb ltr ordering for value assignment.
+        let paintable = |rule_style: &BorderStyle| {
+            !matches!(rule_style, BorderStyle::None | BorderStyle::Hidden)
+        };
+
+        let mut column_segments = Vec::new();
+        let mut row_segments = Vec::new();
+
+        // Column gutters: between consecutive column tracks.
+        let column_positions = &grid_info.info.columns.positions;
+        let column_gaps: Vec<(f32, f32)> = column_positions
+            .windows(2)
+            .filter_map(|pair| {
+                let start = pair[0].end;
+                let end = pair[1].start;
+                (end >= start).then_some((start, end))
+            })
+            .collect();
+        let total_column_gaps = column_gaps.len();
+        for (index, (gap_start, gap_end)) in column_gaps.iter().enumerate() {
+            let width = resolve_gap_rule_value(
+                &column_style.column_rule_width,
+                index,
+                total_column_gaps,
+            );
+            let rule_style = resolve_gap_rule_value(
+                &column_style.column_rule_style,
+                index,
+                total_column_gaps,
+            );
+            if let (Some(width), Some(rule_style)) = (width, rule_style) {
+                if width <= Au::zero() || !paintable(&rule_style) {
+                    continue;
+                }
+                let color = resolve_gap_rule_value(
+                    &column_style.column_rule_color,
+                    index,
+                    total_column_gaps,
+                )
+                .unwrap_or_else(|| style::values::computed::Color::currentcolor());
+                let center_x = (*gap_start + *gap_end) / 2.0;
+                let width_px = width.to_f32_px();
+                column_segments.push(SpecificFlexGapSegment {
+                    rect: LogicalRect {
+                        start_corner: LogicalVec2 {
+                            inline: Au::from_f32_px(center_x - width_px / 2.0) - content_offset_x,
+                            block: Au::zero(),
+                        },
+                        size: LogicalVec2 {
+                            inline: width,
+                            block: content_size.height,
+                        },
+                    },
+                    color,
+                    border_style: rule_style,
+                });
+            }
+        }
+
+        // Row gutters: between consecutive row tracks.
+        let row_positions = &grid_info.info.rows.positions;
+        let row_gaps: Vec<(f32, f32)> = row_positions
+            .windows(2)
+            .filter_map(|pair| {
+                let start = pair[0].end;
+                let end = pair[1].start;
+                (end >= start).then_some((start, end))
+            })
+            .collect();
+        let total_row_gaps = row_gaps.len();
+        for (index, (gap_start, gap_end)) in row_gaps.iter().enumerate() {
+            let width = resolve_gap_rule_value(
+                &column_style.row_rule_width,
+                index,
+                total_row_gaps,
+            );
+            let rule_style = resolve_gap_rule_value(
+                &column_style.row_rule_style,
+                index,
+                total_row_gaps,
+            );
+            if let (Some(width), Some(rule_style)) = (width, rule_style) {
+                if width <= Au::zero() || !paintable(&rule_style) {
+                    continue;
+                }
+                let color = resolve_gap_rule_value(
+                    &column_style.row_rule_color,
+                    index,
+                    total_row_gaps,
+                )
+                .unwrap_or_else(|| style::values::computed::Color::currentcolor());
+                let center_y = (*gap_start + *gap_end) / 2.0;
+                let width_px = width.to_f32_px();
+                row_segments.push(SpecificFlexGapSegment {
+                    rect: LogicalRect {
+                        start_corner: LogicalVec2 {
+                            inline: Au::zero(),
+                            block: Au::from_f32_px(center_y - width_px / 2.0) - content_offset_y,
+                        },
+                        size: LogicalVec2 {
+                            inline: content_size.width,
+                            block: width,
+                        },
+                    },
+                    color,
+                    border_style: rule_style,
+                });
+            }
+        }
+
+        SpecificFlexGapDecorationsInfo {
+            column_segments,
+            row_segments,
+        }
+    }
+
     /// Paint the css-gaps-1 gap decorations (column and row rules) computed
     /// during flex layout, stored on the container fragment as logical
-    /// rectangles relative to its content box origin.
+    /// rectangles relative to its content box origin. For grid containers the
+    /// segments are computed here at paint time from the taffy detailed grid
+    /// info, already in physical horizontal-writing-mode coordinates.
     fn build_flex_gap_decorations(
         &mut self,
         builder: &mut DisplayListBuilder,
@@ -2056,9 +2200,23 @@ impl<'a> BuilderForBoxFragment<'a> {
         }
 
         let layout_info = self.fragment.specific_layout_info();
-        let Some(SpecificLayoutInfo::FlexGapDecorations(gap_info)) = layout_info.as_deref()
-        else {
-            return;
+        let grid_segments;
+        let (column_segments, row_segments, skip_logical_conversion) = match layout_info.as_deref()
+        {
+            Some(SpecificLayoutInfo::FlexGapDecorations(gap_info)) => (
+                &gap_info.column_segments,
+                &gap_info.row_segments,
+                false,
+            ),
+            Some(SpecificLayoutInfo::Grid(grid_info)) => {
+                grid_segments = self.compute_grid_gap_segments(grid_info);
+                (
+                    &grid_segments.column_segments,
+                    &grid_segments.row_segments,
+                    true,
+                )
+            },
+            _ => return,
         };
 
         let writing_mode = self.fragment.style().writing_mode;
@@ -2083,17 +2241,23 @@ impl<'a> BuilderForBoxFragment<'a> {
             .to_owned() +
             self.containing_block_origin.to_vector();
 
-        let resolved_colors: Vec<_> = gap_info
-            .column_segments
+        let all_segments: Vec<_> = column_segments
             .iter()
-            .chain(gap_info.row_segments.iter())
+            .chain(row_segments.iter())
+            .collect();
+        let resolved_colors: Vec<_> = all_segments
+            .iter()
             .map(|segment| self.fragment.style().resolve_color(&segment.color))
             .collect();
 
         let paint_segment = |builder: &mut DisplayListBuilder,
                              segment: &crate::fragment_tree::SpecificFlexGapSegment,
                              resolved_color: &style::color::AbsoluteColor| {
-            let au_rect = segment.rect.to_physical(writing_mode, logical_content_size);
+            let au_rect = if skip_logical_conversion {
+                segment.rect.to_physical(WritingMode::empty(), logical_content_size)
+            } else {
+                segment.rect.to_physical(writing_mode, logical_content_size)
+            };
             let width = au_rect.size.width.min(au_rect.size.height);
             let horizontal = au_rect.size.width >= au_rect.size.height;
             let physical_rect = au_rect.translate(origin).to_webrender();
@@ -2133,12 +2297,7 @@ impl<'a> BuilderForBoxFragment<'a> {
             );
         };
 
-        for (segment, color) in gap_info
-            .column_segments
-            .iter()
-            .chain(gap_info.row_segments.iter())
-            .zip(resolved_colors.iter())
-        {
+        for (segment, color) in all_segments.iter().zip(resolved_colors.iter()) {
             paint_segment(builder, segment, color);
         }
     }
