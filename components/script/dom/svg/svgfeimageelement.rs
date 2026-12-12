@@ -58,22 +58,22 @@ impl VirtualMethods for SVGFEImageElement {
 impl SVGFEImageElementMethods<crate::DomTypeHolder> for SVGFEImageElement {
     /// <https://svgwg.org/svg2-draft/>
     fn X(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
-        self.upcast::<SVGElement>().animated_length(cx, &local_name!("x"))
+        self.upcast::<SVGElement>().animated_length_lacuna(cx, &local_name!("x"), 0.0, crate::dom::svg::svglength::SVG_LENGTHTYPE_PERCENTAGE)
     }
 
     /// <https://svgwg.org/svg2-draft/>
     fn Y(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
-        self.upcast::<SVGElement>().animated_length(cx, &local_name!("y"))
+        self.upcast::<SVGElement>().animated_length_lacuna(cx, &local_name!("y"), 0.0, crate::dom::svg::svglength::SVG_LENGTHTYPE_PERCENTAGE)
     }
 
     /// <https://svgwg.org/svg2-draft/>
     fn Width(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
-        self.upcast::<SVGElement>().animated_length(cx, &local_name!("width"))
+        self.upcast::<SVGElement>().animated_length_lacuna(cx, &local_name!("width"), 100.0, crate::dom::svg::svglength::SVG_LENGTHTYPE_PERCENTAGE)
     }
 
     /// <https://svgwg.org/svg2-draft/>
     fn Height(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
-        self.upcast::<SVGElement>().animated_length(cx, &local_name!("height"))
+        self.upcast::<SVGElement>().animated_length_lacuna(cx, &local_name!("height"), 100.0, crate::dom::svg::svglength::SVG_LENGTHTYPE_PERCENTAGE)
     }
 
     /// <https://svgwg.org/svg2-draft/>

@@ -63,6 +63,15 @@ impl SVGAnimatedLength {
     }
 }
 
+impl SVGAnimatedLength {
+    /// Set the lacuna value on both the base and animated value lengths.
+    /// Must be called right after construction.
+    pub(crate) fn set_lacuna(&self, specified_units: f32, unit_type: u16) {
+        self.base_val.set_lacuna(specified_units, unit_type);
+        self.anim_val.set_lacuna(specified_units, unit_type);
+    }
+}
+
 impl SVGAnimatedLengthMethods<DomTypeHolder> for SVGAnimatedLength {
     /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGAnimatedLength__baseVal>
     fn BaseVal(&self) -> DomRoot<SVGLength> {

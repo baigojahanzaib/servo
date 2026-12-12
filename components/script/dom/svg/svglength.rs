@@ -17,9 +17,9 @@ use crate::dom::bindings::codegen::DomTypeHolder::DomTypeHolder;
 use crate::dom::bindings::error::{Error, Fallible};
 
 // Unit type constants per <https://svgwg.org/svg2-draft/types.html#InterfaceSVGLength>.
-const SVG_LENGTHTYPE_UNKNOWN: u16 = 0;
-const SVG_LENGTHTYPE_NUMBER: u16 = 1;
-const SVG_LENGTHTYPE_PERCENTAGE: u16 = 2;
+pub(crate) const SVG_LENGTHTYPE_UNKNOWN: u16 = 0;
+pub(crate) const SVG_LENGTHTYPE_NUMBER: u16 = 1;
+pub(crate) const SVG_LENGTHTYPE_PERCENTAGE: u16 = 2;
 const SVG_LENGTHTYPE_EMS: u16 = 3;
 const SVG_LENGTHTYPE_EXS: u16 = 4;
 const SVG_LENGTHTYPE_PX: u16 = 5;
@@ -90,6 +90,10 @@ pub(crate) struct SVGLength {
     backing_element: Option<Dom<Element>>,
     #[no_trace]
     backing_attribute: Option<LocalName>,
+    /// The lacuna value used when the backing attribute is absent or invalid,
+    /// in specified units with its unit type.
+    default_specified_units: DomRefCell<f32>,
+    default_unit_type: DomRefCell<u16>,
 }
 
 impl SVGLength {
@@ -100,6 +104,8 @@ impl SVGLength {
             unit_type: DomRefCell::new(SVG_LENGTHTYPE_UNKNOWN),
             backing_element: None,
             backing_attribute: None,
+            default_specified_units: DomRefCell::new(0.0),
+            default_unit_type: DomRefCell::new(SVG_LENGTHTYPE_UNKNOWN),
         }
     }
 
@@ -126,12 +132,22 @@ impl SVGLength {
                 unit_type: DomRefCell::new(SVG_LENGTHTYPE_UNKNOWN),
                 backing_element: Some(Dom::from_ref(element)),
                 backing_attribute: Some(attribute),
+                default_specified_units: DomRefCell::new(0.0),
+                default_unit_type: DomRefCell::new(SVG_LENGTHTYPE_UNKNOWN),
             }),
             window,
             None,
         );
         length.sync_from_attribute();
         length
+    }
+
+    /// Set the lacuna value used when the backing attribute is absent or
+    /// invalid, then re-sync. Must be called right after construction.
+    pub(crate) fn set_lacuna(&self, specified_units: f32, unit_type: u16) {
+        *self.default_specified_units.borrow_mut() = specified_units;
+        *self.default_unit_type.borrow_mut() = unit_type;
+        self.sync_from_attribute();
     }
 
     /// Parse the backing attribute into the stored value, per the SVG length
@@ -149,8 +165,8 @@ impl SVGLength {
                 *self.value_in_specified_units.borrow_mut() = parsed;
                 *self.unit_type.borrow_mut() = unit_type_from_suffix(suffix.trim());
             } else {
-                *self.value_in_specified_units.borrow_mut() = 0.0;
-                *self.unit_type.borrow_mut() = SVG_LENGTHTYPE_UNKNOWN;
+                *self.value_in_specified_units.borrow_mut() = *self.default_specified_units.borrow();
+                *self.unit_type.borrow_mut() = *self.default_unit_type.borrow();
             }
         }
     }
