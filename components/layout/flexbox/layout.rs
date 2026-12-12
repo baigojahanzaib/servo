@@ -2856,49 +2856,68 @@ impl FlexItemBox {
     }
 }
 
-/// Expand a gap-rule list value for `num_gaps` gaps into a flat sequence,
-/// per the css-gaps-1 list assignment: `repeat()` segments cycle their values,
-/// integer repeaters a fixed number of times and `auto` repeaters until the
-/// gaps are exhausted. If the expanded sequence is shorter than the number of
-/// gaps, assignment cycles from the start.
-fn expand_gap_rule_list<T: Clone>(
+/// Resolve the gap-rule list value assigned to the gap at `index` out of
+/// `total` gaps, implementing the css-gaps-1 assignment algorithm: integer
+/// repeaters expand in place; without an auto repeater values cycle over the
+/// gaps; with an auto repeater the leading values map one-to-one onto the
+/// first gaps, the trailing values one-to-one onto the last gaps, and the
+/// repeater's values cycle over the gaps in between.
+fn resolve_gap_rule_value<T: Clone>(
     list: &style::values::generics::gap_rule::GenericGapList<
         T,
         style::values::computed::PositiveInteger,
     >,
-    num_gaps: usize,
-) -> Vec<T> {
+    index: usize,
+    total: usize,
+) -> Option<T> {
     use style::values::generics::gap_rule::{GenericGapListItem, GenericGapRepeatCount};
-    let mut expanded = Vec::new();
+
+    // Expand integer repeaters, noting the position of any auto repeater.
+    let mut flat: Vec<T> = Vec::new();
+    let mut auto_position = None;
+    let mut auto_values: Vec<T> = Vec::new();
     for item in list.0.iter() {
         match item {
-            GenericGapListItem::Simple(value) => expanded.push(value.clone()),
-            GenericGapListItem::Repeat { count, values } => {
-                if values.is_empty() {
-                    continue;
-                }
-                let repetitions = match count {
-                    GenericGapRepeatCount::Count(count) => count.0 as usize,
-                    // `auto` repeaters fill the remaining gaps; cap by the
-                    // number of gaps times the segment length as a bound.
-                    GenericGapRepeatCount::Auto => num_gaps.max(1),
-                };
-                for _ in 0..repetitions {
-                    for value in values.iter() {
-                        expanded.push(value.clone());
+            GenericGapListItem::Simple(value) => flat.push(value.clone()),
+            GenericGapListItem::Repeat { count, values } => match count {
+                GenericGapRepeatCount::Count(count) => {
+                    for _ in 0..count.0 {
+                        flat.extend(values.iter().cloned());
                     }
-                }
+                },
+                GenericGapRepeatCount::Auto => {
+                    if auto_position.is_none() {
+                        auto_position = Some(flat.len());
+                        auto_values = values.iter().cloned().collect();
+                    }
+                },
             },
         }
     }
-    expanded
-}
 
-fn gap_rule_value_for_index<T: Clone>(expanded: &[T], index: usize) -> Option<T> {
-    if expanded.is_empty() {
-        return None;
+    match auto_position {
+        None => {
+            if flat.is_empty() {
+                return None;
+            }
+            Some(flat[index % flat.len()].clone())
+        },
+        Some(auto_pos) => {
+            let leading_count = auto_pos;
+            let trailing_count = flat.len() - auto_pos;
+            if index < leading_count {
+                return Some(flat[index].clone());
+            }
+            if total >= trailing_count && index >= total - trailing_count {
+                let trailing_index = index - (total - trailing_count);
+                return flat.get(leading_count + trailing_index).cloned();
+            }
+            if auto_values.is_empty() {
+                return None;
+            }
+            Some(auto_values[(index - leading_count) % auto_values.len()].clone())
+        },
     }
-    Some(expanded[index % expanded.len()].clone())
 }
 
 /// Compute the css-gaps-1 gap decoration segments for a flex container whose
@@ -2916,12 +2935,6 @@ fn compute_flex_gap_decorations(
     use crate::fragment_tree::{SpecificFlexGapDecorationsInfo, SpecificFlexGapSegment};
 
     let column_style = style.get_column();
-    let column_widths = expand_gap_rule_list(&column_style.column_rule_width, 64);
-    let column_styles = expand_gap_rule_list(&column_style.column_rule_style, 64);
-    let column_colors = expand_gap_rule_list(&column_style.column_rule_color, 64);
-    let row_widths = expand_gap_rule_list(&column_style.row_rule_width, 64);
-    let row_styles = expand_gap_rule_list(&column_style.row_rule_style, 64);
-    let row_colors = expand_gap_rule_list(&column_style.row_rule_color, 64);
 
     // Gap roles are axis-relative in flex layout: `column-gap` is the
     // main-axis gutter in a row-direction container, but `row-gap` is the
@@ -2930,45 +2943,37 @@ fn compute_flex_gap_decorations(
     // swaps with the flex axis.
     let axis_is_row = matches!(flex_context.config.flex_axis, crate::flexbox::geom::FlexAxis::Row);
     let (main_widths, main_styles, main_colors) = if axis_is_row {
-        (&column_widths, &column_styles, &column_colors)
+        (
+            &column_style.column_rule_width,
+            &column_style.column_rule_style,
+            &column_style.column_rule_color,
+        )
     } else {
-        (&row_widths, &row_styles, &row_colors)
+        (
+            &column_style.row_rule_width,
+            &column_style.row_rule_style,
+            &column_style.row_rule_color,
+        )
     };
     let (cross_widths, cross_styles, cross_colors) = if axis_is_row {
-        (&row_widths, &row_styles, &row_colors)
+        (
+            &column_style.row_rule_width,
+            &column_style.row_rule_style,
+            &column_style.row_rule_color,
+        )
     } else {
-        (&column_widths, &column_styles, &column_colors)
+        (
+            &column_style.column_rule_width,
+            &column_style.column_rule_style,
+            &column_style.column_rule_color,
+        )
     };
-
-    // Nothing to paint when every assigned style is none/hidden.
-    let any_column_paintable = column_styles.iter().any(|s| {
-        !matches!(
-            s,
-            style::values::computed::BorderStyle::None | style::values::computed::BorderStyle::Hidden
-        )
-    });
-    let any_row_paintable = row_styles.iter().any(|s| {
-        !matches!(
-            s,
-            style::values::computed::BorderStyle::None | style::values::computed::BorderStyle::Hidden
-        )
-    });
-    if !any_column_paintable && !any_row_paintable {
-        return None;
-    }
 
     let main_of = |rect: &LogicalRect<Au>| -> (Au, Au) {
         if inline_axis_is_main_axis {
             (rect.start_corner.inline, rect.size.inline)
         } else {
             (rect.start_corner.block, rect.size.block)
-        }
-    };
-    let cross_of = |rect: &LogicalRect<Au>| -> (Au, Au) {
-        if inline_axis_is_main_axis {
-            (rect.start_corner.block, rect.size.block)
-        } else {
-            (rect.start_corner.inline, rect.size.inline)
         }
     };
     let line_cross_pos = |line_pos: &LogicalVec2<Au>| -> Au {
@@ -3005,13 +3010,13 @@ fn compute_flex_gap_decorations(
         }
     };
 
-    let mut column_segments = Vec::new();
-    let mut row_segments = Vec::new();
-    let mut column_gap_index = 0usize;
-
-    // Column (main-axis) rules: within each line, between adjacent items in
-    // order-modified document order (sorted by main-start for robustness
-    // against reversed directions).
+    // Collect main-axis gaps across all lines: (gap start edge, gap end
+    // edge, line cross start, line cross size). Within each line gaps are
+    // ordered in the placement direction, which placement reversals such as
+    // `row-reverse` invert; the pattern is assigned sequentially across
+    // lines and does not restart per line.
+    let main_reversed = flex_context.config.flex_direction_is_reversed;
+    let mut main_gaps: Vec<(Au, Au, Au, Au)> = Vec::new();
     for (line_pos, line_cross_size, item_rects) in line_geometry.iter() {
         if item_rects.len() < 2 {
             continue;
@@ -3024,48 +3029,59 @@ fn compute_flex_gap_decorations(
             })
             .collect();
         intervals.sort_by_key(|(start, _)| *start);
+        if main_reversed {
+            intervals.reverse();
+        }
         let line_cross_start = line_cross_pos(line_pos);
         for pair in intervals.windows(2) {
-            let gap_start = pair[0].1;
-            let gap_end = pair[1].0;
-            if gap_end <= gap_start {
-                column_gap_index += 1;
-                continue;
+            let (gap_start, gap_end) = if main_reversed {
+                (pair[1].1, pair[0].0)
+            } else {
+                (pair[0].1, pair[1].0)
+            };
+            if gap_end > gap_start {
+                main_gaps.push((gap_start, gap_end, line_cross_start, *line_cross_size));
             }
-            if let (Some(width), Some(rule_style)) = (
-                gap_rule_value_for_index(main_widths, column_gap_index),
-                gap_rule_value_for_index(main_styles, column_gap_index),
-            ) {
-                if width > Au::zero() &&
-                    !matches!(
-                        rule_style,
-                        style::values::computed::BorderStyle::None |
-                            style::values::computed::BorderStyle::Hidden
-                    )
-                {
-                    let gap_center = (gap_start + gap_end) / 2;
-                    let color = gap_rule_value_for_index(main_colors, column_gap_index)
-                        .unwrap_or_else(|| style::values::computed::Color::currentcolor());
-                    column_segments.push(SpecificFlexGapSegment {
-                        rect: rect_from_main_cross(
-                            gap_center - width / 2,
-                            width,
-                            line_cross_start,
-                            *line_cross_size,
-                        ),
-                        color,
-                        border_style: rule_style,
-                    });
-                }
-            }
-            column_gap_index += 1;
         }
     }
 
-    // Row (cross-axis) rules: between consecutive lines, spanning the
-    // container's full main content size.
+    let mut column_segments = Vec::new();
+    let total_main_gaps = main_gaps.len();
+    for (gap_index, (gap_start, gap_end, line_cross_start, line_cross_size)) in
+        main_gaps.iter().enumerate()
+    {
+        let width = resolve_gap_rule_value(main_widths, gap_index, total_main_gaps);
+        let rule_style = resolve_gap_rule_value(main_styles, gap_index, total_main_gaps);
+        if let (Some(width), Some(rule_style)) = (width, rule_style) {
+            if width > Au::zero() &&
+                !matches!(
+                    rule_style,
+                    style::values::computed::BorderStyle::None |
+                        style::values::computed::BorderStyle::Hidden
+                )
+            {
+                let gap_center = (*gap_start + *gap_end) / 2;
+                let color = resolve_gap_rule_value(main_colors, gap_index, total_main_gaps)
+                    .unwrap_or_else(|| style::values::computed::Color::currentcolor());
+                column_segments.push(SpecificFlexGapSegment {
+                    rect: rect_from_main_cross(
+                        gap_center - width / 2,
+                        width,
+                        *line_cross_start,
+                        *line_cross_size,
+                    ),
+                    color,
+                    border_style: rule_style,
+                });
+            }
+        }
+    }
+
+    // Cross-axis gaps between consecutive lines, ordered in the line
+    // placement direction (inverted by `wrap-reverse`).
+    let mut row_segments = Vec::new();
     if line_geometry.len() > 1 {
-        let mut row_gap_index = 0usize;
+        let cross_reversed = flex_context.config.flex_wrap_is_reversed;
         let mut line_cross_intervals: Vec<(Au, Au)> = line_geometry
             .iter()
             .map(|(line_pos, cross_size, _)| {
@@ -3074,17 +3090,25 @@ fn compute_flex_gap_decorations(
             })
             .collect();
         line_cross_intervals.sort_by_key(|(start, _)| *start);
-        for pair in line_cross_intervals.windows(2) {
-            let gap_start = pair[0].1;
-            let gap_end = pair[1].0;
-            if gap_end <= gap_start {
-                row_gap_index += 1;
-                continue;
-            }
-            if let (Some(width), Some(rule_style)) = (
-                gap_rule_value_for_index(cross_widths, row_gap_index),
-                gap_rule_value_for_index(cross_styles, row_gap_index),
-            ) {
+        if cross_reversed {
+            line_cross_intervals.reverse();
+        }
+        let cross_gaps: Vec<(Au, Au)> = line_cross_intervals
+            .windows(2)
+            .filter_map(|pair| {
+                let (gap_start, gap_end) = if cross_reversed {
+                    (pair[1].1, pair[0].0)
+                } else {
+                    (pair[0].1, pair[1].0)
+                };
+                (gap_end > gap_start).then_some((gap_start, gap_end))
+            })
+            .collect();
+        let total_cross_gaps = cross_gaps.len();
+        for (gap_index, (gap_start, gap_end)) in cross_gaps.iter().enumerate() {
+            let width = resolve_gap_rule_value(cross_widths, gap_index, total_cross_gaps);
+            let rule_style = resolve_gap_rule_value(cross_styles, gap_index, total_cross_gaps);
+            if let (Some(width), Some(rule_style)) = (width, rule_style) {
                 if width > Au::zero() &&
                     !matches!(
                         rule_style,
@@ -3092,8 +3116,8 @@ fn compute_flex_gap_decorations(
                             style::values::computed::BorderStyle::Hidden
                     )
                 {
-                    let gap_center = (gap_start + gap_end) / 2;
-                    let color = gap_rule_value_for_index(cross_colors, row_gap_index)
+                    let gap_center = (*gap_start + *gap_end) / 2;
+                    let color = resolve_gap_rule_value(cross_colors, gap_index, total_cross_gaps)
                         .unwrap_or_else(|| style::values::computed::Color::currentcolor());
                     row_segments.push(SpecificFlexGapSegment {
                         rect: rect_from_main_cross(
@@ -3107,7 +3131,6 @@ fn compute_flex_gap_decorations(
                     });
                 }
             }
-            row_gap_index += 1;
         }
     }
 
