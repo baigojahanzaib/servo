@@ -12,6 +12,7 @@ use crate::dom::document::Document;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
 use crate::dom::bindings::codegen::Bindings::SVGTextContentElementBinding::SVGTextContentElementMethods;
+use crate::dom::svg::svganimatedenumeration::SVGAnimatedEnumeration;
 use crate::dom::svg::svganimatedlength::SVGAnimatedLength;
 use crate::dom::svg::svgelement::SVGElement;
 use html5ever::local_name;
@@ -56,6 +57,11 @@ impl VirtualMethods for SVGTextContentElement {
 }
 
 impl SVGTextContentElementMethods<crate::DomTypeHolder> for SVGTextContentElement {
+    /// <https://svgwg.org/svg2-draft/>
+    fn LengthAdjust(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedEnumeration> {
+        self.upcast::<SVGElement>().animated_enumeration(cx, &local_name!("lengthAdjust"), &[(1, "spacing"), (2, "spacingAndGlyphs")], 1)
+    }
+
     /// <https://svgwg.org/svg2-draft/>
     fn TextLength(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
         self.upcast::<SVGElement>().animated_length(cx, &local_name!("textLength"))

@@ -15,6 +15,9 @@ use crate::dom::document::Document;
 use crate::dom::node::Node;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::svg::svgelement::SVGElement;
+use crate::dom::bindings::codegen::Bindings::SVGStopElementBinding::SVGStopElementMethods;
+use crate::dom::svg::svganimatednumber::SVGAnimatedNumber;
+use html5ever::local_name;
 
 #[dom_struct]
 pub(crate) struct SVGStopElement {
@@ -56,5 +59,12 @@ impl SVGStopElement {
 impl VirtualMethods for SVGStopElement {
     fn super_type(&self) -> Option<&dyn VirtualMethods> {
         Some(self.upcast::<SVGElement>() as &dyn VirtualMethods)
+    }
+}
+
+impl SVGStopElementMethods<crate::DomTypeHolder> for SVGStopElement {
+    /// <https://svgwg.org/svg2-draft/>
+    fn Offset(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedNumber> {
+        self.upcast::<SVGElement>().animated_number(cx, &local_name!("offset"), 0.0)
     }
 }

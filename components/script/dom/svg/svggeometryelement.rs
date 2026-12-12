@@ -10,6 +10,11 @@ use crate::dom::bindings::inheritance::Castable;
 use crate::dom::document::Document;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
+use crate::dom::bindings::codegen::Bindings::SVGGeometryElementBinding::SVGGeometryElementMethods;
+use crate::dom::svg::svganimatednumber::SVGAnimatedNumber;
+use crate::dom::svg::svgelement::SVGElement;
+use html5ever::local_name;
+use crate::dom::bindings::root::DomRoot;
 
 #[dom_struct]
 pub(crate) struct SVGGeometryElement {
@@ -47,5 +52,12 @@ impl SVGGeometryElement {
 impl VirtualMethods for SVGGeometryElement {
     fn super_type(&self) -> Option<&dyn VirtualMethods> {
         Some(self.upcast::<SVGGraphicsElement>() as &dyn VirtualMethods)
+    }
+}
+
+impl SVGGeometryElementMethods<crate::DomTypeHolder> for SVGGeometryElement {
+    /// <https://svgwg.org/svg2-draft/>
+    fn PathLength(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedNumber> {
+        self.upcast::<SVGElement>().animated_number(cx, &local_name!("pathLength"), 0.0)
     }
 }
