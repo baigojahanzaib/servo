@@ -81,6 +81,13 @@ pub(crate) struct ContainingBlock {
 
     /// Whether current containing block established a scroll frame.
     established_scroll_frame: bool,
+
+    /// The physical padding and border widths of the fragment that established
+    /// this containing block, used to derive the padding-box and border-box
+    /// reference rectangles motion-path `<coord-box>` values resolve against.
+    /// Zero for the initial containing block.
+    padding_widths: PhysicalSides<Au>,
+    border_widths: PhysicalSides<Au>,
 }
 
 impl ContainingBlock {
@@ -99,6 +106,8 @@ impl ContainingBlock {
             rect,
             accumulated_reference_frame_offset,
             established_scroll_frame,
+            padding_widths: PhysicalSides::zero(),
+            border_widths: PhysicalSides::zero(),
         }
     }
 
@@ -149,8 +158,8 @@ impl StackingContextParentInfo {
         // > Note that text decorations are not propagated to floating and absolutely
         // > positioned descendants, nor to the contents of atomic inline-level descendants
         // > such as inline blocks and inline tables.
-        let inherited_text_decorations = if fragment.is_atomic_inline_level() ||
-            fragment
+        let inherited_text_decorations = if fragment.is_atomic_inline_level()
+            || fragment
                 .base
                 .flags
                 .contains(FragmentFlags::IS_OUTSIDE_LIST_ITEM_MARKER)
@@ -188,9 +197,9 @@ impl StackingContextParentInfo {
         // the perspective gets baked into the spatial node hierarchy.
         let perspective_node = perspective_node.or_else(|| {
             self.perspective_node.filter(|_| {
-                fragment.base.is_anonymous() ||
-                    (participates_in_a_3d_rendering_context &&
-                        !style.has_effective_transform(fragment.base.flags))
+                fragment.base.is_anonymous()
+                    || (participates_in_a_3d_rendering_context
+                        && !style.has_effective_transform(fragment.base.flags))
             })
         });
 
@@ -414,8 +423,8 @@ impl StackingContextTree {
             .cumulative_content_box_rect(
                 CumulativeContentRectCalculation::AlreadyDoneWithStackingContextTree,
             )
-            .origin -
-            reference_frame_origin.cast_unit();
+            .origin
+            - reference_frame_origin.cast_unit();
 
         // Use that to find the offset from the fragment origin.
         Some(transformed_point - fragment_origin)
@@ -732,7 +741,7 @@ impl BoxFragment {
         parent_info: &StackingContextParentInfo,
     ) {
         let reference_frame_data =
-            match self.transform_reference_frame_data_if_necessary(&containing_block.rect) {
+            match self.transform_reference_frame_data_if_necessary(containing_block) {
                 Some(reference_frame_data) => reference_frame_data,
                 None => {
                     return self.build_stacking_context_tree_maybe_creating_stacking_context(
@@ -783,14 +792,18 @@ impl BoxFragment {
         // properties will be replaced before recursing into children.
         assert!(style.establishes_containing_block_for_all_descendants(self.base.flags));
         let reference_frame_offset = reference_frame_data.origin.to_vector();
-        let adjusted_containing_block = ContainingBlock::new(
-            containing_block.rect.translate(-reference_frame_offset),
-            new_spatial_id,
-            None,
-            ClipId::INVALID,
-            containing_block.accumulated_reference_frame_offset + reference_frame_offset,
-            false,
-        );
+        let adjusted_containing_block = ContainingBlock {
+            padding_widths: containing_block.padding_widths,
+            border_widths: containing_block.border_widths,
+            ..ContainingBlock::new(
+                containing_block.rect.translate(-reference_frame_offset),
+                new_spatial_id,
+                None,
+                ClipId::INVALID,
+                containing_block.accumulated_reference_frame_offset + reference_frame_offset,
+                false,
+            )
+        };
         let new_containing_block_info =
             containing_block_info.new_for_non_absolute_descendants(&adjusted_containing_block);
 
@@ -971,14 +984,18 @@ impl BoxFragmentWithStyle<'_> {
         let content_rect = self
             .content_rect()
             .translate(containing_block.rect.origin.to_vector());
-        let containing_block_for_descendants = ContainingBlock::new(
-            content_rect,
-            new_scroll_node_id,
-            new_scroll_frame_size,
-            new_clip_id,
-            containing_block.accumulated_reference_frame_offset,
-            established_scroll_frame,
-        );
+        let containing_block_for_descendants = ContainingBlock {
+            padding_widths: self.padding(),
+            border_widths: self.border(),
+            ..ContainingBlock::new(
+                content_rect,
+                new_scroll_node_id,
+                new_scroll_frame_size,
+                new_clip_id,
+                containing_block.accumulated_reference_frame_offset,
+                established_scroll_frame,
+            )
+        };
 
         // Create a new `ContainingBlockInfo` for descendants depending on
         // whether or not this fragment establishes a containing block for
@@ -1030,8 +1047,8 @@ impl BoxFragmentWithStyle<'_> {
             .cumulative_border_box_rect(
                 CumulativeContentRectCalculation::AlreadyDoneWithStackingContextTree,
             )
-            .origin -
-            border_rect.origin.to_vector();
+            .origin
+            - border_rect.origin.to_vector();
         let scrolling_relative_to = if established_scroll_frame {
             Some(
                 stacking_context_tree
@@ -1267,10 +1284,10 @@ impl BoxFragment {
             return None;
         }
 
-        if offsets.top.is_auto() &&
-            offsets.right.is_auto() &&
-            offsets.bottom.is_auto() &&
-            offsets.left.is_auto()
+        if offsets.top.is_auto()
+            && offsets.right.is_auto()
+            && offsets.bottom.is_auto()
+            && offsets.left.is_auto()
         {
             return None;
         }
@@ -1391,20 +1408,24 @@ impl BoxFragment {
     /// building it.
     fn transform_reference_frame_data_if_necessary(
         &self,
-        containing_block_rect: &PhysicalRect<Au>,
+        containing_block: &ContainingBlock,
     ) -> Option<ReferenceFrameData> {
         if !self.style().has_effective_transform(self.base.flags) {
             return None;
         }
 
         let relative_border_rect = self.border_rect();
-        let border_rect = relative_border_rect.translate(containing_block_rect.origin.to_vector());
+        let border_rect = relative_border_rect.translate(containing_block.rect.origin.to_vector());
         let transform = self.calculate_transform_matrix_with_reference(
             &border_rect,
-            containing_block_rect.size.width.to_f32_px(),
-            containing_block_rect.size.height.to_f32_px(),
+            containing_block.rect.size.width.to_f32_px(),
+            containing_block.rect.size.height.to_f32_px(),
             relative_border_rect.origin.x.to_f32_px(),
             relative_border_rect.origin.y.to_f32_px(),
+            (
+                containing_block.padding_widths,
+                containing_block.border_widths,
+            ),
         )?;
         Some(ReferenceFrameData {
             origin: border_rect.origin,
@@ -1425,7 +1446,14 @@ impl BoxFragment {
     ) -> Option<LayoutTransform> {
         // Without containing-block context, basic-shape motion paths cannot
         // resolve their reference geometry; the path() lane is unaffected.
-        self.calculate_transform_matrix_with_reference(border_rect, 0.0, 0.0, 0.0, 0.0)
+        self.calculate_transform_matrix_with_reference(
+            border_rect,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            (PhysicalSides::zero(), PhysicalSides::zero()),
+        )
     }
 
     /// Returns the 4D matrix representing this fragment's transform, with the
@@ -1438,6 +1466,7 @@ impl BoxFragment {
         reference_height: f32,
         element_origin_x: f32,
         element_origin_y: f32,
+        reference_insets: (PhysicalSides<Au>, PhysicalSides<Au>),
     ) -> Option<LayoutTransform> {
         let style = self.style();
         let list = &style.get_box().transform;
@@ -1485,7 +1514,8 @@ impl BoxFragment {
             .to_f32_px();
         let transform_origin_z = transform_origin.depth.px();
 
-        let transform = transform.change_basis(transform_origin_x, transform_origin_y, transform_origin_z);
+        let transform =
+            transform.change_basis(transform_origin_x, transform_origin_y, transform_origin_z);
         // css-motion-1: the motion-path transform positions the element's anchor
         // at the offset distance along the path and composes outside the
         // element's own transform chain.
@@ -1494,6 +1524,7 @@ impl BoxFragment {
             self,
             (reference_width, reference_height),
             (element_origin_x, element_origin_y),
+            reference_insets,
         ) {
             Some(motion) => Some(motion.then(&transform)),
             None => Some(transform),
