@@ -137,6 +137,16 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                 .visit_box_for_collapsed_table_borders(state, root);
         }
 
+        // Gap decorations of inline-level or otherwise atomically-painted flex
+        // containers are painted here: such containers never appear in the
+        // block-level descendants traversal, so their hook in that traversal
+        // cannot fire for them. The two hooks are mutually exclusive because
+        // the descendants traversal skips stacking containers.
+        if root.has_flex_gap_decorations() {
+            self.handler
+                .visit_box_for_flex_gap_decorations(state, root);
+        }
+
         // > Step 7: For each of root’s non-positioned floating descendants, in tree order,
         // > paint a stacking container given the descendant and canvas.
         if old_float_length < self.floats.len() {
