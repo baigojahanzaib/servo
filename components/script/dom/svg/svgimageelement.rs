@@ -21,6 +21,8 @@ use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
 use crate::dom::bindings::codegen::Bindings::SVGImageElementBinding::SVGImageElementMethods;
 use crate::dom::svg::svganimatedlength::SVGAnimatedLength;
 use crate::dom::svg::svgelement::SVGElement;
+use crate::dom::svg::svganimatedpreserveaspectratio::SVGAnimatedPreserveAspectRatio;
+use crate::dom::svg::svganimatedrect::SVGAnimatedRect;
 
 /// <https://svgwg.org/svg2-draft/embedded.html#Placement>
 const DEFAULT_WIDTH: u32 = 300;
@@ -113,6 +115,16 @@ impl VirtualMethods for SVGImageElement {
 }
 
 impl SVGImageElementMethods<crate::DomTypeHolder> for SVGImageElement {
+    /// <https://svgwg.org/svg2-draft/>
+    fn ViewBox(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedRect> {
+        self.upcast::<SVGElement>().animated_rect(cx, &local_name!("viewBox"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn PreserveAspectRatio(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedPreserveAspectRatio> {
+        self.upcast::<SVGElement>().animated_preserve_aspect_ratio(cx)
+    }
+
     /// <https://svgwg.org/svg2-draft/>
     fn X(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
         self.upcast::<SVGElement>().animated_length(cx, &local_name!("x"))

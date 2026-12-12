@@ -68,6 +68,20 @@ pub(crate) struct SVGElement {
             Dom<crate::dom::svg::svganimatednumber::SVGAnimatedNumber>,
         )>,
     >,
+    animated_rects: script_bindings::cell::DomRefCell<
+        Vec<(
+            crate::dom::bindings::trace::NoTrace<html5ever::LocalName>,
+            Dom<crate::dom::svg::svganimatedrect::SVGAnimatedRect>,
+        )>,
+    >,
+    animated_preserve_aspect_ratios: script_bindings::cell::DomRefCell<
+        Vec<(
+            crate::dom::bindings::trace::NoTrace<html5ever::LocalName>,
+            Dom<
+                crate::dom::svg::svganimatedpreserveaspectratio::SVGAnimatedPreserveAspectRatio,
+            >,
+        )>,
+    >,
     animated_length_lists: script_bindings::cell::DomRefCell<
         Vec<(
             crate::dom::bindings::trace::NoTrace<html5ever::LocalName>,
@@ -123,6 +137,8 @@ impl SVGElement {
             animated_angles: Default::default(),
             animated_length_lists: Default::default(),
             animated_number_lists: Default::default(),
+            animated_rects: Default::default(),
+            animated_preserve_aspect_ratios: Default::default(),
         }
     }
 
@@ -207,6 +223,70 @@ impl SVGElement {
             .borrow_mut()
             .push((
                 crate::dom::bindings::trace::NoTrace(attribute.clone()),
+                Dom::from_ref(&*animated),
+            ));
+        animated
+    }
+
+    /// Lazily create (or return the cached) SVGAnimatedRect reflecting the
+    /// given content attribute, preserving [SameObject] identity.
+    pub(crate) fn animated_rect(
+        &self,
+        cx: &mut js::context::JSContext,
+        attribute: &html5ever::LocalName,
+    ) -> DomRoot<crate::dom::svg::svganimatedrect::SVGAnimatedRect> {
+        if let Some((_, existing)) = self
+            .animated_rects
+            .borrow()
+            .iter()
+            .find(|(name, _)| name.0 == *attribute)
+        {
+            return DomRoot::from_ref(&**existing);
+        }
+        let window = self.owner_window();
+        let animated = crate::dom::svg::svganimatedrect::SVGAnimatedRect::new_backed(
+            cx,
+            window.upcast(),
+            self.as_element(),
+            attribute.clone(),
+        );
+        self.animated_rects
+            .borrow_mut()
+            .push((
+                crate::dom::bindings::trace::NoTrace(attribute.clone()),
+                Dom::from_ref(&*animated),
+            ));
+        animated
+    }
+
+    /// Lazily create (or return the cached) SVGAnimatedPreserveAspectRatio
+    /// reflecting the preserveAspectRatio content attribute.
+    pub(crate) fn animated_preserve_aspect_ratio(
+        &self,
+        cx: &mut js::context::JSContext,
+    ) -> DomRoot<
+        crate::dom::svg::svganimatedpreserveaspectratio::SVGAnimatedPreserveAspectRatio,
+    > {
+        let attribute = html5ever::local_name!("preserveAspectRatio");
+        if let Some((_, existing)) = self
+            .animated_preserve_aspect_ratios
+            .borrow()
+            .iter()
+            .find(|(name, _)| name.0 == attribute)
+        {
+            return DomRoot::from_ref(&**existing);
+        }
+        let window = self.owner_window();
+        let animated = crate::dom::svg::svganimatedpreserveaspectratio::SVGAnimatedPreserveAspectRatio::new_backed(
+            cx,
+            window.upcast(),
+            self.as_element(),
+            attribute.clone(),
+        );
+        self.animated_preserve_aspect_ratios
+            .borrow_mut()
+            .push((
+                crate::dom::bindings::trace::NoTrace(attribute),
                 Dom::from_ref(&*animated),
             ));
         animated

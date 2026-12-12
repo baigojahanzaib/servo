@@ -14,6 +14,11 @@ use crate::dom::document::Document;
 use crate::dom::node::Node;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
+use crate::dom::svg::svganimatedpreserveaspectratio::SVGAnimatedPreserveAspectRatio;
+use crate::dom::svg::svganimatedrect::SVGAnimatedRect;
+use crate::dom::svg::svgelement::SVGElement;
+use html5ever::local_name;
+use crate::dom::bindings::codegen::Bindings::SVGSymbolElementBinding::SVGSymbolElementMethods;
 
 #[dom_struct]
 pub(crate) struct SVGSymbolElement {
@@ -53,4 +58,18 @@ impl VirtualMethods for SVGSymbolElement {
     fn super_type(&self) -> Option<&dyn VirtualMethods> {
         Some(self.upcast::<SVGGraphicsElement>() as &dyn VirtualMethods)
     }
+}
+
+impl SVGSymbolElementMethods<crate::DomTypeHolder> for SVGSymbolElement {
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn ViewBox(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedRect> {
+        self.upcast::<SVGElement>().animated_rect(cx, &local_name!("viewBox"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn PreserveAspectRatio(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedPreserveAspectRatio> {
+        self.upcast::<SVGElement>().animated_preserve_aspect_ratio(cx)
+    }
+
 }
