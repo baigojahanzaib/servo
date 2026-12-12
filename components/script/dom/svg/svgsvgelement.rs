@@ -515,37 +515,8 @@ impl SVGSVGElement {
     ) -> Option<DomRoot<Element>> {
         use crate::dom::svg::svg_hit_test::hit_test_path;
 
-        // Make sure the serialization (and with it the id map) is current.
-        self.serialize_and_cache_subtree(cx);
-        let cached_url = self.cached_serialized_data_url.borrow().clone();
-        let Ok(url) = cached_url? else {
+        if !self.ensure_hit_test_tree(cx) {
             return None;
-        };
-
-        // Parse (or reuse) the usvg geometry tree for the current serialization.
-        let needs_parse = match &*self.hit_test_tree.borrow() {
-            Some((cached, _)) => *cached != url,
-            None => true,
-        };
-        if needs_parse {
-            let data_url = url.as_str();
-            let Some(base64_start) = data_url.find(";base64,") else {
-                return None;
-            };
-            let encoded = &data_url[base64_start + 8..];
-            let Ok(xml_bytes) =
-                base64::engine::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded)
-            else {
-                return None;
-            };
-            let Ok(xml) = String::from_utf8(xml_bytes) else {
-                return None;
-            };
-            let options = self.owner_window().image_cache().usvg_options();
-            let Ok(tree) = usvg::Tree::from_str(&xml, &options) else {
-                return None;
-            };
-            *self.hit_test_tree.borrow_mut() = Some((url.clone(), Box::new(tree)));
         }
         let tree_borrow = self.hit_test_tree.borrow();
         let (_, tree) = tree_borrow.as_ref()?;
@@ -568,34 +539,56 @@ impl SVGSVGElement {
         // in reverse so the topmost painted shape wins.
         // Entries are (path, owner id): for glyphs inside a text node the hit
         // maps to the text element, not the flattened glyph path ids.
-        let mut ordered: Vec<(&usvg::Path, String)> = Vec::new();
+        let mut ordered: Vec<(&usvg::Path, String, tiny_skia_path::Transform, Option<usvg::Rect>)> =
+            Vec::new();
         fn collect<'a>(
             group: &'a usvg::Group,
             owner_override: Option<&str>,
-            out: &mut Vec<(&'a usvg::Path, String)>,
+            extra_ts: tiny_skia_path::Transform,
+            text_box: Option<usvg::Rect>,
+            out: &mut Vec<(&'a usvg::Path, String, tiny_skia_path::Transform, Option<usvg::Rect>)>,
         ) {
             for node in group.children() {
                 match node {
-                    usvg::Node::Group(child) => collect(child, owner_override, out),
+                    usvg::Node::Group(child) => {
+                        collect(child, owner_override, extra_ts, text_box, out)
+                    },
                     usvg::Node::Path(path) => {
                         let owner = owner_override.unwrap_or_else(|| path.id()).to_string();
-                        out.push((path, owner));
+                        out.push((path, owner, extra_ts, text_box));
                     },
                     usvg::Node::Text(text) => {
-                        collect(text.flattened(), Some(text.id()), out);
+                        // Glyphs inside the flattened group are local to it:
+                        // compose the text node's absolute transform, and hit
+                        // test over character cells rather than glyph outlines
+                        // per the spec's text hit-testing rules.
+                        let composed = extra_ts.pre_concat(text.abs_transform());
+                        collect(
+                            text.flattened(),
+                            Some(text.id()),
+                            composed,
+                            Some(text.abs_bounding_box()),
+                            out,
+                        );
                     },
                     _ => {},
                 }
             }
         }
-        collect(tree.root(), None, &mut ordered);
+        collect(
+            tree.root(),
+            None,
+            tiny_skia_path::Transform::default(),
+            None,
+            &mut ordered,
+        );
 
         let window = self.owner_window();
         use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
         use crate::dom::css::cssstyledeclaration::CSSStyleDeclaration;
         use crate::dom::bindings::codegen::Bindings::CSSStyleDeclarationBinding::CSSStyleDeclarationMethods;
 
-        for (path, owner_id) in ordered.iter().rev() {
+        for (path, owner_id, extra_ts, text_box) in ordered.iter().rev() {
             let Some(element) = self
                 .hit_test_id_map
                 .borrow()
@@ -632,8 +625,29 @@ impl SVGSVGElement {
                 .unwrap_or_else(|_| {
                     path.stroke().map(|stroke| stroke.width().get()).unwrap_or(0.0)
                 });
-            let (in_fill, in_stroke) =
-                hit_test_path(path.data(), path.abs_transform(), stroke_width, point);
+            let effective_transform = extra_ts.pre_concat(path.abs_transform());
+            let (mut in_fill, mut in_stroke) =
+                hit_test_path(path.data(), effective_transform, stroke_width, point);
+            if let Some(ink_box) = text_box {
+                // Hit testing text is defined over character cells, per
+                // <https://svgwg.org/svg2-draft/text.html#lpardclicka>: the
+                // em-square vertical span around the ink bounding box is the
+                // approximation used here (caps fill most of their cells).
+                let font_size: f32 = get_value("font-size")
+                    .trim_end_matches("px")
+                    .parse()
+                    .unwrap_or(16.0);
+                let cell_bottom = ink_box.bottom() + font_size * 0.25;
+                let cell_top = ink_box.bottom() - font_size;
+                let in_cell = point.x >= ink_box.left() && point.x <= ink_box.right() &&
+                    point.y >= cell_top && point.y <= cell_bottom;
+                if in_cell {
+                    in_fill = true;
+                    if stroke_width > 0.0 {
+                        in_stroke = true;
+                    }
+                }
+            }
             if !in_fill && !in_stroke {
                 continue;
             }
