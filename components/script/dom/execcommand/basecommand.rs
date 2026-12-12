@@ -31,6 +31,9 @@ use crate::dom::execcommand::commands::fontsize::{
     execute_fontsize_command, font_size_loosely_equivalent, value_for_fontsize_command,
 };
 use crate::dom::execcommand::commands::forecolor::execute_forecolor_command;
+use crate::dom::execcommand::commands::formatblock::execute_formatblock_command;
+use crate::dom::execcommand::commands::formatblock::formatblock_indeterminate;
+use crate::dom::execcommand::commands::formatblock::formatblock_value;
 use crate::dom::execcommand::commands::forwarddelete::execute_forward_delete_command;
 use crate::dom::execcommand::commands::hilitecolor::execute_hilitecolor_command;
 use crate::dom::execcommand::commands::indent::execute_indent_command;
@@ -496,6 +499,12 @@ impl CommandName {
             };
             return justify_indeterminate(cx, &selection, alignment);
         }
+        if matches!(self, CommandName::FormatBlock) {
+            let Some(selection) = document.GetSelection(cx) else {
+                return false;
+            };
+            return formatblock_indeterminate(cx, &selection, document);
+        }
         if !self.is_standard_inline_value_command() {
             return false;
         }
@@ -604,6 +613,10 @@ impl CommandName {
             _ if self.justify_alignment().is_some() => {
                 let selection = document.GetSelection(cx)?;
                 justify_value(cx, &selection)
+            },
+            CommandName::FormatBlock => {
+                let selection = document.GetSelection(cx)?;
+                formatblock_value(cx, &selection, document)
             },
             _ if self.is_standard_inline_value_command() => {
                 // https://w3c.github.io/editing/docs/execCommand/#standard-inline-value-command
@@ -903,6 +916,9 @@ impl CommandName {
             },
             CommandName::JustifyRight => {
                 execute_justify_command(cx, document, selection, "right")
+            },
+            CommandName::FormatBlock => {
+                execute_formatblock_command(cx, document, selection, &value.str())
             },
             CommandName::Indent => execute_indent_command(cx, document, selection),
             CommandName::InsertHorizontalRule => {
