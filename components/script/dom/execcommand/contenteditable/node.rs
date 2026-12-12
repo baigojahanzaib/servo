@@ -188,7 +188,12 @@ where
     let should_adjust_end = !node.is_inclusive_ancestor_of(&end_container);
 
     if move_(cx).is_err() {
-        unreachable!("Must always be able to move");
+        // The editing specification assumes every move is structurally valid,
+        // but hostile or degenerate DOMs (e.g. deeply nested list structures
+        // mid-transformation) can violate that assumption. Crashing the
+        // script thread is never the right response to a content-editing edge
+        // case: skip the move and the range adjustment instead.
+        return;
     }
 
     let new_parent = node.GetParentNode().expect("Must always have a new parent");

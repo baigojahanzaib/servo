@@ -210,6 +210,8 @@ impl Document {
             "inserthorizontalrule" => CommandName::InsertHorizontalRule,
             "insertimage" => CommandName::InsertImage,
             "insertlinebreak" => CommandName::InsertLineBreak,
+            "insertorderedlist" => CommandName::InsertOrderedList,
+            "insertunorderedlist" => CommandName::InsertUnorderedList,
             "insertparagraph" => CommandName::InsertParagraph,
             "inserttext" => CommandName::InsertText,
             "italic" => CommandName::Italic,
