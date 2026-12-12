@@ -1363,6 +1363,10 @@ pub struct ImageCacheImpl {
 }
 
 impl ImageCache for ImageCacheImpl {
+    fn usvg_options(&self) -> Arc<usvg::Options<'static>> {
+        self.usvg_options.clone()
+    }
+
     /// Stage 2b scroll-driven re-upload: layout reports evicted keys that
     /// scrolled back near the viewport; re-materialize and re-add each.
     fn reupload_evicted_images(&self, mut keys: Vec<WebRenderImageKey>) {

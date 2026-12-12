@@ -32,7 +32,7 @@ use crate::dom::bindings::codegen::Bindings::SVGSVGElementBinding::SVGSVGElement
 use crate::dom::bindings::codegen::Bindings::SVGTransformBinding::SVGTransformMethods;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
-use crate::dom::bindings::root::{DomRoot, LayoutDom};
+use crate::dom::bindings::root::{Dom, DomRoot, LayoutDom};
 use crate::dom::bindings::str::DOMString;
 use crate::dom::console::Console;
 use crate::dom::css::cssstyledeclaration::CSSStyleDeclaration;
@@ -98,6 +98,16 @@ pub(crate) struct SVGSVGElement {
     /// Reentrancy guard: serialization reads computed styles, which can flush
     /// layout synchronously and re-enter serialization for the same element.
     serialization_in_progress: Cell<bool>,
+    /// Maps the `id` values present in the serialized hit-testing subtree
+    /// (natural or injected) back to the original DOM elements, rebuilt on
+    /// every serialization. See `svg_hit_test` for the overall design.
+    hit_test_id_map: script_bindings::cell::DomRefCell<
+        Vec<(script_bindings::str::DOMString, Dom<Element>)>,
+    >,
+    /// The parsed usvg geometry tree for the cached serialization, keyed by
+    /// the data url it was built from so it is reparse-on-change only.
+    #[no_trace]
+    hit_test_tree: script_bindings::cell::DomRefCell<Option<(ServoUrl, Box<usvg::Tree>)>>,
 }
 
 impl SVGSVGElement {
@@ -117,6 +127,8 @@ impl SVGSVGElement {
             timeline_base: Cell::new(0.0),
             timeline_offset: Cell::new(0.0),
             timeline_paused: Cell::new(false),
+            hit_test_id_map: Default::default(),
+            hit_test_tree: Default::default(),
         }
     }
 
@@ -260,6 +272,7 @@ impl SVGSVGElement {
         let window = self.owner_window();
         // The clone is an exact deep copy, so preorder traversals of the two
         // subtrees correspond element-for-element.
+        self.hit_test_id_map.borrow_mut().clear();
         let originals: Vec<DomRoot<Node>> = original.traverse_preorder(ShadowIncluding::No).collect();
         let clones: Vec<DomRoot<Node>> = clone.traverse_preorder(ShadowIncluding::No).collect();
         for (original_node, clone_node) in originals.iter().zip(clones.iter()) {
@@ -272,6 +285,26 @@ impl SVGSVGElement {
             if !original_element.is_connected() {
                 continue;
             }
+            // Thread element identity into the serialization for shadow-geometry
+            // hit testing: elements already carrying an id keep it (internal
+            // references depend on it), others get a synthetic one. The clone is
+            // detached, so injection never affects the document.
+            let id_value = clone_element.get_string_attribute(&local_name!("id"));
+            let id_value = if id_value.str().is_empty() {
+                let index = self.hit_test_id_map.borrow().len();
+                let synthetic = DOMString::from(format!("servo-hittest-{index}"));
+                clone_element.set_attribute_from_parser(
+                    cx,
+                    QualName::new(None, ns!(), local_name!("id")),
+                    synthetic.clone(),
+                );
+                synthetic
+            } else {
+                id_value
+            };
+            self.hit_test_id_map
+                .borrow_mut()
+                .push((id_value, Dom::from_ref(original_element)));
             let computed = window.GetComputedStyle(cx, original_element, None);
             let mut style = String::new();
             for property in INLINED_PROPERTIES {
@@ -294,6 +327,171 @@ impl SVGSVGElement {
                 );
             }
         }
+    }
+
+    /// Shadow-geometry hit testing inside this svg viewport, per
+    /// `svg_hit_test`. `client_point` is in CSS px relative to the viewport.
+    /// Returns the innermost hit element, or None when nothing in the subtree
+    /// intercepts the point (the caller then keeps whatever the ordinary
+    /// hit test found — typically this root element itself).
+    pub(crate) fn hit_test_inner(
+        &self,
+        cx: &mut js::context::JSContext,
+        client_x: f32,
+        client_y: f32,
+    ) -> Option<DomRoot<Element>> {
+        use crate::dom::svg::svg_hit_test::hit_test_path;
+
+        // Make sure the serialization (and with it the id map) is current.
+        self.serialize_and_cache_subtree(cx);
+        let cached_url = self.cached_serialized_data_url.borrow().clone();
+        let Ok(url) = cached_url? else {
+            return None;
+        };
+
+        // Parse (or reuse) the usvg geometry tree for the current serialization.
+        let needs_parse = match &*self.hit_test_tree.borrow() {
+            Some((cached, _)) => *cached != url,
+            None => true,
+        };
+        if needs_parse {
+            let data_url = url.as_str();
+            let Some(base64_start) = data_url.find(";base64,") else {
+                return None;
+            };
+            let encoded = &data_url[base64_start + 8..];
+            let Ok(xml_bytes) =
+                base64::engine::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded)
+            else {
+                return None;
+            };
+            let Ok(xml) = String::from_utf8(xml_bytes) else {
+                return None;
+            };
+            let options = self.owner_window().image_cache().usvg_options();
+            let Ok(tree) = usvg::Tree::from_str(&xml, &options) else {
+                return None;
+            };
+            *self.hit_test_tree.borrow_mut() = Some((url.clone(), Box::new(tree)));
+        }
+        let tree_borrow = self.hit_test_tree.borrow();
+        let (_, tree) = tree_borrow.as_ref()?;
+
+        // Convert the client point into the svg viewport's user-space units:
+        // the rasterized image fills the element's border box, so scale the
+        // box coordinates by the ratio of intrinsic viewport to layout size.
+        let rect = self.upcast::<Node>().border_box(cx).unwrap_or_default();
+        let width = rect.size.width.to_f32_px();
+        let height = rect.size.height.to_f32_px();
+        if width <= 0.0 || height <= 0.0 {
+            return None;
+        }
+        let tree_size = tree.size();
+        let user_x = (client_x - rect.origin.x.to_f32_px()) * tree_size.width() / width;
+        let user_y = (client_y - rect.origin.y.to_f32_px()) * tree_size.height() / height;
+        let point = tiny_skia_path::Point::from_xy(user_x, user_y);
+
+        // Collect paths in paint order (depth-first document order), then walk
+        // in reverse so the topmost painted shape wins.
+        // Entries are (path, owner id): for glyphs inside a text node the hit
+        // maps to the text element, not the flattened glyph path ids.
+        let mut ordered: Vec<(&usvg::Path, String)> = Vec::new();
+        fn collect<'a>(
+            group: &'a usvg::Group,
+            owner_override: Option<&str>,
+            out: &mut Vec<(&'a usvg::Path, String)>,
+        ) {
+            for node in group.children() {
+                match node {
+                    usvg::Node::Group(child) => collect(child, owner_override, out),
+                    usvg::Node::Path(path) => {
+                        let owner = owner_override.unwrap_or_else(|| path.id()).to_string();
+                        out.push((path, owner));
+                    },
+                    usvg::Node::Text(text) => {
+                        collect(text.flattened(), Some(text.id()), out);
+                    },
+                    _ => {},
+                }
+            }
+        }
+        collect(tree.root(), None, &mut ordered);
+
+        let window = self.owner_window();
+        use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
+        use crate::dom::css::cssstyledeclaration::CSSStyleDeclaration;
+        use crate::dom::bindings::codegen::Bindings::CSSStyleDeclarationBinding::CSSStyleDeclarationMethods;
+
+        for (path, owner_id) in ordered.iter().rev() {
+            let Some(element) = self
+                .hit_test_id_map
+                .borrow()
+                .iter()
+                .find(|(mapped_id, _)| mapped_id.str() == owner_id.as_str())
+                .map(|(_, element)| DomRoot::from_ref(&**element))
+            else {
+                continue;
+            };
+
+            let computed = window.GetComputedStyle(cx, &element, None);
+            let computed = computed.upcast::<CSSStyleDeclaration>();
+            let mut get_value = |name: &str| -> String {
+                computed
+                    .GetPropertyValue(cx, DOMString::from(name))
+                    .str()
+                    .to_string()
+            };
+            let pointer_events = get_value("pointer-events");
+            let visibility = get_value("visibility");
+            let fill = get_value("fill");
+            let stroke = get_value("stroke");
+
+            if pointer_events == "none" {
+                continue;
+            }
+
+            // The stroke *region* is defined by stroke-width regardless of
+            // whether the stroke paint is none, so it must come from the
+            // computed style rather than the rasterized paint.
+            let stroke_width: f32 = get_value("stroke-width")
+                .trim_end_matches("px")
+                .parse()
+                .unwrap_or_else(|_| {
+                    path.stroke().map(|stroke| stroke.width().get()).unwrap_or(0.0)
+                });
+            let (in_fill, in_stroke) =
+                hit_test_path(path.data(), path.abs_transform(), stroke_width, point);
+            if !in_fill && !in_stroke {
+                continue;
+            }
+
+            let visible = visibility == "visible";
+            // "Painted" is about the paint property value, not its opacity:
+            // fill-opacity or stroke-opacity of zero still counts as painted.
+            let fill_painted = fill != "none";
+            let stroke_painted = stroke != "none";
+
+            // <https://svgwg.org/svg2-draft/interact.html#PointerEventsProperty>
+            // Computed keywords serialize lowercase; the SVG camelCase values
+            // are the same keywords case-insensitively.
+            let hit = match pointer_events.to_ascii_lowercase().as_str() {
+                "visiblepainted" | "auto" => {
+                    visible && ((in_fill && fill_painted) || (in_stroke && stroke_painted))
+                },
+                "visiblefill" => visible && in_fill,
+                "visiblestroke" => visible && in_stroke,
+                "visible" => visible && (in_fill || in_stroke),
+                "painted" => (in_fill && fill_painted) || (in_stroke && stroke_painted),
+                "fill" => in_fill,
+                "stroke" => in_stroke,
+                "all" => in_fill || in_stroke,
+                _ => visible && ((in_fill && fill_painted) || (in_stroke && stroke_painted)),
+            };
+            if hit {
+                return Some(element);
+            }
+        }
+        None
     }
 
     fn process_use_elements(&self, cx: &mut JSContext, root_node: &Node) {

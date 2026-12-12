@@ -198,8 +198,32 @@ impl DocumentOrShadowRoot {
         // layout has run and any OpaqueNodes that no longer refer to real nodes are gone.
         let address = UntrustedNodeAddress(result.node.0 as *const c_void);
         let node = unsafe { node::from_untrusted_node_address(address) };
+        let node = self.refine_svg_hit_test(cx, node, x, y);
 
         self.retarget_hit_test_result(this, &node)
+    }
+
+    /// When the ordinary hit test lands on an `<svg>` root element — the whole
+    /// subtree is rasterized as a single image, so inner shapes have no layout
+    /// boxes — re-evaluate the hit against the serialized geometry and return
+    /// the inner shape element instead, per `dom::svg::svg_hit_test`.
+    fn refine_svg_hit_test(
+        &self,
+        cx: &mut JSContext,
+        node: DomRoot<Node>,
+        x: f32,
+        y: f32,
+    ) -> DomRoot<Node> {
+        let Some(element) = DomRoot::downcast::<Element>(node.clone()) else {
+            return node;
+        };
+        let Some(svg) = element.downcast::<crate::dom::svg::svgsvgelement::SVGSVGElement>() else {
+            return node;
+        };
+        match svg.hit_test_inner(cx, x, y) {
+            Some(inner) => DomRoot::from_ref(inner.upcast::<Node>()),
+            None => node,
+        }
     }
 
     /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
@@ -244,6 +268,7 @@ impl DocumentOrShadowRoot {
                 // layout has run and any OpaqueNodes that no longer refer to real nodes are gone.
                 let address = UntrustedNodeAddress(result.node.0 as *const c_void);
                 let node = unsafe { node::from_untrusted_node_address(address) };
+                let node = self.refine_svg_hit_test(cx, node, x, y);
                 self.retarget_hit_test_result(this, &node)
             })
             .collect();
