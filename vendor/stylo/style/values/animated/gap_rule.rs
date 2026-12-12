@@ -126,6 +126,11 @@ where
     T: Clone,
     F: Fn(&T, &T, Procedure) -> Result<T, ()>,
 {
+    // The expansion step of the css-gaps-1 interpolation algorithm must live
+    // here, not only in ToAnimatedValue: servo's transition pipeline calls
+    // Animate::animate directly on computed values.
+    let from = &mut expanded_for_animation(from.clone());
+    let to = &mut expanded_for_animation(to.clone());
     let from_segments = segments(from);
     let to_segments = segments(to);
     if from_segments.auto_values.is_some() || to_segments.auto_values.is_some() {
