@@ -100,6 +100,7 @@ use crate::dom::svg::svgimageelement::SVGImageElement;
 use crate::dom::svg::svglineargradientelement::SVGLinearGradientElement;
 use crate::dom::svg::svglineelement::SVGLineElement;
 use crate::dom::svg::svgmarkerelement::SVGMarkerElement;
+use crate::dom::svg::svgclippathelement::SVGClipPathElement;
 use crate::dom::svg::svgmaskelement::SVGMaskElement;
 use crate::dom::svg::svgpathelement::SVGPathElement;
 use crate::dom::svg::svgmetadataelement::SVGMetadataElement;
@@ -201,6 +202,7 @@ fn create_svg_element(
         local_name!("line") => make!(SVGLineElement),
         local_name!("linearGradient") => make!(SVGLinearGradientElement),
         local_name!("marker") => make!(SVGMarkerElement),
+        local_name!("clipPath") => make!(SVGClipPathElement),
         local_name!("mask") => make!(SVGMaskElement),
         local_name!("metadata") => make!(SVGMetadataElement),
         local_name!("mpath") => make!(SVGMPathElement),
