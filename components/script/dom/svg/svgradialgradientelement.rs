@@ -87,6 +87,6 @@ impl SVGRadialGradientElementMethods<crate::DomTypeHolder> for SVGRadialGradient
 
     /// <https://svgwg.org/svg2-draft/>
     fn Fr(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
-        self.upcast::<SVGElement>().animated_length(cx, &local_name!("fr"))
+        self.upcast::<SVGElement>().animated_length_lacuna(cx, &local_name!("fr"), 0.0, crate::dom::svg::svglength::SVG_LENGTHTYPE_PERCENTAGE)
     }
 }
