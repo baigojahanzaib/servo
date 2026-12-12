@@ -11,6 +11,8 @@ use script_bindings::root::Dom;
 use script_bindings::str::DOMString;
 
 use crate::dom::element::Element;
+use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
+use crate::dom::node::NodeTraits;
 
 use crate::dom::bindings::codegen::Bindings::SVGLengthBinding::SVGLengthMethods;
 use crate::dom::bindings::codegen::DomTypeHolder::DomTypeHolder;
@@ -75,6 +77,26 @@ fn unit_type_from_suffix(suffix: &str) -> u16 {
     }
 }
 
+/// The user-unit factor of a CSS viewport unit (`vw`/`vh`/`vmin`/`vmax`)
+/// against the window of the backing element, if any. Per SVG2 these units
+/// are valid in SVG length attributes but report `SVG_LENGTHTYPE_UNKNOWN` as
+/// their unit type, since the SVG unit-type enumeration predates them.
+fn viewport_unit_factor(suffix: &str, element: &Element) -> Option<f32> {
+    if !matches!(suffix, "vw" | "vh" | "vmin" | "vmax") {
+        return None;
+    }
+    let window = element.owner_window();
+    let width = window.InnerWidth() as f32;
+    let height = window.InnerHeight() as f32;
+    match suffix {
+        "vw" => Some(width / 100.0),
+        "vh" => Some(height / 100.0),
+        "vmin" => Some(width.min(height) / 100.0),
+        "vmax" => Some(width.max(height) / 100.0),
+        _ => None,
+    }
+}
+
 /// <https://svgwg.org/svg2-draft/types.html#InterfaceSVGLength>
 ///
 /// Stores the value in the specified unit alongside the unit type, converting
@@ -94,6 +116,11 @@ pub(crate) struct SVGLength {
     /// in specified units with its unit type.
     default_specified_units: DomRefCell<f32>,
     default_unit_type: DomRefCell<u16>,
+    /// The raw unit suffix as written when it does not map to a known SVG unit
+    /// type (e.g. the CSS viewport units `vw`/`vh`/`vmin`/`vmax`, which per
+    /// SVG2 report `SVG_LENGTHTYPE_UNKNOWN` but still resolve against the
+    /// viewport). Preserved so write-back round-trips the original unit.
+    raw_suffix: DomRefCell<Option<String>>,
 }
 
 impl SVGLength {
@@ -106,6 +133,7 @@ impl SVGLength {
             backing_attribute: None,
             default_specified_units: DomRefCell::new(0.0),
             default_unit_type: DomRefCell::new(SVG_LENGTHTYPE_UNKNOWN),
+            raw_suffix: DomRefCell::new(None),
         }
     }
 
@@ -134,6 +162,7 @@ impl SVGLength {
                 backing_attribute: Some(attribute),
                 default_specified_units: DomRefCell::new(0.0),
                 default_unit_type: DomRefCell::new(SVG_LENGTHTYPE_UNKNOWN),
+                raw_suffix: DomRefCell::new(None),
             }),
             window,
             None,
@@ -179,8 +208,15 @@ impl SVGLength {
                         *self.default_specified_units.borrow();
                     *self.unit_type.borrow_mut() = *self.default_unit_type.borrow();
                 } else {
+                    let suffix = suffix.trim();
+                    let unit_type = unit_type_from_suffix(suffix);
                     *self.value_in_specified_units.borrow_mut() = parsed;
-                    *self.unit_type.borrow_mut() = unit_type_from_suffix(suffix.trim());
+                    *self.unit_type.borrow_mut() = unit_type;
+                    if unit_type == SVG_LENGTHTYPE_UNKNOWN && !suffix.is_empty() {
+                        *self.raw_suffix.borrow_mut() = Some(suffix.to_ascii_lowercase());
+                    } else {
+                        *self.raw_suffix.borrow_mut() = None;
+                    }
                 }
             } else {
                 *self.value_in_specified_units.borrow_mut() = *self.default_specified_units.borrow();
@@ -194,7 +230,7 @@ impl SVGLength {
     fn write_back(&self, cx: &mut js::context::JSContext) {
         if let (Some(element), Some(attribute)) = (&self.backing_element, &self.backing_attribute) {
             let value = *self.value_in_specified_units.borrow();
-            let suffix = unit_suffix(*self.unit_type.borrow());
+            let suffix = self.serialization_suffix();
             let serialized = DOMString::from(format!("{}{}", value, suffix));
             let parsed = element.parse_attribute(&html5ever::ns!(), attribute, serialized);
             element.set_attribute(cx, attribute, parsed);
@@ -204,6 +240,37 @@ impl SVGLength {
 
     fn is_backed(&self) -> bool {
         self.backing_element.is_some()
+    }
+
+    /// The suffix to serialize with the current value: the preserved raw
+    /// suffix for unknown units (viewport units), the canonical suffix
+    /// otherwise.
+    fn serialization_suffix(&self) -> String {
+        if *self.unit_type.borrow() == SVG_LENGTHTYPE_UNKNOWN {
+            if let Some(raw) = &*self.raw_suffix.borrow() {
+                return raw.clone();
+            }
+        }
+        unit_suffix(*self.unit_type.borrow()).to_string()
+    }
+
+    /// The user-unit factor of the current unit, resolving CSS viewport units
+    /// against the backing element's window. Returns `None` when the unit has
+    /// no conversion context here (percentages, font-relative, or unknown
+    /// units without a backing viewport).
+    fn user_unit_factor(&self) -> Option<f32> {
+        let unit_type = *self.unit_type.borrow();
+        if let Some(factor) = absolute_unit_factor(unit_type) {
+            return Some(factor);
+        }
+        if unit_type == SVG_LENGTHTYPE_UNKNOWN {
+            if let (Some(raw), Some(element)) =
+                (&*self.raw_suffix.borrow(), &self.backing_element)
+            {
+                return viewport_unit_factor(raw, element);
+            }
+        }
+        None
     }
 }
 
@@ -218,25 +285,20 @@ impl SVGLengthMethods<DomTypeHolder> for SVGLength {
         self.sync_from_attribute();
         let unit_type = *self.unit_type.borrow();
         let value = *self.value_in_specified_units.borrow();
-        match absolute_unit_factor(unit_type) {
-            Some(factor) => Ok(Finite::new(value * factor).unwrap()),
-            // Percentage and font-relative units are valid specified units;
-            // per SVG2 the value in user units of a percentage length against
-            // an unknown reference is not defined — Gecko and Blink resolve
-            // the number as-is for percentages, so mirror that.
-            None if matches!(
-                unit_type,
-                SVG_LENGTHTYPE_PERCENTAGE | SVG_LENGTHTYPE_EMS | SVG_LENGTHTYPE_EXS
-            ) => Ok(Finite::new(value).unwrap()),
-            None if unit_type == SVG_LENGTHTYPE_UNKNOWN => Ok(Finite::new(value).unwrap()),
-            None => Ok(Finite::new(value).unwrap()),
+        if let Some(factor) = self.user_unit_factor() {
+            return Ok(Finite::new(value * factor).unwrap());
         }
+        let _ = unit_type;
+        // Percentage, font-relative and unresolved unknown units are valid
+        // specified units; per SVG2 the value in user units of a percentage
+        // length against an unknown reference is not defined — Gecko and
+        // Blink resolve the number as-is for percentages, so mirror that.
+        Ok(Finite::new(value).unwrap())
     }
 
     fn SetValue(&self, cx: &mut js::context::JSContext, value: Finite<f32>) -> Fallible<()> {
         let value = *value;
-        let unit_type = *self.unit_type.borrow();
-        match absolute_unit_factor(unit_type) {
+        match self.user_unit_factor() {
             Some(factor) => {
                 *self.value_in_specified_units.borrow_mut() = value / factor;
             },
@@ -262,7 +324,7 @@ impl SVGLengthMethods<DomTypeHolder> for SVGLength {
     fn GetValueAsString(&self) -> Fallible<DOMString> {
         self.sync_from_attribute();
         let value = *self.value_in_specified_units.borrow();
-        let suffix = unit_suffix(*self.unit_type.borrow());
+        let suffix = self.serialization_suffix();
         Ok(DOMString::from(format!("{}{}", value, suffix)))
     }
 
