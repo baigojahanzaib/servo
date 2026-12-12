@@ -68,6 +68,18 @@ pub(crate) struct SVGElement {
             Dom<crate::dom::svg::svganimatednumber::SVGAnimatedNumber>,
         )>,
     >,
+    animated_length_lists: script_bindings::cell::DomRefCell<
+        Vec<(
+            crate::dom::bindings::trace::NoTrace<html5ever::LocalName>,
+            Dom<crate::dom::svg::svganimatedlengthlist::SVGAnimatedLengthList>,
+        )>,
+    >,
+    animated_number_lists: script_bindings::cell::DomRefCell<
+        Vec<(
+            crate::dom::bindings::trace::NoTrace<html5ever::LocalName>,
+            Dom<crate::dom::svg::svganimatednumberlist::SVGAnimatedNumberList>,
+        )>,
+    >,
     animated_angles: script_bindings::cell::DomRefCell<
         Vec<(
             crate::dom::bindings::trace::NoTrace<html5ever::LocalName>,
@@ -109,6 +121,8 @@ impl SVGElement {
             animated_numbers: Default::default(),
             animated_transform_lists: Default::default(),
             animated_angles: Default::default(),
+            animated_length_lists: Default::default(),
+            animated_number_lists: Default::default(),
         }
     }
 
@@ -190,6 +204,68 @@ impl SVGElement {
             default_value,
         );
         self.animated_enumerations
+            .borrow_mut()
+            .push((
+                crate::dom::bindings::trace::NoTrace(attribute.clone()),
+                Dom::from_ref(&*animated),
+            ));
+        animated
+    }
+
+    /// Lazily create (or return the cached) SVGAnimatedLengthList reflecting
+    /// the given content attribute, preserving [SameObject] identity.
+    pub(crate) fn animated_length_list(
+        &self,
+        cx: &mut js::context::JSContext,
+        attribute: &html5ever::LocalName,
+    ) -> DomRoot<crate::dom::svg::svganimatedlengthlist::SVGAnimatedLengthList> {
+        if let Some((_, existing)) = self
+            .animated_length_lists
+            .borrow()
+            .iter()
+            .find(|(name, _)| name.0 == *attribute)
+        {
+            return DomRoot::from_ref(&**existing);
+        }
+        let window = self.owner_window();
+        let animated = crate::dom::svg::svganimatedlengthlist::SVGAnimatedLengthList::new_backed(
+            cx,
+            window.upcast(),
+            self.as_element(),
+            attribute.clone(),
+        );
+        self.animated_length_lists
+            .borrow_mut()
+            .push((
+                crate::dom::bindings::trace::NoTrace(attribute.clone()),
+                Dom::from_ref(&*animated),
+            ));
+        animated
+    }
+
+    /// Lazily create (or return the cached) SVGAnimatedNumberList reflecting
+    /// the given content attribute, preserving [SameObject] identity.
+    pub(crate) fn animated_number_list(
+        &self,
+        cx: &mut js::context::JSContext,
+        attribute: &html5ever::LocalName,
+    ) -> DomRoot<crate::dom::svg::svganimatednumberlist::SVGAnimatedNumberList> {
+        if let Some((_, existing)) = self
+            .animated_number_lists
+            .borrow()
+            .iter()
+            .find(|(name, _)| name.0 == *attribute)
+        {
+            return DomRoot::from_ref(&**existing);
+        }
+        let window = self.owner_window();
+        let animated = crate::dom::svg::svganimatednumberlist::SVGAnimatedNumberList::new_backed(
+            cx,
+            window.upcast(),
+            self.as_element(),
+            attribute.clone(),
+        );
+        self.animated_number_lists
             .borrow_mut()
             .push((
                 crate::dom::bindings::trace::NoTrace(attribute.clone()),
