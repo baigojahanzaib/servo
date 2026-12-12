@@ -10,18 +10,19 @@
 use app_units::Au;
 use euclid::Angle as EuclidAngle;
 use style::properties::ComputedValues;
+use style::values::computed::Length;
 use style::values::computed::basic_shape::BasicShape;
 use style::values::computed::motion::OffsetRotate;
 use style::values::generics::basic_shape::GenericPathOrShapeFunction;
-use style::values::generics::motion::{
-    GenericOffsetPath, GenericOffsetPathFunction, RaySize,
-};
+use style::values::generics::motion::{GenericOffsetPath, GenericOffsetPathFunction, RaySize};
 use style::values::generics::position::GenericPositionOrAuto;
-use style::values::computed::Length;
 use webrender_api::units::LayoutTransform;
+
+use style::values::specified::motion::CoordBox;
 
 use crate::flow::shape_outside::flatten_shape_commands;
 use crate::fragment_tree::BoxFragment;
+use crate::geom::PhysicalSides;
 
 /// Flatten the `path()` of a computed `offset-path` into a physical-space
 /// polyline (px, relative to the element's normal position), returning the
@@ -79,7 +80,9 @@ fn flatten_offset_path(
                             axis.resolve(if is_x { width_len } else { height_len }).px()
                         },
                         &|coord: &style::values::computed::LengthPercentage, is_x| {
-                            coord.resolve(if is_x { width_len } else { height_len }).px()
+                            coord
+                                .resolve(if is_x { width_len } else { height_len })
+                                .px()
                         },
                     );
                     if vertices.len() < 2 {
@@ -188,7 +191,10 @@ fn flatten_offset_path(
             let tr = corner(&rect.round.top_right);
             let br = corner(&rect.round.bottom_right);
             let bl = corner(&rect.round.bottom_left);
-            Some((flatten_rounded_rect(left, top, right, bottom, tl, tr, br, bl), true))
+            Some((
+                flatten_rounded_rect(left, top, right, bottom, tl, tr, br, bl),
+                true,
+            ))
         },
         _ => None,
     }
@@ -212,7 +218,13 @@ fn flatten_rounded_rect(
     let mut vertices = Vec::new();
     // Corner arcs, clockwise. Each arc is parameterized by the quarter of the
     // ellipse facing outward from the rect corner.
-    let mut arc = |cx: f32, cy: f32, rx: f32, ry: f32, start: f32, end: f32, vertices: &mut Vec<(f32,f32)>| {
+    let mut arc = |cx: f32,
+                   cy: f32,
+                   rx: f32,
+                   ry: f32,
+                   start: f32,
+                   end: f32,
+                   vertices: &mut Vec<(f32, f32)>| {
         if rx <= 0.0 || ry <= 0.0 {
             vertices.push((cx, cy));
             return;
@@ -236,28 +248,65 @@ fn flatten_rounded_rect(
     vertices.push((left + tl.0, top));
     vertices.push((right - tr.0, top));
     // tr arc: center (right - tr.0, top + tr.1), from angle -PI/2 to 0
-    arc(right - tr.0, top + tr.1, tr.0, tr.1, -PI / 2.0, 0.0, &mut vertices);
+    arc(
+        right - tr.0,
+        top + tr.1,
+        tr.0,
+        tr.1,
+        -PI / 2.0,
+        0.0,
+        &mut vertices,
+    );
     vertices.push((right, bottom - br.1));
     // br arc: center (right - br.0, bottom - br.1), from 0 to PI/2
-    arc(right - br.0, bottom - br.1, br.0, br.1, 0.0, PI / 2.0, &mut vertices);
+    arc(
+        right - br.0,
+        bottom - br.1,
+        br.0,
+        br.1,
+        0.0,
+        PI / 2.0,
+        &mut vertices,
+    );
     vertices.push((left + bl.0, bottom));
     // bl arc: center (left + bl.0, bottom - bl.1), from PI/2 to PI
-    arc(left + bl.0, bottom - bl.1, bl.0, bl.1, PI / 2.0, PI, &mut vertices);
+    arc(
+        left + bl.0,
+        bottom - bl.1,
+        bl.0,
+        bl.1,
+        PI / 2.0,
+        PI,
+        &mut vertices,
+    );
     vertices.push((left, top + tl.1));
     // tl arc: center (left + tl.0, top + tl.1), from PI to 1.5PI
-    arc(left + tl.0, top + tl.1, tl.0, tl.1, PI, 1.5 * PI, &mut vertices);
+    arc(
+        left + tl.0,
+        top + tl.1,
+        tl.0,
+        tl.1,
+        PI,
+        1.5 * PI,
+        &mut vertices,
+    );
     vertices
 }
 
-
 /// Extract exact ellipse parameters for circle()/ellipse() shapes, or None.
-fn ellipse_parameters(shape: &BasicShape, reference_width: f32, reference_height: f32) -> Option<(f32, f32, f32, f32)> {
+fn ellipse_parameters(
+    shape: &BasicShape,
+    reference_width: f32,
+    reference_height: f32,
+) -> Option<(f32, f32, f32, f32)> {
     use style::values::generics::basic_shape::GenericShapeRadius;
     match shape {
         BasicShape::Circle(circle) => {
             let (cx, cy) = resolve_position(&circle.position, reference_width, reference_height);
             let radius = match &circle.radius {
-                GenericShapeRadius::Length(lp) => lp.0.resolve(Length::new(reference_width)).px().max(0.0),
+                GenericShapeRadius::Length(lp) => {
+                    lp.0.resolve(Length::new(reference_width)).px().max(0.0)
+                },
                 GenericShapeRadius::FarthestSide => cx
                     .max(reference_width - cx)
                     .max(cy)
@@ -274,13 +323,17 @@ fn ellipse_parameters(shape: &BasicShape, reference_width: f32, reference_height
         BasicShape::Ellipse(ellipse) => {
             let (cx, cy) = resolve_position(&ellipse.position, reference_width, reference_height);
             let rx = match &ellipse.semiaxis_x {
-                GenericShapeRadius::Length(lp) => lp.0.resolve(Length::new(reference_width)).px().max(0.0),
+                GenericShapeRadius::Length(lp) => {
+                    lp.0.resolve(Length::new(reference_width)).px().max(0.0)
+                },
                 GenericShapeRadius::FarthestSide => cx.max(reference_width - cx),
                 GenericShapeRadius::ClosestSide => cx.min(reference_width - cx).max(0.0),
                 _ => return None,
             };
             let ry = match &ellipse.semiaxis_y {
-                GenericShapeRadius::Length(lp) => lp.0.resolve(Length::new(reference_height)).px().max(0.0),
+                GenericShapeRadius::Length(lp) => {
+                    lp.0.resolve(Length::new(reference_height)).px().max(0.0)
+                },
                 GenericShapeRadius::FarthestSide => cy.max(reference_height - cy),
                 GenericShapeRadius::ClosestSide => cy.min(reference_height - cy).max(0.0),
                 _ => return None,
@@ -328,9 +381,7 @@ fn resolve_shape_radius(
 ) -> Option<f32> {
     use style::values::generics::basic_shape::GenericShapeRadius;
     match radius {
-        GenericShapeRadius::Length(lp) => {
-            Some(lp.0.resolve(Length::new(reference)).px().max(0.0))
-        },
+        GenericShapeRadius::Length(lp) => Some(lp.0.resolve(Length::new(reference)).px().max(0.0)),
         GenericShapeRadius::FarthestSide => {
             let own = center.max(reference - center);
             if per_axis {
@@ -441,7 +492,11 @@ fn ellipse_point_at_distance(
         let step = speed(t) * dtheta;
         if walked + step >= target {
             // Linear interpolation within the final step.
-            let frac = if step > 0.0 { (target - walked) / step } else { 0.0 };
+            let frac = if step > 0.0 {
+                (target - walked) / step
+            } else {
+                0.0
+            };
             theta = (i as f32 + frac) * dtheta;
             break;
         }
@@ -483,8 +538,47 @@ pub(crate) fn motion_transform(
     fragment: &BoxFragment,
     reference_size: (f32, f32),
     element_origin_in_reference: (f32, f32),
+    reference_insets: (PhysicalSides<Au>, PhysicalSides<Au>),
 ) -> Option<LayoutTransform> {
     let box_style = style.get_box();
+    // css-motion-1: `<coord-box>` selects which edges of the containing block
+    // the reference rectangle follows. The containing block rectangle passed
+    // in is the content-box rectangle; padding-box expands it outward by the
+    // padding widths and border-box further by the border widths. The SVG box
+    // keywords degenerate to the border box for non-SVG elements. Expanding
+    // the rectangle moves its origin outward, so the element's origin within
+    // the reference frame shifts by the same top/left expansion.
+    let coord_box = match &box_style.offset_path {
+        GenericOffsetPath::OffsetPath { coord_box, .. } => *coord_box,
+        GenericOffsetPath::CoordBox(coord_box) => *coord_box,
+        _ => CoordBox::BorderBox,
+    };
+    let (padding, border) = reference_insets;
+    let expand = |sides: &PhysicalSides<Au>| {
+        (
+            sides.left.to_f32_px(),
+            sides.top.to_f32_px(),
+            (sides.left + sides.right).to_f32_px(),
+            (sides.top + sides.bottom).to_f32_px(),
+        )
+    };
+    let (pad_l, pad_t, pad_w, pad_h) = expand(&padding);
+    let (bord_l, bord_t, bord_w, bord_h) = expand(&border);
+    let (off_l, off_t, add_w, add_h) = match coord_box {
+        CoordBox::ContentBox => (0.0, 0.0, 0.0, 0.0),
+        CoordBox::PaddingBox => (pad_l, pad_t, pad_w, pad_h),
+        _ => (
+            pad_l + bord_l,
+            pad_t + bord_t,
+            pad_w + bord_w,
+            pad_h + bord_h,
+        ),
+    };
+    let reference_size = (reference_size.0 + add_w, reference_size.1 + add_h);
+    let element_origin_in_reference = (
+        element_origin_in_reference.0 + off_l,
+        element_origin_in_reference.1 + off_t,
+    );
     let (reference_width, reference_height) = reference_size;
     if let GenericOffsetPath::OffsetPath { path, .. } = &box_style.offset_path {
         if let GenericOffsetPathFunction::Ray(ray) = &**path {
@@ -497,6 +591,33 @@ pub(crate) fn motion_transform(
             );
         }
     }
+    // A standalone `<coord-box>` offset-path is the perimeter of the reference
+    // rectangle itself: a closed clockwise path starting at the top-left
+    // corner. Corner radii of the containing block are not yet plumbed, so the
+    // perimeter uses square corners.
+    if let GenericOffsetPath::CoordBox(_) = &box_style.offset_path {
+        let pieces = rounded_rect_pieces(
+            0.0,
+            0.0,
+            reference_width,
+            reference_height,
+            (0.0, 0.0),
+            (0.0, 0.0),
+            (0.0, 0.0),
+            (0.0, 0.0),
+        );
+        let total: f32 = pieces.iter().map(rr_piece_length).sum();
+        let distance_len = box_style.offset_distance.resolve(Length::new(total));
+        if let Some((mut point, tangent)) =
+            rounded_rect_point_at_distance(&pieces, distance_len.px())
+        {
+            point.0 -= element_origin_in_reference.0;
+            point.1 -= element_origin_in_reference.1;
+            return Some(compose_motion_transform(style, fragment, point, tangent));
+        }
+        return None;
+    }
+
     let shape = match &box_style.offset_path {
         GenericOffsetPath::OffsetPath { path, .. } => match &**path {
             GenericOffsetPathFunction::Shape(shape) => shape,
@@ -532,8 +653,14 @@ pub(crate) fn motion_transform(
             GenericPositionOrAuto::Auto => {
                 let origin = &box_style.transform_origin;
                 (
-                    origin.horizontal.to_used_value(Au::from_f32_px(width)).to_f32_px(),
-                    origin.vertical.to_used_value(Au::from_f32_px(height)).to_f32_px(),
+                    origin
+                        .horizontal
+                        .to_used_value(Au::from_f32_px(width))
+                        .to_f32_px(),
+                    origin
+                        .vertical
+                        .to_used_value(Au::from_f32_px(height))
+                        .to_f32_px(),
                 )
             },
         };
@@ -556,8 +683,7 @@ pub(crate) fn motion_transform(
         return None;
     }
 
-    let (mut vertices, closed) =
-        flatten_offset_path(shape, reference_size.0, reference_size.1)?;
+    let (mut vertices, closed) = flatten_offset_path(shape, reference_size.0, reference_size.1)?;
     if is_basic_shape {
         // Basic-shape coordinates resolve against the reference box (the
         // containing block); express them in the element's local frame.
@@ -599,8 +725,14 @@ pub(crate) fn motion_transform(
         GenericPositionOrAuto::Auto => {
             let origin = &box_style.transform_origin;
             (
-                origin.horizontal.to_used_value(Au::from_f32_px(width)).to_f32_px(),
-                origin.vertical.to_used_value(Au::from_f32_px(height)).to_f32_px(),
+                origin
+                    .horizontal
+                    .to_used_value(Au::from_f32_px(width))
+                    .to_f32_px(),
+                origin
+                    .vertical
+                    .to_used_value(Au::from_f32_px(height))
+                    .to_f32_px(),
             )
         },
     };
@@ -620,7 +752,7 @@ pub(crate) fn motion_transform(
 pub(crate) fn has_motion_path(style: &ComputedValues) -> bool {
     matches!(
         style.get_box().offset_path,
-        GenericOffsetPath::OffsetPath { .. }
+        GenericOffsetPath::OffsetPath { .. } | GenericOffsetPath::CoordBox(_)
     )
 }
 
@@ -646,17 +778,29 @@ fn ray_transform(
     // normal fall back to the element's own position.
     let (start_x, start_y) = match &ray.position {
         GenericPositionOrAuto::Position(position) => (
-            position.horizontal.resolve(Length::new(reference_width)).px() -
-                element_origin_in_reference.0,
-            position.vertical.resolve(Length::new(reference_height)).px() -
-                element_origin_in_reference.1,
+            position
+                .horizontal
+                .resolve(Length::new(reference_width))
+                .px()
+                - element_origin_in_reference.0,
+            position
+                .vertical
+                .resolve(Length::new(reference_height))
+                .px()
+                - element_origin_in_reference.1,
         ),
         GenericPositionOrAuto::Auto => match &box_style.offset_position {
             style::values::computed::motion::OffsetPosition::Position(position) => (
-                position.horizontal.resolve(Length::new(reference_width)).px() -
-                    element_origin_in_reference.0,
-                position.vertical.resolve(Length::new(reference_height)).px() -
-                    element_origin_in_reference.1,
+                position
+                    .horizontal
+                    .resolve(Length::new(reference_width))
+                    .px()
+                    - element_origin_in_reference.0,
+                position
+                    .vertical
+                    .resolve(Length::new(reference_height))
+                    .px()
+                    - element_origin_in_reference.1,
             ),
             _ => (0.0, 0.0),
         },
@@ -670,7 +814,10 @@ fn ray_transform(
     // reference-box boundary (or corner projections for corner sizes).
     let mut length = ray_length(
         ray.size,
-        (start_x + element_origin_in_reference.0, start_y + element_origin_in_reference.1),
+        (
+            start_x + element_origin_in_reference.0,
+            start_y + element_origin_in_reference.1,
+        ),
         dir,
         reference_width,
         reference_height,
@@ -711,8 +858,14 @@ fn ray_transform(
         GenericPositionOrAuto::Auto => {
             let origin = &box_style.transform_origin;
             (
-                origin.horizontal.to_used_value(Au::from_f32_px(width)).to_f32_px(),
-                origin.vertical.to_used_value(Au::from_f32_px(height)).to_f32_px(),
+                origin
+                    .horizontal
+                    .to_used_value(Au::from_f32_px(width))
+                    .to_f32_px(),
+                origin
+                    .vertical
+                    .to_used_value(Au::from_f32_px(height))
+                    .to_f32_px(),
             )
         },
     };
@@ -725,13 +878,7 @@ fn ray_transform(
 
 /// Distance along the bearing direction to the reference-box boundary for the
 /// side sizes; corner sizes measure to the projected corner distance.
-fn ray_length(
-    size: RaySize,
-    start: (f32, f32),
-    dir: (f32, f32),
-    width: f32,
-    height: f32,
-) -> f32 {
+fn ray_length(size: RaySize, start: (f32, f32), dir: (f32, f32), width: f32, height: f32) -> f32 {
     // Side sizes measure the perpendicular distance from the initial position
     // to the containing block sides, and corner sizes the euclidean distance
     // to the corners — verified numerically against ray-003/005/007's
@@ -744,19 +891,16 @@ fn ray_length(
         (height - start.1).abs(),
     ];
     match size {
-        RaySize::ClosestSide => side_distances
-            .iter()
-            .copied()
-            .fold(f32::INFINITY, f32::min),
+        RaySize::ClosestSide => side_distances.iter().copied().fold(f32::INFINITY, f32::min),
         RaySize::FarthestSide => side_distances
             .iter()
             .copied()
             .fold(f32::NEG_INFINITY, f32::max),
         RaySize::ClosestCorner | RaySize::FarthestCorner => {
             let corners = [(0.0, 0.0), (width, 0.0), (0.0, height), (width, height)];
-            let distances = corners.iter().map(|c| {
-                ((c.0 - start.0).powi(2) + (c.1 - start.1).powi(2)).sqrt()
-            });
+            let distances = corners
+                .iter()
+                .map(|c| ((c.0 - start.0).powi(2) + (c.1 - start.1).powi(2)).sqrt());
             match size {
                 RaySize::ClosestCorner => distances.fold(f32::INFINITY, f32::min),
                 _ => distances.fold(f32::NEG_INFINITY, f32::max),
@@ -829,8 +973,14 @@ fn compose_motion_transform(
         GenericPositionOrAuto::Auto => {
             let origin = &box_style.transform_origin;
             (
-                origin.horizontal.to_used_value(Au::from_f32_px(width)).to_f32_px(),
-                origin.vertical.to_used_value(Au::from_f32_px(height)).to_f32_px(),
+                origin
+                    .horizontal
+                    .to_used_value(Au::from_f32_px(width))
+                    .to_f32_px(),
+                origin
+                    .vertical
+                    .to_used_value(Au::from_f32_px(height))
+                    .to_f32_px(),
             )
         },
     };
@@ -873,7 +1023,14 @@ fn arc_length_to(cx: f32, cy: f32, rx: f32, ry: f32, a0: f32, theta: f32) -> f32
 fn rr_piece_length(piece: &RRPiece) -> f32 {
     match piece {
         RRPiece::Line(a, b) => ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt(),
-        RRPiece::Arc { cx, cy, rx, ry, a0, a1 } => arc_length_to(*cx, *cy, *rx, *ry, *a0, *a1),
+        RRPiece::Arc {
+            cx,
+            cy,
+            rx,
+            ry,
+            a0,
+            a1,
+        } => arc_length_to(*cx, *cy, *rx, *ry, *a0, *a1),
     }
 }
 
@@ -889,7 +1046,14 @@ fn rr_piece_eval(piece: &RRPiece, dist: f32) -> ((f32, f32), f32) {
                 (b.1 - a.1).atan2(b.0 - a.0),
             )
         },
-        RRPiece::Arc { cx, cy, rx, ry, a0, a1 } => {
+        RRPiece::Arc {
+            cx,
+            cy,
+            rx,
+            ry,
+            a0,
+            a1,
+        } => {
             // Corner arcs all sweep forward in angle and are monotonic:
             // invert the arc length by bisection on the angle.
             let total = arc_length_to(*cx, *cy, *rx, *ry, *a0, *a1);
@@ -927,7 +1091,14 @@ fn rounded_rect_pieces(
     let mut pieces = Vec::new();
     let corner = |cx: f32, cy: f32, r: (f32, f32), a0: f32, a1: f32, pieces: &mut Vec<RRPiece>| {
         if r.0 > 0.01 && r.1 > 0.01 {
-            pieces.push(RRPiece::Arc { cx, cy, rx: r.0, ry: r.1, a0, a1 });
+            pieces.push(RRPiece::Arc {
+                cx,
+                cy,
+                rx: r.0,
+                ry: r.1,
+                a0,
+                a1,
+            });
         }
     };
     // top edge
@@ -935,7 +1106,10 @@ fn rounded_rect_pieces(
     // tr arc: center (right - tr.0, top + tr.1), angles -PI/2..0
     corner(right - tr.0, top + tr.1, tr, -PI / 2.0, 0.0, &mut pieces);
     // right edge
-    pieces.push(RRPiece::Line((right, top + if tr.1 > 0.01 { tr.1 } else { 0.0 }), (right, bottom - if br.1 > 0.01 { br.1 } else { 0.0 })));
+    pieces.push(RRPiece::Line(
+        (right, top + if tr.1 > 0.01 { tr.1 } else { 0.0 }),
+        (right, bottom - if br.1 > 0.01 { br.1 } else { 0.0 }),
+    ));
     // br arc
     corner(right - br.0, bottom - br.1, br, 0.0, PI / 2.0, &mut pieces);
     // bottom edge
@@ -950,10 +1124,7 @@ fn rounded_rect_pieces(
 }
 
 /// Walk the closed rounded-rect perimeter at `distance`, wrapping.
-fn rounded_rect_point_at_distance(
-    pieces: &[RRPiece],
-    distance: f32,
-) -> Option<((f32, f32), f32)> {
+fn rounded_rect_point_at_distance(pieces: &[RRPiece], distance: f32) -> Option<((f32, f32), f32)> {
     let total: f32 = pieces.iter().map(rr_piece_length).sum();
     if total <= 0.0 {
         return None;
@@ -969,7 +1140,9 @@ fn rounded_rect_point_at_distance(
         }
         remaining -= len;
     }
-    pieces.last().map(|piece| rr_piece_eval(piece, rr_piece_length(piece)))
+    pieces
+        .last()
+        .map(|piece| rr_piece_eval(piece, rr_piece_length(piece)))
 }
 
 /// Resolve rect-like shapes (rect/inset/xywh all canonicalize to Rect) into
