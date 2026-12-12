@@ -3307,7 +3307,7 @@ fn compute_flex_gap_decorations(
                         .collect();
                     subtract_intervals(0.0, container_size.main.to_f32_px(), &mut blocks)
                 };
-                for (piece_start, piece_end) in main_pieces {
+                for (piece_start, piece_end) in main_pieces.iter().copied() {
                     // Endpoint classification in the main axis: endpoints at
                     // the container's main edges are caps with zero basis;
                     // endpoints created by intersection splitting sit at
@@ -3331,10 +3331,27 @@ fn compute_flex_gap_decorations(
                                 (position - interval.1).abs() < 0.5)
                         });
                         if let Some(interval) = junction {
+                            // Junction endpoints arise when any other painted
+                            // segment touches the junction — the crossing
+                            // rule, or this same rule continuing collinearly
+                            // on the other side of the junction interval.
+                            let at_interval_start = (position - interval.0).abs() < 0.5;
+                            let at_interval_end = (position - interval.1).abs() < 0.5;
+                            let collinear_continues = main_pieces.iter().any(
+                                |(piece_start, piece_end)| {
+                                    (at_interval_end && (*piece_end - interval.0).abs() < 0.5) ||
+                                        (at_interval_start && (*piece_start - interval.1).abs() < 0.5)
+                                },
+                            );
+                            let is_junction = interval.2 || collinear_continues;
                             let basis = Au::from_f32_px(interval.1 - interval.0);
-                            let crossing_width = Au::from_f32_px(interval.3);
-                            let value = if interval.2 { junction_value } else { cap_value };
-                            resolve_inset(value, basis, crossing_width, interval.2).to_f32_px()
+                            let crossing_width = if interval.2 {
+                                Au::from_f32_px(interval.3)
+                            } else {
+                                Au::zero()
+                            };
+                            let value = if is_junction { junction_value } else { cap_value };
+                            resolve_inset(value, basis, crossing_width, is_junction).to_f32_px()
                         } else {
                             resolve_inset(cap_value, Au::zero(), Au::zero(), false).to_f32_px()
                         }
