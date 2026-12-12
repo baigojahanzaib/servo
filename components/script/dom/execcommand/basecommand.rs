@@ -40,6 +40,9 @@ use crate::dom::execcommand::commands::indent::execute_indent_command;
 use crate::dom::execcommand::commands::inserthorizontalrule::execute_insert_horizontal_rule_command;
 use crate::dom::execcommand::commands::insertimage::execute_insert_image_command;
 use crate::dom::execcommand::commands::insertlinebreak::execute_insert_line_break_command;
+use crate::dom::execcommand::commands::insertlists::execute_insert_list_command;
+use crate::dom::execcommand::commands::insertlists::insert_list_indeterminate;
+use crate::dom::execcommand::commands::insertlists::insert_list_state;
 use crate::dom::execcommand::commands::insertparagraph::execute_insert_paragraph_command;
 use crate::dom::execcommand::commands::inserttext::execute_insert_text_command;
 use crate::dom::execcommand::commands::italic::execute_italic_command;
@@ -505,6 +508,17 @@ impl CommandName {
             };
             return formatblock_indeterminate(cx, &selection, document);
         }
+        if matches!(self, CommandName::InsertOrderedList | CommandName::InsertUnorderedList) {
+            let Some(selection) = document.GetSelection(cx) else {
+                return false;
+            };
+            let tag_name = if matches!(self, CommandName::InsertOrderedList) {
+                "ol"
+            } else {
+                "ul"
+            };
+            return insert_list_indeterminate(cx, document, &selection, tag_name);
+        }
         if !self.is_standard_inline_value_command() {
             return false;
         }
@@ -556,6 +570,14 @@ impl CommandName {
             _ if self.justify_alignment().is_some() => {
                 let selection = document.GetSelection(cx)?;
                 justify_state(cx, &selection, self.justify_alignment().unwrap())
+            },
+            CommandName::InsertOrderedList => {
+                let selection = document.GetSelection(cx)?;
+                insert_list_state(cx, document, &selection, "ol")
+            },
+            CommandName::InsertUnorderedList => {
+                let selection = document.GetSelection(cx)?;
+                insert_list_state(cx, document, &selection, "ul")
             },
             _ => {
                 // https://w3c.github.io/editing/docs/execCommand/#inline-formatting-command-definitions
@@ -929,6 +951,12 @@ impl CommandName {
             },
             CommandName::InsertLineBreak => {
                 execute_insert_line_break_command(cx, document, selection)
+            },
+            CommandName::InsertOrderedList => {
+                execute_insert_list_command(cx, document, selection, "ol")
+            },
+            CommandName::InsertUnorderedList => {
+                execute_insert_list_command(cx, document, selection, "ul")
             },
             CommandName::InsertParagraph => {
                 execute_insert_paragraph_command(cx, document, selection)
