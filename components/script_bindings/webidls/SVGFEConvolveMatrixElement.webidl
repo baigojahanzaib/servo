@@ -19,4 +19,8 @@ interface SVGFEConvolveMatrixElement : SVGElement {
   [SameObject] readonly attribute SVGAnimatedNumber kernelUnitLengthX;
   [SameObject] readonly attribute SVGAnimatedNumber kernelUnitLengthY;
   [SameObject] readonly attribute SVGAnimatedEnumeration edgeMode;
+  [SameObject] readonly attribute SVGAnimatedInteger orderX;
+  [SameObject] readonly attribute SVGAnimatedInteger orderY;
+  [SameObject] readonly attribute SVGAnimatedInteger targetX;
+  [SameObject] readonly attribute SVGAnimatedInteger targetY;
 };

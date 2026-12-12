@@ -74,6 +74,12 @@ pub(crate) struct SVGElement {
             Dom<crate::dom::svg::svganimatednumber::SVGAnimatedNumber>,
         )>,
     >,
+    animated_integers: script_bindings::cell::DomRefCell<
+        Vec<(
+            crate::dom::bindings::trace::NoTrace<(html5ever::LocalName, Option<u8>)>,
+            Dom<crate::dom::svg::svganimatedinteger::SVGAnimatedInteger>,
+        )>,
+    >,
     animated_rects: script_bindings::cell::DomRefCell<
         Vec<(
             crate::dom::bindings::trace::NoTrace<html5ever::LocalName>,
@@ -140,6 +146,7 @@ impl SVGElement {
             animated_strings: Default::default(),
             animated_enumerations: Default::default(),
             animated_numbers: Default::default(),
+            animated_integers: Default::default(),
             animated_transform_lists: Default::default(),
             animated_angles: Default::default(),
             animated_length_lists: Default::default(),
@@ -171,6 +178,58 @@ impl SVGElement {
     /// Lazily create (or return the cached) SVGAnimatedLength reflecting the
     /// given geometric content attribute, per SVG2 attribute reflection. The
     /// same object is returned across reads, as required by [SameObject].
+    pub(crate) fn animated_integer(
+        &self,
+        cx: &mut js::context::JSContext,
+        attribute: &html5ever::LocalName,
+        default_value: i32,
+    ) -> DomRoot<crate::dom::svg::svganimatedinteger::SVGAnimatedInteger> {
+        self.animated_integer_impl(cx, attribute, default_value, None)
+    }
+
+    pub(crate) fn animated_integer_pair(
+        &self,
+        cx: &mut js::context::JSContext,
+        attribute: &html5ever::LocalName,
+        default_value: i32,
+        pair_index: u8,
+    ) -> DomRoot<crate::dom::svg::svganimatedinteger::SVGAnimatedInteger> {
+        self.animated_integer_impl(cx, attribute, default_value, Some(pair_index))
+    }
+
+    fn animated_integer_impl(
+        &self,
+        cx: &mut js::context::JSContext,
+        attribute: &html5ever::LocalName,
+        default_value: i32,
+        pair_index: Option<u8>,
+    ) -> DomRoot<crate::dom::svg::svganimatedinteger::SVGAnimatedInteger> {
+        if let Some((_, existing)) = self
+            .animated_integers
+            .borrow()
+            .iter()
+            .find(|(name, _)| name.0 == (attribute.clone(), pair_index))
+        {
+            return DomRoot::from_ref(&**existing);
+        }
+        let window = self.owner_window();
+        let animated = crate::dom::svg::svganimatedinteger::SVGAnimatedInteger::new_backed_pair(
+            cx,
+            window.upcast(),
+            self.as_element(),
+            attribute.clone(),
+            default_value,
+            pair_index,
+        );
+        self.animated_integers
+            .borrow_mut()
+            .push((
+                crate::dom::bindings::trace::NoTrace((attribute.clone(), pair_index)),
+                Dom::from_ref(&*animated),
+            ));
+        animated
+    }
+
     pub(crate) fn animated_length(
         &self,
         cx: &mut js::context::JSContext,
