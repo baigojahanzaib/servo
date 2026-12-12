@@ -13,4 +13,4 @@ interface SVGUseElement : SVGGraphicsElement {
   //[SameObject] readonly attribute SVGElement? animatedInstanceRoot;
 };
 
-//SVGUseElement includes SVGURIReference;
+SVGUseElement includes SVGURIReference;

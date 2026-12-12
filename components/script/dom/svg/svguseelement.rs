@@ -28,6 +28,8 @@ use crate::dom::shadowroot::shadowroot::IsUserAgentWidget;
 use crate::dom::svg::svgelement::SVGElement;
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
 use crate::dom::svg::svgsvgelement::SVGSVGElement;
+use crate::dom::svg::svganimatedstring::SVGAnimatedString;
+use crate::dom::bindings::codegen::Bindings::SVGUseElementBinding::SVGUseElementMethods;
 
 #[dom_struct]
 pub(crate) struct SVGUseElement {
@@ -273,5 +275,14 @@ impl VirtualMethods for SVGUseElement {
         {
             self.resolve_instance(cx);
         }
+    }
+}
+
+impl SVGUseElementMethods<crate::DomTypeHolder> for SVGUseElement {
+
+    /// <https://svgwg.org/svg2-draft/linking.html#InterfaceSVGURIReference>
+    fn Href(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedString> {
+        self.upcast::<SVGElement>()
+            .animated_string(cx, &local_name!("href"))
     }
 }

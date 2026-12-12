@@ -102,6 +102,7 @@ use crate::dom::svg::svglineelement::SVGLineElement;
 use crate::dom::svg::svgmarkerelement::SVGMarkerElement;
 use crate::dom::svg::svgpathelement::SVGPathElement;
 use crate::dom::svg::svgmetadataelement::SVGMetadataElement;
+use crate::dom::svg::svgmpathelement::SVGMPathElement;
 use crate::dom::svg::svgpatternelement::SVGPatternElement;
 use crate::dom::svg::svgpolygonelement::SVGPolygonElement;
 use crate::dom::svg::svgpolylineelement::SVGPolylineElement;
@@ -110,10 +111,12 @@ use crate::dom::svg::svgrectelement::SVGRectElement;
 use crate::dom::svg::svgscriptelement::SVGScriptElement;
 use crate::dom::svg::svgstopelement::SVGStopElement;
 use crate::dom::svg::svgstyleelement::SVGStyleElement;
+use crate::dom::svg::svgswitchelement::SVGSwitchElement;
 use crate::dom::svg::svgsvgelement::SVGSVGElement;
 use crate::dom::svg::svgsymbolelement::SVGSymbolElement;
 use crate::dom::svg::svgtextelement::SVGTextElement;
 use crate::dom::svg::svgtextpathelement::SVGTextPathElement;
+use crate::dom::svg::svgtitleelement::SVGTitleElement;
 use crate::dom::svg::svgtspanelement::SVGTSpanElement;
 use crate::dom::svg::svguseelement::SVGUseElement;
 use crate::dom::svg::svgviewelement::SVGViewElement;
@@ -149,6 +152,7 @@ fn create_svg_element(
         local_name!("linearGradient") => make!(SVGLinearGradientElement),
         local_name!("marker") => make!(SVGMarkerElement),
         local_name!("metadata") => make!(SVGMetadataElement),
+        local_name!("mpath") => make!(SVGMPathElement),
         local_name!("path") => make!(SVGPathElement),
         local_name!("pattern") => make!(SVGPatternElement),
         local_name!("polygon") => make!(SVGPolygonElement),
@@ -156,12 +160,14 @@ fn create_svg_element(
         local_name!("radialGradient") => make!(SVGRadialGradientElement),
         local_name!("stop") => make!(SVGStopElement),
         local_name!("style") => make!(SVGStyleElement),
+        local_name!("switch") => make!(SVGSwitchElement),
         local_name!("rect") => make!(SVGRectElement),
         local_name!("script") => make!(SVGScriptElement),
         local_name!("svg") => make!(SVGSVGElement),
         local_name!("symbol") => make!(SVGSymbolElement),
         local_name!("text") => make!(SVGTextElement),
         local_name!("textPath") => make!(SVGTextPathElement),
+        local_name!("title") => make!(SVGTitleElement),
         local_name!("tspan") => make!(SVGTSpanElement),
         local_name!("use") => make!(SVGUseElement),
         local_name!("view") => make!(SVGViewElement),

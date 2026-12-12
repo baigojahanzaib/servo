@@ -16,5 +16,5 @@ interface SVGAElement : SVGGraphicsElement {
   attribute DOMString referrerPolicy;
 };
 
-// SVGAElement includes SVGURIReference;
+// // SVGAElement includes SVGURIReference;
 SVGAElement includes HTMLHyperlinkElementUtils;

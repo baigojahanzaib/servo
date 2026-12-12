@@ -23,6 +23,7 @@ use crate::dom::svg::svganimatedlength::SVGAnimatedLength;
 use crate::dom::svg::svgelement::SVGElement;
 use crate::dom::svg::svganimatedpreserveaspectratio::SVGAnimatedPreserveAspectRatio;
 use crate::dom::svg::svganimatedrect::SVGAnimatedRect;
+use crate::dom::svg::svganimatedstring::SVGAnimatedString;
 
 /// <https://svgwg.org/svg2-draft/embedded.html#Placement>
 const DEFAULT_WIDTH: u32 = 300;
@@ -144,4 +145,10 @@ impl SVGImageElementMethods<crate::DomTypeHolder> for SVGImageElement {
     fn Height(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
         self.upcast::<SVGElement>().animated_length(cx, &local_name!("height"))
     }
+    /// <https://svgwg.org/svg2-draft/linking.html#InterfaceSVGURIReference>
+    fn Href(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedString> {
+        self.upcast::<SVGElement>()
+            .animated_string(cx, &local_name!("href"))
+    }
+
 }

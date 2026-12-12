@@ -22,6 +22,7 @@ use crate::dom::svg::svganimatedenumeration::SVGAnimatedEnumeration;
 use crate::dom::svg::svganimatedtransformlist::SVGAnimatedTransformList;
 use crate::dom::svg::svganimatedpreserveaspectratio::SVGAnimatedPreserveAspectRatio;
 use crate::dom::svg::svganimatedrect::SVGAnimatedRect;
+use crate::dom::svg::svganimatedstring::SVGAnimatedString;
 
 #[dom_struct]
 pub(crate) struct SVGPatternElement {
@@ -112,6 +113,12 @@ impl SVGPatternElementMethods<crate::DomTypeHolder> for SVGPatternElement {
     /// <https://svgwg.org/svg2-draft/>
     fn PatternContentUnits(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedEnumeration> {
         self.upcast::<SVGElement>().animated_enumeration(cx, &local_name!("patternContentUnits"), &[(1, "userSpaceOnUse"), (2, "objectBoundingBox")], 1)
+    }
+
+    /// <https://svgwg.org/svg2-draft/linking.html#InterfaceSVGURIReference>
+    fn Href(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedString> {
+        self.upcast::<SVGElement>()
+            .animated_string(cx, &local_name!("href"))
     }
 
 }

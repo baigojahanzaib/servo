@@ -22,3 +22,5 @@ interface SVGTextPathElement : SVGTextContentElement {
   [SameObject] readonly attribute SVGAnimatedEnumeration spacing;
   [SameObject] readonly attribute SVGAnimatedEnumeration side;
 };
+
+SVGTextPathElement includes SVGURIReference;

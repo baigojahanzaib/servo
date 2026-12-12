@@ -28,6 +28,8 @@ use crate::dom::links::relations::LinkRelations;
 use crate::dom::node::Node;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
+use crate::dom::svg::svganimatedstring::SVGAnimatedString;
+use crate::dom::svg::svgelement::SVGElement;
 
 #[dom_struct]
 pub(crate) struct SVGAElement {
@@ -217,6 +219,7 @@ impl SVGAElementMethods<crate::DomTypeHolder> for SVGAElement {
 
     // https://svgwg.org/svg2-draft/linking.html#__svg__SVGAElement__referrerPolicy
     make_setter!(SetReferrerPolicy, "referrerpolicy");
+
 }
 
 impl VirtualMethods for SVGAElement {
@@ -274,3 +277,4 @@ impl HyperlinkElement for SVGAElement {
         self.relations.get()
     }
 }
+

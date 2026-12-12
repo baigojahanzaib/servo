@@ -56,6 +56,12 @@ pub(crate) struct SVGElement {
             Dom<crate::dom::svg::svganimatedlength::SVGAnimatedLength>,
         )>,
     >,
+    animated_strings: script_bindings::cell::DomRefCell<
+        Vec<(
+            crate::dom::bindings::trace::NoTrace<html5ever::LocalName>,
+            Dom<crate::dom::svg::svganimatedstring::SVGAnimatedString>,
+        )>,
+    >,
     animated_enumerations: script_bindings::cell::DomRefCell<
         Vec<(
             crate::dom::bindings::trace::NoTrace<html5ever::LocalName>,
@@ -131,6 +137,7 @@ impl SVGElement {
             dataset: Default::default(),
             class_name: Default::default(),
             animated_lengths: Default::default(),
+            animated_strings: Default::default(),
             animated_enumerations: Default::default(),
             animated_numbers: Default::default(),
             animated_transform_lists: Default::default(),
@@ -185,6 +192,37 @@ impl SVGElement {
             attribute.clone(),
         );
         self.animated_lengths
+            .borrow_mut()
+            .push((
+                crate::dom::bindings::trace::NoTrace(attribute.clone()),
+                Dom::from_ref(&*animated),
+            ));
+        animated
+    }
+
+    /// Lazily create (or return the cached) SVGAnimatedString reflecting the
+    /// given content attribute (e.g. `href`), preserving [SameObject] identity.
+    pub(crate) fn animated_string(
+        &self,
+        cx: &mut js::context::JSContext,
+        attribute: &html5ever::LocalName,
+    ) -> DomRoot<crate::dom::svg::svganimatedstring::SVGAnimatedString> {
+        if let Some((_, existing)) = self
+            .animated_strings
+            .borrow()
+            .iter()
+            .find(|(name, _)| name.0 == *attribute)
+        {
+            return DomRoot::from_ref(&**existing);
+        }
+        let window = self.owner_window();
+        let animated = crate::dom::svg::svganimatedstring::SVGAnimatedString::new_backed(
+            cx,
+            &window,
+            self.as_element(),
+            attribute.clone(),
+        );
+        self.animated_strings
             .borrow_mut()
             .push((
                 crate::dom::bindings::trace::NoTrace(attribute.clone()),
