@@ -1,0 +1,117 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+use dom_struct::dom_struct;
+use script_bindings::cell::DomRefCell;
+use script_bindings::reflector::Reflector;
+use script_bindings::root::{Dom, DomRoot};
+
+use crate::dom::bindings::codegen::Bindings::SVGPointListBinding::SVGPointListMethods;
+use crate::dom::bindings::codegen::DomTypeHolder::DomTypeHolder;
+use crate::dom::bindings::error::{Error, Fallible};
+use crate::dom::geometry::dompoint::DOMPoint;
+
+/// <https://svgwg.org/svg2-draft/types.html#InterfaceSVGPointList>
+///
+/// A live list of items. Mutation operations throw an IndexSizeError when the
+/// index is out of range, except insertItemBefore which appends past the end.
+/// Cross-list reparenting of items is not implemented yet: nothing vends
+/// shared list instances, so an item cannot currently be in two lists.
+#[dom_struct]
+pub(crate) struct SVGPointList {
+    reflector_: Reflector,
+    items: DomRefCell<Vec<Dom<DOMPoint>>>,
+}
+
+impl SVGPointList {
+    pub(crate) fn new_inherited() -> SVGPointList {
+        SVGPointList {
+            reflector_: Reflector::new(),
+            items: DomRefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl SVGPointListMethods<DomTypeHolder> for SVGPointList {
+    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGPointList__length>
+    fn Length(&self) -> u32 {
+        self.items.borrow().len() as u32
+    }
+
+    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGPointList__numberOfItems>
+    fn NumberOfItems(&self) -> u32 {
+        self.items.borrow().len() as u32
+    }
+
+    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGPointList__clear>
+    fn Clear(&self) {
+        self.items.borrow_mut().clear();
+    }
+
+    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGPointList__initialize>
+    fn Initialize(&self, new_item: &DOMPoint) -> Fallible<DomRoot<DOMPoint>> {
+        let mut items = self.items.borrow_mut();
+        items.clear();
+        items.push(Dom::from_ref(new_item));
+        drop(items);
+        Ok(DomRoot::from_ref(new_item))
+    }
+
+    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGPointList__getItem>
+    fn GetItem(&self, index: u32) -> Fallible<DomRoot<DOMPoint>> {
+        self.items
+            .borrow()
+            .get(index as usize)
+            .map(|item| DomRoot::from_ref(&**item))
+            .ok_or(Error::IndexSize(None))
+    }
+
+    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGPointList__insertItemBefore>
+    fn InsertItemBefore(&self, new_item: &DOMPoint, index: u32) -> Fallible<DomRoot<DOMPoint>> {
+        let mut items = self.items.borrow_mut();
+        let at = (index as usize).min(items.len());
+        items.insert(at, Dom::from_ref(new_item));
+        drop(items);
+        Ok(DomRoot::from_ref(new_item))
+    }
+
+    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGPointList__replaceItem>
+    fn ReplaceItem(&self, new_item: &DOMPoint, index: u32) -> Fallible<DomRoot<DOMPoint>> {
+        let mut items = self.items.borrow_mut();
+        if index as usize >= items.len() {
+            return Err(Error::IndexSize(None));
+        }
+        items[index as usize] = Dom::from_ref(new_item);
+        drop(items);
+        Ok(DomRoot::from_ref(new_item))
+    }
+
+    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGPointList__removeItem>
+    fn RemoveItem(&self, index: u32) -> Fallible<DomRoot<DOMPoint>> {
+        let mut items = self.items.borrow_mut();
+        if index as usize >= items.len() {
+            return Err(Error::IndexSize(None));
+        }
+        let removed = items.remove(index as usize);
+        Ok(DomRoot::from_ref(&*removed))
+    }
+
+    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGPointList__appendItem>
+    fn AppendItem(&self, new_item: &DOMPoint) -> Fallible<DomRoot<DOMPoint>> {
+        self.items.borrow_mut().push(Dom::from_ref(new_item));
+        Ok(DomRoot::from_ref(new_item))
+    }
+
+    fn IndexedGetter(&self, index: u32) -> Fallible<Option<DomRoot<DOMPoint>>> {
+        Ok(self
+            .items
+            .borrow()
+            .get(index as usize)
+            .map(|item| DomRoot::from_ref(&**item)))
+    }
+
+    fn IndexedSetter(&self, index: u32, new_item: &DOMPoint) {
+        let _ = self.ReplaceItem(new_item, index);
+    }
+}

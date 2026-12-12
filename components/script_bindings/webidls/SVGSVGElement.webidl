@@ -19,25 +19,31 @@ interface SVGSVGElement : SVGGraphicsElement {
   //boolean checkIntersection(SVGElement element, DOMRectReadOnly rect);
   //boolean checkEnclosure(SVGElement element, DOMRectReadOnly rect);
 
-  //void deselectAll();
+  undefined deselectAll();
 
-  //SVGNumber createSVGNumber();
-  //SVGLength createSVGLength();
-  //SVGAngle createSVGAngle();
+  undefined pauseAnimations();
+  undefined unpauseAnimations();
+  boolean animationsPaused();
+  float getCurrentTime();
+  undefined setCurrentTime(float seconds);
+
+  [NewObject] SVGNumber createSVGNumber();
+  [NewObject] SVGLength createSVGLength();
+  [NewObject] SVGAngle createSVGAngle();
   [NewObject] DOMPoint createSVGPoint();
   [NewObject] DOMMatrix createSVGMatrix();
   [NewObject] DOMRect createSVGRect();
-  //SVGTransform createSVGTransform();
-  //SVGTransform createSVGTransformFromMatrix(DOMMatrixReadOnly matrix);
+  [NewObject] SVGTransform createSVGTransform();
+  [NewObject] SVGTransform createSVGTransformFromMatrix(optional DOMMatrix2DInit matrix = {});
 
   Element? getElementById(DOMString elementId);
 
   // Deprecated methods that have no effect when called,
   // but which are kept for compatibility reasons.
-  //unsigned long suspendRedraw(unsigned long maxWaitMilliseconds);
-  //void unsuspendRedraw(unsigned long suspendHandleID);
-  //void unsuspendRedrawAll();
-  //void forceRedraw();
+  unsigned long suspendRedraw(unsigned long maxWaitMilliseconds);
+  undefined unsuspendRedraw(unsigned long suspendHandleID);
+  undefined unsuspendRedrawAll();
+  undefined forceRedraw();
 };
 
 //SVGSVGElement includes SVGFitToViewBox;
