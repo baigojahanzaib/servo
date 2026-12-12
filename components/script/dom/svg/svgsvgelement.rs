@@ -110,6 +110,73 @@ pub(crate) struct SVGSVGElement {
     hit_test_tree: script_bindings::cell::DomRefCell<Option<(ServoUrl, Box<usvg::Tree>)>>,
 }
 
+
+/// Substitute zero width/height on the serialized svg root with an epsilon
+/// size so usvg accepts the document. Returns None when no zero-size root
+/// dimensions are present.
+fn patch_zero_size_svg_root(xml: &str) -> Option<String> {
+    let tag_end = xml.find('>')?;
+    let tag = &xml[..tag_end];
+    if !tag.starts_with("<svg") {
+        return None;
+    }
+    let mut patched = tag.to_string();
+    let mut any = false;
+    for attr in ["width", "height"] {
+        for zero in [format!("{}=\"0\"", attr), format!("{}=\"0px\"", attr)] {
+            if patched.contains(&zero) {
+                patched = patched.replacen(&zero, &format!("{}=\"0.01\"", attr), 1);
+                any = true;
+            }
+        }
+    }
+    if !any {
+        return None;
+    }
+    Some(format!("{}{}", patched, &xml[tag_end..]))
+}
+
+/// Bounding box of the raw path endpoint/control-point cloud. Used as a
+/// fallback for degenerate geometry (zero-length lines, move-only paths),
+/// where the tight bounds collapse and usvg reports the empty rectangle
+/// instead of the degenerate point/line box the spec requires.
+fn path_point_cloud_bbox(data: &tiny_skia_path::Path) -> Option<usvg::Rect> {
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut any = false;
+    let mut extend = |x: f32, y: f32| {
+        any = true;
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    };
+    for segment in data.segments() {
+        match segment {
+            tiny_skia_path::PathSegment::MoveTo(p) | tiny_skia_path::PathSegment::LineTo(p) => {
+                extend(p.x, p.y);
+            },
+            tiny_skia_path::PathSegment::QuadTo(p1, p2) => {
+                extend(p1.x, p1.y);
+                extend(p2.x, p2.y);
+            },
+            tiny_skia_path::PathSegment::CubicTo(p1, p2, p3) => {
+                extend(p1.x, p1.y);
+                extend(p2.x, p2.y);
+                extend(p3.x, p3.y);
+            },
+            tiny_skia_path::PathSegment::Close => {},
+        }
+    }
+    if !any {
+        return None;
+    }
+    usvg::Rect::from_ltrb(min_x, min_y, max_x, max_y)
+}
+
+
 impl SVGSVGElement {
     fn new_inherited(
         local_name: LocalName,
@@ -362,10 +429,21 @@ impl SVGSVGElement {
                 return false;
             };
             let options = self.owner_window().image_cache().usvg_options();
-            let Ok(tree) = usvg::Tree::from_str(&xml, &options) else {
+            // usvg rejects documents whose root width/height is zero, but
+            // getBBox must reflect geometry regardless of viewport size.
+            // Retry with a substituted epsilon-size viewport: user-unit
+            // geometry is unaffected, and percentage lengths (which would
+            // resolve against a zero viewport as zero) remain near-zero.
+            let parsed = usvg::Tree::from_str(&xml, &options).or_else(|_| {
+                match patch_zero_size_svg_root(&xml) {
+                    Some(patched) => usvg::Tree::from_str(&patched, &options),
+                    None => usvg::Tree::from_str(&xml, &options),
+                }
+            });
+            let Ok(tree) = parsed else {
                 return false;
             };
-            *self.hit_test_tree.borrow_mut() = Some((url.clone(), Box::new(tree)));
+        *self.hit_test_tree.borrow_mut() = Some((url.clone(), Box::new(tree)));
         }
         true
     }
@@ -403,6 +481,7 @@ impl SVGSVGElement {
     /// The bounding box of the element's geometry in the svg viewport's
     /// document user space (including all transforms), per the shadow
     /// geometry tree. Returns None when the element has no geometry.
+
     pub(crate) fn shadow_document_bbox(
         &self,
         cx: &mut js::context::JSContext,
@@ -475,7 +554,14 @@ impl SVGSVGElement {
                     },
                     usvg::Node::Path(path) => {
                         if path.id() == id {
-                            return path.bounding_box();
+                            let bbox = path.bounding_box();
+                            let degenerate = bbox.is_none_or(|r| r.width() == 0.0 && r.height() == 0.0 && r.x() == 0.0 && r.y() == 0.0);
+                            if degenerate {
+                                if let Some(cloud) = path_point_cloud_bbox(path.data()) {
+                                    return Some(cloud);
+                                }
+                            }
+                            return bbox;
                         }
                     },
                     usvg::Node::Image(image) => {
@@ -616,6 +702,24 @@ impl SVGSVGElement {
                 continue;
             }
 
+            if pointer_events.to_ascii_lowercase() == "bounding-box" {
+                // The bounding-box keyword hit tests the element's bounding
+                // box regardless of fill, stroke or visibility.
+                let bbox_owner = if let Some(tb) = text_box {
+                    Some(*tb)
+                } else {
+                    path.abs_bounding_box()
+                };
+                if let Some(bbox) = bbox_owner {
+                    let in_bbox = point.x >= bbox.left() && point.x <= bbox.right() &&
+                        point.y >= bbox.top() && point.y <= bbox.bottom();
+                    if in_bbox {
+                        return Some(element);
+                    }
+                }
+                continue;
+            }
+
             // The stroke *region* is defined by stroke-width regardless of
             // whether the stroke paint is none, so it must come from the
             // computed style rather than the rasterized paint.
@@ -676,6 +780,57 @@ impl SVGSVGElement {
             };
             if hit {
                 return Some(element);
+            }
+        }
+
+        // Group-level fallback for pointer-events: bounding-box — a group is
+        // hit anywhere inside the union of its descendants' bounding boxes,
+        // even where no descendant shape hits. Groups evaluate innermost
+        // first; paths already had priority as the more specific hit.
+        fn collect_groups<'a>(
+            group: &'a usvg::Group,
+            depth: usize,
+            out: &mut Vec<(&'a usvg::Group, usize)>,
+        ) {
+            for node in group.children() {
+                if let usvg::Node::Group(child) = node {
+                    out.push((child, depth));
+                    collect_groups(child, depth + 1, out);
+                }
+            }
+        }
+        let mut groups: Vec<(&usvg::Group, usize)> = Vec::new();
+        collect_groups(tree.root(), 0, &mut groups);
+        groups.sort_by(|a, b| b.1.cmp(&a.1));
+        for (group, _) in groups.iter() {
+            let id = group.id();
+            if id.is_empty() {
+                continue;
+            }
+            let Some(element) = self
+                .hit_test_id_map
+                .borrow()
+                .iter()
+                .find(|(mapped_id, _)| mapped_id.str() == id)
+                .map(|(_, element)| DomRoot::from_ref(&**element))
+            else {
+                continue;
+            };
+            let computed = window.GetComputedStyle(cx, &element, None);
+            let computed = computed.upcast::<CSSStyleDeclaration>();
+            let pointer_events = computed
+                .GetPropertyValue(cx, DOMString::from("pointer-events"))
+                .str()
+                .to_string();
+            if pointer_events.to_ascii_lowercase() != "bounding-box" {
+                continue;
+            }
+            if let Some(bbox) = group.abs_bounding_box() {
+                let in_bbox = point.x >= bbox.left() && point.x <= bbox.right() &&
+                    point.y >= bbox.top() && point.y <= bbox.bottom();
+                if in_bbox {
+                    return Some(element);
+                }
             }
         }
         None

@@ -80,9 +80,14 @@ impl SVGGraphicsElementMethods<crate::DomTypeHolder> for SVGGraphicsElement {
     fn GetBBox(
         &self,
         cx: &mut js::context::JSContext,
-        _options: &crate::dom::bindings::codegen::Bindings::SVGGraphicsElementBinding::SVGBoundingBoxOptions,
+        options: &crate::dom::bindings::codegen::Bindings::SVGGraphicsElementBinding::SVGBoundingBoxOptions,
     ) -> DomRoot<crate::dom::domrect::DOMRect> {
         let win = self.upcast::<crate::dom::node::Node>().owner_window();
+        // With fill, stroke and markers all excluded, the bounding box is
+        // empty regardless of the geometry.
+        if !options.fill && !options.stroke && !options.markers {
+            return crate::dom::domrect::DOMRect::new(cx, win.upcast(), 0.0, 0.0, 0.0, 0.0);
+        }
         let (x, y, width, height) = self
             .nearest_svg_root()
             .and_then(|svg| svg.shadow_local_bbox(cx, self.upcast::<crate::dom::element::Element>()))
