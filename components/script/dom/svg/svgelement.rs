@@ -68,6 +68,12 @@ pub(crate) struct SVGElement {
             Dom<crate::dom::svg::svganimatednumber::SVGAnimatedNumber>,
         )>,
     >,
+    animated_angles: script_bindings::cell::DomRefCell<
+        Vec<(
+            crate::dom::bindings::trace::NoTrace<html5ever::LocalName>,
+            Dom<crate::dom::svg::svganimatedangle::SVGAnimatedAngle>,
+        )>,
+    >,
     animated_transform_lists: script_bindings::cell::DomRefCell<
         Vec<(
             crate::dom::bindings::trace::NoTrace<html5ever::LocalName>,
@@ -79,7 +85,7 @@ pub(crate) struct SVGElement {
 }
 
 impl SVGElement {
-    fn new_inherited(
+    pub(crate) fn new_inherited(
         tag_name: LocalName,
         prefix: Option<Prefix>,
         document: &Document,
@@ -102,6 +108,7 @@ impl SVGElement {
             animated_enumerations: Default::default(),
             animated_numbers: Default::default(),
             animated_transform_lists: Default::default(),
+            animated_angles: Default::default(),
         }
     }
 
@@ -183,6 +190,37 @@ impl SVGElement {
             default_value,
         );
         self.animated_enumerations
+            .borrow_mut()
+            .push((
+                crate::dom::bindings::trace::NoTrace(attribute.clone()),
+                Dom::from_ref(&*animated),
+            ));
+        animated
+    }
+
+    /// Lazily create (or return the cached) SVGAnimatedAngle reflecting the
+    /// given content attribute, preserving [SameObject] identity.
+    pub(crate) fn animated_angle(
+        &self,
+        cx: &mut js::context::JSContext,
+        attribute: &html5ever::LocalName,
+    ) -> DomRoot<crate::dom::svg::svganimatedangle::SVGAnimatedAngle> {
+        if let Some((_, existing)) = self
+            .animated_angles
+            .borrow()
+            .iter()
+            .find(|(name, _)| name.0 == *attribute)
+        {
+            return DomRoot::from_ref(&**existing);
+        }
+        let window = self.owner_window();
+        let animated = crate::dom::svg::svganimatedangle::SVGAnimatedAngle::new_backed(
+            cx,
+            window.upcast(),
+            self.as_element(),
+            attribute.clone(),
+        );
+        self.animated_angles
             .borrow_mut()
             .push((
                 crate::dom::bindings::trace::NoTrace(attribute.clone()),
