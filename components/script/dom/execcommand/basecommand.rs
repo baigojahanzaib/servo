@@ -40,6 +40,10 @@ use crate::dom::execcommand::commands::insertlinebreak::execute_insert_line_brea
 use crate::dom::execcommand::commands::insertparagraph::execute_insert_paragraph_command;
 use crate::dom::execcommand::commands::inserttext::execute_insert_text_command;
 use crate::dom::execcommand::commands::italic::execute_italic_command;
+use crate::dom::execcommand::commands::justify::execute_justify_command;
+use crate::dom::execcommand::commands::justify::justify_indeterminate;
+use crate::dom::execcommand::commands::justify::justify_state;
+use crate::dom::execcommand::commands::justify::justify_value;
 use crate::dom::execcommand::commands::outdent::execute_outdent_command;
 use crate::dom::execcommand::commands::removeformat::execute_removeformat_command;
 use crate::dom::execcommand::commands::strikethrough::execute_strikethrough_command;
@@ -486,6 +490,12 @@ pub(crate) enum CommandName {
 impl CommandName {
     /// <https://w3c.github.io/editing/docs/execCommand/#indeterminate>
     pub(crate) fn is_indeterminate(&self, cx: &mut JSContext, document: &Document) -> bool {
+        if let Some(alignment) = self.justify_alignment() {
+            let Some(selection) = document.GetSelection(cx) else {
+                return false;
+            };
+            return justify_indeterminate(cx, &selection, alignment);
+        }
         if !self.is_standard_inline_value_command() {
             return false;
         }
@@ -533,6 +543,10 @@ impl CommandName {
                 // https://w3c.github.io/editing/docs/execCommand/#the-stylewithcss-command
                 // > True if the CSS styling flag is true, otherwise false.
                 document.css_styling_flag()
+            },
+            _ if self.justify_alignment().is_some() => {
+                let selection = document.GetSelection(cx)?;
+                justify_state(cx, &selection, self.justify_alignment().unwrap())
             },
             _ => {
                 // https://w3c.github.io/editing/docs/execCommand/#inline-formatting-command-definitions
@@ -587,6 +601,10 @@ impl CommandName {
                 document.default_single_line_container_name().into()
             },
             CommandName::FontSize => value_for_fontsize_command(cx, document)?,
+            _ if self.justify_alignment().is_some() => {
+                let selection = document.GetSelection(cx)?;
+                justify_value(cx, &selection)
+            },
             _ if self.is_standard_inline_value_command() => {
                 // https://w3c.github.io/editing/docs/execCommand/#standard-inline-value-command
                 // > Its value is the effective command value of the first formattable node that
@@ -796,6 +814,17 @@ impl CommandName {
     }
 
     /// <https://w3c.github.io/editing/docs/execCommand/#preserves-overrides>
+    /// The alignment a justify command aligns to, or None for non-justify commands.
+    fn justify_alignment(&self) -> Option<&'static str> {
+        match self {
+            CommandName::JustifyCenter => Some("center"),
+            CommandName::JustifyFull => Some("justify"),
+            CommandName::JustifyLeft => Some("left"),
+            CommandName::JustifyRight => Some("right"),
+            _ => None,
+        }
+    }
+
     fn preserves_overrides(&self) -> bool {
         matches!(
             self,
@@ -863,6 +892,18 @@ impl CommandName {
             CommandName::ForeColor => execute_forecolor_command(cx, document, selection, value),
             CommandName::ForwardDelete => execute_forward_delete_command(cx, document, selection),
             CommandName::HiliteColor => execute_hilitecolor_command(cx, document, selection, value),
+            CommandName::JustifyCenter => {
+                execute_justify_command(cx, document, selection, "center")
+            },
+            CommandName::JustifyFull => {
+                execute_justify_command(cx, document, selection, "justify")
+            },
+            CommandName::JustifyLeft => {
+                execute_justify_command(cx, document, selection, "left")
+            },
+            CommandName::JustifyRight => {
+                execute_justify_command(cx, document, selection, "right")
+            },
             CommandName::Indent => execute_indent_command(cx, document, selection),
             CommandName::InsertHorizontalRule => {
                 execute_insert_horizontal_rule_command(cx, document, selection)
