@@ -2923,6 +2923,23 @@ fn compute_flex_gap_decorations(
     let row_styles = expand_gap_rule_list(&column_style.row_rule_style, 64);
     let row_colors = expand_gap_rule_list(&column_style.row_rule_color, 64);
 
+    // Gap roles are axis-relative in flex layout: `column-gap` is the
+    // main-axis gutter in a row-direction container, but `row-gap` is the
+    // main-axis gutter in a column-direction container. The rules follow
+    // their gaps, so the assignment of rule lists to main and cross gaps
+    // swaps with the flex axis.
+    let axis_is_row = matches!(flex_context.config.flex_axis, crate::flexbox::geom::FlexAxis::Row);
+    let (main_widths, main_styles, main_colors) = if axis_is_row {
+        (&column_widths, &column_styles, &column_colors)
+    } else {
+        (&row_widths, &row_styles, &row_colors)
+    };
+    let (cross_widths, cross_styles, cross_colors) = if axis_is_row {
+        (&row_widths, &row_styles, &row_colors)
+    } else {
+        (&column_widths, &column_styles, &column_colors)
+    };
+
     // Nothing to paint when every assigned style is none/hidden.
     let any_column_paintable = column_styles.iter().any(|s| {
         !matches!(
@@ -3016,8 +3033,8 @@ fn compute_flex_gap_decorations(
                 continue;
             }
             if let (Some(width), Some(rule_style)) = (
-                gap_rule_value_for_index(&column_widths, column_gap_index),
-                gap_rule_value_for_index(&column_styles, column_gap_index),
+                gap_rule_value_for_index(main_widths, column_gap_index),
+                gap_rule_value_for_index(main_styles, column_gap_index),
             ) {
                 if width > Au::zero() &&
                     !matches!(
@@ -3027,7 +3044,7 @@ fn compute_flex_gap_decorations(
                     )
                 {
                     let gap_center = (gap_start + gap_end) / 2;
-                    let color = gap_rule_value_for_index(&column_colors, column_gap_index)
+                    let color = gap_rule_value_for_index(main_colors, column_gap_index)
                         .unwrap_or_else(|| style::values::computed::Color::currentcolor());
                     column_segments.push(SpecificFlexGapSegment {
                         rect: rect_from_main_cross(
@@ -3065,8 +3082,8 @@ fn compute_flex_gap_decorations(
                 continue;
             }
             if let (Some(width), Some(rule_style)) = (
-                gap_rule_value_for_index(&row_widths, row_gap_index),
-                gap_rule_value_for_index(&row_styles, row_gap_index),
+                gap_rule_value_for_index(cross_widths, row_gap_index),
+                gap_rule_value_for_index(cross_styles, row_gap_index),
             ) {
                 if width > Au::zero() &&
                     !matches!(
@@ -3076,7 +3093,7 @@ fn compute_flex_gap_decorations(
                     )
                 {
                     let gap_center = (gap_start + gap_end) / 2;
-                    let color = gap_rule_value_for_index(&row_colors, row_gap_index)
+                    let color = gap_rule_value_for_index(cross_colors, row_gap_index)
                         .unwrap_or_else(|| style::values::computed::Color::currentcolor());
                     row_segments.push(SpecificFlexGapSegment {
                         rect: rect_from_main_cross(
@@ -3097,7 +3114,6 @@ fn compute_flex_gap_decorations(
     if column_segments.is_empty() && row_segments.is_empty() {
         return None;
     }
-    let _ = flex_context;
     Some(SpecificLayoutInfo::FlexGapDecorations(Box::new(
         SpecificFlexGapDecorationsInfo {
             column_segments,
