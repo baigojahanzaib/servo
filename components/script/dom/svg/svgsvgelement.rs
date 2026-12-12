@@ -334,6 +334,179 @@ impl SVGSVGElement {
     /// Returns the innermost hit element, or None when nothing in the subtree
     /// intercepts the point (the caller then keeps whatever the ordinary
     /// hit test found — typically this root element itself).
+
+    /// Parse (or reuse) the cached usvg geometry tree for the current
+    /// serialization. Returns false when no tree is available.
+    fn ensure_hit_test_tree(&self, cx: &mut js::context::JSContext) -> bool {
+        self.serialize_and_cache_subtree(cx);
+        let cached_url = self.cached_serialized_data_url.borrow().clone();
+        let Some(Ok(url)) = cached_url else {
+            return false;
+        };
+        let needs_parse = match &*self.hit_test_tree.borrow() {
+            Some((cached, _)) => *cached != url,
+            None => true,
+        };
+        if needs_parse {
+            let data_url = url.as_str();
+            let Some(base64_start) = data_url.find(";base64,") else {
+                return false;
+            };
+            let encoded = &data_url[base64_start + 8..];
+            let Ok(xml_bytes) =
+                base64::engine::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded)
+            else {
+                return false;
+            };
+            let Ok(xml) = String::from_utf8(xml_bytes) else {
+                return false;
+            };
+            let options = self.owner_window().image_cache().usvg_options();
+            let Ok(tree) = usvg::Tree::from_str(&xml, &options) else {
+                return false;
+            };
+            *self.hit_test_tree.borrow_mut() = Some((url.clone(), Box::new(tree)));
+        }
+        true
+    }
+
+    /// The scaling factor from the svg viewport's user units to css pixels:
+    /// the rasterized image fills the element's border box.
+    fn user_unit_scale(&self, cx: &mut js::context::JSContext) -> Option<(f32, f32, f32, f32)> {
+        let rect = self.upcast::<crate::dom::node::Node>().border_box(cx).unwrap_or_default();
+        let width = rect.size.width.to_f32_px();
+        let height = rect.size.height.to_f32_px();
+        if width <= 0.0 || height <= 0.0 {
+            return None;
+        }
+        let tree_borrow = self.hit_test_tree.borrow();
+        let (_, tree) = tree_borrow.as_ref()?;
+        let tree_size = tree.size();
+        Some((
+            rect.origin.x.to_f32_px(),
+            rect.origin.y.to_f32_px(),
+            width / tree_size.width(),
+            height / tree_size.height(),
+        ))
+    }
+
+    /// The serialized-fragment id under which the given element appears in
+    /// the shadow geometry tree.
+    fn shadow_id_for(&self, element: &Element) -> Option<String> {
+        self.hit_test_id_map
+            .borrow()
+            .iter()
+            .find(|(_, mapped)| std::ptr::eq(&**mapped as &Element, element))
+            .map(|(id, _)| id.str().to_string())
+    }
+
+    /// The bounding box of the element's geometry in the svg viewport's
+    /// document user space (including all transforms), per the shadow
+    /// geometry tree. Returns None when the element has no geometry.
+    pub(crate) fn shadow_document_bbox(
+        &self,
+        cx: &mut js::context::JSContext,
+        element: &Element,
+    ) -> Option<(f32, f32, f32, f32)> {
+        if !self.ensure_hit_test_tree(cx) {
+            return None;
+        }
+        let id = self.shadow_id_for(element)?;
+        let tree_borrow = self.hit_test_tree.borrow();
+        let (_, tree) = tree_borrow.as_ref()?;
+        fn find_abs(group: &usvg::Group, id: &str) -> Option<usvg::Rect> {
+            for node in group.children() {
+                match node {
+                    usvg::Node::Group(child) => {
+                        if child.id() == id {
+                            return child.abs_bounding_box();
+                        }
+                        if let Some(rect) = find_abs(child, id) {
+                            return Some(rect);
+                        }
+                    },
+                    usvg::Node::Path(path) => {
+                        if path.id() == id {
+                            return path.abs_bounding_box();
+                        }
+                    },
+                    usvg::Node::Image(image) => {
+                        if image.id() == id {
+                            return Some(image.abs_bounding_box());
+                        }
+                    },
+                    usvg::Node::Text(text) => {
+                        if text.id() == id {
+                            return Some(text.abs_bounding_box());
+                        }
+                    },
+                }
+            }
+            None
+        }
+        let rect = find_abs(tree.root(), &id)?;
+        Some((rect.x(), rect.y(), rect.width(), rect.height()))
+    }
+
+    /// The bounding box of the element's geometry in its own local user space
+    /// (excluding the element's own transform), per the shadow geometry tree:
+    /// the getBBox semantics.
+    pub(crate) fn shadow_local_bbox(
+        &self,
+        cx: &mut js::context::JSContext,
+        element: &Element,
+    ) -> Option<(f32, f32, f32, f32)> {
+        if !self.ensure_hit_test_tree(cx) {
+            return None;
+        }
+        let id = self.shadow_id_for(element)?;
+        let tree_borrow = self.hit_test_tree.borrow();
+        let (_, tree) = tree_borrow.as_ref()?;
+        fn find_local(group: &usvg::Group, id: &str) -> Option<usvg::Rect> {
+            for node in group.children() {
+                match node {
+                    usvg::Node::Group(child) => {
+                        if child.id() == id {
+                            return child.bounding_box();
+                        }
+                        if let Some(rect) = find_local(child, id) {
+                            return Some(rect);
+                        }
+                    },
+                    usvg::Node::Path(path) => {
+                        if path.id() == id {
+                            return path.bounding_box();
+                        }
+                    },
+                    usvg::Node::Image(image) => {
+                        if image.id() == id {
+                            return Some(image.bounding_box());
+                        }
+                    },
+                    usvg::Node::Text(text) => {
+                        if text.id() == id {
+                            return Some(text.bounding_box());
+                        }
+                    },
+                }
+            }
+            None
+        }
+        let rect = find_local(tree.root(), &id)?;
+        Some((rect.x(), rect.y(), rect.width(), rect.height()))
+    }
+
+    /// Convert a document user-space bounding box into client coordinates.
+    pub(crate) fn shadow_client_rect(
+        &self,
+        cx: &mut js::context::JSContext,
+        element: &Element,
+    ) -> Option<(f32, f32, f32, f32)> {
+        let (ux, uy, uw, uh) = self.shadow_document_bbox(cx, element)?;
+        let (ox, oy, sx, sy) = self.user_unit_scale(cx)?;
+        Some((ox + ux * sx, oy + uy * sy, uw * sx, uh * sy))
+    }
+
     pub(crate) fn hit_test_inner(
         &self,
         cx: &mut js::context::JSContext,

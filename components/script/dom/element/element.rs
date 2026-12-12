@@ -3805,6 +3805,29 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
     fn GetBoundingClientRect(&self, cx: &mut JSContext) -> DomRoot<DOMRect> {
         let win = self.owner_window();
         let rect = self.upcast::<Node>().border_box(cx).unwrap_or_default();
+        // Inner svg elements have no layout boxes (the svg subtree rasterizes
+        // as a single image); fall back to the shadow geometry tree for them.
+        let rect = if rect.size.width.to_f64_px() == 0.0 && rect.size.height.to_f64_px() == 0.0 {
+            let mut current = self.upcast::<Node>().GetParentNode();
+            let mut shadow_rect = None;
+            while let Some(node) = current {
+                if let Some(svg) =
+                    node.downcast::<crate::dom::svg::svgsvgelement::SVGSVGElement>()
+                {
+                    shadow_rect = svg
+                        .shadow_client_rect(cx, self)
+                        .map(|(x, y, w, h)| (x as f64, y as f64, w.max(0.0) as f64, h.max(0.0) as f64));
+                    break;
+                }
+                current = node.GetParentNode();
+            }
+            match shadow_rect {
+                Some((x, y, w, h)) => return DOMRect::new(cx, win.upcast(), x, y, w, h),
+                None => rect,
+            }
+        } else {
+            rect
+        };
         debug_assert!(rect.size.width.to_f64_px() >= 0.0 && rect.size.height.to_f64_px() >= 0.0);
         DOMRect::new(
             cx,
