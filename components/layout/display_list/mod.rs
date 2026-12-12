@@ -2127,6 +2127,12 @@ impl<'a> BuilderForBoxFragment<'a> {
         let column_positions = &grid_info.info.columns.positions;
         let row_positions = &grid_info.info.rows.positions;
         let items = &grid_info.info.items;
+        let cell_occupied = |row: u16, column: u16| -> bool {
+            items.iter().any(|item| {
+                item.row_start <= row && item.row_end > row &&
+                    item.column_start <= column && item.column_end > column
+            })
+        };
 
         let column_extent = column_positions
             .first()
@@ -2183,6 +2189,99 @@ impl<'a> BuilderForBoxFragment<'a> {
                     lp.to_used_value(crossing_basis)
                 },
             }
+        };
+
+        // `rule-visibility-items` masking: gap segments adjacent to empty
+        // areas stay unpainted depending on the visibility value. For grid
+        // containers `normal` behaves as `all`. The visible intervals along a
+        // gutter's long axis are the track spans whose adjacent cells satisfy
+        // the occupancy criterion, extended across intervening crossing
+        // gutters when both neighboring track spans are visible (crossing
+        // gutters do not count as empty space).
+        use style::values::computed::column::GapRuleVisibilityItems;
+        // Compute the visible intervals along the long axis of a gutter.
+        // `track_positions` are the positions in the long axis; `occupancy`
+        // yields (left/below occupied, right/above occupied) per track index.
+        let visible_intervals = |
+            visibility: GapRuleVisibilityItems,
+            track_positions: &[taffy::geometry::Line<f32>],
+            crossing_gutters: &[(f32, f32)],
+            occupancy: &dyn Fn(usize) -> (bool, bool),
+        | -> Vec<(f32, f32)> {
+            let effective = match visibility {
+                GapRuleVisibilityItems::Normal | GapRuleVisibilityItems::All => {
+                    GapRuleVisibilityItems::All
+                },
+                other => other,
+            };
+            if matches!(effective, GapRuleVisibilityItems::All) || track_positions.is_empty() {
+                return track_positions
+                    .first()
+                    .zip(track_positions.last())
+                    .map(|(first, last)| vec![(first.start, last.end)])
+                    .unwrap_or_default();
+            }
+            let mut intervals: Vec<(f32, f32)> = Vec::new();
+            let track_visible: Vec<bool> = (0..track_positions.len())
+                .map(|index| {
+                    let (before, after) = occupancy(index);
+                    match effective {
+                        GapRuleVisibilityItems::Between => before && after,
+                        GapRuleVisibilityItems::Around => before || after,
+                        _ => true,
+                    }
+                })
+                .collect();
+            for (index, line) in track_positions.iter().enumerate() {
+                if !track_visible[index] {
+                    continue;
+                }
+                let mut start = line.start;
+                let mut end = line.end;
+                // Extend across adjacent crossing gutters whose neighboring
+                // track is also visible — crossing gutters are not empty.
+                if index > 0 && track_visible[index - 1] {
+                    if let Some((gutter_start, _)) = crossing_gutters.get(index - 1) {
+                        start = start.min(*gutter_start);
+                    }
+                }
+                if index + 1 < track_positions.len() && track_visible[index + 1] {
+                    if let Some((_, gutter_end)) = crossing_gutters.get(index) {
+                        end = end.max(*gutter_end);
+                    }
+                }
+                intervals.push((start, end));
+            }
+            // Merge overlapping intervals.
+            intervals.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            let mut merged: Vec<(f32, f32)> = Vec::new();
+            for interval in intervals {
+                if let Some(last) = merged.last_mut() {
+                    if interval.0 <= last.1 + 0.01 {
+                        last.1 = last.1.max(interval.1);
+                        continue;
+                    }
+                }
+                merged.push(interval);
+            }
+            merged
+        };
+        // Intersect pieces with the visible intervals.
+        let apply_visibility = |
+            pieces: Vec<(f32, f32)>,
+            visible: &Vec<(f32, f32)>,
+        | -> Vec<(f32, f32)> {
+            let mut result = Vec::new();
+            for (piece_start, piece_end) in pieces {
+                for (vis_start, vis_end) in visible.iter() {
+                    let start = piece_start.max(*vis_start);
+                    let end = piece_end.min(*vis_end);
+                    if end - start > 0.01 {
+                        result.push((start, end));
+                    }
+                }
+            }
+            result
         };
 
         // Column rules: vertical rules in column gutters. The gutter between
@@ -2245,6 +2344,24 @@ impl<'a> BuilderForBoxFragment<'a> {
             }
 
             let pieces = subtract_intervals(extent_start, extent_end, &mut blocks);
+            // `column-rule-visibility-items`: mask the pieces to the row
+            // track spans whose adjacent cells satisfy the occupancy
+            // criterion for this gutter.
+            let visible = visible_intervals(
+                column_style.column_rule_visibility_items,
+                row_positions,
+                &row_gutter_intervals,
+                &|index| {
+                    let row = (index + 1) as u16;
+                    let left_column = (ordinal + 1) as u16;
+                    let right_column = (ordinal + 2) as u16;
+                    (
+                        cell_occupied(row, left_column),
+                        cell_occupied(row, right_column),
+                    )
+                },
+            );
+            let pieces = apply_visibility(pieces, &visible);
             let center_x = (*gap_start + *gap_end) / 2.0;
             let width_px = width.to_f32_px();
             // Endpoint insets: endpoints coinciding with a perpendicular row
@@ -2384,6 +2501,23 @@ impl<'a> BuilderForBoxFragment<'a> {
             }
 
             let pieces = subtract_intervals(extent_start, extent_end, &mut blocks);
+            // `row-rule-visibility-items`: symmetric masking along the
+            // column track spans.
+            let visible = visible_intervals(
+                column_style.row_rule_visibility_items,
+                column_positions,
+                &column_gutter_intervals,
+                &|index| {
+                    let column = (index + 1) as u16;
+                    let upper_row = (ordinal + 1) as u16;
+                    let lower_row = (ordinal + 2) as u16;
+                    (
+                        cell_occupied(upper_row, column),
+                        cell_occupied(lower_row, column),
+                    )
+                },
+            );
+            let pieces = apply_visibility(pieces, &visible);
             let center_y = (*gap_start + *gap_end) / 2.0;
             let width_px = width.to_f32_px();
             // Endpoint insets, symmetric to the column-rule handling:
