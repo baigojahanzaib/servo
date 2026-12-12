@@ -829,6 +829,13 @@ fn ray_transform(
                     .px()
                     - element_origin_in_reference.1,
             ),
+            // css-motion-1: with offset-position: normal, the ray starts at
+            // the center of its reference box; auto uses the element's own
+            // position instead.
+            style::values::computed::motion::OffsetPosition::Normal => (
+                reference_width / 2.0 - element_origin_in_reference.0,
+                reference_height / 2.0 - element_origin_in_reference.1,
+            ),
             _ => (0.0, 0.0),
         },
     };
