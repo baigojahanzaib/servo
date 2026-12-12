@@ -1486,24 +1486,116 @@ impl SequentialLayoutState {
                 // and approximate otherwise (matching the existing inset
                 // approximation for vertical modes).
                 let border = style.get_border();
-                let width_basis = Length::new(size.inline.to_f32_px());
-                let height_basis = Length::new(size.block.to_f32_px());
+                // Per css-backgrounds, border-radius percentages always resolve
+                // against the border box — not whichever reference box the shape
+                // uses. Derive the border-box size from the (already inset)
+                // reference-box size by reversing the insets applied above.
+                let margin_phys = box_fragment.margin();
+                let border_phys = box_fragment.border();
+                let padding_phys = box_fragment.padding();
+                // Per-side radius adjustment offsets (physical): expanding to an
+                // outer box grows positive radii per css-backgrounds corner
+                // shaping; shrinking to an inner box reduces them, floored at
+                // zero. Zero radii stay zero when expanding (sharp corners stay
+                // sharp) — matching `offset_radii` in the display-list painter.
+                let zero_sides = crate::geom::PhysicalSides::zero();
+                let adjust = match reference_box {
+                    ShapeBox::MarginBox => margin_phys,
+                    ShapeBox::BorderBox => zero_sides,
+                    ShapeBox::PaddingBox => crate::geom::PhysicalSides::new(
+                        -border_phys.top,
+                        -border_phys.right,
+                        -border_phys.bottom,
+                        -border_phys.left,
+                    ),
+                    ShapeBox::ContentBox => crate::geom::PhysicalSides::new(
+                        -(border_phys.top + padding_phys.top),
+                        -(border_phys.right + padding_phys.right),
+                        -(border_phys.bottom + padding_phys.bottom),
+                        -(border_phys.left + padding_phys.left),
+                    ),
+                };
+                // Border-box dimensions in the box's logical axes: start from the
+                // margin-box size and subtract margins.
+                let border_box_inline = margin_box_size.inline - margin.inline_start - margin.inline_end;
+                let border_box_block = margin_box_size.block - margin.block_start - margin.block_end;
+                let width_basis = Length::new(border_box_inline.to_f32_px());
+                let height_basis = Length::new(border_box_block.to_f32_px());
                 let margin_f32 = shape_margin.to_f32_px();
-                let mut resolve_corner = |corner: &style::values::computed::BorderCornerRadius| {
-                    let rx = corner.0.width.0.resolve(width_basis).px() + margin_f32;
-                    let ry = corner.0.height.0.resolve(height_basis).px() + margin_f32;
+                let horizontal_for_corners = writing_mode.is_horizontal();
+                // Per-side physical offsets mapped into the box's logical axes.
+                // For horizontal writing modes physical x offsets adjust the
+                // horizontal radius component; for vertical modes the logical
+                // inline axis runs along physical y, so the components swap.
+                let shape_radius = |raw: f32, offset: f32| -> f32 {
+                    let shaped = if offset < 0.0 {
+                        (raw + offset).max(0.0)
+                    } else if raw > 0.0 {
+                        raw + offset
+                    } else {
+                        raw
+                    };
+                    shaped + margin_f32
+                };
+                let mut resolve_corner = |corner: &style::values::computed::BorderCornerRadius,
+                                          width_offset: f32,
+                                          height_offset: f32| {
+                    let raw_rx = corner.0.width.0.resolve(width_basis).px();
+                    let raw_ry = corner.0.height.0.resolve(height_basis).px();
+                    let rx = shape_radius(raw_rx, width_offset);
+                    let ry = shape_radius(raw_ry, height_offset);
                     (Au::from_f32_px(rx.max(0.0)), Au::from_f32_px(ry.max(0.0)))
                 };
-                let horizontal = writing_mode.is_horizontal();
-                let corner_pair = |corner: &style::values::computed::BorderCornerRadius| {
-                    let (rx, ry) = resolve_corner(corner);
+                // Physical per-corner offsets: left/right sides adjust the
+                // horizontal component, top/bottom the vertical one.
+                let (ol, orr, ot, ob) = (
+                    adjust.left.to_f32_px(),
+                    adjust.right.to_f32_px(),
+                    adjust.top.to_f32_px(),
+                    adjust.bottom.to_f32_px(),
+                );
+                let corner_offsets = [
+                    (ol, ot), // top-left
+                    (orr, ot), // top-right
+                    (orr, ob), // bottom-right
+                    (ol, ob), // bottom-left
+                ];
+                let horizontal = horizontal_for_corners;
+                let corner_pair = |corner: &style::values::computed::BorderCornerRadius,
+                                   offsets: (f32, f32)| {
+                    let (rx, ry) = resolve_corner(corner, offsets.0, offsets.1);
                     if horizontal { (rx, ry) } else { (ry, rx) }
                 };
+                let physical_corners = [
+                    corner_pair(&border.border_top_left_radius, corner_offsets[0]),
+                    corner_pair(&border.border_top_right_radius, corner_offsets[1]),
+                    corner_pair(&border.border_bottom_right_radius, corner_offsets[2]),
+                    corner_pair(&border.border_bottom_left_radius, corner_offsets[3]),
+                ];
+                // The contour stores corners in logical order (inline-start/
+                // block-start first) but border radii are physical — apply the
+                // same mapping as `resolve_contour` does for inset() shapes.
+                let vertical = writing_mode.is_vertical();
+                let vertical_lr = writing_mode.is_vertical_lr();
+                let inline_tb = writing_mode.is_inline_tb();
+                let bidi_ltr = writing_mode.is_bidi_ltr();
+                let order: [usize; 4] = if vertical {
+                    match (vertical_lr, inline_tb) {
+                        (true, true) => [0, 3, 2, 1],
+                        (true, false) => [3, 0, 1, 2],
+                        (false, true) => [1, 2, 3, 0],
+                        (false, false) => [2, 1, 0, 3],
+                    }
+                } else if bidi_ltr {
+                    [0, 1, 2, 3]
+                } else {
+                    [1, 0, 3, 2]
+                };
                 let corners = [
-                    corner_pair(&border.border_top_left_radius),
-                    corner_pair(&border.border_top_right_radius),
-                    corner_pair(&border.border_bottom_right_radius),
-                    corner_pair(&border.border_bottom_left_radius),
+                    physical_corners[order[0]],
+                    physical_corners[order[1]],
+                    physical_corners[order[2]],
+                    physical_corners[order[3]],
                 ];
                 super::shape_outside::ShapeContour::Inset {
                     inline_start: start.inline - shape_margin,
