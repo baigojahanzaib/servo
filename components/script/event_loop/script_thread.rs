@@ -2283,6 +2283,12 @@ impl ScriptThread {
                 // those pages immediately as well, otherwise pressure-driven
                 // GC leaves process RSS nearly unchanged.
                 servo_allocator::purge_arenas();
+                if std::env::var("FEATHER_ROOT_CENSUS").is_ok() {
+                    eprintln!(
+                        "[rootcensus] post-gc live-promises={}",
+                        LivePromiseReferences::live_promise_count()
+                    );
+                }
             },
             ScriptThreadMessage::SetNetworkOnlineState(online) => {
                 self.handle_set_network_online_state(online);
@@ -3692,6 +3698,12 @@ impl ScriptThread {
         // This prunes any promises that are now no longer active due to this pipeline going away
         // or that have been dropped on other threads.
         LivePromiseReferences::expensive_prune_dropped_promises();
+        if std::env::var("FEATHER_ROOT_CENSUS").is_ok() {
+            eprintln!(
+                "[rootcensus] pipeline-exit {pipeline_id:?} live-promises={} (post-prune)",
+                LivePromiseReferences::live_promise_count()
+            );
+        }
 
         // Return the pages this pipeline freed to the OS: without an explicit
         // purge, jemalloc arenas retain them as dirty page cache until the
