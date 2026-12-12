@@ -14,6 +14,7 @@ use crate::dom::bindings::codegen::Bindings::SVGGradientElementBinding::SVGGradi
 use crate::dom::svg::svganimatedenumeration::SVGAnimatedEnumeration;
 use html5ever::local_name;
 use crate::dom::bindings::root::DomRoot;
+use crate::dom::svg::svganimatedtransformlist::SVGAnimatedTransformList;
 
 #[dom_struct]
 pub(crate) struct SVGGradientElement {
@@ -53,6 +54,11 @@ impl VirtualMethods for SVGGradientElement {
 }
 
 impl SVGGradientElementMethods<crate::DomTypeHolder> for SVGGradientElement {
+    /// <https://svgwg.org/svg2-draft/>
+    fn GradientTransform(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedTransformList> {
+        self.upcast::<SVGElement>().animated_transform_list(cx, &local_name!("gradientTransform"))
+    }
+
     /// <https://svgwg.org/svg2-draft/>
     fn GradientUnits(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedEnumeration> {
         self.upcast::<SVGElement>().animated_enumeration(cx, &local_name!("gradientUnits"), &[(1, "userSpaceOnUse"), (2, "objectBoundingBox")], 1)
