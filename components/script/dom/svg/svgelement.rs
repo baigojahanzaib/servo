@@ -40,6 +40,7 @@ use crate::dom::svg::svgellipseelement::SVGEllipseElement;
 use crate::dom::svg::svgimageelement::SVGImageElement;
 use crate::dom::svg::svgpathelement::SVGPathElement;
 use crate::dom::svg::svgrectelement::SVGRectElement;
+use crate::dom::svg::svganimatedstring::SVGAnimatedString;
 use crate::dom::svg::svgsvgelement::SVGSVGElement;
 use crate::dom::window::scrolling_box::{ScrollAxisState, ScrollRequirement};
 
@@ -48,6 +49,7 @@ pub(crate) struct SVGElement {
     element: Element,
     style_decl: MutNullableDom<CSSStyleProperties>,
     dataset: MutNullableDom<DOMStringMap>,
+    class_name: MutNullableDom<SVGAnimatedString>,
 }
 
 impl SVGElement {
@@ -69,6 +71,7 @@ impl SVGElement {
             element: Element::new_inherited_with_state(state, tag_name, ns!(svg), prefix, document),
             style_decl: Default::default(),
             dataset: Default::default(),
+            class_name: Default::default(),
         }
     }
 
@@ -311,6 +314,39 @@ impl SVGElementMethods<crate::DomTypeHolder> for SVGElement {
             &FocusableArea::Viewport,
             FocusTrigger::Script,
         );
+    }
+
+    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGElement__className>
+    fn ClassName(&self, cx: &mut JSContext) -> DomRoot<SVGAnimatedString> {
+        self.class_name.or_init(|| {
+            SVGAnimatedString::new_backed(
+                cx,
+                &self.owner_window(),
+                self.as_element(),
+                local_name!("class"),
+            )
+        })
+    }
+
+    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGElement__viewportElement>
+    fn GetViewportElement(&self) -> Option<DomRoot<SVGElement>> {
+        // Elements establishing a new viewport per SVG2 struct: svg, symbol,
+        // image and foreignObject.
+        self.upcast::<Node>()
+            .ancestors()
+            .filter_map(DomRoot::downcast::<Element>)
+            .filter(|element| {
+                element.namespace() == &ns!(svg)
+                    && matches!(
+                        element.local_name(),
+                        &local_name!("svg") |
+                            &local_name!("symbol") |
+                            &local_name!("image") |
+                            &local_name!("foreignObject")
+                    )
+            })
+            .filter_map(|element| DomRoot::downcast::<SVGElement>(element))
+            .next()
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-tabindex>
