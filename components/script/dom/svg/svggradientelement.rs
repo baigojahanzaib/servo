@@ -62,7 +62,7 @@ impl SVGGradientElementMethods<crate::DomTypeHolder> for SVGGradientElement {
 
     /// <https://svgwg.org/svg2-draft/>
     fn GradientUnits(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedEnumeration> {
-        self.upcast::<SVGElement>().animated_enumeration(cx, &local_name!("gradientUnits"), &[(1, "userSpaceOnUse"), (2, "objectBoundingBox")], 1)
+        self.upcast::<SVGElement>().animated_enumeration(cx, &local_name!("gradientUnits"), &[(1, "userSpaceOnUse"), (2, "objectBoundingBox")], 2)
     }
 
     /// <https://svgwg.org/svg2-draft/>

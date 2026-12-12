@@ -29,6 +29,7 @@ pub(crate) mod svgaelement;
 pub(crate) mod svgangle;
 pub(crate) mod svganimatedangle;
 pub(crate) mod svganimatedboolean;
+pub(crate) mod svgclippathelement;
 pub(crate) mod svganimatedenumeration;
 pub(crate) mod svganimatedinteger;
 pub(crate) mod svganimatedlength;

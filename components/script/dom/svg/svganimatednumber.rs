@@ -35,6 +35,70 @@ pub(crate) struct SVGAnimatedNumber {
     pair_index: Option<u8>,
 }
 
+
+/// Strict SVG `<number>` grammar: unlike Rust's float parser, a trailing
+/// dot is not valid and whitespace is not part of the production.
+fn parse_svg_number(text: &str) -> Option<f32> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+        i += 1;
+    }
+    let mut digits_before = 0;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+        digits_before += 1;
+    }
+    let mut digits_after = 0;
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+            digits_after += 1;
+        }
+    }
+    if digits_before == 0 && digits_after == 0 {
+        return None;
+    }
+    if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+        i += 1;
+        if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+            i += 1;
+        }
+        let exp_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == exp_start {
+            return None;
+        }
+    }
+    if i != bytes.len() {
+        return None;
+    }
+    text.parse::<f32>().ok()
+}
+
+/// Split a number-pair attribute on the SVG comma-wsp production; returns
+/// None if the whole attribute does not parse as one or two valid numbers.
+fn parse_number_pair(text: &str) -> Option<Vec<f32>> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let mut components = Vec::new();
+    for part in text.split([',', ' ', '\t', '\n', '\r']) {
+        if part.is_empty() {
+            continue;
+        }
+        components.push(parse_svg_number(part)?);
+    }
+    if components.is_empty() || components.len() > 2 {
+        return None;
+    }
+    Some(components)
+}
+
 impl SVGAnimatedNumber {
     pub(crate) fn new_inherited() -> SVGAnimatedNumber {
         SVGAnimatedNumber {
@@ -91,23 +155,22 @@ impl SVGAnimatedNumber {
             let text: &str = &text.str();
             let text = text.trim();
             if let Some(index) = self.pair_index {
-                let components: Vec<f32> = text
-                    .split([',', ' ', '\t', '\n'])
-                    .filter(|part| !part.is_empty())
-                    .filter_map(|part| part.parse::<f32>().ok())
-                    .collect();
-                let value = if components.len() == 1 {
-                    components[0]
-                } else {
-                    components.get(index as usize).copied().unwrap_or(self.default_value)
-                };
+                let value = parse_number_pair(text)
+                    .map(|components| {
+                        if components.len() == 1 {
+                            components[0]
+                        } else {
+                            components[index as usize]
+                        }
+                    })
+                    .unwrap_or(self.default_value);
                 *self.value.borrow_mut() = value;
                 return;
             }
             let parsed = if let Some(percent) = text.strip_suffix('%') {
-                percent.trim().parse::<f32>().ok().map(|v| v / 100.0)
+                parse_svg_number(percent.trim()).map(|v| v / 100.0)
             } else {
-                text.parse::<f32>().ok()
+                parse_svg_number(text)
             };
             *self.value.borrow_mut() = parsed.unwrap_or(self.default_value);
         }

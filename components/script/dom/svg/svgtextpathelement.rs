@@ -72,7 +72,7 @@ impl SVGTextPathElementMethods<crate::DomTypeHolder> for SVGTextPathElement {
 
     /// <https://svgwg.org/svg2-draft/>
     fn Spacing(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedEnumeration> {
-        self.upcast::<SVGElement>().animated_enumeration(cx, &local_name!("spacing"), &[(1, "auto"), (2, "exact")], 1)
+        self.upcast::<SVGElement>().animated_enumeration(cx, &local_name!("spacing"), &[(1, "auto"), (2, "exact")], 2)
     }
 
     /// <https://svgwg.org/svg2-draft/>
