@@ -123,4 +123,55 @@ impl SVGGeometryElementMethods<crate::DomTypeHolder> for SVGGeometryElement {
         );
         element.set_attribute(cx, &local_name!("d"), parsed);
     }
+    /// <https://svgwg.org/specs/paths/>
+    fn GetTotalLength(&self) -> script_bindings::num::Finite<f32> {
+        use script_bindings::num::Finite;
+        use crate::dom::svg::pathdata;
+        let element = self.upcast::<crate::dom::element::Element>();
+        let text = element.get_string_attribute(&local_name!("d"));
+        let text: &str = &text.str();
+        let (segments, _complete) = pathdata::parse_path_data(text);
+        Finite::new(pathdata::evaluate_path(&segments).total_length as f32).unwrap()
+    }
+
+    /// <https://svgwg.org/specs/paths/>
+    fn GetPointAtLength(
+        &self,
+        cx: &mut js::context::JSContext,
+        distance: script_bindings::num::Finite<f32>,
+    ) -> DomRoot<crate::dom::geometry::dompoint::DOMPoint> {
+        use crate::dom::svg::pathdata;
+        let element = self.upcast::<crate::dom::element::Element>();
+        let text = element.get_string_attribute(&local_name!("d"));
+        let text: &str = &text.str();
+        let (segments, _complete) = pathdata::parse_path_data(text);
+        let evaluated = pathdata::evaluate_path(&segments);
+        let (x, y) = pathdata::point_at_length(&evaluated, *distance as f64);
+        use crate::dom::node::node::NodeTraits;
+        let node: &crate::dom::node::Node = element.upcast();
+        let window = node.owner_window();
+        crate::dom::geometry::dompoint::DOMPoint::new(cx, window.upcast(), x, y, 0.0, 1.0)
+    }
+
+    /// <https://svgwg.org/specs/paths/>
+    fn GetPathSegmentAtLength(
+        &self,
+        distance: script_bindings::num::Finite<f32>,
+    ) -> Option<crate::dom::bindings::codegen::Bindings::SVGGeometryElementBinding::SVGPathSegment> {
+        use crate::dom::bindings::codegen::Bindings::SVGGeometryElementBinding::SVGPathSegment;
+        use crate::dom::bindings::str::DOMString;
+        use crate::dom::svg::pathdata;
+        let element = self.upcast::<crate::dom::element::Element>();
+        let text = element.get_string_attribute(&local_name!("d"));
+        let text: &str = &text.str();
+        let (segments, _complete) = pathdata::parse_path_data(text);
+        let evaluated = pathdata::evaluate_path(&segments);
+        let index = pathdata::segment_index_at_length(&evaluated, *distance as f64)?;
+        let segment = &segments[index];
+        Some(SVGPathSegment {
+            type_: DOMString::from(segment.command.to_string()),
+            values: segment.values.clone(),
+        })
+    }
+
 }
