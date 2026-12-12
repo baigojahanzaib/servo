@@ -2,6 +2,29 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+pub(crate) mod svgfilterelement;
+pub(crate) mod svgfeblendelement;
+pub(crate) mod svgfecolormatrixelement;
+pub(crate) mod svgfecomponenttransferelement;
+pub(crate) mod svgfecompositeelement;
+pub(crate) mod svgfeconvolvematrixelement;
+pub(crate) mod svgfediffuselightingelement;
+pub(crate) mod svgfedisplacementmapelement;
+pub(crate) mod svgfedistantlightelement;
+pub(crate) mod svgfedropshadowelement;
+pub(crate) mod svgfefloodelement;
+pub(crate) mod svgfegaussianblurelement;
+pub(crate) mod svgfeimageelement;
+pub(crate) mod svgfemergeelement;
+pub(crate) mod svgfemergenodeelement;
+pub(crate) mod svgfemorphologyelement;
+pub(crate) mod svgfeoffsetelement;
+pub(crate) mod svgfepointlightelement;
+pub(crate) mod svgfespecularlightingelement;
+pub(crate) mod svgfespotlightelement;
+pub(crate) mod svgfetileelement;
+pub(crate) mod svgfeturbulenceelement;
+pub(crate) mod svgcomponenttransferfunctionelement;
 pub(crate) mod svgaelement;
 pub(crate) mod svgangle;
 pub(crate) mod svganimatedangle;

@@ -29,6 +29,10 @@ pub(crate) struct SVGAnimatedNumber {
     #[no_trace]
     backing_attribute: Option<LocalName>,
     default_value: f32,
+    /// For number-pair attributes (e.g. baseFrequencyX/baseFrequencyY sharing
+    /// the `baseFrequency` content attribute): which component this object
+    /// reflects.
+    pair_index: Option<u8>,
 }
 
 impl SVGAnimatedNumber {
@@ -39,6 +43,7 @@ impl SVGAnimatedNumber {
             backing_element: None,
             backing_attribute: None,
             default_value: 0.0,
+            pair_index: None,
         }
     }
 }
@@ -54,6 +59,17 @@ impl SVGAnimatedNumber {
         attribute: LocalName,
         default_value: f32,
     ) -> DomRoot<SVGAnimatedNumber> {
+        Self::new_backed_pair(cx, global, element, attribute, default_value, None)
+    }
+
+    pub(crate) fn new_backed_pair(
+        cx: &mut JSContext,
+        global: &GlobalScope,
+        element: &Element,
+        attribute: LocalName,
+        default_value: f32,
+        pair_index: Option<u8>,
+    ) -> DomRoot<SVGAnimatedNumber> {
         reflect_dom_object_with_proto(
             cx,
             Box::new(SVGAnimatedNumber {
@@ -62,6 +78,7 @@ impl SVGAnimatedNumber {
                 backing_element: Some(Dom::from_ref(element)),
                 backing_attribute: Some(attribute),
                 default_value,
+                pair_index,
             }),
             global,
             None,
@@ -73,6 +90,20 @@ impl SVGAnimatedNumber {
             let text = element.get_string_attribute(attribute);
             let text: &str = &text.str();
             let text = text.trim();
+            if let Some(index) = self.pair_index {
+                let components: Vec<f32> = text
+                    .split([',', ' ', '\t', '\n'])
+                    .filter(|part| !part.is_empty())
+                    .filter_map(|part| part.parse::<f32>().ok())
+                    .collect();
+                let value = if components.len() == 1 {
+                    components[0]
+                } else {
+                    components.get(index as usize).copied().unwrap_or(self.default_value)
+                };
+                *self.value.borrow_mut() = value;
+                return;
+            }
             let parsed = if let Some(percent) = text.strip_suffix('%') {
                 percent.trim().parse::<f32>().ok().map(|v| v / 100.0)
             } else {
@@ -85,7 +116,23 @@ impl SVGAnimatedNumber {
     fn write_back(&self, cx: &mut JSContext) {
         if let (Some(element), Some(attribute)) = (&self.backing_element, &self.backing_attribute) {
             let value = *self.value.borrow();
-            let serialized = DOMString::from(format!("{}", value));
+            let serialized = if let Some(index) = self.pair_index {
+                let text = element.get_string_attribute(attribute);
+                let text: &str = &text.str();
+                let mut components: Vec<f32> = text
+                    .trim()
+                    .split([',', ' ', '\t', '\n'])
+                    .filter(|part| !part.is_empty())
+                    .filter_map(|part| part.parse::<f32>().ok())
+                    .collect();
+                while components.len() < 2 {
+                    components.push(if components.len() == 1 { components[0] } else { 0.0 });
+                }
+                components[index as usize] = value;
+                DOMString::from(format!("{} {}", components[0], components[1]))
+            } else {
+                DOMString::from(format!("{}", value))
+            };
             let parsed = element.parse_attribute(&html5ever::ns!(), attribute, serialized);
             element.set_attribute(cx, attribute, parsed);
         }

@@ -70,7 +70,7 @@ pub(crate) struct SVGElement {
     >,
     animated_numbers: script_bindings::cell::DomRefCell<
         Vec<(
-            crate::dom::bindings::trace::NoTrace<html5ever::LocalName>,
+            crate::dom::bindings::trace::NoTrace<(html5ever::LocalName, Option<u8>)>,
             Dom<crate::dom::svg::svganimatednumber::SVGAnimatedNumber>,
         )>,
     >,
@@ -463,26 +463,50 @@ impl SVGElement {
         attribute: &html5ever::LocalName,
         default_value: f32,
     ) -> DomRoot<crate::dom::svg::svganimatednumber::SVGAnimatedNumber> {
+        self.animated_number_impl(cx, attribute, default_value, None)
+    }
+
+    /// Like `animated_number`, but for one component of a number-pair content
+    /// attribute (e.g. baseFrequencyX reflecting the first number of
+    /// `baseFrequency`).
+    pub(crate) fn animated_number_pair(
+        &self,
+        cx: &mut js::context::JSContext,
+        attribute: &html5ever::LocalName,
+        default_value: f32,
+        pair_index: u8,
+    ) -> DomRoot<crate::dom::svg::svganimatednumber::SVGAnimatedNumber> {
+        self.animated_number_impl(cx, attribute, default_value, Some(pair_index))
+    }
+
+    fn animated_number_impl(
+        &self,
+        cx: &mut js::context::JSContext,
+        attribute: &html5ever::LocalName,
+        default_value: f32,
+        pair_index: Option<u8>,
+    ) -> DomRoot<crate::dom::svg::svganimatednumber::SVGAnimatedNumber> {
         if let Some((_, existing)) = self
             .animated_numbers
             .borrow()
             .iter()
-            .find(|(name, _)| name.0 == *attribute)
+            .find(|(name, _)| name.0 == (attribute.clone(), pair_index))
         {
             return DomRoot::from_ref(&**existing);
         }
         let window = self.owner_window();
-        let animated = crate::dom::svg::svganimatednumber::SVGAnimatedNumber::new_backed(
+        let animated = crate::dom::svg::svganimatednumber::SVGAnimatedNumber::new_backed_pair(
             cx,
             window.upcast(),
             self.as_element(),
             attribute.clone(),
             default_value,
+            pair_index,
         );
         self.animated_numbers
             .borrow_mut()
             .push((
-                crate::dom::bindings::trace::NoTrace(attribute.clone()),
+                crate::dom::bindings::trace::NoTrace((attribute.clone(), pair_index)),
                 Dom::from_ref(&*animated),
             ));
         animated
