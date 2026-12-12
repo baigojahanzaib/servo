@@ -21,6 +21,28 @@ pub(crate) struct SVGAnimatedNumberList {
 }
 
 impl SVGAnimatedNumberList {
+    /// Create an animated list whose values are backed by an element
+    /// attribute, per SVG2 reflection.
+    pub(crate) fn new_backed(
+        cx: &mut JSContext,
+        global: &GlobalScope,
+        element: &crate::dom::element::Element,
+        attribute: html5ever::LocalName,
+    ) -> DomRoot<SVGAnimatedNumberList> {
+        let base_val = SVGNumberList::new_backed(cx, global, element, attribute.clone());
+        let anim_val = SVGNumberList::new_backed(cx, global, element, attribute);
+        reflect_dom_object_with_proto(
+            cx,
+            Box::new(SVGAnimatedNumberList {
+                reflector_: Reflector::new(),
+                base_val: Dom::from_ref(&*base_val),
+                anim_val: Dom::from_ref(&*anim_val),
+            }),
+            global,
+            None,
+        )
+    }
+
     pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope) -> DomRoot<SVGAnimatedNumberList> {
         let base_val = SVGNumberList::new_inherited();
         let anim_val = SVGNumberList::new_inherited();
