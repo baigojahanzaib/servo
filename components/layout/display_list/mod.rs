@@ -2159,6 +2159,31 @@ impl<'a> BuilderForBoxFragment<'a> {
 
         let column_break = column_style.column_rule_break;
         let row_break = column_style.row_rule_break;
+        let _ = insets_initial;
+
+        // Resolve an inset longhand to a signed inward offset. overlap-join
+        // extends junction endpoints into the junction by half the crossing
+        // gap width plus half the crossing rule width, and is zero at caps.
+        let resolve_grid_inset = |
+            value: &style::values::computed::column::GapRuleInsetValue,
+            crossing_basis: Au,
+            crossing_rule_width: Au,
+            is_junction_endpoint: bool,
+        | -> Au {
+            use style::values::generics::gap_rule::GenericGapRuleInsetValue;
+            match value {
+                GenericGapRuleInsetValue::OverlapJoin => {
+                    if is_junction_endpoint {
+                        -(crossing_basis + crossing_rule_width) / 2
+                    } else {
+                        Au::zero()
+                    }
+                },
+                GenericGapRuleInsetValue::LengthPercentage(lp) => {
+                    lp.to_used_value(crossing_basis)
+                },
+            }
+        };
 
         // Column rules: vertical rules in column gutters. The gutter between
         // track `track_index` and `track_index + 1` corresponds to 1-indexed
@@ -2193,7 +2218,7 @@ impl<'a> BuilderForBoxFragment<'a> {
             // extend one gap width beyond the item's edges, per the spec's
             // endpoint creation at `distance` before and after spanning
             // items; the representative gap width is the first gutter's.
-            let suppress = insets_initial && !matches!(column_break, style::values::computed::column::GapRuleBreak::None);
+            let suppress = !matches!(column_break, style::values::computed::column::GapRuleBreak::None);
             let row_gap_width = row_gutter_intervals
                 .first()
                 .map(|(start, end)| end - start)
@@ -2215,23 +2240,94 @@ impl<'a> BuilderForBoxFragment<'a> {
             };
 
             // Intersection breaking: perpendicular gutters break the rule.
-            if insets_initial && matches!(column_break, style::values::computed::column::GapRuleBreak::Intersection) {
+            if matches!(column_break, style::values::computed::column::GapRuleBreak::Intersection) {
                 blocks.extend(row_gutter_intervals.iter().copied());
             }
 
             let pieces = subtract_intervals(extent_start, extent_end, &mut blocks);
             let center_x = (*gap_start + *gap_end) / 2.0;
             let width_px = width.to_f32_px();
-            for (piece_start, piece_end) in pieces {
+            // Endpoint insets: endpoints coinciding with a perpendicular row
+            // gutter edge sit at junction positions — junction endpoints when
+            // that gutter's row rule is painted, caps otherwise — with the
+            // gutter width as percentage basis. All other endpoints (extent
+            // edges, spanning-item suppression edges) are caps with zero
+            // basis.
+            let endpoint_inset = |position: f32, is_start: bool| -> f32 {
+                let cap_value = if is_start {
+                    &column_style.column_rule_inset_cap_start
+                } else {
+                    &column_style.column_rule_inset_cap_end
+                };
+                let junction_value = if is_start {
+                    &column_style.column_rule_inset_junction_start
+                } else {
+                    &column_style.column_rule_inset_junction_end
+                };
+                let junction = row_gutter_intervals.iter().enumerate().find(|(_, (start, end))| {
+                    (position - *start).abs() < 0.5 || (position - *end).abs() < 0.5
+                });
+                if let Some((row_ordinal, (start, end))) = junction {
+                    let crossing_width = resolve_gap_rule_value(
+                        &column_style.row_rule_width,
+                        row_ordinal,
+                        row_gutter_intervals.len(),
+                    );
+                    let crossing_style = resolve_gap_rule_value(
+                        &column_style.row_rule_style,
+                        row_ordinal,
+                        row_gutter_intervals.len(),
+                    );
+                    let crossing_painted = matches!(crossing_width, Some(width) if width > Au::zero()) &&
+                        matches!(crossing_style, Some(rule_style) if !matches!(
+                            rule_style,
+                            BorderStyle::None | BorderStyle::Hidden
+                        ));
+                    // An endpoint is a junction endpoint when any other
+                    // painted segment also touches the junction — either the
+                    // crossing rule, or this same rule continuing on the
+                    // other side of the gutter (the collinear pieces created
+                    // by intersection breaking meet at the junction).
+                    let at_gutter_start = (position - *start).abs() < 0.5;
+                    let at_gutter_end = (position - *end).abs() < 0.5;
+                    // The rule continues collinearly across the gutter when
+                    // a piece exists on the other side: for an endpoint at
+                    // the gutter's end edge (this piece lies after the
+                    // gutter) that is a piece ending at the gutter's start
+                    // edge, and vice versa.
+                    let collinear_continues = pieces.iter().any(|(piece_start, piece_end)| {
+                        (at_gutter_end && (*piece_end - *start).abs() < 0.5) ||
+                            (at_gutter_start && (*piece_start - *end).abs() < 0.5)
+                    });
+                    let is_junction = crossing_painted || collinear_continues;
+                    let basis = Au::from_f32_px(end - start);
+                    let crossing_rule_width = if crossing_painted {
+                        crossing_width.unwrap_or_else(Au::zero)
+                    } else {
+                        Au::zero()
+                    };
+                    let value = if is_junction { junction_value } else { cap_value };
+                    resolve_grid_inset(value, basis, crossing_rule_width, is_junction).to_f32_px()
+                } else {
+                    resolve_grid_inset(cap_value, Au::zero(), Au::zero(), false).to_f32_px()
+                }
+            };
+            for (piece_start, piece_end) in pieces.iter().copied() {
+                let mut adjusted_start = piece_start + endpoint_inset(piece_start, true);
+                let mut adjusted_end = piece_end - endpoint_inset(piece_end, false);
+                if adjusted_end < adjusted_start {
+                    adjusted_end = adjusted_start;
+                }
+                let _ = &mut adjusted_start;
                 column_segments.push(SpecificFlexGapSegment {
                     rect: LogicalRect {
                         start_corner: LogicalVec2 {
                             inline: Au::from_f32_px(center_x - width_px / 2.0) - content_offset_x,
-                            block: Au::from_f32_px(piece_start) - content_offset_y,
+                            block: Au::from_f32_px(adjusted_start) - content_offset_y,
                         },
                         size: LogicalVec2 {
                             inline: width,
-                            block: Au::from_f32_px(piece_end - piece_start),
+                            block: Au::from_f32_px(adjusted_end - adjusted_start),
                         },
                     },
                     color: color.clone(),
@@ -2262,7 +2358,7 @@ impl<'a> BuilderForBoxFragment<'a> {
             };
 
             let gutter_line = (ordinal + 2) as u16;
-            let suppress = insets_initial && !matches!(row_break, style::values::computed::column::GapRuleBreak::None);
+            let suppress = !matches!(row_break, style::values::computed::column::GapRuleBreak::None);
             let column_gap_width = column_gutter_intervals
                 .first()
                 .map(|(start, end)| end - start)
@@ -2283,22 +2379,81 @@ impl<'a> BuilderForBoxFragment<'a> {
                 Vec::new()
             };
 
-            if insets_initial && matches!(row_break, style::values::computed::column::GapRuleBreak::Intersection) {
+            if matches!(row_break, style::values::computed::column::GapRuleBreak::Intersection) {
                 blocks.extend(column_gutter_intervals.iter().copied());
             }
 
             let pieces = subtract_intervals(extent_start, extent_end, &mut blocks);
             let center_y = (*gap_start + *gap_end) / 2.0;
             let width_px = width.to_f32_px();
-            for (piece_start, piece_end) in pieces {
+            // Endpoint insets, symmetric to the column-rule handling:
+            // junction positions are the perpendicular column gutter edges.
+            let endpoint_inset = |position: f32, is_start: bool| -> f32 {
+                let cap_value = if is_start {
+                    &column_style.row_rule_inset_cap_start
+                } else {
+                    &column_style.row_rule_inset_cap_end
+                };
+                let junction_value = if is_start {
+                    &column_style.row_rule_inset_junction_start
+                } else {
+                    &column_style.row_rule_inset_junction_end
+                };
+                let junction = column_gutter_intervals.iter().enumerate().find(
+                    |(_, (start, end))| {
+                        (position - *start).abs() < 0.5 || (position - *end).abs() < 0.5
+                    },
+                );
+                if let Some((column_ordinal, (start, end))) = junction {
+                    let crossing_width = resolve_gap_rule_value(
+                        &column_style.column_rule_width,
+                        column_ordinal,
+                        column_gutter_intervals.len(),
+                    );
+                    let crossing_style = resolve_gap_rule_value(
+                        &column_style.column_rule_style,
+                        column_ordinal,
+                        column_gutter_intervals.len(),
+                    );
+                    let crossing_painted = matches!(crossing_width, Some(width) if width > Au::zero()) &&
+                        matches!(crossing_style, Some(rule_style) if !matches!(
+                            rule_style,
+                            BorderStyle::None | BorderStyle::Hidden
+                        ));
+                    let at_gutter_start = (position - *start).abs() < 0.5;
+                    let at_gutter_end = (position - *end).abs() < 0.5;
+                    let collinear_continues = pieces.iter().any(|(piece_start, piece_end)| {
+                        (at_gutter_end && (*piece_end - *start).abs() < 0.5) ||
+                            (at_gutter_start && (*piece_start - *end).abs() < 0.5)
+                    });
+                    let is_junction = crossing_painted || collinear_continues;
+                    let basis = Au::from_f32_px(end - start);
+                    let crossing_rule_width = if crossing_painted {
+                        crossing_width.unwrap_or_else(Au::zero)
+                    } else {
+                        Au::zero()
+                    };
+                    let value = if is_junction { junction_value } else { cap_value };
+                    resolve_grid_inset(value, basis, crossing_rule_width, is_junction).to_f32_px()
+                } else {
+                    resolve_grid_inset(cap_value, Au::zero(), Au::zero(), false).to_f32_px()
+                }
+            };
+            for (piece_start, piece_end) in pieces.iter().copied() {
+                let mut adjusted_start = piece_start + endpoint_inset(piece_start, true);
+                let mut adjusted_end = piece_end - endpoint_inset(piece_end, false);
+                if adjusted_end < adjusted_start {
+                    adjusted_end = adjusted_start;
+                }
+                let _ = &mut adjusted_start;
                 row_segments.push(SpecificFlexGapSegment {
                     rect: LogicalRect {
                         start_corner: LogicalVec2 {
-                            inline: Au::from_f32_px(piece_start) - content_offset_x,
+                            inline: Au::from_f32_px(adjusted_start) - content_offset_x,
                             block: Au::from_f32_px(center_y - width_px / 2.0) - content_offset_y,
                         },
                         size: LogicalVec2 {
-                            inline: Au::from_f32_px(piece_end - piece_start),
+                            inline: Au::from_f32_px(adjusted_end - adjusted_start),
                             block: width,
                         },
                     },
