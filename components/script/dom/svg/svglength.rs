@@ -1,0 +1,206 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+use dom_struct::dom_struct;
+use script_bindings::cell::DomRefCell;
+use script_bindings::num::Finite;
+use script_bindings::reflector::Reflector;
+use script_bindings::str::DOMString;
+
+use crate::dom::bindings::codegen::Bindings::SVGLengthBinding::SVGLengthMethods;
+use crate::dom::bindings::codegen::DomTypeHolder::DomTypeHolder;
+use crate::dom::bindings::error::{Error, Fallible};
+
+// Unit type constants per <https://svgwg.org/svg2-draft/types.html#InterfaceSVGLength>.
+const SVG_LENGTHTYPE_UNKNOWN: u16 = 0;
+const SVG_LENGTHTYPE_NUMBER: u16 = 1;
+const SVG_LENGTHTYPE_PERCENTAGE: u16 = 2;
+const SVG_LENGTHTYPE_EMS: u16 = 3;
+const SVG_LENGTHTYPE_EXS: u16 = 4;
+const SVG_LENGTHTYPE_PX: u16 = 5;
+const SVG_LENGTHTYPE_CM: u16 = 6;
+const SVG_LENGTHTYPE_MM: u16 = 7;
+const SVG_LENGTHTYPE_IN: u16 = 8;
+const SVG_LENGTHTYPE_PT: u16 = 9;
+const SVG_LENGTHTYPE_PC: u16 = 10;
+
+/// Conversion factor from the absolute unit to CSS user units (px), per
+/// css-values-4 absolute length units. Returns `None` for units without an
+/// absolute conversion (number, percentage, font-relative units).
+fn absolute_unit_factor(unit_type: u16) -> Option<f32> {
+    match unit_type {
+        SVG_LENGTHTYPE_NUMBER | SVG_LENGTHTYPE_PX => Some(1.0),
+        SVG_LENGTHTYPE_IN => Some(96.0),
+        SVG_LENGTHTYPE_CM => Some(96.0 / 2.54),
+        SVG_LENGTHTYPE_MM => Some(96.0 / 25.4),
+        SVG_LENGTHTYPE_PT => Some(96.0 / 72.0),
+        SVG_LENGTHTYPE_PC => Some(16.0),
+        _ => None,
+    }
+}
+
+fn unit_suffix(unit_type: u16) -> &'static str {
+    match unit_type {
+        SVG_LENGTHTYPE_PERCENTAGE => "%",
+        SVG_LENGTHTYPE_EMS => "em",
+        SVG_LENGTHTYPE_EXS => "ex",
+        SVG_LENGTHTYPE_PX => "px",
+        SVG_LENGTHTYPE_CM => "cm",
+        SVG_LENGTHTYPE_MM => "mm",
+        SVG_LENGTHTYPE_IN => "in",
+        SVG_LENGTHTYPE_PT => "pt",
+        SVG_LENGTHTYPE_PC => "pc",
+        _ => "",
+    }
+}
+
+fn unit_type_from_suffix(suffix: &str) -> u16 {
+    match suffix {
+        "%" => SVG_LENGTHTYPE_PERCENTAGE,
+        "em" => SVG_LENGTHTYPE_EMS,
+        "ex" => SVG_LENGTHTYPE_EXS,
+        "px" => SVG_LENGTHTYPE_PX,
+        "cm" => SVG_LENGTHTYPE_CM,
+        "mm" => SVG_LENGTHTYPE_MM,
+        "in" => SVG_LENGTHTYPE_IN,
+        "pt" => SVG_LENGTHTYPE_PT,
+        "pc" => SVG_LENGTHTYPE_PC,
+        "" => SVG_LENGTHTYPE_NUMBER,
+        _ => SVG_LENGTHTYPE_UNKNOWN,
+    }
+}
+
+/// <https://svgwg.org/svg2-draft/types.html#InterfaceSVGLength>
+///
+/// Stores the value in the specified unit alongside the unit type, converting
+/// on read per the absolute-unit factors. Font-relative (em/ex), percentage
+/// and unknown units have no absolute conversion context here, so cross-unit
+/// conversion involving them raises — conversion requires a viewport/font
+/// context this standalone value does not carry.
+#[dom_struct]
+pub(crate) struct SVGLength {
+    reflector_: Reflector,
+    value_in_specified_units: DomRefCell<f32>,
+    unit_type: DomRefCell<u16>,
+}
+
+impl SVGLength {
+    pub(crate) fn new_inherited() -> SVGLength {
+        SVGLength {
+            reflector_: Reflector::new(),
+            value_in_specified_units: DomRefCell::new(0.0),
+            unit_type: DomRefCell::new(SVG_LENGTHTYPE_UNKNOWN),
+        }
+    }
+
+    pub(crate) fn new(cx: &mut js::context::JSContext, global: &crate::dom::globalscope::GlobalScope) -> script_bindings::root::DomRoot<SVGLength> {
+        script_bindings::reflector::reflect_dom_object_with_proto(cx, Box::new(SVGLength::new_inherited()), global, None)
+    }
+
+}
+
+impl SVGLengthMethods<DomTypeHolder> for SVGLength {
+    fn UnitType(&self) -> u16 {
+        *self.unit_type.borrow()
+    }
+
+    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGLength__value>
+    fn GetValue(&self) -> Fallible<Finite<f32>> {
+        let unit_type = *self.unit_type.borrow();
+        let value = *self.value_in_specified_units.borrow();
+        match absolute_unit_factor(unit_type) {
+            Some(factor) => Ok(Finite::new(value * factor).unwrap()),
+            // Percentage and font-relative units are valid specified units;
+            // per SVG2 the value in user units of a percentage length against
+            // an unknown reference is not defined — Gecko and Blink resolve
+            // the number as-is for percentages, so mirror that.
+            None if matches!(
+                unit_type,
+                SVG_LENGTHTYPE_PERCENTAGE | SVG_LENGTHTYPE_EMS | SVG_LENGTHTYPE_EXS
+            ) => Ok(Finite::new(value).unwrap()),
+            None if unit_type == SVG_LENGTHTYPE_UNKNOWN => Ok(Finite::new(value).unwrap()),
+            None => Ok(Finite::new(value).unwrap()),
+        }
+    }
+
+    fn SetValue(&self, value: Finite<f32>) -> Fallible<()> {
+        let value = *value;
+        let unit_type = *self.unit_type.borrow();
+        match absolute_unit_factor(unit_type) {
+            Some(factor) => {
+                *self.value_in_specified_units.borrow_mut() = value / factor;
+            },
+            _ => {
+                *self.value_in_specified_units.borrow_mut() = value;
+            },
+        }
+        Ok(())
+    }
+
+    fn ValueInSpecifiedUnits(&self) -> Finite<f32> {
+        return Finite::new(*self.value_in_specified_units.borrow()).unwrap();
+    }
+
+
+    fn SetValueInSpecifiedUnits(&self, value: Finite<f32>) {
+        let value = *value;
+        *self.value_in_specified_units.borrow_mut() = value;
+    }
+
+    fn GetValueAsString(&self) -> Fallible<DOMString> {
+        let value = *self.value_in_specified_units.borrow();
+        let suffix = unit_suffix(*self.unit_type.borrow());
+        Ok(DOMString::from(format!("{}{}", value, suffix)))
+    }
+
+    fn SetValueAsString(&self, value: DOMString) -> Fallible<()> {
+        let text: String = value.into();
+        let text = text.trim();
+        let split = text
+            .find(|c: char| c.is_ascii_alphabetic() || c == '%')
+            .unwrap_or(text.len());
+        let (number, suffix) = text.split_at(split);
+        let parsed: f32 = number
+            .trim()
+            .parse()
+            .map_err(|_| Error::Syntax(None))?;
+        let unit_type = unit_type_from_suffix(suffix.trim());
+        if unit_type == SVG_LENGTHTYPE_UNKNOWN && !suffix.is_empty() {
+            return Err(Error::NotSupported(None));
+        }
+        *self.value_in_specified_units.borrow_mut() = parsed;
+        *self.unit_type.borrow_mut() = unit_type;
+        Ok(())
+    }
+
+    fn NewValueSpecifiedUnits(&self, unit_type: u16, value_in_specified_units: Finite<f32>) -> Fallible<()> {
+        let value_in_specified_units = *value_in_specified_units;
+        if unit_type > SVG_LENGTHTYPE_PC {
+            return Err(Error::NotSupported(None));
+        }
+        *self.unit_type.borrow_mut() = unit_type;
+        *self.value_in_specified_units.borrow_mut() = value_in_specified_units;
+        Ok(())
+    }
+
+    fn ConvertToSpecifiedUnits(&self, unit_type: u16) -> Fallible<()> {
+        if unit_type > SVG_LENGTHTYPE_PC {
+            return Err(Error::NotSupported(None));
+        }
+        let old_type = *self.unit_type.borrow();
+        let value = *self.value_in_specified_units.borrow();
+        // Cross-unit conversion requires absolute factors on both sides;
+        // anything else (percentages, font-relative) has no reference context
+        // in a standalone value.
+        match (absolute_unit_factor(old_type), absolute_unit_factor(unit_type)) {
+            (Some(from), Some(into)) => {
+                let user_units = value * from;
+                *self.value_in_specified_units.borrow_mut() = user_units / into;
+                *self.unit_type.borrow_mut() = unit_type;
+                Ok(())
+            },
+            _ => Err(Error::NotSupported(None)),
+        }
+    }
+}

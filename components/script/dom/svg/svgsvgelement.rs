@@ -20,6 +20,7 @@ use style::parser::ParserContext;
 use style::str::char_is_whitespace;
 use style::stylesheets::Origin;
 use style::values::specified::LengthPercentage;
+use script_bindings::num::Finite;
 use style_traits::ParsingMode;
 use stylo_atoms::Atom;
 use uuid::Uuid;
@@ -28,6 +29,7 @@ use xml5ever::serialize::TraversalScope;
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 use crate::dom::bindings::codegen::Bindings::SVGSVGElementBinding::SVGSVGElementMethods;
+use crate::dom::bindings::codegen::Bindings::SVGTransformBinding::SVGTransformMethods;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::reflector::DomGlobal;
 use crate::dom::bindings::root::{DomRoot, LayoutDom};
@@ -45,7 +47,11 @@ use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{
     ChildrenMutation, CloneChildrenFlag, Node, NodeDamage, NodeTraits, UnbindContext,
 };
+use crate::dom::svg::svgangle::SVGAngle;
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
+use crate::dom::svg::svglength::SVGLength;
+use crate::dom::svg::svgnumber::SVGNumber;
+use crate::dom::svg::svgtransform::SVGTransform;
 use crate::dom::svg::svguseelement::SVGUseElement;
 
 thread_local! {
@@ -76,6 +82,15 @@ pub(crate) struct SVGSVGElement {
     /// layout keep painting the previous rasterization and skip re-rasterization
     /// when the new serialization is identical.
     needs_reserialization: Cell<bool>,
+    /// SVG document timeline state, per
+    /// <https://svgwg.org/svg2-draft/struct.html#svg-document-timeline>.
+    /// The epoch is the element's creation instant — with no SMIL support the
+    /// timeline drives nothing yet, so the sub-second skew against document
+    /// load is presently unobservable.
+    timeline_epoch: std::cell::Cell<std::time::Instant>,
+    timeline_base: Cell<f64>,
+    timeline_offset: Cell<f64>,
+    timeline_paused: Cell<bool>,
     /// Reentrancy guard: serialization reads computed styles, which can flush
     /// layout synchronously and re-enter serialization for the same element.
     serialization_in_progress: Cell<bool>,
@@ -94,6 +109,10 @@ impl SVGSVGElement {
             cached_serialized_data_url: Default::default(),
             needs_reserialization: Cell::new(true),
             serialization_in_progress: Cell::new(false),
+            timeline_epoch: std::cell::Cell::new(std::time::Instant::now()),
+            timeline_base: Cell::new(0.0),
+            timeline_offset: Cell::new(0.0),
+            timeline_paused: Cell::new(false),
         }
     }
 
@@ -111,6 +130,17 @@ impl SVGSVGElement {
             document,
             proto,
         )
+    }
+
+    /// Current SVG document timeline reading in seconds, honoring the pause
+    /// state per <https://svgwg.org/svg2-draft/struct.html#svg-document-timeline>.
+    fn current_timeline_time(&self) -> f64 {
+        if self.timeline_paused.get() {
+            self.timeline_offset.get()
+        } else {
+            self.timeline_offset.get() + self.timeline_epoch.get().elapsed().as_secs_f64()
+                - self.timeline_base.get()
+        }
     }
 
     pub(crate) fn serialize_and_cache_subtree(&self, cx: &mut js::context::JSContext) -> bool {
@@ -500,6 +530,103 @@ impl SVGSVGElementMethods<crate::DomTypeHolder> for SVGSVGElement {
     /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__createSVGRect>
     fn CreateSVGRect(&self, cx: &mut JSContext) -> DomRoot<DOMRect> {
         DOMRect::new(cx, &self.global(), 0.0, 0.0, 0.0, 0.0)
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__createSVGNumber>
+    fn CreateSVGNumber(&self, cx: &mut JSContext) -> DomRoot<SVGNumber> {
+        SVGNumber::new(cx, &self.global())
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__createSVGLength>
+    fn CreateSVGLength(&self, cx: &mut JSContext) -> DomRoot<SVGLength> {
+        SVGLength::new(cx, &self.global())
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__createSVGAngle>
+    fn CreateSVGAngle(&self, cx: &mut JSContext) -> DomRoot<SVGAngle> {
+        SVGAngle::new(cx, &self.global())
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__createSVGTransform>
+    fn CreateSVGTransform(&self, cx: &mut JSContext) -> DomRoot<SVGTransform> {
+        SVGTransform::new(cx, &self.global())
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__createSVGTransformFromMatrix>
+    fn CreateSVGTransformFromMatrix(
+        &self,
+        cx: &mut JSContext,
+        matrix: &crate::dom::bindings::codegen::Bindings::DOMMatrixBinding::DOMMatrix2DInit,
+    ) -> DomRoot<SVGTransform> {
+        let transform = SVGTransform::new(cx, &self.global());
+        transform.SetMatrix(matrix);
+        transform
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__deselectAll>
+    fn DeselectAll(&self) {
+        // Selection in SVG content is not yet implemented; per spec this
+        // unselects any selected content, which is a no-op when nothing can
+        // be selected.
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__pauseAnimations>
+    fn PauseAnimations(&self) {
+        if !self.timeline_paused.get() {
+            self.timeline_offset.set(self.current_timeline_time());
+            self.timeline_paused.set(true);
+        }
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__unpauseAnimations>
+    fn UnpauseAnimations(&self) {
+        if self.timeline_paused.get() {
+            self.timeline_base
+                .set(self.timeline_epoch.get().elapsed().as_secs_f64());
+            self.timeline_paused.set(false);
+        }
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__animationsPaused>
+    fn AnimationsPaused(&self) -> bool {
+        self.timeline_paused.get()
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__getCurrentTime>
+    fn GetCurrentTime(&self) -> Finite<f32> {
+        Finite::new(self.current_timeline_time() as f32).unwrap()
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__setCurrentTime>
+    fn SetCurrentTime(&self, seconds: Finite<f32>) {
+        // Seeking adjusts the offset so that the running timeline reads the
+        // requested time from this point forward.
+        self.timeline_paused.set(false);
+        self.timeline_base
+            .set(self.timeline_epoch.get().elapsed().as_secs_f64());
+        self.timeline_offset.set(*seconds as f64);
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__suspendRedraw>
+    fn SuspendRedraw(&self, _max_wait_milliseconds: u32) -> u32 {
+        // Deprecated no-op kept for compatibility; per spec the return value
+        // is an arbitrary nonzero handle.
+        1
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__unsuspendRedraw>
+    fn UnsuspendRedraw(&self, _suspend_handle_id: u32) {
+        // Deprecated no-op.
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__unsuspendRedrawAll>
+    fn UnsuspendRedrawAll(&self) {
+        // Deprecated no-op.
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__forceRedraw>
+    fn ForceRedraw(&self) {
+        // Deprecated no-op: rendering is continuous.
     }
 
     /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__getElementById>
