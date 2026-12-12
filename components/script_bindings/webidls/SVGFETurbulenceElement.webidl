@@ -21,4 +21,5 @@ interface SVGFETurbulenceElement : SVGElement {
   [SameObject] readonly attribute SVGAnimatedNumber seed;
   [SameObject] readonly attribute SVGAnimatedEnumeration type;
   [SameObject] readonly attribute SVGAnimatedEnumeration stitchTiles;
+  [SameObject] readonly attribute SVGAnimatedInteger numOctaves;
 };

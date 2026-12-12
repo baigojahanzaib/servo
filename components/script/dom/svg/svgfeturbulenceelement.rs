@@ -16,6 +16,7 @@ use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::svg::svgelement::SVGElement;
 use crate::dom::svg::svganimatedenumeration::SVGAnimatedEnumeration;
 use crate::dom::svg::svganimatedlength::SVGAnimatedLength;
+use crate::dom::svg::svganimatedinteger::SVGAnimatedInteger;
 use crate::dom::svg::svganimatednumber::SVGAnimatedNumber;
 use crate::dom::svg::svganimatedstring::SVGAnimatedString;
 
@@ -58,6 +59,11 @@ impl VirtualMethods for SVGFETurbulenceElement {
 }
 
 impl SVGFETurbulenceElementMethods<crate::DomTypeHolder> for SVGFETurbulenceElement {
+    /// <https://svgwg.org/svg2-draft/>
+    fn NumOctaves(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedInteger> {
+        self.upcast::<SVGElement>().animated_integer(cx, &local_name!("numOctaves"), 1)
+    }
+
     /// <https://svgwg.org/svg2-draft/>
     fn X(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
         self.upcast::<SVGElement>().animated_length_lacuna(cx, &local_name!("x"), 0.0, crate::dom::svg::svglength::SVG_LENGTHTYPE_PERCENTAGE)
