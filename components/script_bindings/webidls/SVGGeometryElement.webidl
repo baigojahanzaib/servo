@@ -11,4 +11,15 @@ interface SVGGeometryElement : SVGGraphicsElement {
   //boolean isPointInStroke(optional DOMPointInit point = {});
   //float getTotalLength();
   //DOMPoint getPointAtLength(float distance);
+  sequence<SVGPathSegment> getPathData(optional SVGPathDataSettings settings = {});
+  undefined setPathData(sequence<SVGPathSegment> pathData);
+};
+
+dictionary SVGPathDataSettings {
+  boolean normalize = false;
+};
+
+dictionary SVGPathSegment {
+  DOMString type = "";
+  sequence<unrestricted double> values = [];
 };
