@@ -5,14 +5,16 @@
 use std::rc::Rc;
 
 use dom_struct::dom_struct;
-use html5ever::{LocalName, Prefix};
+use html5ever::{local_name, LocalName, Prefix};
 use js::rust::HandleObject;
 
+use crate::dom::bindings::codegen::Bindings::SVGPolylineElementBinding::SVGPolylineElementMethods;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::document::Document;
 use crate::dom::node::Node;
 use crate::dom::node::virtualmethods::VirtualMethods;
+use crate::dom::svg::svgelement::SVGElement;
 use crate::dom::svg::svggeometryelement::SVGGeometryElement;
 
 #[dom_struct]
@@ -52,5 +54,17 @@ impl SVGPolylineElement {
 impl VirtualMethods for SVGPolylineElement {
     fn super_type(&self) -> Option<&dyn VirtualMethods> {
         Some(self.upcast::<SVGGeometryElement>() as &dyn VirtualMethods)
+    }
+}
+
+impl SVGPolylineElementMethods<crate::DomTypeHolder> for SVGPolylineElement {
+    /// <https://svgwg.org/svg2-draft/shapes.html#InterfaceSVGAnimatedPoints>
+    fn Points(&self, cx: &mut js::context::JSContext) -> DomRoot<crate::dom::svg::svgpointlist::SVGPointList> {
+        self.upcast::<SVGElement>().point_list(cx, &local_name!("points"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/shapes.html#InterfaceSVGAnimatedPoints>
+    fn AnimatedPoints(&self, cx: &mut js::context::JSContext) -> DomRoot<crate::dom::svg::svgpointlist::SVGPointList> {
+        self.upcast::<SVGElement>().point_list(cx, &local_name!("points"))
     }
 }

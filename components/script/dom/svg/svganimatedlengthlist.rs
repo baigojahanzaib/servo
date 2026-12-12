@@ -59,6 +59,13 @@ impl SVGAnimatedLengthList {
             None,
         )
     }
+    /// Force both value lists to re-sync from the backing attribute, used
+    /// when the attribute mutates so that held items update in place.
+    pub(crate) fn resync(&self, cx: &mut JSContext) {
+        self.base_val.sync(cx);
+        self.anim_val.sync(cx);
+    }
+
 }
 
 impl SVGAnimatedLengthListMethods<DomTypeHolder> for SVGAnimatedLengthList {

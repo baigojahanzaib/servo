@@ -59,6 +59,14 @@ impl SVGAnimatedTransformList {
             None,
         )
     }
+    /// Force both value lists to re-sync from the backing attribute.
+    pub(crate) fn resync(&self, cx: &mut JSContext) {
+        use crate::dom::bindings::reflector::DomGlobal;
+        let global = self.base_val.global();
+        self.base_val.sync_from_attribute(cx, &global);
+        self.anim_val.sync_from_attribute(cx, &global);
+    }
+
 }
 
 impl SVGAnimatedTransformListMethods<DomTypeHolder> for SVGAnimatedTransformList {

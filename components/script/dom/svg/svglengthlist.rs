@@ -64,7 +64,7 @@ impl SVGLengthList {
         list
     }
 
-    fn sync(&self, cx: &mut js::context::JSContext) {
+    pub(crate) fn sync(&self, cx: &mut js::context::JSContext) {
         use crate::dom::bindings::reflector::DomGlobal;
         let global = self.global();
         if let (Some(element), Some(attribute)) = (&self.backing_element, &self.backing_attribute) {
@@ -75,10 +75,51 @@ impl SVGLengthList {
                     return;
                 }
             }
-            *self.items.borrow_mut() = parse_length_list(cx, &global, text)
-                .iter()
-                .map(|item| Dom::from_ref(&**item))
+            let tokens: Vec<&str> = text
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .filter(|s| !s.is_empty())
                 .collect();
+            {
+                let mut items = self.items.borrow_mut();
+                let overlap = tokens.len().min(items.len());
+                let mut valid_overlap = overlap;
+                for i in 0..overlap {
+                    if items[i]
+                        .SetValueAsString(cx, script_bindings::str::DOMString::from(tokens[i]))
+                        .is_err()
+                    {
+                        valid_overlap = i;
+                        break;
+                    }
+                }
+                items.truncate(valid_overlap.min(tokens.len()));
+                if valid_overlap < overlap {
+                    // A token mid-list failed to parse: the list ends there.
+                    items.truncate(valid_overlap);
+                    *self.synced_source.borrow_mut() = Some(script_bindings::str::DOMString::from(text));
+                    return;
+                }
+            }
+            let current = self.items.borrow().len();
+            if tokens.len() > current {
+                let mut fresh = Vec::new();
+                let mut failed = false;
+                for token in tokens[current..].iter() {
+                    let item = SVGLength::new(cx, &global);
+                    if item
+                        .SetValueAsString(cx, script_bindings::str::DOMString::from(*token))
+                        .is_err()
+                    {
+                        failed = true;
+                        break;
+                    }
+                    fresh.push(item);
+                }
+                for item in fresh {
+                    self.items.borrow_mut().push(Dom::from_ref(&*item));
+                }
+                let _ = failed;
+            }
             *self.synced_source.borrow_mut() = Some(script_bindings::str::DOMString::from(text));
         }
     }

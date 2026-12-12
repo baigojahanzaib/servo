@@ -93,10 +93,25 @@ impl SVGTransformList {
                     return;
                 }
             }
-            *self.items.borrow_mut() = parse_transform_list(cx, global, text)
-                .iter()
-                .map(|item| script_bindings::root::Dom::from_ref(&**item))
-                .collect();
+            let entries = parse_transform_entries(text);
+            {
+                let mut items = self.items.borrow_mut();
+                let overlap = entries.len().min(items.len());
+                for i in 0..overlap {
+                    apply_parsed_transform(&items[i], &entries[i]);
+                }
+                items.truncate(entries.len());
+            }
+            let current = self.items.borrow().len();
+            if entries.len() > current {
+                for entry in entries[current..].iter() {
+                    let item = SVGTransform::new(cx, global);
+                    apply_parsed_transform(&item, entry);
+                    self.items
+                        .borrow_mut()
+                        .push(script_bindings::root::Dom::from_ref(&*item));
+                }
+            }
             *self.synced_source.borrow_mut() = Some(script_bindings::str::DOMString::from(text));
         }
     }
@@ -153,19 +168,29 @@ fn serialize_transform(item: &SVGTransform) -> String {
 
 /// Parse the SVG transform-list grammar into transform objects. Invalid input
 /// yields the empty list, matching the lacuna behavior of the attribute.
-fn parse_transform_list(
-    cx: &mut js::context::JSContext,
-    global: &crate::dom::globalscope::GlobalScope,
-    text: &str,
-) -> Vec<DomRoot<SVGTransform>> {
-    let mut items = Vec::new();
+struct ParsedTransform {
+    name: String,
+    args: Vec<f32>,
+}
+
+fn parse_transform_entries(text: &str) -> Vec<ParsedTransform> {
+    // Transform lists are atomic: any malformed content invalidates the
+    // entire attribute value, yielding an empty list.
+    let mut entries = Vec::new();
     let bytes = text.as_bytes();
     let mut pos = 0;
-    while pos < bytes.len() {
-        while pos < bytes.len() && (bytes[pos] as char).is_whitespace() || pos < bytes.len() && bytes[pos] == b',' {
+    let mut failed = false;
+    loop {
+        while pos < bytes.len() && ((bytes[pos] as char).is_whitespace()) {
             pos += 1;
         }
         if pos >= bytes.len() {
+            break;
+        }
+        if bytes[pos] == b',' {
+            // A comma is only valid directly before another transform
+            // function; anything else is malformed.
+            failed = true;
             break;
         }
         let start = pos;
@@ -177,6 +202,7 @@ fn parse_transform_list(
             pos += 1;
         }
         if pos >= bytes.len() || bytes[pos] != b'(' {
+            failed = true;
             break;
         }
         pos += 1;
@@ -185,55 +211,123 @@ fn parse_transform_list(
             pos += 1;
         }
         if pos >= bytes.len() {
+            failed = true;
             break;
         }
-        let args: Vec<f32> = text[args_start..pos]
+        let arg_text = &text[args_start..pos];
+        let mut args = Vec::new();
+        let mut args_ok = true;
+        for token in arg_text
             .split(|ch: char| ch.is_whitespace() || ch == ',')
             .filter(|s| !s.is_empty())
-            .filter_map(|s| s.parse::<f32>().ok())
-            .collect();
-        pos += 1;
-        let item = SVGTransform::new(cx, global);
-        let finite = |v: f32| script_bindings::num::Finite::new(v).unwrap();
-        match name {
-            "matrix" if args.len() == 6 => {
-                item.update(
-                    1,
-                    0.0,
-                    [
-                        args[0] as f64,
-                        args[1] as f64,
-                        args[2] as f64,
-                        args[3] as f64,
-                        args[4] as f64,
-                        args[5] as f64,
-                    ],
-                );
-            },
-            "translate" if !args.is_empty() && args.len() <= 2 => {
-                item.SetTranslate(finite(args[0]), finite(*args.get(1).unwrap_or(&0.0)));
-            },
-            "scale" if !args.is_empty() && args.len() <= 2 => {
-                item.SetScale(finite(args[0]), finite(*args.get(1).unwrap_or(&args[0])));
-            },
-            "rotate" if !args.is_empty() && args.len() <= 3 => {
-                item.SetRotate(
-                    finite(args[0]),
-                    finite(*args.get(1).unwrap_or(&0.0)),
-                    finite(*args.get(2).unwrap_or(&0.0)),
-                );
-            },
-            "skewX" if args.len() == 1 => {
-                item.SetSkewX(finite(args[0]));
-            },
-            "skewY" if args.len() == 1 => {
-                item.SetSkewY(finite(args[0]));
-            },
-            _ => continue,
+        {
+            match token.parse::<f32>() {
+                Ok(v) => args.push(v),
+                Err(_) => {
+                    args_ok = false;
+                    break;
+                },
+            }
         }
-        items.push(item);
+        pos += 1;
+        if !args_ok {
+            failed = true;
+            break;
+        }
+        let valid = match name {
+            "matrix" => args.len() == 6,
+            "translate" => !args.is_empty() && args.len() <= 2,
+            "scale" => !args.is_empty() && args.len() <= 2,
+            "rotate" => !args.is_empty() && args.len() <= 3,
+            "skewX" | "skewY" => args.len() == 1,
+            _ => false,
+        };
+        if !valid {
+            failed = true;
+            break;
+        }
+        entries.push(ParsedTransform {
+            name: name.to_string(),
+            args,
+        });
+        // After a transform function, only whitespace, a comma followed by
+        // another function, or the end of input may follow.
+        let mut lookahead = pos;
+        while lookahead < bytes.len() && (bytes[lookahead] as char).is_whitespace() {
+            lookahead += 1;
+        }
+        if lookahead < bytes.len() && bytes[lookahead] == b',' {
+            lookahead += 1;
+            while lookahead < bytes.len() && (bytes[lookahead] as char).is_whitespace() {
+                lookahead += 1;
+            }
+            if lookahead >= bytes.len() || !(bytes[lookahead] as char).is_ascii_alphabetic() {
+                failed = true;
+                break;
+            }
+            pos = lookahead;
+        }
     }
-    items
+    if failed {
+        return Vec::new();
+    }
+    entries
+}
+
+fn apply_parsed_transform(item: &SVGTransform, entry: &ParsedTransform) {
+    let finite = |v: f32| script_bindings::num::Finite::new(v).unwrap();
+    let args = &entry.args;
+    match entry.name.as_str() {
+        "matrix" => {
+            item.update(
+                1,
+                0.0,
+                [
+                    args[0] as f64,
+                    args[1] as f64,
+                    args[2] as f64,
+                    args[3] as f64,
+                    args[4] as f64,
+                    args[5] as f64,
+                ],
+            );
+        },
+        "translate" => {
+            item.SetTranslate(finite(args[0]), finite(*args.get(1).unwrap_or(&0.0)));
+        },
+        "scale" => {
+            item.SetScale(finite(args[0]), finite(*args.get(1).unwrap_or(&args[0])));
+        },
+        "rotate" => {
+            item.SetRotate(
+                finite(args[0]),
+                finite(*args.get(1).unwrap_or(&0.0)),
+                finite(*args.get(2).unwrap_or(&0.0)),
+            );
+        },
+        "skewX" => {
+            item.SetSkewX(finite(args[0]));
+        },
+        "skewY" => {
+            item.SetSkewY(finite(args[0]));
+        },
+        _ => {},
+    }
+}
+
+fn parse_transform_list(
+    cx: &mut js::context::JSContext,
+    global: &crate::dom::globalscope::GlobalScope,
+    text: &str,
+) -> Vec<DomRoot<SVGTransform>> {
+    parse_transform_entries(text)
+        .iter()
+        .map(|entry| {
+            let item = SVGTransform::new(cx, global);
+            apply_parsed_transform(&item, entry);
+            item
+        })
+        .collect()
 }
 
 impl SVGTransformListMethods<DomTypeHolder> for SVGTransformList {

@@ -64,7 +64,7 @@ impl SVGNumberList {
         list
     }
 
-    fn sync(&self, cx: &mut js::context::JSContext) {
+    pub(crate) fn sync(&self, cx: &mut js::context::JSContext) {
         use crate::dom::bindings::reflector::DomGlobal;
         let global = self.global();
         if let (Some(element), Some(attribute)) = (&self.backing_element, &self.backing_attribute) {
@@ -75,10 +75,26 @@ impl SVGNumberList {
                     return;
                 }
             }
-            *self.items.borrow_mut() = parse_number_list(cx, &global, text)
-                .iter()
-                .map(|item| Dom::from_ref(&**item))
-                .collect();
+            let values = parse_number_values(text);
+            {
+                let mut items = self.items.borrow_mut();
+                let overlap = values.len().min(items.len());
+                for i in 0..overlap {
+                    items[i].SetValue(script_bindings::num::Finite::new(values[i]).unwrap());
+                }
+                items.truncate(values.len());
+            }
+            if values.len() > self.items.borrow().len() {
+                let mut fresh = Vec::new();
+                for value in values[self.items.borrow().len()..].iter() {
+                    let item = SVGNumber::new(cx, &global);
+                    item.SetValue(script_bindings::num::Finite::new(*value).unwrap());
+                    fresh.push(item);
+                }
+                for item in fresh {
+                    self.items.borrow_mut().push(Dom::from_ref(&*item));
+                }
+            }
             *self.synced_source.borrow_mut() = Some(script_bindings::str::DOMString::from(text));
         }
     }
@@ -223,4 +239,20 @@ fn parse_number_list(
 
 fn serialize_number(item: &SVGNumber) -> String {
     format!("{}", *item.Value())
+}
+
+/// Parse a whitespace/comma-separated list of numbers into raw values.
+fn parse_number_values(text: &str) -> Vec<f32> {
+    let mut values = Vec::new();
+    for token in text
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok(value) = token.parse::<f32>() {
+            values.push(value);
+        } else {
+            break;
+        }
+    }
+    values
 }

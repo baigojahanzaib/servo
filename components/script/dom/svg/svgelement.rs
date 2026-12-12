@@ -80,6 +80,12 @@ pub(crate) struct SVGElement {
             Dom<crate::dom::svg::svganimatedinteger::SVGAnimatedInteger>,
         )>,
     >,
+    point_lists: script_bindings::cell::DomRefCell<
+        Vec<(
+            crate::dom::bindings::trace::NoTrace<html5ever::LocalName>,
+            Dom<crate::dom::svg::svgpointlist::SVGPointList>,
+        )>,
+    >,
     animated_rects: script_bindings::cell::DomRefCell<
         Vec<(
             crate::dom::bindings::trace::NoTrace<html5ever::LocalName>,
@@ -147,6 +153,7 @@ impl SVGElement {
             animated_enumerations: Default::default(),
             animated_numbers: Default::default(),
             animated_integers: Default::default(),
+            point_lists: Default::default(),
             animated_transform_lists: Default::default(),
             animated_angles: Default::default(),
             animated_length_lists: Default::default(),
@@ -228,6 +235,35 @@ impl SVGElement {
                 Dom::from_ref(&*animated),
             ));
         animated
+    }
+
+    pub(crate) fn point_list(
+        &self,
+        cx: &mut js::context::JSContext,
+        attribute: &html5ever::LocalName,
+    ) -> DomRoot<crate::dom::svg::svgpointlist::SVGPointList> {
+        if let Some((_, existing)) = self
+            .point_lists
+            .borrow()
+            .iter()
+            .find(|(name, _)| name.0 == attribute.clone())
+        {
+            return DomRoot::from_ref(&**existing);
+        }
+        let window = self.owner_window();
+        let list = crate::dom::svg::svgpointlist::SVGPointList::new_backed(
+            cx,
+            window.upcast(),
+            self.as_element(),
+            attribute.clone(),
+        );
+        self.point_lists
+            .borrow_mut()
+            .push((
+                crate::dom::bindings::trace::NoTrace(attribute.clone()),
+                Dom::from_ref(&*list),
+            ));
+        list
     }
 
     pub(crate) fn animated_length(
@@ -635,6 +671,24 @@ impl VirtualMethods for SVGElement {
             }
         }
         self.invalidate_nearest_svg_serialization_cache(cx.no_gc());
+
+        // Eagerly re-synchronize backed list reflection objects for this
+        // attribute, so that items held by script update in place per the
+        // SVG2 list synchronization rules.
+        let mutated = attr.local_name().clone();
+        for (_, shell) in self.animated_number_lists.borrow().iter() {
+            shell.resync(cx);
+        }
+        for (_, shell) in self.animated_length_lists.borrow().iter() {
+            shell.resync(cx);
+        }
+        for (_, shell) in self.animated_transform_lists.borrow().iter() {
+            shell.resync(cx);
+        }
+        for (_, list) in self.point_lists.borrow().iter() {
+            list.sync(cx);
+        }
+        let _ = mutated;
     }
 
     fn children_changed(&self, cx: &mut JSContext, mutation: &ChildrenMutation) {
