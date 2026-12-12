@@ -15,6 +15,9 @@ use crate::dom::document::Document;
 use crate::dom::node::Node;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::svg::svgelement::SVGElement;
+use crate::dom::bindings::codegen::Bindings::SVGPatternElementBinding::SVGPatternElementMethods;
+use crate::dom::svg::svganimatedlength::SVGAnimatedLength;
+use html5ever::local_name;
 
 #[dom_struct]
 pub(crate) struct SVGPatternElement {
@@ -58,5 +61,27 @@ impl SVGPatternElement {
 impl VirtualMethods for SVGPatternElement {
     fn super_type(&self) -> Option<&dyn VirtualMethods> {
         Some(self.upcast::<SVGElement>() as &dyn VirtualMethods)
+    }
+}
+
+impl SVGPatternElementMethods<crate::DomTypeHolder> for SVGPatternElement {
+    /// <https://svgwg.org/svg2-draft/>
+    fn X(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("x"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn Y(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("y"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn Width(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("width"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn Height(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("height"))
     }
 }

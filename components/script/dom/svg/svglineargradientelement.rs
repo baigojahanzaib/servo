@@ -14,6 +14,10 @@ use crate::dom::document::Document;
 use crate::dom::node::Node;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::svg::svggradientelement::SVGGradientElement;
+use crate::dom::bindings::codegen::Bindings::SVGLinearGradientElementBinding::SVGLinearGradientElementMethods;
+use crate::dom::svg::svganimatedlength::SVGAnimatedLength;
+use crate::dom::svg::svgelement::SVGElement;
+use html5ever::local_name;
 
 #[dom_struct]
 pub(crate) struct SVGLinearGradientElement {
@@ -52,5 +56,27 @@ impl SVGLinearGradientElement {
 impl VirtualMethods for SVGLinearGradientElement {
     fn super_type(&self) -> Option<&dyn VirtualMethods> {
         Some(self.upcast::<SVGGradientElement>() as &dyn VirtualMethods)
+    }
+}
+
+impl SVGLinearGradientElementMethods<crate::DomTypeHolder> for SVGLinearGradientElement {
+    /// <https://svgwg.org/svg2-draft/>
+    fn X1(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("x1"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn Y1(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("y1"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn X2(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("x2"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn Y2(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("y2"))
     }
 }

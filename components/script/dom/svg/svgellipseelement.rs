@@ -14,6 +14,10 @@ use crate::dom::document::Document;
 use crate::dom::node::Node;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::svg::svggeometryelement::SVGGeometryElement;
+use crate::dom::bindings::codegen::Bindings::SVGEllipseElementBinding::SVGEllipseElementMethods;
+use crate::dom::svg::svganimatedlength::SVGAnimatedLength;
+use crate::dom::svg::svgelement::SVGElement;
+use html5ever::local_name;
 
 #[dom_struct]
 pub(crate) struct SVGEllipseElement {
@@ -52,5 +56,27 @@ impl SVGEllipseElement {
 impl VirtualMethods for SVGEllipseElement {
     fn super_type(&self) -> Option<&dyn VirtualMethods> {
         Some(self.upcast::<SVGGeometryElement>() as &dyn VirtualMethods)
+    }
+}
+
+impl SVGEllipseElementMethods<crate::DomTypeHolder> for SVGEllipseElement {
+    /// <https://svgwg.org/svg2-draft/>
+    fn Cx(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("cx"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn Cy(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("cy"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn Rx(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("rx"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn Ry(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("ry"))
     }
 }

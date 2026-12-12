@@ -18,6 +18,9 @@ use crate::dom::element::attributes::storage::AttrRef;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{Node, NodeTraits};
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
+use crate::dom::bindings::codegen::Bindings::SVGImageElementBinding::SVGImageElementMethods;
+use crate::dom::svg::svganimatedlength::SVGAnimatedLength;
+use crate::dom::svg::svgelement::SVGElement;
 
 /// <https://svgwg.org/svg2-draft/embedded.html#Placement>
 const DEFAULT_WIDTH: u32 = 300;
@@ -106,5 +109,27 @@ impl VirtualMethods for SVGImageElement {
                 .unwrap()
                 .parse_plain_attribute(name, value),
         }
+    }
+}
+
+impl SVGImageElementMethods<crate::DomTypeHolder> for SVGImageElement {
+    /// <https://svgwg.org/svg2-draft/>
+    fn X(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("x"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn Y(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("y"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn Width(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("width"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn Height(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("height"))
     }
 }

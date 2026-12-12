@@ -47,7 +47,9 @@ use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{
     ChildrenMutation, CloneChildrenFlag, Node, NodeDamage, NodeTraits, UnbindContext,
 };
+use crate::dom::svg::svganimatedlength::SVGAnimatedLength;
 use crate::dom::svg::svgangle::SVGAngle;
+use crate::dom::svg::svgelement::SVGElement;
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
 use crate::dom::svg::svglength::SVGLength;
 use crate::dom::svg::svgnumber::SVGNumber;
@@ -627,6 +629,26 @@ impl SVGSVGElementMethods<crate::DomTypeHolder> for SVGSVGElement {
     /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__forceRedraw>
     fn ForceRedraw(&self) {
         // Deprecated no-op: rendering is continuous.
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn X(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("x"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn Y(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("y"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn Width(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("width"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn Height(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("height"))
     }
 
     /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__getElementById>

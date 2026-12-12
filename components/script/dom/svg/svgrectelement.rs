@@ -14,6 +14,10 @@ use crate::dom::document::Document;
 use crate::dom::node::Node;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::svg::svggeometryelement::SVGGeometryElement;
+use crate::dom::bindings::codegen::Bindings::SVGRectElementBinding::SVGRectElementMethods;
+use crate::dom::svg::svganimatedlength::SVGAnimatedLength;
+use crate::dom::svg::svgelement::SVGElement;
+use html5ever::local_name;
 
 #[dom_struct]
 pub(crate) struct SVGRectElement {
@@ -50,5 +54,37 @@ impl SVGRectElement {
 impl VirtualMethods for SVGRectElement {
     fn super_type(&self) -> Option<&dyn VirtualMethods> {
         Some(self.upcast::<SVGGeometryElement>() as &dyn VirtualMethods)
+    }
+}
+
+impl SVGRectElementMethods<crate::DomTypeHolder> for SVGRectElement {
+    /// <https://svgwg.org/svg2-draft/>
+    fn X(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("x"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn Y(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("y"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn Width(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("width"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn Height(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("height"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn Rx(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("rx"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn Ry(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("ry"))
     }
 }

@@ -6,10 +6,10 @@
 [Exposed=Window]
 interface SVGSVGElement : SVGGraphicsElement {
 
-  //[SameObject] readonly attribute SVGAnimatedLength x;
-  //[SameObject] readonly attribute SVGAnimatedLength y;
-  //[SameObject] readonly attribute SVGAnimatedLength width;
-  //[SameObject] readonly attribute SVGAnimatedLength height;
+  [SameObject] readonly attribute SVGAnimatedLength x;
+  [SameObject] readonly attribute SVGAnimatedLength y;
+  [SameObject] readonly attribute SVGAnimatedLength width;
+  [SameObject] readonly attribute SVGAnimatedLength height;
 
   //attribute float currentScale;
   //[SameObject] readonly attribute DOMPointReadOnly currentTranslate;

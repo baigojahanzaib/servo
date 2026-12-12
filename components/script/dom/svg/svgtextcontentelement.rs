@@ -4,12 +4,17 @@
 
 use dom_struct::dom_struct;
 use html5ever::{LocalName, Prefix};
+use crate::dom::bindings::root::DomRoot;
 use stylo_dom::ElementState;
 
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::document::Document;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
+use crate::dom::bindings::codegen::Bindings::SVGTextContentElementBinding::SVGTextContentElementMethods;
+use crate::dom::svg::svganimatedlength::SVGAnimatedLength;
+use crate::dom::svg::svgelement::SVGElement;
+use html5ever::local_name;
 
 #[dom_struct]
 pub(crate) struct SVGTextContentElement {
@@ -47,5 +52,12 @@ impl SVGTextContentElement {
 impl VirtualMethods for SVGTextContentElement {
     fn super_type(&self) -> Option<&dyn VirtualMethods> {
         Some(self.upcast::<SVGGraphicsElement>() as &dyn VirtualMethods)
+    }
+}
+
+impl SVGTextContentElementMethods<crate::DomTypeHolder> for SVGTextContentElement {
+    /// <https://svgwg.org/svg2-draft/>
+    fn TextLength(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("textLength"))
     }
 }
