@@ -1068,17 +1068,12 @@ impl Animation {
             }
         };
 
-        // Handle negative progress (before animation start) with backwards/both fill mode
-        if progress < 0.0 {
-            if let Some(keyframe) = match self.current_direction {
-                AnimationDirection::Normal => self.computed_steps.first(),
-                AnimationDirection::Reverse => self.computed_steps.last(),
-                _ => unreachable!("Current animation direction can only be `normal` or `reverse`."),
-            } {
-                add_declarations_to_map(keyframe);
-            }
-            return;
-        }
+        // Negative progress (before animation start, backwards/both fill) must
+        // not apply the raw keyframe: per Web Animations the fill produces the
+        // interpolated value at iteration progress zero, and interpolation
+        // carries normalization/expansion semantics even at endpoints. Falling
+        // through clamps total_progress to 0.0 below, and the direction-aware
+        // segment machinery selects the correct end for reverse animations.
 
         // Progress clamped to the current iteration [0.0, 1.0].
         let total_progress = progress.min(self.current_iteration_end_progress()).max(0.0);
