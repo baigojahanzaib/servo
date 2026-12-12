@@ -62,3 +62,37 @@ Quarantined: the file is marked expected-CRASH in wpt metadata so harness
 accounting is honest, and this document banks the reproduction and evidence.
 Revisit if the joint re-costing prioritizes stability archaeology over
 conformance mass — the minimal repro is the starting point either way.
+
+
+## Resolution (fixed)
+
+Root cause identified and fixed. The deadlock was a lost wakeup in the script
+thread's task-queue plumbing, in the interaction between the event-loop drain
+cap (`MAX_DRAIN_PER_TURN = 64` in `handle_messages`) and the two-stage task
+queue in `components/script/tasks/task_queue.rs`:
+
+1. Burst task floods (here: 675 `load` events queued by the style connects in
+   a single task) are drained from the channel into the task queue's internal
+   buffer by `take_tasks`, but the event loop pops at most 64 per turn.
+2. The remaining tasks sit in the buffer, no longer in the channel. The
+   deferred-message slice drains to empty, ending the turn.
+3. The next turn sees an empty deferred queue and enters the blocking
+   `ScriptThreadReceivers::recv`, whose `crossbeam_channel::Select` watches
+   only the channel port — not the buffer. With the channel empty (everything
+   already drained into the buffer) and no further sends incoming, the select
+   parks forever. Every buffered task, including the `DOMContentLoaded` /
+   `load` chain, is stranded unprocessed: the page never finishes loading and
+   (in the webdriver harness) the browser becomes unresponsive.
+
+This also explains the count-dependence (a flood must exceed the per-turn
+drain cap within a single turn — small counts never strand anything) and the
+intermittency (timing-dependent how many messages land per turn).
+
+Fix: `ScriptThreadReceivers::recv` now pops any buffered task before entering
+the `select`, so the thread can never park while buffer work is outstanding.
+
+Verified: the minimal reproduction passes 10/10 runs (previously reliable
+hang), the task-completion chain (`DOMContentLoaded` → `load` dispatch) runs
+to completion under instrumentation, and the quarantined WPT file passes
+675/675 with zero unexpected results in the harness. The quarantine
+expectation is removed in the fix PR.

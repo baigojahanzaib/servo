@@ -476,6 +476,17 @@ impl ScriptThreadReceivers {
         timer_scheduler: &TimerScheduler,
         fully_active: &FxHashSet<PipelineId>,
     ) -> MixedMessage {
+        // Never park while previously drained tasks are still buffered in the
+        // task queue: the `select` below only watches the channel port, not the
+        // buffer. The event-loop drain loop is capped per turn
+        // (`MAX_DRAIN_PER_TURN`), so a burst of tasks leaves a residue in the
+        // buffer after the channel has been fully drained into it. Parking then
+        // deadlocks — no sender will ever write to the channel again, and the
+        // buffered tasks are never consumed.
+        if let Ok(msg) = task_queue.recv() {
+            return MixedMessage::FromScript(msg);
+        }
+
         let mut select = Select::new();
 
         let task_recv = task_queue.select();
