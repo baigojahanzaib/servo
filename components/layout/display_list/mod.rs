@@ -2279,8 +2279,11 @@ impl<'a> BuilderForBoxFragment<'a> {
             let horizontal = au_rect.size.width >= au_rect.size.height;
             let physical_rect = au_rect.translate(origin).to_webrender();
             let zero = Au::zero();
+            // Horizontal rules paint as bottom borders and vertical rules as
+            // left borders, matching the reference rendering exactly: for
+            // inset/outset the shading direction is edge-dependent.
             let widths = if horizontal {
-                PhysicalSides::new(width, zero, zero, zero)
+                PhysicalSides::new(zero, zero, width, zero)
             } else {
                 PhysicalSides::new(zero, zero, zero, width)
             };
@@ -2299,8 +2302,8 @@ impl<'a> BuilderForBoxFragment<'a> {
             );
             common.clip_rect = physical_rect;
             let details = wr::BorderDetails::Normal(wr::NormalBorder {
-                top: self.build_border_side(if horizontal { visible.clone() } else { invisible.clone() }),
-                bottom: self.build_border_side(invisible.clone()),
+                top: self.build_border_side(invisible.clone()),
+                bottom: self.build_border_side(if horizontal { visible.clone() } else { invisible.clone() }),
                 left: self.build_border_side(if horizontal { invisible.clone() } else { visible.clone() }),
                 right: self.build_border_side(invisible),
                 radius: wr::BorderRadius::default(),
