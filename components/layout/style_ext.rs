@@ -1568,3 +1568,66 @@ impl TransformExt for LayoutTransform {
         post_translation.then(self).then(&pre_translation)
     }
 }
+
+/// Resolve the gap-rule list value assigned to the gap at `index` out of
+/// `total` gaps, implementing the css-gaps-1 assignment algorithm: integer
+/// repeaters expand in place; without an auto repeater values cycle over the
+/// gaps; with an auto repeater the leading values map one-to-one onto the
+/// first gaps, the trailing values one-to-one onto the last gaps, and the
+/// repeater's values cycle over the gaps in between.
+pub(crate) fn resolve_gap_rule_value<T: Clone>(
+    list: &style::values::generics::gap_rule::GenericGapList<
+        T,
+        style::values::computed::PositiveInteger,
+    >,
+    index: usize,
+    total: usize,
+) -> Option<T> {
+    use style::values::generics::gap_rule::{GenericGapListItem, GenericGapRepeatCount};
+
+    let mut flat: Vec<T> = Vec::new();
+    let mut auto_position = None;
+    let mut auto_values: Vec<T> = Vec::new();
+    for item in list.0.iter() {
+        match item {
+            GenericGapListItem::Simple(value) => flat.push(value.clone()),
+            GenericGapListItem::Repeat { count, values } => match count {
+                GenericGapRepeatCount::Count(count) => {
+                    for _ in 0..count.0 {
+                        flat.extend(values.iter().cloned());
+                    }
+                },
+                GenericGapRepeatCount::Auto => {
+                    if auto_position.is_none() {
+                        auto_position = Some(flat.len());
+                        auto_values = values.iter().cloned().collect();
+                    }
+                },
+            },
+        }
+    }
+
+    match auto_position {
+        None => {
+            if flat.is_empty() {
+                return None;
+            }
+            Some(flat[index % flat.len()].clone())
+        },
+        Some(auto_pos) => {
+            let leading_count = auto_pos;
+            let trailing_count = flat.len() - auto_pos;
+            if index < leading_count {
+                return Some(flat[index].clone());
+            }
+            if total >= trailing_count && index >= total - trailing_count {
+                let trailing_index = index - (total - trailing_count);
+                return flat.get(leading_count + trailing_index).cloned();
+            }
+            if auto_values.is_empty() {
+                return None;
+            }
+            Some(auto_values[(index - leading_count) % auto_values.len()].clone())
+        },
+    }
+}

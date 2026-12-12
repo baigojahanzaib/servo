@@ -380,7 +380,7 @@ impl BoxFragment {
     pub(crate) fn has_flex_gap_decorations(&self) -> bool {
         matches!(
             self.specific_layout_info().as_deref(),
-            Some(SpecificLayoutInfo::FlexGapDecorations(_))
+            Some(SpecificLayoutInfo::FlexGapDecorations(_)) | Some(SpecificLayoutInfo::Grid(_))
         )
     }
 
