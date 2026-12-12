@@ -14,6 +14,10 @@ use crate::dom::document::Document;
 use crate::dom::node::Node;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::svg::svggradientelement::SVGGradientElement;
+use crate::dom::bindings::codegen::Bindings::SVGRadialGradientElementBinding::SVGRadialGradientElementMethods;
+use crate::dom::svg::svganimatedlength::SVGAnimatedLength;
+use crate::dom::svg::svgelement::SVGElement;
+use html5ever::local_name;
 
 #[dom_struct]
 pub(crate) struct SVGRadialGradientElement {
@@ -52,5 +56,37 @@ impl SVGRadialGradientElement {
 impl VirtualMethods for SVGRadialGradientElement {
     fn super_type(&self) -> Option<&dyn VirtualMethods> {
         Some(self.upcast::<SVGGradientElement>() as &dyn VirtualMethods)
+    }
+}
+
+impl SVGRadialGradientElementMethods<crate::DomTypeHolder> for SVGRadialGradientElement {
+    /// <https://svgwg.org/svg2-draft/>
+    fn Cx(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("cx"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn Cy(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("cy"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn R(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("r"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn Fx(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("fx"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn Fy(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("fy"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn Fr(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("fr"))
     }
 }

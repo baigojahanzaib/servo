@@ -9,7 +9,8 @@ use script_bindings::root::{Dom, DomRoot};
 
 use crate::dom::bindings::codegen::Bindings::SVGAnimatedLengthBinding::SVGAnimatedLengthMethods;
 use crate::dom::bindings::codegen::DomTypeHolder::DomTypeHolder;
-use crate::dom::globalscope::GlobalScope;
+use crate::dom::bindings::inheritance::Castable;
+use crate::dom::window::Window;
 use crate::dom::svg::svglength::SVGLength;
 
 /// <https://svgwg.org/svg2-draft/types.html#InterfaceSVGAnimatedLength>
@@ -24,9 +25,31 @@ pub(crate) struct SVGAnimatedLength {
 }
 
 impl SVGAnimatedLength {
-    pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope) -> DomRoot<SVGAnimatedLength> {
+    pub(crate) fn new(cx: &mut JSContext, global: &crate::dom::globalscope::GlobalScope) -> DomRoot<SVGAnimatedLength> {
         let base_val = SVGLength::new(cx, global);
         let anim_val = SVGLength::new(cx, global);
+        Self::new_with_lengths(cx, global, base_val, anim_val)
+    }
+
+    /// Create an animated length whose values are backed by an element
+    /// attribute, per SVG2 reflection of geometric attributes.
+    pub(crate) fn new_backed(
+        cx: &mut JSContext,
+        window: &crate::dom::window::Window,
+        element: &crate::dom::element::Element,
+        attribute: html5ever::LocalName,
+    ) -> DomRoot<SVGAnimatedLength> {
+        let base_val = SVGLength::new_backed(cx, window.upcast(), element, attribute.clone());
+        let anim_val = SVGLength::new_backed(cx, window.upcast(), element, attribute);
+        Self::new_with_lengths(cx, window.upcast(), base_val, anim_val)
+    }
+
+    fn new_with_lengths(
+        cx: &mut JSContext,
+        global: &crate::dom::globalscope::GlobalScope,
+        base_val: DomRoot<SVGLength>,
+        anim_val: DomRoot<SVGLength>,
+    ) -> DomRoot<SVGAnimatedLength> {
         reflect_dom_object_with_proto(
             cx,
             Box::new(SVGAnimatedLength {

@@ -50,6 +50,12 @@ pub(crate) struct SVGElement {
     style_decl: MutNullableDom<CSSStyleProperties>,
     dataset: MutNullableDom<DOMStringMap>,
     class_name: MutNullableDom<SVGAnimatedString>,
+    animated_lengths: script_bindings::cell::DomRefCell<
+        Vec<(
+            crate::dom::bindings::trace::NoTrace<html5ever::LocalName>,
+            Dom<crate::dom::svg::svganimatedlength::SVGAnimatedLength>,
+        )>,
+    >,
 }
 
 impl SVGElement {
@@ -72,6 +78,7 @@ impl SVGElement {
             style_decl: Default::default(),
             dataset: Default::default(),
             class_name: Default::default(),
+            animated_lengths: Default::default(),
         }
     }
 
@@ -92,6 +99,38 @@ impl SVGElement {
 
     fn as_element(&self) -> &Element {
         self.upcast::<Element>()
+    }
+
+    /// Lazily create (or return the cached) SVGAnimatedLength reflecting the
+    /// given geometric content attribute, per SVG2 attribute reflection. The
+    /// same object is returned across reads, as required by [SameObject].
+    pub(crate) fn animated_length(
+        &self,
+        cx: &mut js::context::JSContext,
+        attribute: &html5ever::LocalName,
+    ) -> DomRoot<crate::dom::svg::svganimatedlength::SVGAnimatedLength> {
+        if let Some((_, existing)) = self
+            .animated_lengths
+            .borrow()
+            .iter()
+            .find(|(name, _)| name.0 == *attribute)
+        {
+            return DomRoot::from_ref(&**existing);
+        }
+        let window = self.owner_window();
+        let animated = crate::dom::svg::svganimatedlength::SVGAnimatedLength::new_backed(
+            cx,
+            &window,
+            self.as_element(),
+            attribute.clone(),
+        );
+        self.animated_lengths
+            .borrow_mut()
+            .push((
+                crate::dom::bindings::trace::NoTrace(attribute.clone()),
+                Dom::from_ref(&*animated),
+            ));
+        animated
     }
 }
 

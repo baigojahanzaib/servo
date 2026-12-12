@@ -6,7 +6,11 @@ use dom_struct::dom_struct;
 use script_bindings::cell::DomRefCell;
 use script_bindings::num::Finite;
 use script_bindings::reflector::Reflector;
+use html5ever::LocalName;
+use script_bindings::root::Dom;
 use script_bindings::str::DOMString;
+
+use crate::dom::element::Element;
 
 use crate::dom::bindings::codegen::Bindings::SVGLengthBinding::SVGLengthMethods;
 use crate::dom::bindings::codegen::DomTypeHolder::DomTypeHolder;
@@ -83,6 +87,9 @@ pub(crate) struct SVGLength {
     reflector_: Reflector,
     value_in_specified_units: DomRefCell<f32>,
     unit_type: DomRefCell<u16>,
+    backing_element: Option<Dom<Element>>,
+    #[no_trace]
+    backing_attribute: Option<LocalName>,
 }
 
 impl SVGLength {
@@ -91,6 +98,8 @@ impl SVGLength {
             reflector_: Reflector::new(),
             value_in_specified_units: DomRefCell::new(0.0),
             unit_type: DomRefCell::new(SVG_LENGTHTYPE_UNKNOWN),
+            backing_element: None,
+            backing_attribute: None,
         }
     }
 
@@ -100,13 +109,79 @@ impl SVGLength {
 
 }
 
+impl SVGLength {
+    /// Create a length backed by an element attribute: reads parse the
+    /// attribute live per the SVG length grammar, writes update the attribute.
+    pub(crate) fn new_backed(
+        cx: &mut js::context::JSContext,
+        window: &crate::dom::globalscope::GlobalScope,
+        element: &Element,
+        attribute: LocalName,
+    ) -> script_bindings::root::DomRoot<SVGLength> {
+        let length = script_bindings::reflector::reflect_dom_object_with_proto(
+            cx,
+            Box::new(SVGLength {
+                reflector_: Reflector::new(),
+                value_in_specified_units: DomRefCell::new(0.0),
+                unit_type: DomRefCell::new(SVG_LENGTHTYPE_UNKNOWN),
+                backing_element: Some(Dom::from_ref(element)),
+                backing_attribute: Some(attribute),
+            }),
+            window,
+            None,
+        );
+        length.sync_from_attribute();
+        length
+    }
+
+    /// Parse the backing attribute into the stored value, per the SVG length
+    /// grammar. Invalid or absent attributes yield the zero unspecified value.
+    pub(crate) fn sync_from_attribute(&self) {
+        if let (Some(element), Some(attribute)) = (&self.backing_element, &self.backing_attribute) {
+            let text = element.get_string_attribute(attribute);
+            let text: &str = &text.str();
+            let text = text.trim();
+            let split = text
+                .find(|c: char| c.is_ascii_alphabetic() || c == '%')
+                .unwrap_or(text.len());
+            let (number, suffix) = text.split_at(split);
+            if let Ok(parsed) = number.trim().parse::<f32>() {
+                *self.value_in_specified_units.borrow_mut() = parsed;
+                *self.unit_type.borrow_mut() = unit_type_from_suffix(suffix.trim());
+            } else {
+                *self.value_in_specified_units.borrow_mut() = 0.0;
+                *self.unit_type.borrow_mut() = SVG_LENGTHTYPE_UNKNOWN;
+            }
+        }
+    }
+
+    /// Write the current value back into the backing content attribute and
+    /// re-sync, so the stored value always matches the parsed attribute.
+    fn write_back(&self, cx: &mut js::context::JSContext) {
+        if let (Some(element), Some(attribute)) = (&self.backing_element, &self.backing_attribute) {
+            let value = *self.value_in_specified_units.borrow();
+            let suffix = unit_suffix(*self.unit_type.borrow());
+            let serialized = DOMString::from(format!("{}{}", value, suffix));
+            let parsed = element.parse_attribute(&html5ever::ns!(), attribute, serialized);
+            element.set_attribute(cx, attribute, parsed);
+            self.sync_from_attribute();
+        }
+    }
+
+    fn is_backed(&self) -> bool {
+        self.backing_element.is_some()
+    }
+}
+
 impl SVGLengthMethods<DomTypeHolder> for SVGLength {
     fn UnitType(&self) -> u16 {
+        self.sync_from_attribute();
         *self.unit_type.borrow()
     }
 
     /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGLength__value>
     fn GetValue(&self) -> Fallible<Finite<f32>> {
+        self.sync_from_attribute();
         let unit_type = *self.unit_type.borrow();
         let value = *self.value_in_specified_units.borrow();
         match absolute_unit_factor(unit_type) {
@@ -124,7 +199,7 @@ impl SVGLengthMethods<DomTypeHolder> for SVGLength {
         }
     }
 
-    fn SetValue(&self, value: Finite<f32>) -> Fallible<()> {
+    fn SetValue(&self, cx: &mut js::context::JSContext, value: Finite<f32>) -> Fallible<()> {
         let value = *value;
         let unit_type = *self.unit_type.borrow();
         match absolute_unit_factor(unit_type) {
@@ -135,26 +210,29 @@ impl SVGLengthMethods<DomTypeHolder> for SVGLength {
                 *self.value_in_specified_units.borrow_mut() = value;
             },
         }
+        self.write_back(cx);
         Ok(())
     }
 
     fn ValueInSpecifiedUnits(&self) -> Finite<f32> {
+        self.sync_from_attribute();
         return Finite::new(*self.value_in_specified_units.borrow()).unwrap();
     }
 
 
-    fn SetValueInSpecifiedUnits(&self, value: Finite<f32>) {
-        let value = *value;
-        *self.value_in_specified_units.borrow_mut() = value;
+    fn SetValueInSpecifiedUnits(&self, cx: &mut js::context::JSContext, value: Finite<f32>) {
+        *self.value_in_specified_units.borrow_mut() = *value;
+        self.write_back(cx);
     }
 
     fn GetValueAsString(&self) -> Fallible<DOMString> {
+        self.sync_from_attribute();
         let value = *self.value_in_specified_units.borrow();
         let suffix = unit_suffix(*self.unit_type.borrow());
         Ok(DOMString::from(format!("{}{}", value, suffix)))
     }
 
-    fn SetValueAsString(&self, value: DOMString) -> Fallible<()> {
+    fn SetValueAsString(&self, cx: &mut js::context::JSContext, value: DOMString) -> Fallible<()> {
         let text: String = value.into();
         let text = text.trim();
         let split = text
@@ -171,20 +249,22 @@ impl SVGLengthMethods<DomTypeHolder> for SVGLength {
         }
         *self.value_in_specified_units.borrow_mut() = parsed;
         *self.unit_type.borrow_mut() = unit_type;
+        self.write_back(cx);
         Ok(())
     }
 
-    fn NewValueSpecifiedUnits(&self, unit_type: u16, value_in_specified_units: Finite<f32>) -> Fallible<()> {
+    fn NewValueSpecifiedUnits(&self, cx: &mut js::context::JSContext, unit_type: u16, value_in_specified_units: Finite<f32>) -> Fallible<()> {
         let value_in_specified_units = *value_in_specified_units;
         if unit_type > SVG_LENGTHTYPE_PC {
             return Err(Error::NotSupported(None));
         }
         *self.unit_type.borrow_mut() = unit_type;
         *self.value_in_specified_units.borrow_mut() = value_in_specified_units;
+        self.write_back(cx);
         Ok(())
     }
 
-    fn ConvertToSpecifiedUnits(&self, unit_type: u16) -> Fallible<()> {
+    fn ConvertToSpecifiedUnits(&self, cx: &mut js::context::JSContext, unit_type: u16) -> Fallible<()> {
         if unit_type > SVG_LENGTHTYPE_PC {
             return Err(Error::NotSupported(None));
         }
@@ -198,6 +278,7 @@ impl SVGLengthMethods<DomTypeHolder> for SVGLength {
                 let user_units = value * from;
                 *self.value_in_specified_units.borrow_mut() = user_units / into;
                 *self.unit_type.borrow_mut() = unit_type;
+                self.write_back(cx);
                 Ok(())
             },
             _ => Err(Error::NotSupported(None)),
