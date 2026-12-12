@@ -82,7 +82,7 @@ impl SVGTransform {
         );
     }
 
-    fn update(&self, type_: u16, angle: f32, coefficients: [f64; 6]) {
+    pub(crate) fn update(&self, type_: u16, angle: f32, coefficients: [f64; 6]) {
         let [a, b, c, d, e, f] = coefficients;
         self.matrix.upcast::<DOMMatrixReadOnly>().set_matrix(Transform3D::new(
             a, b, 0.0, 0.0, c, d, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, e, f, 0.0, 1.0,

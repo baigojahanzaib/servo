@@ -10,6 +10,10 @@ use crate::dom::bindings::inheritance::Castable;
 use crate::dom::document::Document;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::svg::svgelement::SVGElement;
+use crate::dom::svg::svganimatedtransformlist::SVGAnimatedTransformList;
+use html5ever::local_name;
+use crate::dom::bindings::codegen::Bindings::SVGGraphicsElementBinding::SVGGraphicsElementMethods;
+use crate::dom::bindings::root::DomRoot;
 
 #[dom_struct]
 pub(crate) struct SVGGraphicsElement {
@@ -46,4 +50,13 @@ impl VirtualMethods for SVGGraphicsElement {
     fn super_type(&self) -> Option<&dyn VirtualMethods> {
         Some(self.upcast::<SVGElement>() as &dyn VirtualMethods)
     }
+}
+
+impl SVGGraphicsElementMethods<crate::DomTypeHolder> for SVGGraphicsElement {
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn Transform(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedTransformList> {
+        self.upcast::<SVGElement>().animated_transform_list(cx, &local_name!("transform"))
+    }
+
 }
