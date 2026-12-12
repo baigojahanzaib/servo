@@ -15,6 +15,9 @@ use crate::dom::document::Document;
 use crate::dom::node::Node;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::svg::svgelement::SVGElement;
+use crate::dom::svg::svganimatedstring::SVGAnimatedString;
+use html5ever::local_name;
+use crate::dom::bindings::codegen::Bindings::SVGScriptElementBinding::SVGScriptElementMethods;
 
 #[dom_struct]
 pub(crate) struct SVGScriptElement {
@@ -56,5 +59,14 @@ impl SVGScriptElement {
 impl VirtualMethods for SVGScriptElement {
     fn super_type(&self) -> Option<&dyn VirtualMethods> {
         Some(self.upcast::<SVGElement>() as &dyn VirtualMethods)
+    }
+}
+
+impl SVGScriptElementMethods<crate::DomTypeHolder> for SVGScriptElement {
+
+    /// <https://svgwg.org/svg2-draft/linking.html#InterfaceSVGURIReference>
+    fn Href(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedString> {
+        self.upcast::<SVGElement>()
+            .animated_string(cx, &local_name!("href"))
     }
 }

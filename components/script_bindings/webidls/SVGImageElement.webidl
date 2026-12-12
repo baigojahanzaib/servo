@@ -13,5 +13,5 @@ interface SVGImageElement : SVGGraphicsElement {
   //attribute DOMString? crossOrigin;
 };
 
-//SVGImageElement includes SVGURIReference;
+SVGImageElement includes SVGURIReference;
 SVGImageElement includes SVGFitToViewBox;

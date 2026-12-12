@@ -19,6 +19,7 @@ use crate::dom::svg::svganimatedenumeration::SVGAnimatedEnumeration;
 use crate::dom::svg::svganimatedlength::SVGAnimatedLength;
 use crate::dom::svg::svgelement::SVGElement;
 use html5ever::local_name;
+use crate::dom::svg::svganimatedstring::SVGAnimatedString;
 
 #[dom_struct]
 pub(crate) struct SVGTextPathElement {
@@ -78,4 +79,10 @@ impl SVGTextPathElementMethods<crate::DomTypeHolder> for SVGTextPathElement {
     fn Side(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedEnumeration> {
         self.upcast::<SVGElement>().animated_enumeration(cx, &local_name!("side"), &[(1, "left"), (2, "right")], 1)
     }
+    /// <https://svgwg.org/svg2-draft/linking.html#InterfaceSVGURIReference>
+    fn Href(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedString> {
+        self.upcast::<SVGElement>()
+            .animated_string(cx, &local_name!("href"))
+    }
+
 }

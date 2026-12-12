@@ -6,3 +6,5 @@
 [Exposed=Window]
 interface SVGScriptElement : SVGElement {
 };
+
+SVGScriptElement includes SVGURIReference;

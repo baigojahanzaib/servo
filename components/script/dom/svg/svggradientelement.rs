@@ -15,6 +15,7 @@ use crate::dom::svg::svganimatedenumeration::SVGAnimatedEnumeration;
 use html5ever::local_name;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::svg::svganimatedtransformlist::SVGAnimatedTransformList;
+use crate::dom::svg::svganimatedstring::SVGAnimatedString;
 
 #[dom_struct]
 pub(crate) struct SVGGradientElement {
@@ -68,4 +69,10 @@ impl SVGGradientElementMethods<crate::DomTypeHolder> for SVGGradientElement {
     fn SpreadMethod(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedEnumeration> {
         self.upcast::<SVGElement>().animated_enumeration(cx, &local_name!("spreadMethod"), &[(1, "pad"), (2, "reflect"), (3, "repeat")], 1)
     }
+    /// <https://svgwg.org/svg2-draft/linking.html#InterfaceSVGURIReference>
+    fn Href(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedString> {
+        self.upcast::<SVGElement>()
+            .animated_string(cx, &local_name!("href"))
+    }
+
 }
