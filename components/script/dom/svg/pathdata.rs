@@ -79,7 +79,9 @@ impl<'a> Scanner<'a> {
             digits_before += 1;
         }
         let mut digits_after = 0;
+        let mut dot_seen = false;
         if self.pos < self.chars.len() && self.chars[self.pos] == '.' {
+            dot_seen = true;
             self.pos += 1;
             while self.pos < self.chars.len() && self.chars[self.pos].is_ascii_digit() {
                 self.pos += 1;
@@ -87,6 +89,11 @@ impl<'a> Scanner<'a> {
             }
         }
         if digits_before == 0 && digits_after == 0 {
+            self.pos = start;
+            return None;
+        }
+        if dot_seen && digits_after == 0 {
+            // A trailing decimal point is out of grammar.
             self.pos = start;
             return None;
         }
@@ -516,4 +523,246 @@ fn arc_to_cubics(
         ]);
     }
     result
+}
+
+/// A path evaluated for length queries: per-original-segment polylines in
+/// absolute user units.
+pub(crate) struct EvaluatedPath {
+    pub(crate) total_length: f64,
+    /// (original segment index, segment length, flattened polyline including
+    /// both endpoints, absolute coordinates)
+    pub(crate) pieces: Vec<(usize, f64, Vec<(f64, f64)>)>,
+}
+
+fn flatten_cubic(
+    p0: (f64, f64),
+    p1: (f64, f64),
+    p2: (f64, f64),
+    p3: (f64, f64),
+    steps: usize,
+) -> Vec<(f64, f64)> {
+    let mut points = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let t = i as f64 / steps as f64;
+        let mt = 1.0 - t;
+        let x = mt * mt * mt * p0.0 + 3.0 * mt * mt * t * p1.0 + 3.0 * mt * t * t * p2.0 + t * t * t * p3.0;
+        let y = mt * mt * mt * p0.1 + 3.0 * mt * mt * t * p1.1 + 3.0 * mt * t * t * p2.1 + t * t * t * p3.1;
+        points.push((x, y));
+    }
+    points
+}
+
+fn flatten_quadratic(
+    p0: (f64, f64),
+    p1: (f64, f64),
+    p2: (f64, f64),
+    steps: usize,
+) -> Vec<(f64, f64)> {
+    let mut points = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let t = i as f64 / steps as f64;
+        let mt = 1.0 - t;
+        let x = mt * mt * p0.0 + 2.0 * mt * t * p1.0 + t * t * p2.0;
+        let y = mt * mt * p0.1 + 2.0 * mt * t * p1.1 + t * t * p2.1;
+        points.push((x, y));
+    }
+    points
+}
+
+fn polyline_length(points: &[(f64, f64)]) -> f64 {
+    points
+        .windows(2)
+        .map(|w| ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt())
+        .sum()
+}
+
+const CURVE_STEPS: usize = 64;
+
+/// Evaluate segments for length queries, preserving original segment indices.
+pub(crate) fn evaluate_path(segments: &[PathSegment]) -> EvaluatedPath {
+    let mut pieces = Vec::new();
+    let mut cursor = Cursor::new();
+    let mut total = 0.0;
+    for (index, segment) in segments.iter().enumerate() {
+        let cmd = segment.command;
+        let v = &segment.values;
+        let relative = cmd.is_ascii_lowercase();
+        let upper = cmd.to_ascii_uppercase();
+        let abs = |x: f64, y: f64| -> (f64, f64) {
+            if relative {
+                (x + cursor.x, y + cursor.y)
+            } else {
+                (x, y)
+            }
+        };
+        let prev_cubic = cursor.prev_cubic_control;
+        let prev_quadratic = cursor.prev_quadratic_control;
+        cursor.prev_cubic_control = None;
+        cursor.prev_quadratic_control = None;
+        let start = (cursor.x, cursor.y);
+        let mut polyline: Vec<(f64, f64)> = Vec::new();
+        match upper {
+            'M' => {
+                let (x, y) = abs(v[0], v[1]);
+                cursor.x = x;
+                cursor.y = y;
+                cursor.start_x = x;
+                cursor.start_y = y;
+                pieces.push((index, 0.0, vec![(x, y)]));
+                continue;
+            },
+            'L' => {
+                let (x, y) = abs(v[0], v[1]);
+                polyline = vec![start, (x, y)];
+                cursor.x = x;
+                cursor.y = y;
+            },
+            'H' => {
+                let x = if relative { v[0] + cursor.x } else { v[0] };
+                polyline = vec![start, (x, cursor.y)];
+                cursor.x = x;
+            },
+            'V' => {
+                let y = if relative { v[0] + cursor.y } else { v[0] };
+                polyline = vec![start, (cursor.x, y)];
+                cursor.y = y;
+            },
+            'C' => {
+                let p1 = abs(v[0], v[1]);
+                let p2 = abs(v[2], v[3]);
+                let p3 = abs(v[4], v[5]);
+                polyline = flatten_cubic(start, p1, p2, p3, CURVE_STEPS);
+                cursor.prev_cubic_control = Some(p2);
+                cursor.x = p3.0;
+                cursor.y = p3.1;
+            },
+            'S' => {
+                let p1 = match prev_cubic {
+                    Some((cx, cy)) => (2.0 * cursor.x - cx, 2.0 * cursor.y - cy),
+                    None => start,
+                };
+                let p2 = abs(v[0], v[1]);
+                let p3 = abs(v[2], v[3]);
+                polyline = flatten_cubic(start, p1, p2, p3, CURVE_STEPS);
+                cursor.prev_cubic_control = Some(p2);
+                cursor.x = p3.0;
+                cursor.y = p3.1;
+            },
+            'Q' => {
+                let p1 = abs(v[0], v[1]);
+                let p2 = abs(v[2], v[3]);
+                polyline = flatten_quadratic(start, p1, p2, CURVE_STEPS);
+                cursor.prev_quadratic_control = Some(p1);
+                cursor.x = p2.0;
+                cursor.y = p2.1;
+            },
+            'T' => {
+                let p1 = match prev_quadratic {
+                    Some((cx, cy)) => (2.0 * cursor.x - cx, 2.0 * cursor.y - cy),
+                    None => start,
+                };
+                let p2 = abs(v[0], v[1]);
+                polyline = flatten_quadratic(start, p1, p2, CURVE_STEPS);
+                cursor.prev_quadratic_control = Some(p1);
+                cursor.x = p2.0;
+                cursor.y = p2.1;
+            },
+            'A' => {
+                let end = abs(v[5], v[6]);
+                let mut points = vec![start];
+                for cubic in arc_to_cubics(
+                    cursor.x, cursor.y, v[0], v[1], v[2], v[3] != 0.0, v[4] != 0.0, end.0, end.1,
+                ) {
+                    let flat = flatten_cubic(
+                        *points.last().unwrap(),
+                        (cubic[0], cubic[1]),
+                        (cubic[2], cubic[3]),
+                        (cubic[4], cubic[5]),
+                        CURVE_STEPS / 4 + 1,
+                    );
+                    points.extend(flat.into_iter().skip(1));
+                }
+                polyline = points;
+                cursor.x = end.0;
+                cursor.y = end.1;
+            },
+            'Z' => {
+                polyline = vec![start, (cursor.start_x, cursor.start_y)];
+                cursor.x = cursor.start_x;
+                cursor.y = cursor.start_y;
+            },
+            _ => {},
+        }
+        let length = polyline_length(&polyline);
+        total += length;
+        pieces.push((index, length, polyline));
+    }
+    EvaluatedPath {
+        total_length: total,
+        pieces,
+    }
+}
+
+/// Point at distance along the evaluated path; distance clamped to [0, total].
+pub(crate) fn point_at_length(evaluated: &EvaluatedPath, distance: f64) -> (f64, f64) {
+    let d = distance.clamp(0.0, evaluated.total_length);
+    let mut walked = 0.0;
+    let mut last_point = (0.0, 0.0);
+    for (_, length, polyline) in &evaluated.pieces {
+        if let Some(first) = polyline.first() {
+            last_point = *first;
+        }
+        if *length == 0.0 {
+            continue;
+        }
+        if walked + length >= d {
+            // Within this piece: walk its polyline.
+            let mut remaining = d - walked;
+            for w in polyline.windows(2) {
+                let seg_len = ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt();
+                if seg_len == 0.0 {
+                    continue;
+                }
+                if remaining <= seg_len {
+                    let t = remaining / seg_len;
+                    return (w[0].0 + t * (w[1].0 - w[0].0), w[0].1 + t * (w[1].1 - w[0].1));
+                }
+                remaining -= seg_len;
+            }
+            if let Some(last) = polyline.last() {
+                return *last;
+            }
+        }
+        walked += length;
+        if let Some(last) = polyline.last() {
+            last_point = *last;
+        }
+    }
+    last_point
+}
+
+/// Original index of the segment containing the point at distance.
+/// Distance 0 yields the first segment; an exact boundary yields the segment
+/// ending there; beyond-total clamps to the final segment.
+pub(crate) fn segment_index_at_length(evaluated: &EvaluatedPath, distance: f64) -> Option<usize> {
+    if evaluated.pieces.is_empty() {
+        return None;
+    }
+    let d = distance.clamp(0.0, evaluated.total_length);
+    if d == 0.0 {
+        return Some(evaluated.pieces[0].0);
+    }
+    let mut walked = 0.0;
+    let mut last_index = evaluated.pieces[0].0;
+    for (index, length, _) in &evaluated.pieces {
+        if *length == 0.0 {
+            continue;
+        }
+        if walked + length >= d {
+            return Some(*index);
+        }
+        walked += length;
+        last_index = *index;
+    }
+    Some(last_index)
 }

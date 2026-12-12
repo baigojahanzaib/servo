@@ -9,8 +9,9 @@ interface SVGGeometryElement : SVGGraphicsElement {
 
   //boolean isPointInFill(optional DOMPointInit point = {});
   //boolean isPointInStroke(optional DOMPointInit point = {});
-  //float getTotalLength();
-  //DOMPoint getPointAtLength(float distance);
+  float getTotalLength();
+  [NewObject] DOMPoint getPointAtLength(float distance);
+  SVGPathSegment? getPathSegmentAtLength(float distance);
   sequence<SVGPathSegment> getPathData(optional SVGPathDataSettings settings = {});
   undefined setPathData(sequence<SVGPathSegment> pathData);
 };
