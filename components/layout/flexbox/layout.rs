@@ -3039,7 +3039,7 @@ fn compute_flex_gap_decorations(
             } else {
                 (pair[0].1, pair[1].0)
             };
-            if gap_end > gap_start {
+            if gap_end >= gap_start {
                 main_gaps.push((gap_start, gap_end, line_cross_start, *line_cross_size));
             }
         }
@@ -3101,7 +3101,7 @@ fn compute_flex_gap_decorations(
                 } else {
                     (pair[0].1, pair[1].0)
                 };
-                (gap_end > gap_start).then_some((gap_start, gap_end))
+                (gap_end >= gap_start).then_some((gap_start, gap_end))
             })
             .collect();
         let total_cross_gaps = cross_gaps.len();
