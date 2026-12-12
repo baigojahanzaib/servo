@@ -62,6 +62,33 @@ pub(crate) enum SpecificLayoutInfo {
     TableCellWithCollapsedBorders,
     TableGridWithCollapsedBorders(Box<SpecificTableGridInfo>),
     TableWrapper,
+    FlexGapDecorations(Box<SpecificFlexGapDecorationsInfo>),
+}
+
+/// Gap decoration segments computed during flex layout, stored on the flex
+/// container's fragment so that display list building can paint column and row
+/// rules into the gaps. All rectangles are logical, relative to the flex
+/// container's content box origin, in the container's writing mode.
+#[derive(Clone, Debug, MallocSizeOf)]
+pub(crate) struct SpecificFlexGapDecorationsInfo {
+    /// Vertical-rule segments painted in column gaps: per gap, the logical
+    /// rectangle of the rule (already centered in the gap) and the index of
+    /// the gap for list-value assignment.
+    pub column_segments: Vec<SpecificFlexGapSegment>,
+    /// Horizontal-rule segments painted in row gaps.
+    pub row_segments: Vec<SpecificFlexGapSegment>,
+}
+
+#[derive(Clone, Debug, MallocSizeOf)]
+pub(crate) struct SpecificFlexGapSegment {
+    /// The logical rectangle of the rule stroke itself, relative to the
+    /// container's content box origin.
+    pub rect: crate::geom::LogicalRect<Au>,
+    /// The resolved color of the rule stroke.
+    #[ignore_malloc_size_of = "stylo colors don't implement MallocSizeOf"]
+    pub color: style::values::computed::Color,
+    /// The resolved style of the rule stroke.
+    pub border_style: style::values::computed::BorderStyle,
 }
 
 #[derive(Clone, MallocSizeOf)]
@@ -348,6 +375,13 @@ impl BoxFragment {
 
     pub(crate) fn ensure_rare_data(&self) -> AtomicRefMut<'_, BoxFragmentRareData> {
         self.rare_data.get_or_init(Default::default).borrow_mut()
+    }
+
+    pub(crate) fn has_flex_gap_decorations(&self) -> bool {
+        matches!(
+            self.specific_layout_info().as_deref(),
+            Some(SpecificLayoutInfo::FlexGapDecorations(_))
+        )
     }
 
     pub(crate) fn specific_layout_info(&self) -> Option<AtomicRef<'_, SpecificLayoutInfo>> {
