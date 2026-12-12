@@ -2072,6 +2072,21 @@ impl<'a> BuilderForBoxFragment<'a> {
         let mut column_segments = Vec::new();
         let mut row_segments = Vec::new();
 
+        // Rules span the grid track extent rather than the container's
+        // content box: tracks overflowing the container drag their rules
+        // along. The span runs from the first track's start edge to the
+        // last track's end edge in the rule's long axis.
+        let column_positions_full = &grid_info.info.columns.positions;
+        let row_positions_full = &grid_info.info.rows.positions;
+        let column_extent = column_positions_full
+            .first()
+            .zip(column_positions_full.last())
+            .map(|(first, last)| (first.start, last.end));
+        let row_extent = row_positions_full
+            .first()
+            .zip(row_positions_full.last())
+            .map(|(first, last)| (first.start, last.end));
+
         // Column gutters: between consecutive column tracks.
         let column_positions = &grid_info.info.columns.positions;
         let column_gaps: Vec<(f32, f32)> = column_positions
@@ -2106,15 +2121,16 @@ impl<'a> BuilderForBoxFragment<'a> {
                 .unwrap_or_else(|| style::values::computed::Color::currentcolor());
                 let center_x = (*gap_start + *gap_end) / 2.0;
                 let width_px = width.to_f32_px();
+                let (block_start, block_end) = row_extent.unwrap_or((0.0, 0.0));
                 column_segments.push(SpecificFlexGapSegment {
                     rect: LogicalRect {
                         start_corner: LogicalVec2 {
                             inline: Au::from_f32_px(center_x - width_px / 2.0) - content_offset_x,
-                            block: Au::zero(),
+                            block: Au::from_f32_px(block_start) - content_offset_y,
                         },
                         size: LogicalVec2 {
                             inline: width,
-                            block: content_size.height,
+                            block: Au::from_f32_px(block_end - block_start),
                         },
                     },
                     color,
@@ -2157,14 +2173,15 @@ impl<'a> BuilderForBoxFragment<'a> {
                 .unwrap_or_else(|| style::values::computed::Color::currentcolor());
                 let center_y = (*gap_start + *gap_end) / 2.0;
                 let width_px = width.to_f32_px();
+                let (inline_start, inline_end) = column_extent.unwrap_or((0.0, 0.0));
                 row_segments.push(SpecificFlexGapSegment {
                     rect: LogicalRect {
                         start_corner: LogicalVec2 {
-                            inline: Au::zero(),
+                            inline: Au::from_f32_px(inline_start) - content_offset_x,
                             block: Au::from_f32_px(center_y - width_px / 2.0) - content_offset_y,
                         },
                         size: LogicalVec2 {
-                            inline: content_size.width,
+                            inline: Au::from_f32_px(inline_end - inline_start),
                             block: width,
                         },
                     },
@@ -2262,8 +2279,11 @@ impl<'a> BuilderForBoxFragment<'a> {
             let horizontal = au_rect.size.width >= au_rect.size.height;
             let physical_rect = au_rect.translate(origin).to_webrender();
             let zero = Au::zero();
+            // Horizontal rules paint as bottom borders and vertical rules as
+            // left borders, matching the reference rendering exactly: for
+            // inset/outset the shading direction is edge-dependent.
             let widths = if horizontal {
-                PhysicalSides::new(width, zero, zero, zero)
+                PhysicalSides::new(zero, zero, width, zero)
             } else {
                 PhysicalSides::new(zero, zero, zero, width)
             };
@@ -2282,8 +2302,8 @@ impl<'a> BuilderForBoxFragment<'a> {
             );
             common.clip_rect = physical_rect;
             let details = wr::BorderDetails::Normal(wr::NormalBorder {
-                top: self.build_border_side(if horizontal { visible.clone() } else { invisible.clone() }),
-                bottom: self.build_border_side(invisible.clone()),
+                top: self.build_border_side(invisible.clone()),
+                bottom: self.build_border_side(if horizontal { visible.clone() } else { invisible.clone() }),
                 left: self.build_border_side(if horizontal { invisible.clone() } else { visible.clone() }),
                 right: self.build_border_side(invisible),
                 radius: wr::BorderRadius::default(),
