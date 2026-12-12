@@ -96,3 +96,34 @@ hang), the task-completion chain (`DOMContentLoaded` → `load` dispatch) runs
 to completion under instrumentation, and the quarantined WPT file passes
 675/675 with zero unexpected results in the harness. The quarantine
 expectation is removed in the fix PR.
+
+## Appendix: editing subtest-ini honoring gap (parked dig, 2026-12-12)
+
+While validating the justify commands implementation, a harness-wide
+behavior surfaced: subtest-level ini expectations are not applied at
+runtime for editing multi-variant testharness files (`editing/run/*`),
+even though the metadata resolution chain works when simulated
+standalone:
+
+- Verified with the untouched `forecolor` suite: its long-standing
+  ini entries (upstream-authored, correct canonical format) surface as
+  expected-PASS failures at runtime.
+- Verified entries written by `mach update-wpt` itself are likewise not
+  honored on the very next run: identical 118 failing subtests across
+  two consecutive runs, all present in the ini byte-exactly, all report
+  expected=None at runtime.
+- Standalone simulation of the lookup chain (`manifestexpected.get_manifest`
+  → `get_test` → `get_subtest` → `expected`) resolves correctly: the same
+  ini, test name and subtest name produce `expected: FAIL`.
+- The wpt manifest enumerates the subset-test variants as individual test
+  ids (`editing/run/justifycenter.html?1-1000`, timeout long), consistent
+  with ini section naming.
+
+Implication: the divergence is in the runtime harness wiring (executor or
+testrunner path), not the metadata format or the lookup logic. Raw
+pass-rate measurement is unaffected; regression accounting for editing is
+noise-blind harness-wide, pre-existing. Non-editing suites do honor
+subtest expectations (svg/types unexpected-pass noise when conversions
+landed), so the gap is specific to either query-string-variant test ids or
+the editing suite's extreme subtest counts. Unresolved; worth a focused
+dig if the editing lane is committed to.
