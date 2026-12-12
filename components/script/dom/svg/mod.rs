@@ -56,6 +56,7 @@ pub(crate) mod svglengthlist;
 pub(crate) mod svglineargradientelement;
 pub(crate) mod svglineelement;
 pub(crate) mod svgmarkerelement;
+pub(crate) mod svgmaskelement;
 pub(crate) mod svgmetadataelement;
 pub(crate) mod svgmpathelement;
 pub(crate) mod svgnumber;

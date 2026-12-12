@@ -200,6 +200,25 @@ impl SVGElement {
         animated
     }
 
+    /// Like `animated_length`, but with a lacuna value used when the backing
+    /// attribute is absent or invalid (per-attribute spec defaults like
+    /// x2="100%").
+    pub(crate) fn animated_length_lacuna(
+        &self,
+        cx: &mut js::context::JSContext,
+        attribute: &html5ever::LocalName,
+        specified_units: f32,
+        unit_type: u16,
+    ) -> DomRoot<crate::dom::svg::svganimatedlength::SVGAnimatedLength> {
+        let animated = self.animated_length(cx, attribute);
+        if specified_units != 0.0 ||
+            unit_type != crate::dom::svg::svglength::SVG_LENGTHTYPE_UNKNOWN
+        {
+            animated.set_lacuna(specified_units, unit_type);
+        }
+        animated
+    }
+
     /// Lazily create (or return the cached) SVGAnimatedString reflecting the
     /// given content attribute (e.g. `href`), preserving [SameObject] identity.
     pub(crate) fn animated_string(

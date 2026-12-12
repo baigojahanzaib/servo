@@ -62,27 +62,27 @@ impl VirtualMethods for SVGRadialGradientElement {
 impl SVGRadialGradientElementMethods<crate::DomTypeHolder> for SVGRadialGradientElement {
     /// <https://svgwg.org/svg2-draft/>
     fn Cx(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
-        self.upcast::<SVGElement>().animated_length(cx, &local_name!("cx"))
+        self.upcast::<SVGElement>().animated_length_lacuna(cx, &local_name!("cx"), 50.0, crate::dom::svg::svglength::SVG_LENGTHTYPE_PERCENTAGE)
     }
 
     /// <https://svgwg.org/svg2-draft/>
     fn Cy(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
-        self.upcast::<SVGElement>().animated_length(cx, &local_name!("cy"))
+        self.upcast::<SVGElement>().animated_length_lacuna(cx, &local_name!("cy"), 50.0, crate::dom::svg::svglength::SVG_LENGTHTYPE_PERCENTAGE)
     }
 
     /// <https://svgwg.org/svg2-draft/>
     fn R(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
-        self.upcast::<SVGElement>().animated_length(cx, &local_name!("r"))
+        self.upcast::<SVGElement>().animated_length_lacuna(cx, &local_name!("r"), 50.0, crate::dom::svg::svglength::SVG_LENGTHTYPE_PERCENTAGE)
     }
 
     /// <https://svgwg.org/svg2-draft/>
     fn Fx(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
-        self.upcast::<SVGElement>().animated_length(cx, &local_name!("fx"))
+        self.upcast::<SVGElement>().animated_length_lacuna(cx, &local_name!("fx"), 50.0, crate::dom::svg::svglength::SVG_LENGTHTYPE_PERCENTAGE)
     }
 
     /// <https://svgwg.org/svg2-draft/>
     fn Fy(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
-        self.upcast::<SVGElement>().animated_length(cx, &local_name!("fy"))
+        self.upcast::<SVGElement>().animated_length_lacuna(cx, &local_name!("fy"), 50.0, crate::dom::svg::svglength::SVG_LENGTHTYPE_PERCENTAGE)
     }
 
     /// <https://svgwg.org/svg2-draft/>

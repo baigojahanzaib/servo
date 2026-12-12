@@ -86,12 +86,12 @@ impl SVGMarkerElementMethods<crate::DomTypeHolder> for SVGMarkerElement {
 
     /// <https://svgwg.org/svg2-draft/>
     fn MarkerWidth(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
-        self.upcast::<SVGElement>().animated_length(cx, &local_name!("markerWidth"))
+        self.upcast::<SVGElement>().animated_length_lacuna(cx, &local_name!("markerWidth"), 3.0, crate::dom::svg::svglength::SVG_LENGTHTYPE_NUMBER)
     }
 
     /// <https://svgwg.org/svg2-draft/>
     fn MarkerHeight(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
-        self.upcast::<SVGElement>().animated_length(cx, &local_name!("markerHeight"))
+        self.upcast::<SVGElement>().animated_length_lacuna(cx, &local_name!("markerHeight"), 3.0, crate::dom::svg::svglength::SVG_LENGTHTYPE_NUMBER)
     }
 
     /// <https://svgwg.org/svg2-draft/>
