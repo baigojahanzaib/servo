@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use rustc_hash::FxBuildHasher;
+use rustc_hash::{FxBuildHasher, FxHashSet};
 use script_bindings::cell::DomRefCell;
 use script_bindings::inheritance::Castable;
 use script_bindings::root::{Dom, DomRoot};
@@ -22,6 +22,16 @@ use crate::messaging::ScriptThreadSenders;
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 pub(crate) struct ScriptWindowProxies {
     map: DomRefCell<HashMapTracedValues<BrowsingContextId, Dom<WindowProxy>, FxBuildHasher>>,
+    /// Browsing contexts that have been torn down in this webview. Proxies are
+    /// only ever removed from the map when their context is dead, so every
+    /// removal is recorded here: cross-process traffic (notably postMessage
+    /// from a source generation that died while the message was in flight)
+    /// must not resurrect proxy entries for dead contexts, since the strong
+    /// `parent`/`frame_element` chains of resurrected entries pin dead
+    /// window/document object graphs and bypass the pipeline-exit purge that
+    /// already ran for their generation.
+    #[no_trace]
+    dead: DomRefCell<FxHashSet<BrowsingContextId>>,
 }
 
 impl ScriptWindowProxies {
@@ -42,11 +52,66 @@ impl ScriptWindowProxies {
     }
 
     pub(crate) fn insert(&self, id: BrowsingContextId, proxy: &WindowProxy) {
+        if self.dead.borrow().contains(&id) {
+            return;
+        }
         self.map.borrow_mut().insert(id, Dom::from_ref(proxy));
     }
 
+    pub(crate) fn is_dead(&self, id: &BrowsingContextId) -> bool {
+        self.dead.borrow().contains(id)
+    }
+
     pub(crate) fn remove(&self, id: BrowsingContextId) {
-        self.map.borrow_mut().remove(&id);
+        if self.map.borrow_mut().remove(&id).is_some() {
+            self.dead.borrow_mut().insert(id);
+        }
+    }
+
+    /// Remove the given browsing context and every proxy whose ancestor chain
+    /// passes through it. When a pipeline exits, the constellation closes its
+    /// child browsing contexts recursively, so any proxy in this process that
+    /// represents the exiting context or one of its descendants — including
+    /// dissimilar-origin proxies created for cross-origin embeds — is dead.
+    /// Leaving them in the map keeps their strong `parent`/`frame_element`
+    /// chains alive, which pins the entire dead window/document object graph
+    /// from the garbage collector.
+    pub(crate) fn remove_subtree(&self, root_id: BrowsingContextId) {
+        let mut removed: Vec<BrowsingContextId> = vec![root_id];
+        if self.map.borrow_mut().remove(&root_id).is_some() {
+            self.dead.borrow_mut().insert(root_id);
+        }
+        loop {
+            let mut to_remove = Vec::new();
+            for (id, proxy) in self.map.borrow().iter() {
+                let mut ancestor = proxy.parent();
+                let mut hops = 0;
+                while let Some(parent) = ancestor {
+                    if removed.contains(&parent.browsing_context_id()) {
+                        to_remove.push(*id);
+                        break;
+                    }
+                    hops += 1;
+                    if hops > 64 {
+                        break;
+                    }
+                    ancestor = parent.parent();
+                }
+            }
+            if to_remove.is_empty() {
+                break;
+            }
+            {
+                let mut map = self.map.borrow_mut();
+                let mut dead = self.dead.borrow_mut();
+                for id in &to_remove {
+                    if map.remove(id).is_some() {
+                        dead.insert(*id);
+                    }
+                }
+            }
+            removed.extend(to_remove);
+        }
     }
 
     /// Remove the given browsing context and every proxy whose ancestor chain

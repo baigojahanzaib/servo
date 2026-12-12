@@ -3396,6 +3396,19 @@ impl ScriptThread {
         match window {
             None => warn!("postMessage after target pipeline {} closed.", pipeline_id),
             Some(window) => {
+                // If any context in the source's ancestry has already been torn
+                // down, the source generation died while this message was in
+                // flight. Dropping the message matches the spec's intent (the
+                // source no longer exists at delivery time) and — critically —
+                // prevents the proxy insertion below from resurrecting dead
+                // browsing-context entries that the pipeline-exit purge already
+                // removed, which would pin dead window object graphs.
+                if source_with_ancestry
+                    .iter()
+                    .any(|id| self.window_proxies.is_dead(id))
+                {
+                    return;
+                }
                 let mut last = None;
                 for browsing_context_id in source_with_ancestry.into_iter().rev() {
                     if let Some(window_proxy) =
@@ -3606,10 +3619,20 @@ impl ScriptThread {
     ) {
         debug!("{pipeline_id}: Starting pipeline exit.");
 
+        let trace_teardown = std::env::var_os("FEATHER_TEARDOWN_TRACE").is_some();
+
         // Abort the parser, if any,
         // to prevent any further incoming networking messages from being handled.
         let document = self.documents.borrow_mut().remove(pipeline_id);
+        let had_document = document.is_some();
         if let Some(document) = document {
+            if trace_teardown {
+                eprintln!(
+                    "[teardowntrace] exit {pipeline_id:?} discard={discard_browsing_context:?} detached={} iframes={}",
+                    document.window_detached(),
+                    document.iframes().iter().count(),
+                );
+            }
             // We should never have a pipeline that's still an incomplete load, but also has a Document.
             debug_assert!(
                 !self
@@ -3692,6 +3715,10 @@ impl ScriptThread {
                 window.clear_js_runtime(cx.no_gc());
             }
 
+        }
+
+        if trace_teardown && !had_document {
+            eprintln!("[teardowntrace] exit {pipeline_id:?} NO-DOCUMENT discard={discard_browsing_context:?}");
         }
 
         // Prevent any further work for this Pipeline.
