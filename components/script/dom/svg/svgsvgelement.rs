@@ -1040,12 +1040,12 @@ impl SVGSVGElementMethods<crate::DomTypeHolder> for SVGSVGElement {
 
     /// <https://svgwg.org/svg2-draft/>
     fn Width(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
-        self.upcast::<SVGElement>().animated_length(cx, &local_name!("width"))
+        self.upcast::<SVGElement>().animated_length_lacuna(cx, &local_name!("width"), 100.0, crate::dom::svg::svglength::SVG_LENGTHTYPE_PERCENTAGE)
     }
 
     /// <https://svgwg.org/svg2-draft/>
     fn Height(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
-        self.upcast::<SVGElement>().animated_length(cx, &local_name!("height"))
+        self.upcast::<SVGElement>().animated_length_lacuna(cx, &local_name!("height"), 100.0, crate::dom::svg::svglength::SVG_LENGTHTYPE_PERCENTAGE)
     }
 
     /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__getElementById>

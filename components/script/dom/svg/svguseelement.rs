@@ -28,6 +28,7 @@ use crate::dom::shadowroot::shadowroot::IsUserAgentWidget;
 use crate::dom::svg::svgelement::SVGElement;
 use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
 use crate::dom::svg::svgsvgelement::SVGSVGElement;
+use crate::dom::svg::svganimatedlength::SVGAnimatedLength;
 use crate::dom::svg::svganimatedstring::SVGAnimatedString;
 use crate::dom::bindings::codegen::Bindings::SVGUseElementBinding::SVGUseElementMethods;
 
@@ -279,6 +280,26 @@ impl VirtualMethods for SVGUseElement {
 }
 
 impl SVGUseElementMethods<crate::DomTypeHolder> for SVGUseElement {
+    /// <https://svgwg.org/svg2-draft/struct.html#InterfaceSVGUseElement>
+    fn X(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("x"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#InterfaceSVGUseElement>
+    fn Y(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("y"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#InterfaceSVGUseElement>
+    fn Width(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("width"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/struct.html#InterfaceSVGUseElement>
+    fn Height(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
+        self.upcast::<SVGElement>().animated_length(cx, &local_name!("height"))
+    }
+
 
     /// <https://svgwg.org/svg2-draft/linking.html#InterfaceSVGURIReference>
     fn Href(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedString> {
