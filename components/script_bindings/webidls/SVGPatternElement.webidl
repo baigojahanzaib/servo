@@ -14,5 +14,5 @@ interface SVGPatternElement : SVGElement {
   [SameObject] readonly attribute SVGAnimatedLength height;
 };
 
-// SVGPatternElement includes SVGFitToViewBox;
+SVGPatternElement includes SVGFitToViewBox;
 // SVGPatternElement includes SVGURIReference;

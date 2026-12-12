@@ -26,3 +26,4 @@ interface SVGMarkerElement : SVGElement {
   undefined setOrientToAuto();
   undefined setOrientToAngle(SVGAngle angle);
 };
+SVGMarkerElement includes SVGFitToViewBox;

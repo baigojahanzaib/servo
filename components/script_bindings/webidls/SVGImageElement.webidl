@@ -14,3 +14,4 @@ interface SVGImageElement : SVGGraphicsElement {
 };
 
 //SVGImageElement includes SVGURIReference;
+SVGImageElement includes SVGFitToViewBox;

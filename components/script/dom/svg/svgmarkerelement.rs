@@ -22,6 +22,8 @@ use crate::dom::svg::svgelement::SVGElement;
 use crate::dom::bindings::codegen::Bindings::SVGAngleBinding::SVGAngleMethods;
 use crate::dom::svg::svgangle::SVGAngle;
 use html5ever::local_name;
+use crate::dom::svg::svganimatedpreserveaspectratio::SVGAnimatedPreserveAspectRatio;
+use crate::dom::svg::svganimatedrect::SVGAnimatedRect;
 
 #[dom_struct]
 pub(crate) struct SVGMarkerElement {
@@ -62,6 +64,16 @@ impl VirtualMethods for SVGMarkerElement {
 }
 
 impl SVGMarkerElementMethods<crate::DomTypeHolder> for SVGMarkerElement {
+    /// <https://svgwg.org/svg2-draft/>
+    fn ViewBox(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedRect> {
+        self.upcast::<SVGElement>().animated_rect(cx, &local_name!("viewBox"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn PreserveAspectRatio(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedPreserveAspectRatio> {
+        self.upcast::<SVGElement>().animated_preserve_aspect_ratio(cx)
+    }
+
     /// <https://svgwg.org/svg2-draft/>
     fn RefX(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
         self.upcast::<SVGElement>().animated_length(cx, &local_name!("refX"))

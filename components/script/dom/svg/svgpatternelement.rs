@@ -20,6 +20,8 @@ use crate::dom::svg::svganimatedlength::SVGAnimatedLength;
 use html5ever::local_name;
 use crate::dom::svg::svganimatedenumeration::SVGAnimatedEnumeration;
 use crate::dom::svg::svganimatedtransformlist::SVGAnimatedTransformList;
+use crate::dom::svg::svganimatedpreserveaspectratio::SVGAnimatedPreserveAspectRatio;
+use crate::dom::svg::svganimatedrect::SVGAnimatedRect;
 
 #[dom_struct]
 pub(crate) struct SVGPatternElement {
@@ -67,6 +69,16 @@ impl VirtualMethods for SVGPatternElement {
 }
 
 impl SVGPatternElementMethods<crate::DomTypeHolder> for SVGPatternElement {
+    /// <https://svgwg.org/svg2-draft/>
+    fn ViewBox(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedRect> {
+        self.upcast::<SVGElement>().animated_rect(cx, &local_name!("viewBox"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn PreserveAspectRatio(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedPreserveAspectRatio> {
+        self.upcast::<SVGElement>().animated_preserve_aspect_ratio(cx)
+    }
+
     /// <https://svgwg.org/svg2-draft/>
     fn PatternTransform(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedTransformList> {
         self.upcast::<SVGElement>().animated_transform_list(cx, &local_name!("patternTransform"))

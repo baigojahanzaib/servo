@@ -55,6 +55,8 @@ use crate::dom::svg::svglength::SVGLength;
 use crate::dom::svg::svgnumber::SVGNumber;
 use crate::dom::svg::svgtransform::SVGTransform;
 use crate::dom::svg::svguseelement::SVGUseElement;
+use crate::dom::svg::svganimatedpreserveaspectratio::SVGAnimatedPreserveAspectRatio;
+use crate::dom::svg::svganimatedrect::SVGAnimatedRect;
 
 thread_local! {
     /// Reentrancy guard for the cross-document use re-resolution pass in
@@ -519,6 +521,16 @@ impl<'dom> LayoutDom<'dom, SVGSVGElement> {
 }
 
 impl SVGSVGElementMethods<crate::DomTypeHolder> for SVGSVGElement {
+    /// <https://svgwg.org/svg2-draft/>
+    fn ViewBox(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedRect> {
+        self.upcast::<SVGElement>().animated_rect(cx, &local_name!("viewBox"))
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn PreserveAspectRatio(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedPreserveAspectRatio> {
+        self.upcast::<SVGElement>().animated_preserve_aspect_ratio(cx)
+    }
+
     /// <https://svgwg.org/svg2-draft/struct.html#__svg__SVGSVGElement__createSVGPoint>
     fn CreateSVGPoint(&self, cx: &mut JSContext) -> DomRoot<DOMPoint> {
         DOMPoint::new(cx, &self.global(), 0.0, 0.0, 0.0, 1.0)
