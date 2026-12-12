@@ -3392,6 +3392,19 @@ impl ScriptThread {
         match window {
             None => warn!("postMessage after target pipeline {} closed.", pipeline_id),
             Some(window) => {
+                // If any context in the source's ancestry has already been torn
+                // down, the source generation died while this message was in
+                // flight. Dropping the message matches the spec's intent (the
+                // source no longer exists at delivery time) and — critically —
+                // prevents the proxy insertion below from resurrecting dead
+                // browsing-context entries that the pipeline-exit purge already
+                // removed, which would pin dead window object graphs.
+                if source_with_ancestry
+                    .iter()
+                    .any(|id| self.window_proxies.is_dead(id))
+                {
+                    return;
+                }
                 let mut last = None;
                 for browsing_context_id in source_with_ancestry.into_iter().rev() {
                     if let Some(window_proxy) =
