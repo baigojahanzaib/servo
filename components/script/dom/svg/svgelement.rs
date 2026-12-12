@@ -913,6 +913,32 @@ impl SVGElementMethods<crate::DomTypeHolder> for SVGElement {
 }
 
 impl<'dom> LayoutDom<'dom, SVGElement> {
+
+    /// Whether the geometry attribute holds a negative numeric value, which is
+    /// invalid for non-negative geometry properties (r/rx/ry/width/height) and
+    /// must be ignored per the SVG geometry spec, falling back to the initial
+    /// value. Presentation attributes cannot use calc(), so inspecting the
+    /// numeric prefix per the SVG number grammar is sufficient.
+    fn attr_is_negative(&self, attribute: &str) -> bool {
+        let element = self.upcast::<Element>();
+        let Some(value) = element.get_attr_val_for_layout(&ns!(), &LocalName::from(attribute)) else {
+            return false;
+        };
+        let trimmed = value.trim_start();
+        if !trimmed.starts_with('-') {
+            return false;
+        }
+        let mut prefix_len = 1;
+        for ch in trimmed[1..].chars() {
+            if ch.is_ascii_digit() || ch == '.' {
+                prefix_len += 1;
+            } else {
+                break;
+            }
+        }
+        trimmed[..prefix_len].parse::<f64>().is_ok_and(|v| v < 0.0)
+    }
+
     pub(crate) fn synthesize_presentational_hints(
         self,
         document: LayoutDom<'dom, Document>,
@@ -1072,50 +1098,68 @@ impl<'dom> LayoutDom<'dom, SVGElement> {
         if element.downcast::<SVGCircleElement>().is_some() {
             self.parse_svg_attribute(&parser_context, "cx", longhands::cx::parse_declared, push);
             self.parse_svg_attribute(&parser_context, "cy", longhands::cy::parse_declared, push);
-            self.parse_svg_attribute(&parser_context, "r", longhands::r::parse_declared, push);
+            if !self.attr_is_negative("r") {
+                self.parse_svg_attribute(&parser_context, "r", longhands::r::parse_declared, push);
+            }
         }
         // <ellipse>: https://svgwg.org/svg2-draft/shapes.html#EllipseElement
         if element.downcast::<SVGEllipseElement>().is_some() {
             self.parse_svg_attribute(&parser_context, "cx", longhands::cx::parse_declared, push);
             self.parse_svg_attribute(&parser_context, "cy", longhands::cy::parse_declared, push);
-            self.parse_svg_attribute(&parser_context, "rx", longhands::rx::parse_declared, push);
-            self.parse_svg_attribute(&parser_context, "ry", longhands::ry::parse_declared, push);
+            if !self.attr_is_negative("rx") {
+                self.parse_svg_attribute(&parser_context, "rx", longhands::rx::parse_declared, push);
+            }
+            if !self.attr_is_negative("ry") {
+                self.parse_svg_attribute(&parser_context, "ry", longhands::ry::parse_declared, push);
+            }
         }
         // <rect>: https://svgwg.org/svg2-draft/shapes.html#RectElement
         if element.downcast::<SVGRectElement>().is_some() {
             self.parse_svg_attribute(&parser_context, "x", longhands::x::parse_declared, push);
             self.parse_svg_attribute(&parser_context, "y", longhands::y::parse_declared, push);
-            self.parse_svg_attribute(
-                &parser_context,
-                "width",
-                longhands::width::parse_declared,
-                push,
-            );
-            self.parse_svg_attribute(
-                &parser_context,
-                "height",
-                longhands::height::parse_declared,
-                push,
-            );
-            self.parse_svg_attribute(&parser_context, "rx", longhands::rx::parse_declared, push);
-            self.parse_svg_attribute(&parser_context, "ry", longhands::ry::parse_declared, push);
+            if !self.attr_is_negative("width") {
+                self.parse_svg_attribute(
+                    &parser_context,
+                    "width",
+                    longhands::width::parse_declared,
+                    push,
+                );
+            }
+            if !self.attr_is_negative("height") {
+                self.parse_svg_attribute(
+                    &parser_context,
+                    "height",
+                    longhands::height::parse_declared,
+                    push,
+                );
+            }
+            if !self.attr_is_negative("rx") {
+                self.parse_svg_attribute(&parser_context, "rx", longhands::rx::parse_declared, push);
+            }
+            if !self.attr_is_negative("ry") {
+                self.parse_svg_attribute(&parser_context, "ry", longhands::ry::parse_declared, push);
+            }
         }
         // <image>: https://svgwg.org/svg2-draft/embedded.html#ImageElement
         if element.downcast::<SVGImageElement>().is_some() {
             self.parse_svg_attribute(&parser_context, "x", longhands::x::parse_declared, push);
             self.parse_svg_attribute(&parser_context, "y", longhands::y::parse_declared, push);
-            self.parse_svg_attribute(
-                &parser_context,
-                "width",
-                longhands::width::parse_declared,
-                push,
-            );
-            self.parse_svg_attribute(
-                &parser_context,
-                "height",
-                longhands::height::parse_declared,
-                push,
-            );
+            if !self.attr_is_negative("width") {
+                self.parse_svg_attribute(
+                    &parser_context,
+                    "width",
+                    longhands::width::parse_declared,
+                    push,
+                );
+            }
+            if !self.attr_is_negative("height") {
+                self.parse_svg_attribute(
+                    &parser_context,
+                    "height",
+                    longhands::height::parse_declared,
+                    push,
+                );
+            }
         }
         // Resolve text and color presentation attributes before copying
         // computed styles to the isolated SVG rasterization subtree. Use

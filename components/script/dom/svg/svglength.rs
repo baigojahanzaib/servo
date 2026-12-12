@@ -6,7 +6,7 @@ use dom_struct::dom_struct;
 use script_bindings::cell::DomRefCell;
 use script_bindings::num::Finite;
 use script_bindings::reflector::Reflector;
-use html5ever::LocalName;
+use html5ever::{LocalName, local_name};
 use script_bindings::root::Dom;
 use script_bindings::str::DOMString;
 
@@ -161,9 +161,27 @@ impl SVGLength {
                 .find(|c: char| c.is_ascii_alphabetic() || c == '%')
                 .unwrap_or(text.len());
             let (number, suffix) = text.split_at(split);
+            let non_negative_geometry = matches!(
+                *attribute,
+                local_name!("width") |
+                    local_name!("height") |
+                    local_name!("rx") |
+                    local_name!("ry") |
+                    local_name!("r") |
+                    local_name!("fr")
+            );
             if let Ok(parsed) = number.trim().parse::<f32>() {
-                *self.value_in_specified_units.borrow_mut() = parsed;
-                *self.unit_type.borrow_mut() = unit_type_from_suffix(suffix.trim());
+                if non_negative_geometry && parsed < 0.0 {
+                    // Geometry properties in the non-negative range treat an
+                    // out-of-range value as invalid: the element falls back to
+                    // the initial (lacuna) value, per SVG2 #InvalidValues.
+                    *self.value_in_specified_units.borrow_mut() =
+                        *self.default_specified_units.borrow();
+                    *self.unit_type.borrow_mut() = *self.default_unit_type.borrow();
+                } else {
+                    *self.value_in_specified_units.borrow_mut() = parsed;
+                    *self.unit_type.borrow_mut() = unit_type_from_suffix(suffix.trim());
+                }
             } else {
                 *self.value_in_specified_units.borrow_mut() = *self.default_specified_units.borrow();
                 *self.unit_type.borrow_mut() = *self.default_unit_type.borrow();
