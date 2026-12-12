@@ -274,6 +274,11 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                     self.handler
                         .visit_box_for_collapsed_table_borders(state, box_fragment);
                 }
+
+                if box_fragment.has_flex_gap_decorations() {
+                    self.handler
+                        .visit_box_for_flex_gap_decorations(state, box_fragment);
+                }
             },
             Fragment::Float(float_box_fragment) => {
                 if float_box_fragment.stacking_context_type().is_none() {
@@ -563,6 +568,12 @@ pub(crate) trait PaintTraversalHandler {
     fn visit_box_for_root_background(&mut self, _state: &TraversalState) {}
     fn visit_box_for_outline(&mut self, _state: &TraversalState, _fragment: &Arc<BoxFragment>) {}
     fn visit_box_for_collapsed_table_borders(
+        &mut self,
+        _state: &TraversalState,
+        _fragment: &BoxFragmentWithStyle<'_>,
+    ) {
+    }
+    fn visit_box_for_flex_gap_decorations(
         &mut self,
         _state: &TraversalState,
         _fragment: &BoxFragmentWithStyle<'_>,

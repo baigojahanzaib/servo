@@ -69,7 +69,8 @@ use crate::fragment_tree::{
     IFrameFragment, ImageFragment, PositioningFragment, SpecificLayoutInfo, Tag, TextFragment,
 };
 use crate::geom::{
-    AuOrAuto, LengthPercentageOrAuto, PhysicalPoint, PhysicalRect, PhysicalSides, PhysicalSize,
+    AuOrAuto, LengthPercentageOrAuto, LogicalVec2, PhysicalPoint, PhysicalRect, PhysicalSides,
+    PhysicalSize,
 };
 use crate::replaced::NaturalSizes;
 use crate::style_ext::{BorderStyleColor, ComputedValuesExt};
@@ -1199,6 +1200,18 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
         BuilderForBoxFragment::new(fragment, state.origin)
             .build_collapsed_table_borders(self, state)
     }
+
+    fn visit_box_for_flex_gap_decorations(
+        &mut self,
+        state: &TraversalState,
+        fragment: &BoxFragmentWithStyle<'_>,
+    ) {
+        if fragment.style().get_inherited_box().visibility != Visibility::Visible {
+            return;
+        };
+        BuilderForBoxFragment::new(fragment, state.origin)
+            .build_flex_gap_decorations(self, state)
+    }
 }
 
 impl InspectorHighlight {
@@ -2022,6 +2035,111 @@ impl<'a> BuilderForBoxFragment<'a> {
                 BorderStyle::Inset => wr::BorderStyle::Inset,
                 BorderStyle::Outset => wr::BorderStyle::Outset,
             },
+        }
+    }
+
+    /// Paint the css-gaps-1 gap decorations (column and row rules) computed
+    /// during flex layout, stored on the container fragment as logical
+    /// rectangles relative to its content box origin.
+    fn build_flex_gap_decorations(
+        &mut self,
+        builder: &mut DisplayListBuilder,
+        state: &TraversalState,
+    ) {
+        if self
+            .fragment
+            .base
+            .flags
+            .contains(FragmentFlags::DO_NOT_PAINT)
+        {
+            return;
+        }
+
+        let layout_info = self.fragment.specific_layout_info();
+        let Some(SpecificLayoutInfo::FlexGapDecorations(gap_info)) = layout_info.as_deref()
+        else {
+            return;
+        };
+
+        let writing_mode = self.fragment.style().writing_mode;
+        let content_size = self.fragment.content_rect().size;
+        let logical_content_size = LogicalVec2 {
+            inline: if writing_mode.is_horizontal() {
+                content_size.width
+            } else {
+                content_size.height
+            },
+            block: if writing_mode.is_horizontal() {
+                content_size.height
+            } else {
+                content_size.width
+            },
+        };
+        let origin = self
+            .fragment
+            .content_rect()
+            .origin
+            .to_vector()
+            .to_owned() +
+            self.containing_block_origin.to_vector();
+
+        let resolved_colors: Vec<_> = gap_info
+            .column_segments
+            .iter()
+            .chain(gap_info.row_segments.iter())
+            .map(|segment| self.fragment.style().resolve_color(&segment.color))
+            .collect();
+
+        let paint_segment = |builder: &mut DisplayListBuilder,
+                             segment: &crate::fragment_tree::SpecificFlexGapSegment,
+                             resolved_color: &style::color::AbsoluteColor| {
+            let au_rect = segment.rect.to_physical(writing_mode, logical_content_size);
+            let width = au_rect.size.width.min(au_rect.size.height);
+            let horizontal = au_rect.size.width >= au_rect.size.height;
+            let physical_rect = au_rect.translate(origin).to_webrender();
+            let zero = Au::zero();
+            let widths = if horizontal {
+                PhysicalSides::new(width, zero, zero, zero)
+            } else {
+                PhysicalSides::new(zero, zero, zero, width)
+            };
+            let invisible = BorderStyleColor {
+                color: style::color::AbsoluteColor::TRANSPARENT_BLACK,
+                style: BorderStyle::None,
+            };
+            let visible = BorderStyleColor {
+                color: resolved_color.clone(),
+                style: segment.border_style,
+            };
+            let mut common = builder.common_properties(
+                state,
+                units::LayoutRect::default(),
+                self.fragment.style(),
+            );
+            common.clip_rect = physical_rect;
+            let details = wr::BorderDetails::Normal(wr::NormalBorder {
+                top: self.build_border_side(if horizontal { visible.clone() } else { invisible.clone() }),
+                bottom: self.build_border_side(invisible.clone()),
+                left: self.build_border_side(if horizontal { invisible.clone() } else { visible.clone() }),
+                right: self.build_border_side(invisible),
+                radius: wr::BorderRadius::default(),
+                do_aa: true,
+            });
+            builder.wr().push_border(
+                &common,
+                physical_rect,
+                widths.to_webrender(),
+                details,
+            );
+        };
+
+        for (segment, color) in gap_info
+            .column_segments
+            .iter()
+            .chain(gap_info.row_segments.iter())
+            .zip(resolved_colors.iter())
+        {
+            paint_segment(builder, segment, color);
         }
     }
 
