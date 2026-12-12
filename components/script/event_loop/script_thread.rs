@@ -442,6 +442,18 @@ pub struct ScriptThread {
     /// change that requires a rendering update.
     needs_rendering_update: Arc<AtomicBool>,
 
+    /// Whether an animation-frame tick (renderer `TickAllAnimations` or the
+    /// fallback rendering-update timer) has fired since the last
+    /// `update_the_rendering` pass. Gates `run_the_animation_frame_callbacks`:
+    /// rAF must only execute in tick-driven passes — content-driven rendering
+    /// updates fire it off the frame grid, producing sub-frame-interval
+    /// cadence (measured 2026-12: 7-14ms frames while scrolling vs chrome's
+    /// flat 16.7). The fallback timer always counts as a tick: when no rAF
+    /// is active the distinction is a no-op, and when rAF is active the
+    /// timer is inherently its driver.
+    #[no_trace]
+    pending_animation_tick: Arc<AtomicBool>,
+
     /// Non-input messages deferred when a single `handle_messages` turn exceeds
     /// the 6 ms time-slice budget so newly arriving discrete input events can
     /// preempt queued timer/network/script backlogs.
@@ -1055,6 +1067,7 @@ impl ScriptThread {
                     layout_factory,
                     scheduled_update_the_rendering: Default::default(),
                     needs_rendering_update: Arc::new(AtomicBool::new(false)),
+                    pending_animation_tick: Default::default(),
                     deferred_messages: RefCell::new(std::collections::VecDeque::new()),
                     #[cfg(feature = "devtools")]
                     debugger_global: debugger_global
@@ -1133,9 +1146,11 @@ impl ScriptThread {
 
         debug!("Scheduling ScriptThread animation frame.");
         let trigger_script_thread_animation = self.needs_rendering_update.clone();
+        let tick_flag = self.pending_animation_tick.clone();
         let timer_id = self.schedule_timer(TimerEventRequest {
             callback: Box::new(move || {
                 trigger_script_thread_animation.store(true, Ordering::Relaxed);
+                tick_flag.store(true, Ordering::Relaxed);
             }),
             duration: delay,
         });
@@ -1153,6 +1168,7 @@ impl ScriptThread {
         self.last_render_opportunity_time.set(Some(Instant::now()));
         self.cancel_scheduled_update_the_rendering();
         self.needs_rendering_update.store(false, Ordering::Relaxed);
+        let tick_driven = self.pending_animation_tick.swap(false, Ordering::Relaxed);
 
         if !self.can_continue_running_inner() {
             return false;
@@ -1278,7 +1294,12 @@ impl ScriptThread {
                 // > 14. For each doc of docs, run the animation frame callbacks for doc, passing
                 // > in the relative high resolution time given frameTimestamp and doc's
                 // > relevant global object as the timestamp.
-                document.run_the_animation_frame_callbacks(cx);
+                //
+                // Gated on tick-driven passes: content-driven rendering updates
+                // must not fire rAF off the frame grid (see pending_animation_tick).
+                if tick_driven {
+                    document.run_the_animation_frame_callbacks(cx);
+                }
             }
 
             // Run the resize observer steps. Note that this can cause a reflow
@@ -1532,6 +1553,7 @@ impl ScriptThread {
                 // otherwise flood the deferred queue during slow renders.
                 MixedMessage::FromConstellation(ScriptThreadMessage::TickAllAnimations(_)) => {
                     self.set_needs_rendering_update();
+                    self.pending_animation_tick.store(true, Ordering::Relaxed);
                     let already_queued = self
                         .deferred_messages
                         .borrow()
@@ -1637,8 +1659,41 @@ impl ScriptThread {
         }
 
         let prof_render_start = Instant::now();
-        let built_any_display_lists =
-            self.needs_rendering_update.load(Ordering::Relaxed) && self.update_the_rendering(cx);
+        // Coalesce rendering updates to the frame grid: content-driven passes
+        // closer than a frame interval carry almost no new visual information
+        // but each runs full layout + display-list + rAF work, and firing them
+        // back-to-back is what produced the measured 7-14ms rAF cadence under
+        // scroll (chrome is flat-16.7ms because all its repaints are
+        // vsync-aligned). Input responsiveness is unaffected — input events
+        // are dispatched in the drain loop above; only the repaint waits for
+        // the grid, matching chrome's one-frame input-to-paint. The floor is
+        // below the fallback timer's 16.7ms cadence, so a timer-driven pass is
+        // always due — liveness cannot depend on new events arriving.
+        // FEATHER_FRAME_FLOOR_MS overrides the floor; 0 disables pacing.
+        thread_local! {
+            static FRAME_FLOOR: std::cell::Cell<Option<u64>> = std::cell::Cell::new(None);
+        }
+        let floor_ms = FRAME_FLOOR.with(|c| {
+            if let Some(v) = c.get() {
+                v
+            } else {
+                let v = std::env::var("FEATHER_FRAME_FLOOR_MS")
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(15);
+                c.set(Some(v));
+                v
+            }
+        });
+        let since_last_pass = self
+            .last_render_opportunity_time
+            .get()
+            .map(|t| Instant::now() - t)
+            .unwrap_or(Duration::MAX);
+        let pass_due = floor_ms == 0 || since_last_pass >= Duration::from_millis(floor_ms);
+        let built_any_display_lists = self.needs_rendering_update.load(Ordering::Relaxed) &&
+            pass_due &&
+            self.update_the_rendering(cx);
         self.last_render_duration.set(prof_render_start.elapsed());
         PROF_RENDER_NS.with(|c| c.set(c.get() + prof_render_start.elapsed().as_nanos()));
 
@@ -2192,6 +2247,7 @@ impl ScriptThread {
             },
             ScriptThreadMessage::TickAllAnimations(_webviews) => {
                 self.set_needs_rendering_update();
+                self.pending_animation_tick.store(true, Ordering::Relaxed);
             },
             ScriptThreadMessage::NoLongerWaitingOnAsychronousImageUpdates(pipeline_id) => {
                 if let Some(document) = self.documents.borrow().find_document(pipeline_id) {
