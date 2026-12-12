@@ -203,3 +203,102 @@ pub(crate) unsafe fn trace_refcounted_objects(tracer: *mut JSTracer) {
         script_bindings::refcounted::trace_live_domreferences(tracer);
     }
 }
+
+
+/// Drop census for the navigation-leak endgame (FEATHER_DROPCENSUS):
+/// counts Window/Document construction vs Rust finalization per process.
+/// If constructed-but-never-dropped counts grow monotonically across
+/// navigations post-GC, finalization never runs — the objects are rooted,
+/// not merely unswept.
+pub(crate) mod drop_census {
+    use std::cell::Cell;
+    use std::sync::LazyLock;
+
+    thread_local! {
+        static WINDOW_CREATED: Cell<u64> = const { Cell::new(0) };
+        static WINDOW_DROPPED: Cell<u64> = const { Cell::new(0) };
+        static DOCUMENT_CREATED: Cell<u64> = const { Cell::new(0) };
+        static DOCUMENT_DROPPED: Cell<u64> = const { Cell::new(0) };
+    }
+
+    static ENABLED: LazyLock<bool> =
+        LazyLock::new(|| std::env::var_os("FEATHER_DROPCENSUS").is_some());
+
+    pub(crate) fn enabled() -> bool {
+        *ENABLED
+    }
+
+    pub(crate) fn window_created() {
+        if *ENABLED {
+            WINDOW_CREATED.with(|c| c.set(c.get() + 1));
+        }
+    }
+    pub(crate) fn window_dropped() {
+        if *ENABLED {
+            WINDOW_DROPPED.with(|c| c.set(c.get() + 1));
+        }
+    }
+    pub(crate) fn document_created() {
+        if *ENABLED {
+            DOCUMENT_CREATED.with(|c| c.set(c.get() + 1));
+        }
+    }
+    pub(crate) fn document_dropped() {
+        if *ENABLED {
+            DOCUMENT_DROPPED.with(|c| c.set(c.get() + 1));
+        }
+    }
+
+    /// Zero-sized token whose Drop runs when its owner's Rust memory is
+    /// finalized — the census hook without needing a Drop impl on the owner
+    /// (codegen already emits those for reflector types).
+    pub(crate) enum TokenKind {
+        Window,
+        Document,
+    }
+
+    pub(crate) struct DropCensusToken(TokenKind);
+
+    impl DropCensusToken {
+        pub(crate) fn window() -> Self {
+            window_created();
+            DropCensusToken(TokenKind::Window)
+        }
+        pub(crate) fn document() -> Self {
+            document_created();
+            DropCensusToken(TokenKind::Document)
+        }
+    }
+
+    impl Drop for DropCensusToken {
+        fn drop(&mut self) {
+            match self.0 {
+                TokenKind::Window => window_dropped(),
+                TokenKind::Document => document_dropped(),
+            }
+        }
+    }
+
+    pub(crate) fn report(context: &str) {
+        if !*ENABLED {
+            return;
+        }
+        WINDOW_CREATED.with(|wc| {
+            WINDOW_DROPPED.with(|wd| {
+                DOCUMENT_CREATED.with(|dc| {
+                    DOCUMENT_DROPPED.with(|dd| {
+                        eprintln!(
+                            "[dropcensus] {context} windows: created={} dropped={} live={} | documents: created={} dropped={} live={}",
+                            wc.get(),
+                            wd.get(),
+                            wc.get().saturating_sub(wd.get()),
+                            dc.get(),
+                            dd.get(),
+                            dc.get().saturating_sub(dd.get()),
+                        );
+                    });
+                });
+            });
+        });
+    }
+}

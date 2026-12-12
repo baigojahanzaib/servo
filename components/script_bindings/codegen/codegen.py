@@ -7950,9 +7950,15 @@ class CGForbidDrop(CGThing):
     }}
     """
         else:
+            census_hooks = {
+                "Window": "crate::dom::bindings::refcounted::drop_census::window_dropped();",
+                "Document": "crate::dom::bindings::refcounted::drop_census::document_dropped();",
+            }
+            hook = census_hooks.get(descriptor.interface.identifier.name, "")
             self.code = f"""
 impl Drop for {firstCap(descriptor.interface.identifier.name)} {{
     fn drop(&mut self) {{
+        {hook}
     }}
 }}
 """

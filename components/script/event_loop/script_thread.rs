@@ -2289,6 +2289,7 @@ impl ScriptThread {
                         LivePromiseReferences::live_promise_count()
                     );
                 }
+                crate::dom::bindings::refcounted::drop_census::report("post-gc");
             },
             ScriptThreadMessage::SetNetworkOnlineState(online) => {
                 self.handle_set_network_online_state(online);
@@ -3704,6 +3705,7 @@ impl ScriptThread {
                 LivePromiseReferences::live_promise_count()
             );
         }
+        crate::dom::bindings::refcounted::drop_census::report("pipeline-exit");
 
         // Return the pages this pipeline freed to the OS: without an explicit
         // purge, jemalloc arenas retain them as dirty page cache until the

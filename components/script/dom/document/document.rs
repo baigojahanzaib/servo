@@ -5005,6 +5005,7 @@ impl Document {
         pipeline_id: PipelineId,
         image_cache: StdArc<dyn ImageCache>,
     ) -> Document {
+        crate::dom::bindings::refcounted::drop_census::document_created();
         let url = url.unwrap_or_else(|| ServoUrl::parse("about:blank").unwrap());
 
         let frame_type = match window.is_top_level() {

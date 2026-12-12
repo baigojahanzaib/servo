@@ -4819,6 +4819,7 @@ Action::SetValue | Action::ReplaceSelectedText => {
         inherited_upgrade_insecure_navigations_set: HashSet<UpgradeInsecureNavigations>,
         weak_script_thread: Weak<ScriptThread>,
     ) -> DomRoot<Self> {
+        crate::dom::bindings::refcounted::drop_census::window_created();
         let error_reporter = CSSErrorReporter {
             pipelineid: pipeline_id,
             script_chan: control_chan,
