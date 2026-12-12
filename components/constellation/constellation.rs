@@ -555,6 +555,15 @@ pub struct Constellation<STF, SWF> {
     #[cfg(feature = "multiprocess")]
     process_death_recovery: FxHashMap<WebViewId, Instant>,
 
+    /// Counts completed top-level cross-document pipeline spawns per event loop,
+    /// for the event-loop recycling mitigation. When a site event loop has served
+    /// more than `recycle_nav_threshold()` generations, the next top-level spawn
+    /// evicts the site mapping so a fresh event loop is created; the old loop
+    /// drains naturally and its process dies when its last pipeline exits.
+    /// Works around upstream dead-window realm retention (leak dig 2026-12:
+    /// same-site generations pinned permanently in the shared process heap).
+    event_loop_nav_counts: FxHashMap<ScriptEventLoopId, u32>,
+
     /// The async runtime.
     async_runtime: Box<dyn AsyncRuntime>,
 
@@ -814,6 +823,7 @@ where
                     process_manager: crate::process_manager::ProcessManager::new(state.mem_profiler_chan),
                     #[cfg(feature = "multiprocess")]
                     process_death_recovery: Default::default(),
+                    event_loop_nav_counts: FxHashMap::default(),
                     async_runtime: state.async_runtime,
                     event_loop_join_handles: Default::default(),
                     privileged_urls: state.privileged_urls,
@@ -926,6 +936,17 @@ where
             .map(ConstellationWebView::browsing_context_group)
     }
 
+
+    /// The number of top-level generations a site event loop serves before the
+    /// next spawn recycles it onto a fresh event loop. `FEATHER_RECYCLE_NAVS`
+    /// overrides the default of 8; a value of 0 disables recycling entirely.
+    fn recycle_nav_threshold() -> u32 {
+        std::env::var("FEATHER_RECYCLE_NAVS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(8)
+    }
+
     fn get_event_loop(&self, host: &Host, is_private: bool) -> Option<Weak<EventLoop>> {
         self.site_event_loops
             .get(&(host.clone(), is_private))
@@ -980,12 +1001,49 @@ where
             return None;
         }
 
+        // Same-site child frames must colocate with their parent's event loop.
+        // Without this rule, recycling the site mapping could split a live
+        // frame tree across processes, breaking synchronous same-origin access.
+        // This matches the effective pre-recycling behavior, where the site
+        // mapping always resolved to the parent's loop.
+        if let Some(parent) =
+            parent_pipeline_id.and_then(|pipeline_id| self.pipelines.get(&pipeline_id))
+        {
+            if net_traits::pub_domains::registered_domain_name(&parent.url).as_ref() ==
+                registered_domain_name.as_ref()
+            {
+                return Some(parent.event_loop.clone());
+            }
+        }
+
         let Some(registered_domain_name) = registered_domain_name else {
             return None;
         };
 
-        self.get_event_loop(registered_domain_name, is_private)
-            .and_then(|event_loop| event_loop.upgrade())
+        let existing = self
+            .get_event_loop(registered_domain_name, is_private)
+            .and_then(|event_loop| event_loop.upgrade());
+
+        // Event-loop recycling: a top-level spawn into a loop that has already
+        // served `recycle_nav_threshold()` generations does not reuse the loop.
+        // Returning None here forces a fresh event loop, which replaces the
+        // site mapping; the old loop drains as its pipelines exit and its
+        // process dies with it, reclaiming any per-generation retention.
+        if parent_pipeline_id.is_none() {
+            if let Some(event_loop) = &existing {
+                let generations = self
+                    .event_loop_nav_counts
+                    .get(&event_loop.id())
+                    .copied()
+                    .unwrap_or(0);
+                let threshold = Self::recycle_nav_threshold();
+                if threshold != 0 && generations >= threshold {
+                    return None;
+                }
+            }
+        }
+
+        existing
     }
 
     fn get_or_create_event_loop_for_new_pipeline(
@@ -1019,6 +1077,24 @@ where
             self.set_event_loop(&event_loop, registered_domain_name, is_private);
         }
         Ok(event_loop)
+    }
+
+    fn count_top_level_spawn(
+        &mut self,
+        event_loop: &Rc<EventLoop>,
+        parent_pipeline_id: Option<PipelineId>,
+        load_data: &LoadData,
+    ) {
+        if parent_pipeline_id.is_some() {
+            return;
+        }
+        if load_data.url.as_str() == "about:blank" || load_data.url.as_str() == "about:srcdoc" {
+            return;
+        }
+        *self
+            .event_loop_nav_counts
+            .entry(event_loop.id())
+            .or_insert(0) += 1;
     }
 
     /// Helper function for creating a pipeline
@@ -1062,6 +1138,8 @@ where
             Ok(event_loop) => event_loop,
             Err(error) => return self.handle_send_error(new_pipeline_id, error),
         };
+
+        self.count_top_level_spawn(&event_loop, parent_pipeline_id, &load_data);
 
         let user_content_manager_id = self
             .webviews
