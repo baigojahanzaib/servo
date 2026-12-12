@@ -1100,16 +1100,12 @@ impl Animation {
             None => total_progress,
         };
 
-        // At 1.0 there is nothing left to interpolate. Return end keyframe.
-        if total_progress == 1.0 {
-            let keyframe = match self.current_direction {
-                AnimationDirection::Normal => self.computed_steps.last().unwrap(),
-                AnimationDirection::Reverse => self.computed_steps.first().unwrap(),
-                _ => unreachable!("Current animation direction can only be `normal` or `reverse`."),
-            };
-            add_declarations_to_map(keyframe);
-            return;
-        }
+        // At exact endpoint progress the interpolation procedure must still
+        // run: interpolation carries normalization semantics (rotation axes,
+        // gap-rule repeater expansion) that the serialized animated value
+        // requires even at progress 1.0. The segment machinery below handles
+        // total_progress == 1.0 by selecting the final segment with segment
+        // progress exactly 1.0.
 
         // Get the indices of the previous (from) keyframe and the next (to) keyframe.
         let next_keyframe_index;
