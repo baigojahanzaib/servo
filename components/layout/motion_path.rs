@@ -567,13 +567,16 @@ pub(crate) fn motion_transform(
         }
     }
     let total = path_total_length(&vertices, closed);
-    if total <= 0.0 {
-        return None;
-    }
 
     // offset-distance: <length-percentage>, percentages of the total path length.
     let distance_len = box_style.offset_distance.resolve(Length::new(total));
-    let (point, tangent) = point_at_distance(&vertices, closed, distance_len.px())?;
+    // Zero-length paths still position the element at the initial point, with
+    // no tangent contribution to rotation.
+    let (point, tangent) = if total <= 0.0 {
+        (*vertices.first()?, 0.0)
+    } else {
+        point_at_distance(&vertices, closed, distance_len.px())?
+    };
 
     // offset-rotate: `auto` follows the tangent; a fixed angle is added.
     let OffsetRotate { auto, angle } = box_style.offset_rotate;
