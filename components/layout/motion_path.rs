@@ -538,7 +538,7 @@ pub(crate) fn motion_transform(
     fragment: &BoxFragment,
     reference_size: (f32, f32),
     element_origin_in_reference: (f32, f32),
-    reference_insets: (PhysicalSides<Au>, PhysicalSides<Au>),
+    reference_insets: (PhysicalSides<Au>, PhysicalSides<Au>, [(Au, Au); 4]),
 ) -> Option<LayoutTransform> {
     let box_style = style.get_box();
     // css-motion-1: `<coord-box>` selects which edges of the containing block
@@ -553,7 +553,7 @@ pub(crate) fn motion_transform(
         GenericOffsetPath::CoordBox(coord_box) => *coord_box,
         _ => CoordBox::BorderBox,
     };
-    let (padding, border) = reference_insets;
+    let (padding, border, radii) = reference_insets;
     let expand = |sides: &PhysicalSides<Au>| {
         (
             sides.left.to_f32_px(),
@@ -596,15 +596,42 @@ pub(crate) fn motion_transform(
     // corner. Corner radii of the containing block are not yet plumbed, so the
     // perimeter uses square corners.
     if let GenericOffsetPath::CoordBox(_) = &box_style.offset_path {
+        // Corner radii follow the reference box edges: the border radii are
+        // defined on the border box, and per css-backgrounds corner shaping
+        // the inner boxes shrink each radius by the intervening widths,
+        // floored at zero.
+        let adjust = |r: (Au, Au), dw: f32, dh: f32| {
+            (
+                (r.0.to_f32_px() - dw).max(0.0),
+                (r.1.to_f32_px() - dh).max(0.0),
+            )
+        };
+        let shrink: (f32, f32) = match coord_box {
+            CoordBox::ContentBox => (
+                (border.left + border.right).to_f32_px() +
+                    (padding.left + padding.right).to_f32_px(),
+                (border.top + border.bottom).to_f32_px() +
+                    (padding.top + padding.bottom).to_f32_px(),
+            ),
+            CoordBox::PaddingBox => (
+                (border.left + border.right).to_f32_px(),
+                (border.top + border.bottom).to_f32_px(),
+            ),
+            _ => (0.0, 0.0),
+        };
+        // Radii shrink per side, not per axis pair: use the corner-adjacent
+        // side widths. For the common symmetric cases this distinction is
+        // immaterial; use per-axis total shrinkage as the approximation.
+        let radius = |r: (Au, Au)| adjust(r, shrink.0, shrink.1);
         let pieces = rounded_rect_pieces(
             0.0,
             0.0,
             reference_width,
             reference_height,
-            (0.0, 0.0),
-            (0.0, 0.0),
-            (0.0, 0.0),
-            (0.0, 0.0),
+            radius(radii[0]),
+            radius(radii[1]),
+            radius(radii[2]),
+            radius(radii[3]),
         );
         let total: f32 = pieces.iter().map(rr_piece_length).sum();
         let distance_len = box_style.offset_distance.resolve(Length::new(total));

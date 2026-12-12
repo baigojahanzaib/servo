@@ -88,6 +88,12 @@ pub(crate) struct ContainingBlock {
     /// Zero for the initial containing block.
     padding_widths: PhysicalSides<Au>,
     border_widths: PhysicalSides<Au>,
+
+    /// The physical border radii of the establishing fragment as
+    /// (horizontal, vertical) pairs in physical top-left, top-right,
+    /// bottom-right, bottom-left order, resolved against the fragment's
+    /// border-box dimensions. Zero for the initial containing block.
+    border_radii: [(Au, Au); 4],
 }
 
 impl ContainingBlock {
@@ -108,6 +114,7 @@ impl ContainingBlock {
             established_scroll_frame,
             padding_widths: PhysicalSides::zero(),
             border_widths: PhysicalSides::zero(),
+            border_radii: [(Au::zero(), Au::zero()); 4],
         }
     }
 
@@ -795,6 +802,7 @@ impl BoxFragment {
         let adjusted_containing_block = ContainingBlock {
             padding_widths: containing_block.padding_widths,
             border_widths: containing_block.border_widths,
+            border_radii: containing_block.border_radii,
             ..ContainingBlock::new(
                 containing_block.rect.translate(-reference_frame_offset),
                 new_spatial_id,
@@ -984,9 +992,25 @@ impl BoxFragmentWithStyle<'_> {
         let content_rect = self
             .content_rect()
             .translate(containing_block.rect.origin.to_vector());
+        let border_box_size = self.border_rect().size;
+        let radius_width_basis = Length::new(border_box_size.width.to_f32_px());
+        let radius_height_basis = Length::new(border_box_size.height.to_f32_px());
+        let resolve_radius = |corner: &style::values::computed::BorderCornerRadius| {
+            (
+                Au::from_f32_px(corner.0.width.0.resolve(radius_width_basis).px().max(0.0)),
+                Au::from_f32_px(corner.0.height.0.resolve(radius_height_basis).px().max(0.0)),
+            )
+        };
+        let border_style = self.style().get_border();
         let containing_block_for_descendants = ContainingBlock {
             padding_widths: self.padding(),
             border_widths: self.border(),
+            border_radii: [
+                resolve_radius(&border_style.border_top_left_radius),
+                resolve_radius(&border_style.border_top_right_radius),
+                resolve_radius(&border_style.border_bottom_right_radius),
+                resolve_radius(&border_style.border_bottom_left_radius),
+            ],
             ..ContainingBlock::new(
                 content_rect,
                 new_scroll_node_id,
@@ -1425,6 +1449,7 @@ impl BoxFragment {
             (
                 containing_block.padding_widths,
                 containing_block.border_widths,
+                containing_block.border_radii,
             ),
         )?;
         Some(ReferenceFrameData {
@@ -1452,7 +1477,11 @@ impl BoxFragment {
             0.0,
             0.0,
             0.0,
-            (PhysicalSides::zero(), PhysicalSides::zero()),
+            (
+                PhysicalSides::zero(),
+                PhysicalSides::zero(),
+                [(Au::zero(), Au::zero()); 4],
+            ),
         )
     }
 
@@ -1466,7 +1495,7 @@ impl BoxFragment {
         reference_height: f32,
         element_origin_x: f32,
         element_origin_y: f32,
-        reference_insets: (PhysicalSides<Au>, PhysicalSides<Au>),
+        reference_insets: (PhysicalSides<Au>, PhysicalSides<Au>, [(Au, Au); 4]),
     ) -> Option<LayoutTransform> {
         let style = self.style();
         let list = &style.get_box().transform;
