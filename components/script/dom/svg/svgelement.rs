@@ -581,7 +581,8 @@ impl VirtualMethods for SVGElement {
                 &local_name!("text-anchor") |
                 &local_name!("letter-spacing") |
                 &local_name!("dominant-baseline") |
-                &local_name!("alignment-baseline")
+                &local_name!("alignment-baseline") |
+                &local_name!("pointer-events")
         ) || self
             .super_type()
             .unwrap()
@@ -873,6 +874,12 @@ impl<'dom> LayoutDom<'dom, SVGElement> {
             &parser_context,
             "visibility",
             longhands::visibility::parse_declared,
+            push,
+        );
+        self.parse_svg_attribute(
+            &parser_context,
+            "pointer-events",
+            longhands::pointer_events::parse_declared,
             push,
         );
         self.parse_svg_attribute(

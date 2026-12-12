@@ -20,6 +20,7 @@ pub(crate) mod svgcircleelement;
 pub(crate) mod svgdefselement;
 pub(crate) mod svgdescelement;
 pub(crate) mod svgelement;
+pub(crate) mod svg_hit_test;
 pub(crate) mod svgellipseelement;
 pub(crate) mod svgforeignobjectelement;
 pub(crate) mod svggelement;

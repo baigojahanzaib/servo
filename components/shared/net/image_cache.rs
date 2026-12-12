@@ -214,6 +214,13 @@ pub trait ImageCacheFactory: Sync + Send {
 /// An [`ImageCache`] manages fetching and decoding images for a single `Pipeline` for its
 /// `Document` and all of its associated `Worker`s.
 pub trait ImageCache: Sync + Send {
+    /// The usvg parsing options used when rasterizing SVG images, including
+    /// the font resolution machinery. Hit testing inline SVG subtrees reuses
+    /// them so that text geometry matches rasterization.
+    fn usvg_options(&self) -> std::sync::Arc<resvg::usvg::Options<'static>> {
+        std::sync::Arc::new(resvg::usvg::Options::default())
+    }
+
     fn memory_reports(&self, prefix: &str, ops: &mut MallocSizeOfOps) -> Vec<Report>;
 
     #[cfg(feature = "test-util")]

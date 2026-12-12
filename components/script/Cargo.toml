@@ -120,6 +120,8 @@ profile_traits = { workspace = true }
 rand = { workspace = true }
 regex = { workspace = true }
 resvg = { workspace = true }
+tiny-skia-path = { workspace = true }
+usvg = { workspace = true }
 rustc-hash = { workspace = true }
 script_bindings = { workspace = true }
 script_webcrypto = { workspace = true }
