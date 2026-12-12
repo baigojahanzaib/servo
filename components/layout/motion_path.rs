@@ -668,13 +668,23 @@ fn ray_transform(
 
     // Ray length for percentage resolution: distance along the bearing to the
     // reference-box boundary (or corner projections for corner sizes).
-    let length = ray_length(
+    let mut length = ray_length(
         ray.size,
         (start_x + element_origin_in_reference.0, start_y + element_origin_in_reference.1),
         dir,
         reference_width,
         reference_height,
     );
+
+    // `contain` reduces the path length by half the width or half the height
+    // of the element's border box, whichever is larger, floored at zero — so
+    // the element stays within the containing block at offset-distance: 100%.
+    if ray.contain {
+        let border_size = fragment.border_rect().size;
+        let reduction = (border_size.width.to_f32_px() / 2.0)
+            .max(border_size.height.to_f32_px() / 2.0);
+        length = (length - reduction).max(0.0);
+    }
 
     let distance_len = box_style.offset_distance.resolve(Length::new(length));
     let distance = distance_len.px().max(0.0);
