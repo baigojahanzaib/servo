@@ -33,28 +33,61 @@ fn flatten_offset_path(
 ) -> Option<(Vec<(f32, f32)>, bool)> {
     match shape {
         BasicShape::PathOrShape(path_or_shape) => {
-            let GenericPathOrShapeFunction::Path(path) = path_or_shape else {
-                return None;
-            };
-            let normalized = path.path.normalize(false);
-            let closed = normalized.commands().iter().any(|command| {
-                matches!(
-                    command,
-                    style::values::generics::basic_shape::GenericShapeCommand::Close
-                )
-            });
-            let vertices = flatten_shape_commands(
-                normalized.commands(),
-                &|position: &style::values::specified::svg_path::SVGPathPosition| {
-                    (position.horizontal, position.vertical)
+            match path_or_shape {
+                GenericPathOrShapeFunction::Path(path) => {
+                    let normalized = path.path.normalize(false);
+                    let closed = normalized.commands().iter().any(|command| {
+                        matches!(
+                            command,
+                            style::values::generics::basic_shape::GenericShapeCommand::Close
+                        )
+                    });
+                    let vertices = flatten_shape_commands(
+                        normalized.commands(),
+                        &|position: &style::values::specified::svg_path::SVGPathPosition| {
+                            (position.horizontal, position.vertical)
+                        },
+                        &|axis: &f32, _is_x| *axis,
+                        &|coord: &f32, _is_x| *coord,
+                    );
+                    if vertices.len() < 2 {
+                        return None;
+                    }
+                    Some((vertices, closed))
                 },
-                &|axis: &f32, _is_x| *axis,
-                &|coord: &f32, _is_x| *coord,
-            );
-            if vertices.len() < 2 {
-                return None;
+                GenericPathOrShapeFunction::Shape(shape) => {
+                    // shape() commands carry CSS length-percentages resolving
+                    // against the reference box, unlike path()'s unitless
+                    // user units.
+                    let width_len = Length::new(reference_width);
+                    let height_len = Length::new(reference_height);
+                    let closed = shape.commands().iter().any(|command| {
+                        matches!(
+                            command,
+                            style::values::generics::basic_shape::GenericShapeCommand::Close
+                        )
+                    });
+                    let vertices = flatten_shape_commands(
+                        shape.commands(),
+                        &|position: &style::values::computed::Position| {
+                            (
+                                position.horizontal.resolve(width_len).px(),
+                                position.vertical.resolve(height_len).px(),
+                            )
+                        },
+                        &|axis: &style::values::computed::LengthPercentage, is_x| {
+                            axis.resolve(if is_x { width_len } else { height_len }).px()
+                        },
+                        &|coord: &style::values::computed::LengthPercentage, is_x| {
+                            coord.resolve(if is_x { width_len } else { height_len }).px()
+                        },
+                    );
+                    if vertices.len() < 2 {
+                        return None;
+                    }
+                    Some((vertices, closed))
+                },
             }
-            Some((vertices, closed))
         },
         BasicShape::Polygon(polygon) => {
             let width_len = Length::new(reference_width);
