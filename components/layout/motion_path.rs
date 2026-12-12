@@ -13,7 +13,9 @@ use style::properties::ComputedValues;
 use style::values::computed::basic_shape::BasicShape;
 use style::values::computed::motion::OffsetRotate;
 use style::values::generics::basic_shape::GenericPathOrShapeFunction;
-use style::values::generics::motion::{GenericOffsetPath, GenericOffsetPathFunction};
+use style::values::generics::motion::{
+    GenericOffsetPath, GenericOffsetPathFunction, RaySize,
+};
 use style::values::generics::position::GenericPositionOrAuto;
 use style::values::computed::Length;
 use webrender_api::units::LayoutTransform;
@@ -450,6 +452,18 @@ pub(crate) fn motion_transform(
     element_origin_in_reference: (f32, f32),
 ) -> Option<LayoutTransform> {
     let box_style = style.get_box();
+    let (reference_width, reference_height) = reference_size;
+    if let GenericOffsetPath::OffsetPath { path, .. } = &box_style.offset_path {
+        if let GenericOffsetPathFunction::Ray(ray) = &**path {
+            return ray_transform(
+                style,
+                fragment,
+                ray,
+                reference_size,
+                element_origin_in_reference,
+            );
+        }
+    }
     let shape = match &box_style.offset_path {
         GenericOffsetPath::OffsetPath { path, .. } => match &**path {
             GenericOffsetPathFunction::Shape(shape) => shape,
@@ -560,4 +574,150 @@ pub(crate) fn has_motion_path(style: &ComputedValues) -> bool {
         style.get_box().offset_path,
         GenericOffsetPath::OffsetPath { .. }
     )
+}
+
+/// Implement `ray()` motion: a straight path from the ray origin along the
+/// bearing angle (0deg = up, clockwise positive per css-motion-1). The ray
+/// length for percentage distances comes from the size keyword measured
+/// against the reference box.
+fn ray_transform(
+    style: &ComputedValues,
+    fragment: &BoxFragment,
+    ray: &style::values::computed::motion::RayFunction,
+    reference_size: (f32, f32),
+    element_origin_in_reference: (f32, f32),
+) -> Option<LayoutTransform> {
+    let box_style = style.get_box();
+    let (reference_width, reference_height) = reference_size;
+
+    // Ray origin: the `at <position>` part resolved against the reference box,
+    // in the element's local frame. Auto defaults to the element's own
+    // position (the zero vector in local coordinates).
+    // When the ray carries no explicit `at <position>`, its origin is the
+    // element's offset-position resolved against the reference box; auto or
+    // normal fall back to the element's own position.
+    let (start_x, start_y) = match &ray.position {
+        GenericPositionOrAuto::Position(position) => (
+            position.horizontal.resolve(Length::new(reference_width)).px() -
+                element_origin_in_reference.0,
+            position.vertical.resolve(Length::new(reference_height)).px() -
+                element_origin_in_reference.1,
+        ),
+        GenericPositionOrAuto::Auto => match &box_style.offset_position {
+            style::values::computed::motion::OffsetPosition::Position(position) => (
+                position.horizontal.resolve(Length::new(reference_width)).px() -
+                    element_origin_in_reference.0,
+                position.vertical.resolve(Length::new(reference_height)).px() -
+                    element_origin_in_reference.1,
+            ),
+            _ => (0.0, 0.0),
+        },
+    };
+
+    // Direction: bearing clockwise from straight up, in screen coordinates.
+    let bearing = ray.angle.radians();
+    let dir = (bearing.sin(), -bearing.cos());
+
+    // Ray length for percentage resolution: distance along the bearing to the
+    // reference-box boundary (or corner projections for corner sizes).
+    let length = ray_length(
+        ray.size,
+        (start_x + element_origin_in_reference.0, start_y + element_origin_in_reference.1),
+        dir,
+        reference_width,
+        reference_height,
+    );
+
+    let distance_len = box_style.offset_distance.resolve(Length::new(length));
+    let distance = distance_len.px().max(0.0);
+    let point = (start_x + dir.0 * distance, start_y + dir.1 * distance);
+
+    // The tangent is uniform along the ray: bearing converted to a standard
+    // clockwise-from-x-axis screen rotation.
+    let tangent = bearing - std::f32::consts::FRAC_PI_2;
+    let OffsetRotate { auto, angle } = box_style.offset_rotate;
+    let rotation = if auto {
+        tangent + angle.radians()
+    } else {
+        angle.radians()
+    };
+
+    let border_rect = fragment.border_rect();
+    let width = border_rect.size.width.to_f32_px();
+    let height = border_rect.size.height.to_f32_px();
+    let (anchor_x, anchor_y) = match &box_style.offset_anchor {
+        GenericPositionOrAuto::Position(position) => (
+            position.horizontal.resolve(Length::new(width)).px(),
+            position.vertical.resolve(Length::new(height)).px(),
+        ),
+        GenericPositionOrAuto::Auto => {
+            let origin = &box_style.transform_origin;
+            (
+                origin.horizontal.to_used_value(Au::from_f32_px(width)).to_f32_px(),
+                origin.vertical.to_used_value(Au::from_f32_px(height)).to_f32_px(),
+            )
+        },
+    };
+
+    let translate_to_point = LayoutTransform::translation(point.0, point.1, 0.0);
+    let rotate = LayoutTransform::rotation(0.0, 0.0, 1.0, EuclidAngle::radians(rotation));
+    let unanchor = LayoutTransform::translation(-anchor_x, -anchor_y, 0.0);
+    Some(unanchor.then(&rotate).then(&translate_to_point))
+}
+
+/// Distance along the bearing direction to the reference-box boundary for the
+/// side sizes; corner sizes measure to the projected corner distance.
+fn ray_length(
+    size: RaySize,
+    start: (f32, f32),
+    dir: (f32, f32),
+    width: f32,
+    height: f32,
+) -> f32 {
+    // Parametric intersection of the ray with the four reference-box sides.
+    let mut side_distances: Vec<f32> = Vec::new();
+    if dir.0.abs() > 1e-6 {
+        for x_edge in [0.0f32, width] {
+            let t = (x_edge - start.0) / dir.0;
+            let y = start.1 + dir.1 * t;
+            if t > 0.0 && y >= -0.5 && y <= height + 0.5 {
+                side_distances.push(t);
+            }
+        }
+    }
+    if dir.1.abs() > 1e-6 {
+        for y_edge in [0.0f32, height] {
+            let t = (y_edge - start.1) / dir.1;
+            let x = start.0 + dir.0 * t;
+            if t > 0.0 && x >= -0.5 && x <= width + 0.5 {
+                side_distances.push(t);
+            }
+        }
+    }
+    side_distances.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    match size {
+        RaySize::ClosestSide => side_distances.first().copied().unwrap_or(0.0),
+        RaySize::FarthestSide | RaySize::Sides => {
+            side_distances.last().copied().unwrap_or(0.0)
+        },
+        // Corner sizes measure along the ray to the point closest to the
+        // nearest/farthest corner (the corner's projection onto the ray).
+        RaySize::ClosestCorner | RaySize::FarthestCorner => {
+            let corners = [(0.0, 0.0), (width, 0.0), (0.0, height), (width, height)];
+            let mut projections: Vec<f32> = corners
+                .iter()
+                .map(|c| {
+                    let rel = (c.0 - start.0, c.1 - start.1);
+                    rel.0 * dir.0 + rel.1 * dir.1
+                })
+                .collect();
+            projections.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            match size {
+                RaySize::ClosestCorner => {
+                    projections.iter().copied().find(|p| *p > 0.0).unwrap_or(0.0)
+                },
+                _ => projections.last().copied().unwrap_or(0.0),
+            }
+        },
+    }
 }
