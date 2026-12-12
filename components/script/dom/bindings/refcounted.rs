@@ -59,6 +59,16 @@ impl LivePromiseReferences {
         })
     }
 
+    /// Census hook for the navigation-leak dig: how many promises are currently
+    /// pinned process-wide by trusted references. Each entry transitively roots
+    /// its global's object graph — monotonic growth across navigations means
+    /// dead documents stay pinned.
+    pub(crate) fn live_promise_count() -> usize {
+        LIVE_PROMISE_REFERENCES.with(|live_promise_references| {
+            live_promise_references.promise_table.borrow().len()
+        })
+    }
+
     pub(crate) fn destruct() {
         LIVE_PROMISE_REFERENCES.with(|live_references| {
             let _ = live_references.promise_table.take();
