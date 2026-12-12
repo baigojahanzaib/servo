@@ -2984,9 +2984,123 @@ fn compute_flex_gap_decorations(
         }
     }
 
+    // Cross-gap geometry computed once, in placement order (inverted by
+    // wrap-reverse) for value assignment, carrying geometric adjacency for
+    // junction classification. Each entry: (gap start, gap end, upper line
+    // index, lower line index) — upper/lower in geometric cross order.
+    let cross_reversed = flex_context.config.flex_wrap_is_reversed;
+    let mut geometric_lines: Vec<(usize, Au, Au)> = line_geometry
+        .iter()
+        .enumerate()
+        .map(|(index, (line_pos, cross_size, _))| {
+            let start = line_cross_pos(line_pos);
+            (index, start, start + *cross_size)
+        })
+        .collect();
+    geometric_lines.sort_by_key(|(_, start, _)| *start);
+    let mut geometric_rank = vec![0usize; line_geometry.len()];
+    for (rank, (line_index, _, _)) in geometric_lines.iter().enumerate() {
+        geometric_rank[*line_index] = rank;
+    }
+    let mut placement_lines = geometric_lines.clone();
+    if cross_reversed {
+        placement_lines.reverse();
+    }
+    let mut cross_gaps: Vec<(Au, Au, usize, usize)> = Vec::new();
+    for pair in placement_lines.windows(2) {
+        let upper = if geometric_rank[pair[0].0] < geometric_rank[pair[1].0] {
+            pair[0]
+        } else {
+            pair[1]
+        };
+        let lower = if upper.0 == pair[0].0 { pair[1] } else { pair[0] };
+        let (gap_start, gap_end) = (upper.2, lower.1);
+        if gap_end >= gap_start {
+            cross_gaps.push((gap_start, gap_end, upper.0, lower.0));
+        }
+    }
+    // Painted-ness and width of the cross rule per cross gap, keyed by the
+    // geometrically upper line's rank — endpoint classification of main-axis
+    // rules looks up adjacency through this.
+    let total_cross_gaps = cross_gaps.len();
+    let mut cross_gap_painted: std::collections::HashMap<usize, (bool, Au, Au, Au)> =
+        std::collections::HashMap::new();
+    for (gap_index, (gap_start, gap_end, upper_line, _)) in cross_gaps.iter().enumerate() {
+        let width = resolve_gap_rule_value(cross_widths, gap_index, total_cross_gaps);
+        let rule_style = resolve_gap_rule_value(cross_styles, gap_index, total_cross_gaps);
+        let painted = matches!(width, Some(width) if width > Au::zero()) &&
+            matches!(rule_style, Some(rule_style) if !matches!(
+                rule_style,
+                style::values::computed::BorderStyle::None |
+                    style::values::computed::BorderStyle::Hidden
+            ));
+        cross_gap_painted.insert(
+            geometric_rank[*upper_line],
+            (painted, width.unwrap_or_else(Au::zero), *gap_start, *gap_end),
+        );
+    }
+
+    // Inset longhands follow their rules: main-axis rules use the main
+    // family's insets, cross-axis rules the cross family's.
+    let (main_insets, cross_insets) = if axis_is_row {
+        (
+            (
+                &column_style.column_rule_inset_cap_start,
+                &column_style.column_rule_inset_cap_end,
+                &column_style.column_rule_inset_junction_start,
+                &column_style.column_rule_inset_junction_end,
+            ),
+            (
+                &column_style.row_rule_inset_cap_start,
+                &column_style.row_rule_inset_cap_end,
+                &column_style.row_rule_inset_junction_start,
+                &column_style.row_rule_inset_junction_end,
+            ),
+        )
+    } else {
+        (
+            (
+                &column_style.row_rule_inset_cap_start,
+                &column_style.row_rule_inset_cap_end,
+                &column_style.row_rule_inset_junction_start,
+                &column_style.row_rule_inset_junction_end,
+            ),
+            (
+                &column_style.column_rule_inset_cap_start,
+                &column_style.column_rule_inset_cap_end,
+                &column_style.column_rule_inset_junction_start,
+                &column_style.column_rule_inset_junction_end,
+            ),
+        )
+    };
+
+    // Resolve an inset longhand to a signed inward offset. overlap-join
+    // extends junction endpoints into the junction by half the crossing gap
+    // width plus half the crossing rule width, and is zero at caps.
+    let resolve_inset = |
+        value: &style::values::computed::column::GapRuleInsetValue,
+        crossing_basis: Au,
+        crossing_rule_width: Au,
+        is_junction_endpoint: bool,
+    | -> Au {
+        use style::values::generics::gap_rule::GenericGapRuleInsetValue;
+        match value {
+            GenericGapRuleInsetValue::OverlapJoin => {
+                if is_junction_endpoint {
+                    -(crossing_basis + crossing_rule_width) / 2
+                } else {
+                    Au::zero()
+                }
+            },
+            GenericGapRuleInsetValue::LengthPercentage(lp) => {
+                lp.to_used_value(crossing_basis)
+            },
+        }
+    };
+
     let mut column_segments = Vec::new();
     let total_main_gaps = main_gaps.len();
-    for (gap_index, (gap_start, gap_end, line_cross_start, line_cross_size, _)) in
+    for (gap_index, (gap_start, gap_end, line_cross_start, line_cross_size, line_index)) in
         main_gaps.iter().enumerate()
     {
         let width = resolve_gap_rule_value(main_widths, gap_index, total_main_gaps);
@@ -3002,12 +3116,48 @@ fn compute_flex_gap_decorations(
                 let gap_center = (*gap_start + *gap_end) / 2;
                 let color = resolve_gap_rule_value(main_colors, gap_index, total_main_gaps)
                     .unwrap_or_else(|| style::values::computed::Color::currentcolor());
+                // Endpoint classification in the rule's long (cross) axis.
+                // An endpoint bordering a painted cross rule's gap is a
+                // junction endpoint; container edges and unpainted junctions
+                // are caps. The percentage basis is the crossing gap width at
+                // junction positions regardless of painted-ness, zero at
+                // container edges.
+                let rank = geometric_rank[*line_index];
+                let line_cross_end = *line_cross_start + *line_cross_size;
+                let endpoint_insets = |is_start: bool| -> Au {
+                    let borders_gap_below = is_start && rank > 0;
+                    let borders_gap_above = !is_start && rank + 1 < line_geometry.len();
+                    let container_edge = is_start && rank == 0 ||
+                        !is_start && rank + 1 == line_geometry.len();
+                    let _ = container_edge;
+                    let cap_value = if is_start { main_insets.0 } else { main_insets.1 };
+                    let junction_value = if is_start { main_insets.2 } else { main_insets.3 };
+                    if borders_gap_below || borders_gap_above {
+                        let key = if is_start { rank - 1 } else { rank };
+                        if let Some((painted, crossing_width, crossing_start, crossing_end)) =
+                            cross_gap_painted.get(&key)
+                        {
+                            let basis = *crossing_end - *crossing_start;
+                            let value = if *painted { junction_value } else { cap_value };
+                            return resolve_inset(value, basis, *crossing_width, *painted);
+                        }
+                        Au::zero()
+                    } else {
+                        resolve_inset(cap_value, Au::zero(), Au::zero(), false)
+                    }
+                };
+                let mut rule_cross_start = *line_cross_start + endpoint_insets(true);
+                let mut rule_cross_end = line_cross_end - endpoint_insets(false);
+                if rule_cross_end < rule_cross_start {
+                    rule_cross_end = rule_cross_start;
+                }
+                let _ = &mut rule_cross_start;
                 column_segments.push(SpecificFlexGapSegment {
                     rect: rect_from_main_cross(
                         gap_center - width / 2,
                         width,
-                        *line_cross_start,
-                        *line_cross_size,
+                        rule_cross_start,
+                        rule_cross_end - rule_cross_start,
                     ),
                     color,
                     border_style: rule_style,
@@ -3037,6 +3187,7 @@ fn compute_flex_gap_decorations(
         inset_is_initial(&column_style.row_rule_inset_junction_start) &&
         inset_is_initial(&column_style.row_rule_inset_junction_end);
 
+    let _ = insets_initial;
     // The rule-break value governing the cross-axis rules: `row-rule-break`
     // when row rules decorate the cross axis (row flex), `column-rule-break`
     // when they do (column flex).
@@ -3045,11 +3196,10 @@ fn compute_flex_gap_decorations(
     } else {
         column_style.column_rule_break
     };
-    let break_at_intersections = insets_initial &&
-        matches!(
-            cross_break,
-            style::values::computed::column::GapRuleBreak::Intersection
-        );
+    let break_at_intersections = matches!(
+        cross_break,
+        style::values::computed::column::GapRuleBreak::Intersection
+    );
 
     fn subtract_intervals(
         start: f32,
@@ -3080,80 +3230,131 @@ fn compute_flex_gap_decorations(
             .collect()
     }
 
-    // Cross-axis gaps between consecutive lines, ordered in the line
-    // placement direction (inverted by `wrap-reverse`).
+    // Cross-axis rules painted in the cross gaps, split at perpendicular
+    // gutter intersections when rule-break:intersection applies, with
+    // endpoint insets resolved per the junction/cap classification.
     let mut row_segments = Vec::new();
-    if line_geometry.len() > 1 {
-        let cross_reversed = flex_context.config.flex_wrap_is_reversed;
-        let mut line_cross_intervals: Vec<(Au, Au, usize)> = line_geometry
-            .iter()
-            .enumerate()
-            .map(|(line_index, (line_pos, cross_size, _))| {
-                let start = line_cross_pos(line_pos);
-                (start, start + *cross_size, line_index)
-            })
-            .collect();
-        line_cross_intervals.sort_by_key(|(start, _, _)| *start);
-        if cross_reversed {
-            line_cross_intervals.reverse();
-        }
-        let cross_gaps: Vec<(Au, Au, usize, usize)> = line_cross_intervals
-            .windows(2)
-            .filter_map(|pair| {
-                let (gap_start, gap_end) = if cross_reversed {
-                    (pair[1].1, pair[0].0)
-                } else {
-                    (pair[0].1, pair[1].0)
-                };
-                (gap_end >= gap_start)
-                    .then_some((gap_start, gap_end, pair[0].2, pair[1].2))
-            })
-            .collect();
-        let total_cross_gaps = cross_gaps.len();
-        for (gap_index, (gap_start, gap_end, line_a, line_b)) in cross_gaps.iter().enumerate() {
-            let width = resolve_gap_rule_value(cross_widths, gap_index, total_cross_gaps);
-            let rule_style = resolve_gap_rule_value(cross_styles, gap_index, total_cross_gaps);
-            if let (Some(width), Some(rule_style)) = (width, rule_style) {
-                if width > Au::zero() &&
-                    !matches!(
-                        rule_style,
-                        style::values::computed::BorderStyle::None |
-                            style::values::computed::BorderStyle::Hidden
-                    )
-                {
-                    let gap_center = (*gap_start + *gap_end) / 2;
-                    let color = resolve_gap_rule_value(cross_colors, gap_index, total_cross_gaps)
-                        .unwrap_or_else(|| style::values::computed::Color::currentcolor());
-                    // `rule-break: intersection` splits the rule at every
-                    // perpendicular gutter of either adjacent line: the rule
-                    // must not paint across a junction where a crossing rule
-                    // (or its gutter) passes. Flex items cannot span gaps, so
-                    // unlike grid there is no spanning-item suppression.
-                    let main_pieces: Vec<(Au, Au)> = if break_at_intersections {
-                        let mut blocks: Vec<(f32, f32)> = main_gaps
-                            .iter()
-                            .filter(|entry| entry.4 == *line_a || entry.4 == *line_b)
-                            .map(|entry| (entry.0.to_f32_px(), entry.1.to_f32_px()))
-                            .collect();
-                        subtract_intervals(0.0, container_size.main.to_f32_px(), &mut blocks)
-                            .into_iter()
-                            .map(|(start, end)| (Au::from_f32_px(start), Au::from_f32_px(end)))
-                            .collect()
-                    } else {
-                        vec![(Au::zero(), container_size.main)]
-                    };
-                    for (piece_start, piece_end) in main_pieces {
-                        row_segments.push(SpecificFlexGapSegment {
-                            rect: rect_from_main_cross(
-                                piece_start,
-                                piece_end - piece_start,
-                                gap_center - width / 2,
-                                width,
-                            ),
-                            color: color.clone(),
-                            border_style: rule_style,
-                        });
+    for (gap_index, (gap_start, gap_end, upper_line, lower_line)) in cross_gaps.iter().enumerate()
+    {
+        let width = resolve_gap_rule_value(cross_widths, gap_index, total_cross_gaps);
+        let rule_style = resolve_gap_rule_value(cross_styles, gap_index, total_cross_gaps);
+        if let (Some(width), Some(rule_style)) = (width, rule_style) {
+            if width > Au::zero() &&
+                !matches!(
+                    rule_style,
+                    style::values::computed::BorderStyle::None |
+                        style::values::computed::BorderStyle::Hidden
+                )
+            {
+                let gap_center = (*gap_start + *gap_end) / 2;
+                let color = resolve_gap_rule_value(cross_colors, gap_index, total_cross_gaps)
+                    .unwrap_or_else(|| style::values::computed::Color::currentcolor());
+                // `rule-break: intersection` splits the rule at the union of
+                // the perpendicular gutter intervals of both adjacent lines:
+                // overlapping or abutting gutters merge into a single
+                // junction interval, whose width is the percentage basis for
+                // insets at the split endpoints.
+                let junction_intervals: Vec<(f32, f32, bool, f32)> = if break_at_intersections {
+                    let mut raw: Vec<(f32, f32, bool, f32)> = main_gaps
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, entry)| entry.4 == *upper_line || entry.4 == *lower_line)
+                        .map(|(main_index, entry)| {
+                            let main_width =
+                                resolve_gap_rule_value(main_widths, main_index, total_main_gaps);
+                            let main_style =
+                                resolve_gap_rule_value(main_styles, main_index, total_main_gaps);
+                            let painted =
+                                matches!(main_width, Some(width) if width > Au::zero()) &&
+                                    matches!(main_style, Some(rule_style) if !matches!(
+                                        rule_style,
+                                        style::values::computed::BorderStyle::None |
+                                            style::values::computed::BorderStyle::Hidden
+                                    ));
+                            (
+                                entry.0.to_f32_px(),
+                                entry.1.to_f32_px(),
+                                painted,
+                                main_width.unwrap_or_else(Au::zero).to_f32_px(),
+                            )
+                        })
+                        .collect();
+                    raw.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                    // Merge overlapping or abutting intervals, keeping
+                    // painted-ness and the widest crossing rule.
+                    let mut merged: Vec<(f32, f32, bool, f32)> = Vec::new();
+                    for interval in raw {
+                        if let Some(last) = merged.last_mut() {
+                            if interval.0 <= last.1 + 0.01 {
+                                last.1 = last.1.max(interval.1);
+                                last.2 = last.2 || interval.2;
+                                last.3 = last.3.max(interval.3);
+                                continue;
+                            }
+                        }
+                        merged.push(interval);
                     }
+                    merged
+                } else {
+                    Vec::new()
+                };
+                let main_pieces: Vec<(f32, f32)> = if junction_intervals.is_empty() {
+                    vec![(0.0, container_size.main.to_f32_px())]
+                } else {
+                    let mut blocks: Vec<(f32, f32)> = junction_intervals
+                        .iter()
+                        .map(|interval| (interval.0, interval.1))
+                        .collect();
+                    subtract_intervals(0.0, container_size.main.to_f32_px(), &mut blocks)
+                };
+                for (piece_start, piece_end) in main_pieces {
+                    // Endpoint classification in the main axis: endpoints at
+                    // the container's main edges are caps with zero basis;
+                    // endpoints created by intersection splitting sit at
+                    // junction positions — junction endpoints when the
+                    // crossing rule is painted, caps otherwise — with the
+                    // merged junction interval as their percentage basis.
+                    let endpoint_insets = |position: f32, is_start: bool| -> f32 {
+                        let at_container_edge = if is_start {
+                            position <= 0.01
+                        } else {
+                            position >= container_size.main.to_f32_px() - 0.01
+                        };
+                        let cap_value = if is_start { cross_insets.0 } else { cross_insets.1 };
+                        let junction_value = if is_start { cross_insets.2 } else { cross_insets.3 };
+                        if at_container_edge {
+                            return resolve_inset(cap_value, Au::zero(), Au::zero(), false)
+                                .to_f32_px();
+                        }
+                        let junction = junction_intervals.iter().find(|interval| {
+                            ((position - interval.0).abs() < 0.5 ||
+                                (position - interval.1).abs() < 0.5)
+                        });
+                        if let Some(interval) = junction {
+                            let basis = Au::from_f32_px(interval.1 - interval.0);
+                            let crossing_width = Au::from_f32_px(interval.3);
+                            let value = if interval.2 { junction_value } else { cap_value };
+                            resolve_inset(value, basis, crossing_width, interval.2).to_f32_px()
+                        } else {
+                            resolve_inset(cap_value, Au::zero(), Au::zero(), false).to_f32_px()
+                        }
+                    };
+                    let mut adjusted_start = piece_start + endpoint_insets(piece_start, true);
+                    let mut adjusted_end = piece_end - endpoint_insets(piece_end, false);
+                    if adjusted_end < adjusted_start {
+                        adjusted_end = adjusted_start;
+                    }
+                    let _ = &mut adjusted_start;
+                    row_segments.push(SpecificFlexGapSegment {
+                        rect: rect_from_main_cross(
+                            Au::from_f32_px(adjusted_start),
+                            Au::from_f32_px(adjusted_end - adjusted_start),
+                            gap_center - width / 2,
+                            width,
+                        ),
+                        color: color.clone(),
+                        border_style: rule_style,
+                    });
                 }
             }
         }
