@@ -10,6 +10,10 @@ use crate::dom::bindings::inheritance::Castable;
 use crate::dom::document::Document;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::svg::svgelement::SVGElement;
+use crate::dom::bindings::codegen::Bindings::SVGGradientElementBinding::SVGGradientElementMethods;
+use crate::dom::svg::svganimatedenumeration::SVGAnimatedEnumeration;
+use html5ever::local_name;
+use crate::dom::bindings::root::DomRoot;
 
 #[dom_struct]
 pub(crate) struct SVGGradientElement {
@@ -45,5 +49,17 @@ impl SVGGradientElement {
 impl VirtualMethods for SVGGradientElement {
     fn super_type(&self) -> Option<&dyn VirtualMethods> {
         Some(self.upcast::<SVGElement>() as &dyn VirtualMethods)
+    }
+}
+
+impl SVGGradientElementMethods<crate::DomTypeHolder> for SVGGradientElement {
+    /// <https://svgwg.org/svg2-draft/>
+    fn GradientUnits(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedEnumeration> {
+        self.upcast::<SVGElement>().animated_enumeration(cx, &local_name!("gradientUnits"), &[(1, "userSpaceOnUse"), (2, "objectBoundingBox")], 1)
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn SpreadMethod(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedEnumeration> {
+        self.upcast::<SVGElement>().animated_enumeration(cx, &local_name!("spreadMethod"), &[(1, "pad"), (2, "reflect"), (3, "repeat")], 1)
     }
 }

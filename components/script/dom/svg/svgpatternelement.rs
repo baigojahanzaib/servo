@@ -18,6 +18,7 @@ use crate::dom::svg::svgelement::SVGElement;
 use crate::dom::bindings::codegen::Bindings::SVGPatternElementBinding::SVGPatternElementMethods;
 use crate::dom::svg::svganimatedlength::SVGAnimatedLength;
 use html5ever::local_name;
+use crate::dom::svg::svganimatedenumeration::SVGAnimatedEnumeration;
 
 #[dom_struct]
 pub(crate) struct SVGPatternElement {
@@ -84,4 +85,15 @@ impl SVGPatternElementMethods<crate::DomTypeHolder> for SVGPatternElement {
     fn Height(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedLength> {
         self.upcast::<SVGElement>().animated_length(cx, &local_name!("height"))
     }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn PatternUnits(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedEnumeration> {
+        self.upcast::<SVGElement>().animated_enumeration(cx, &local_name!("patternUnits"), &[(1, "userSpaceOnUse"), (2, "objectBoundingBox")], 2)
+    }
+
+    /// <https://svgwg.org/svg2-draft/>
+    fn PatternContentUnits(&self, cx: &mut js::context::JSContext) -> DomRoot<SVGAnimatedEnumeration> {
+        self.upcast::<SVGElement>().animated_enumeration(cx, &local_name!("patternContentUnits"), &[(1, "userSpaceOnUse"), (2, "objectBoundingBox")], 1)
+    }
+
 }

@@ -10,7 +10,7 @@ interface SVGTextContentElement : SVGGraphicsElement {
   const unsigned short LENGTHADJUST_SPACINGANDGLYPHS = 2;
 
   [SameObject] readonly attribute SVGAnimatedLength textLength;
-  // [SameObject] readonly attribute SVGAnimatedEnumeration lengthAdjust;
+  [SameObject] readonly attribute SVGAnimatedEnumeration lengthAdjust;
 
   // long getNumberOfChars();
   // float getComputedTextLength();
