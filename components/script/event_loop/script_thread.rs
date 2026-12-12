@@ -3652,13 +3652,28 @@ impl ScriptThread {
             debug!("{pipeline_id}: Clearing animations");
             document.animation_manager().clear();
 
+            // This pipeline's document is gone for good, which means the browsing
+            // contexts of any `<iframe>`s it contained are dead as well (the
+            // constellation closes them recursively). Purge their window-proxy
+            // entries — including dissimilar-origin proxies created for
+            // cross-origin embeds — whose strong `frame_element`/`parent` chains
+            // otherwise pin this dead document's entire object graph. This is
+            // independent of `discard_browsing_context`: eviction exits pass `No`
+            // because *this* pipeline's own browsing context survives eviction for
+            // reuse, but the child contexts never do.
+            for iframe in document.iframes().iter() {
+                if let Some(child_browsing_context_id) = iframe.browsing_context_id() {
+                    self.window_proxies.remove_subtree(child_browsing_context_id);
+                }
+            }
+
             if !document.window_detached() {
                 // We discard the browsing context after requesting layout shut down,
                 // to avoid running layout on detached iframes.
                 if discard_browsing_context == DiscardBrowsingContext::Yes {
                     let browsing_context_id = window.window_proxy().browsing_context_id();
                     window.discard_browsing_context();
-                    self.window_proxies.remove(browsing_context_id);
+                    self.window_proxies.remove_subtree(browsing_context_id);
                 }
 
                 // Clear the image cache now, instead of waiting for the Window to be

@@ -49,6 +49,47 @@ impl ScriptWindowProxies {
         self.map.borrow_mut().remove(&id);
     }
 
+    /// Remove the given browsing context and every proxy whose ancestor chain
+    /// passes through it. When a pipeline exits, the constellation closes its
+    /// child browsing contexts recursively, so any proxy in this process that
+    /// represents the exiting context or one of its descendants — including
+    /// dissimilar-origin proxies created for cross-origin embeds — is dead.
+    /// Leaving them in the map keeps their strong `parent`/`frame_element`
+    /// chains alive, which pins the entire dead window/document object graph
+    /// from the garbage collector.
+    pub(crate) fn remove_subtree(&self, root_id: BrowsingContextId) {
+        let mut removed: Vec<BrowsingContextId> = vec![root_id];
+        self.map.borrow_mut().remove(&root_id);
+        loop {
+            let mut to_remove = Vec::new();
+            for (id, proxy) in self.map.borrow().iter() {
+                let mut ancestor = proxy.parent();
+                let mut hops = 0;
+                while let Some(parent) = ancestor {
+                    if removed.contains(&parent.browsing_context_id()) {
+                        to_remove.push(*id);
+                        break;
+                    }
+                    hops += 1;
+                    if hops > 64 {
+                        break;
+                    }
+                    ancestor = parent.parent();
+                }
+            }
+            if to_remove.is_empty() {
+                break;
+            }
+            {
+                let mut map = self.map.borrow_mut();
+                for id in &to_remove {
+                    map.remove(id);
+                }
+            }
+            removed.extend(to_remove);
+        }
+    }
+
     // Get the browsing context for a pipeline that may exist in another
     // script thread.  If the browsing context already exists in the
     // `window_proxies` map, we return it, otherwise we recursively
