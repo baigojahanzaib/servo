@@ -686,51 +686,74 @@ fn ray_length(
     width: f32,
     height: f32,
 ) -> f32 {
-    // Parametric intersection of the ray with the four reference-box sides.
-    let mut side_distances: Vec<f32> = Vec::new();
-    if dir.0.abs() > 1e-6 {
-        for x_edge in [0.0f32, width] {
-            let t = (x_edge - start.0) / dir.0;
-            let y = start.1 + dir.1 * t;
-            if t > 0.0 && y >= -0.5 && y <= height + 0.5 {
-                side_distances.push(t);
-            }
-        }
-    }
-    if dir.1.abs() > 1e-6 {
-        for y_edge in [0.0f32, height] {
-            let t = (y_edge - start.1) / dir.1;
-            let x = start.0 + dir.0 * t;
-            if t > 0.0 && x >= -0.5 && x <= width + 0.5 {
-                side_distances.push(t);
-            }
-        }
-    }
-    side_distances.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    // Side sizes measure the perpendicular distance from the initial position
+    // to the containing block sides, and corner sizes the euclidean distance
+    // to the corners — verified numerically against ray-003/005/007's
+    // references. `sides` is the exception: the distance along the ray
+    // direction to the boundary intersection.
+    let side_distances = [
+        start.0.abs(),
+        (width - start.0).abs(),
+        start.1.abs(),
+        (height - start.1).abs(),
+    ];
     match size {
-        RaySize::ClosestSide => side_distances.first().copied().unwrap_or(0.0),
-        RaySize::FarthestSide | RaySize::Sides => {
-            side_distances.last().copied().unwrap_or(0.0)
-        },
-        // Corner sizes measure along the ray to the point closest to the
-        // nearest/farthest corner (the corner's projection onto the ray).
+        RaySize::ClosestSide => side_distances
+            .iter()
+            .copied()
+            .fold(f32::INFINITY, f32::min),
+        RaySize::FarthestSide => side_distances
+            .iter()
+            .copied()
+            .fold(f32::NEG_INFINITY, f32::max),
         RaySize::ClosestCorner | RaySize::FarthestCorner => {
             let corners = [(0.0, 0.0), (width, 0.0), (0.0, height), (width, height)];
-            let mut projections: Vec<f32> = corners
-                .iter()
-                .map(|c| {
-                    let rel = (c.0 - start.0, c.1 - start.1);
-                    rel.0 * dir.0 + rel.1 * dir.1
-                })
-                .collect();
-            projections.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let distances = corners.iter().map(|c| {
+                ((c.0 - start.0).powi(2) + (c.1 - start.1).powi(2)).sqrt()
+            });
             match size {
-                RaySize::ClosestCorner => {
-                    projections.iter().copied().find(|p| *p > 0.0).unwrap_or(0.0)
-                },
-                _ => projections.last().copied().unwrap_or(0.0),
+                RaySize::ClosestCorner => distances.fold(f32::INFINITY, f32::min),
+                _ => distances.fold(f32::NEG_INFINITY, f32::max),
             }
         },
+        RaySize::Sides => {
+            // Forward intersection of the ray with the reference-box boundary.
+            let mut exits: Vec<f32> = Vec::new();
+            if dir.0.abs() > 1e-6 {
+                for x_edge in [0.0f32, width] {
+                    let t = (x_edge - start.0) / dir.0;
+                    let y = start.1 + dir.1 * t;
+                    if t > 0.0 && y >= -0.5 && y <= height + 0.5 {
+                        exits.push(t);
+                    }
+                }
+            }
+            if dir.1.abs() > 1e-6 {
+                for y_edge in [0.0f32, height] {
+                    let t = (y_edge - start.1) / dir.1;
+                    let x = start.0 + dir.0 * t;
+                    if t > 0.0 && x >= -0.5 && x <= width + 0.5 {
+                        exits.push(t);
+                    }
+                }
+            }
+            exits
+                .iter()
+                .copied()
+                .fold(f32::INFINITY, |acc, t| acc.min(t))
+                .max(0.0)
+                .min(f32::INFINITY)
+                .finite_or_zero()
+        },
+    }
+}
+
+trait FiniteOrZero {
+    fn finite_or_zero(self) -> f32;
+}
+impl FiniteOrZero for f32 {
+    fn finite_or_zero(self) -> f32 {
+        if self.is_finite() { self } else { 0.0 }
     }
 }
 
