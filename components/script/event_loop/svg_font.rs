@@ -27,8 +27,11 @@ use webrender_api::FontVariation;
 #[derive(MallocSizeOf)]
 pub struct SvgFontResolver {
     /// Cache for Font to ID
-    font_id_cache: Mutex<FxHashMap<Font, fontdb::ID>>,
-    fallback_id_cache: Mutex<FxHashMap<char, Vec<fontdb::ID>>>,
+    /// Keys are the database instance identity (each usvg parse mutates a
+    /// private clone of the shared database, so ids are only valid within
+    /// the instance they were inserted into) plus the font.
+    font_id_cache: Mutex<FxHashMap<(usize, Font), fontdb::ID>>,
+    fallback_id_cache: Mutex<FxHashMap<(usize, char), Vec<fontdb::ID>>>,
     #[conditional_malloc_size_of]
     context: Arc<FontContext>,
 }
@@ -80,7 +83,8 @@ impl SvgFontResolver {
             )));
 
             if let Some(id) = ids.get(data_and_index.index as usize).copied() {
-                self.font_id_cache.lock().unwrap().insert(font.clone(), id);
+                let key = (Arc::as_ptr(database) as usize, font.clone());
+                self.font_id_cache.lock().unwrap().insert(key, id);
                 return Some(id);
             }
         }
@@ -158,9 +162,10 @@ fn fontfamily_to_singlefontfamily(family: &FontFamily) -> SingleFontFamily {
 
 impl FontResolver for SvgFontResolver {
     fn resolve(&self, font: &Font, database: &mut Arc<fontdb::Database>) -> Option<fontdb::ID> {
+        let key = (Arc::as_ptr(database) as usize, font.clone());
         {
             let id_cache = self.font_id_cache.lock().unwrap();
-            if let Some(font_id) = id_cache.get(font) {
+            if let Some(font_id) = id_cache.get(&key) {
                 return Some(*font_id);
             }
         }
@@ -173,10 +178,11 @@ impl FontResolver for SvgFontResolver {
         excluded: &[fontdb::ID],
         database: &mut Arc<fontdb::Database>,
     ) -> Option<fontdb::ID> {
+        let fallback_key = (Arc::as_ptr(database) as usize, character);
         {
             let id_cache = self.fallback_id_cache.lock().unwrap();
             if let Some(font_id) = id_cache
-                .get(&character)
+                .get(&fallback_key)
                 .and_then(|font_ids| font_ids.iter().find(|font_id| !excluded.contains(font_id)))
             {
                 return Some(*font_id);
@@ -223,10 +229,11 @@ impl FontResolver for SvgFontResolver {
                     continue;
                 }
 
+                let key = (Arc::as_ptr(database) as usize, character);
                 self.fallback_id_cache
                     .lock()
                     .unwrap()
-                    .entry(character)
+                    .entry(key)
                     .or_default()
                     .push(*id);
                 return Some(*id);
