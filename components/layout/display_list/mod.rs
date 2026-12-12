@@ -2043,9 +2043,12 @@ impl<'a> BuilderForBoxFragment<'a> {
     /// from the taffy detailed grid info: track positions already account
     /// for gaps, alignment, border and padding, and are relative to the
     /// container's border box, so the gutter geometry falls out directly.
-    /// Lane-1 geometry: column rules are centered in column gutters and span
-    /// the grid content block extent; row rules are centered in row gutters
-    /// and span the grid content inline extent.
+    ///
+    /// Junction machinery lane 1: rules span the grid track extent in their
+    /// long axis, are suppressed where items span across their gutter, and
+    /// split at perpendicular gutters when the applicable rule-break is
+    /// `intersection`. Insets, overlap resolution, visibility-items and the
+    /// flanked-by-spanning-items exception are follow-ups.
     fn compute_grid_gap_segments(
         &self,
         grid_info: &crate::taffy::SpecificTaffyGridInfo,
@@ -2054,42 +2057,90 @@ impl<'a> BuilderForBoxFragment<'a> {
             SpecificFlexGapDecorationsInfo, SpecificFlexGapSegment,
         };
 
+        // Subtract the blocked intervals from the base interval [start, end),
+        // returning the remaining paintable pieces in order.
+        fn subtract_intervals(
+            start: f32,
+            end: f32,
+            blocks: &mut Vec<(f32, f32)>,
+        ) -> Vec<(f32, f32)> {
+            blocks.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            let mut pieces = vec![(start, end)];
+            for (block_start, block_end) in blocks.iter() {
+                let mut next = Vec::new();
+                for (piece_start, piece_end) in pieces {
+                    if *block_end <= piece_start || *block_start >= piece_end {
+                        next.push((piece_start, piece_end));
+                        continue;
+                    }
+                    if *block_start > piece_start {
+                        next.push((piece_start, *block_start));
+                    }
+                    if *block_end < piece_end {
+                        next.push((*block_end, piece_end));
+                    }
+                }
+                pieces = next;
+            }
+            pieces
+                .into_iter()
+                .filter(|(start, end)| end - start > 0.01)
+                .collect()
+        }
+
         let style = self.fragment.style();
         let column_style = style.get_column();
         let border = self.fragment.border();
         let padding = self.fragment.padding();
         let content_offset_x = border.left + padding.left;
         let content_offset_y = border.top + padding.top;
-        let content_size = self.fragment.content_rect().size;
 
-        // Physical geometry: taffy positions are physical x/y in the
-        // container's border-box coordinate space. Lane 1 assumes
-        // horizontal-tb ltr ordering for value assignment.
         let paintable = |rule_style: &BorderStyle| {
             !matches!(rule_style, BorderStyle::None | BorderStyle::Hidden)
         };
 
+        // Junction processing does not yet model rule insets: when any inset
+        // longhand is non-initial (a non-zero length or the overlap-join
+        // keyword), fall back to the pre-junction continuous painting rather
+        // than applying partial semantics.
+        use style::values::generics::gap_rule::GenericGapRuleInsetValue;
+        let inset_is_initial = |value: &style::values::computed::column::GapRuleInsetValue| {
+            match value {
+                GenericGapRuleInsetValue::OverlapJoin => false,
+                GenericGapRuleInsetValue::LengthPercentage(lp) => {
+                    lp.to_length().map(|length| length.px() == 0.).unwrap_or(false)
+                },
+            }
+        };
+        let insets_initial = inset_is_initial(&column_style.column_rule_inset_cap_start) &&
+            inset_is_initial(&column_style.column_rule_inset_cap_end) &&
+            inset_is_initial(&column_style.column_rule_inset_junction_start) &&
+            inset_is_initial(&column_style.column_rule_inset_junction_end) &&
+            inset_is_initial(&column_style.row_rule_inset_cap_start) &&
+            inset_is_initial(&column_style.row_rule_inset_cap_end) &&
+            inset_is_initial(&column_style.row_rule_inset_junction_start) &&
+            inset_is_initial(&column_style.row_rule_inset_junction_end);
+
         let mut column_segments = Vec::new();
         let mut row_segments = Vec::new();
 
-        // Rules span the grid track extent rather than the container's
-        // content box: tracks overflowing the container drag their rules
-        // along. The span runs from the first track's start edge to the
-        // last track's end edge in the rule's long axis.
-        let column_positions_full = &grid_info.info.columns.positions;
-        let row_positions_full = &grid_info.info.rows.positions;
-        let column_extent = column_positions_full
+        let column_positions = &grid_info.info.columns.positions;
+        let row_positions = &grid_info.info.rows.positions;
+        let items = &grid_info.info.items;
+
+        let column_extent = column_positions
             .first()
-            .zip(column_positions_full.last())
+            .zip(column_positions.last())
             .map(|(first, last)| (first.start, last.end));
-        let row_extent = row_positions_full
+        let row_extent = row_positions
             .first()
-            .zip(row_positions_full.last())
+            .zip(row_positions.last())
             .map(|(first, last)| (first.start, last.end));
 
-        // Column gutters: between consecutive column tracks.
-        let column_positions = &grid_info.info.columns.positions;
-        let column_gaps: Vec<(f32, f32)> = column_positions
+        // Row gutter intervals (between consecutive row tracks), used both
+        // for row-rule placement and for intersection splitting of column
+        // rules.
+        let row_gutter_intervals: Vec<(f32, f32)> = row_positions
             .windows(2)
             .filter_map(|pair| {
                 let start = pair[0].end;
@@ -2097,95 +2148,161 @@ impl<'a> BuilderForBoxFragment<'a> {
                 (end >= start).then_some((start, end))
             })
             .collect();
-        let total_column_gaps = column_gaps.len();
-        for (index, (gap_start, gap_end)) in column_gaps.iter().enumerate() {
-            let width = resolve_gap_rule_value(
-                &column_style.column_rule_width,
-                index,
-                total_column_gaps,
-            );
-            let rule_style = resolve_gap_rule_value(
-                &column_style.column_rule_style,
-                index,
-                total_column_gaps,
-            );
-            if let (Some(width), Some(rule_style)) = (width, rule_style) {
-                if width <= Au::zero() || !paintable(&rule_style) {
-                    continue;
-                }
-                let color = resolve_gap_rule_value(
-                    &column_style.column_rule_color,
-                    index,
-                    total_column_gaps,
-                )
+        let column_gutter_intervals: Vec<(f32, f32)> = column_positions
+            .windows(2)
+            .filter_map(|pair| {
+                let start = pair[0].end;
+                let end = pair[1].start;
+                (end >= start).then_some((start, end))
+            })
+            .collect();
+
+        let column_break = column_style.column_rule_break;
+        let row_break = column_style.row_rule_break;
+
+        // Column rules: vertical rules in column gutters. The gutter between
+        // track `track_index` and `track_index + 1` corresponds to 1-indexed
+        // grid line `track_index + 2`; an item spans across it when its
+        // column lines straddle that line.
+        let total_column_gaps = column_gutter_intervals.len();
+        for (ordinal, (gap_start, gap_end)) in column_gutter_intervals.iter().enumerate() {
+            let width =
+                resolve_gap_rule_value(&column_style.column_rule_width, ordinal, total_column_gaps);
+            let rule_style =
+                resolve_gap_rule_value(&column_style.column_rule_style, ordinal, total_column_gaps);
+            let (width, rule_style) = match (width, rule_style) {
+                (Some(width), Some(rule_style)) => (width, rule_style),
+                _ => continue,
+            };
+            if width <= Au::zero() || !paintable(&rule_style) {
+                continue;
+            }
+            let color = resolve_gap_rule_value(&column_style.column_rule_color, ordinal, total_column_gaps)
                 .unwrap_or_else(|| style::values::computed::Color::currentcolor());
-                let center_x = (*gap_start + *gap_end) / 2.0;
-                let width_px = width.to_f32_px();
-                let (block_start, block_end) = row_extent.unwrap_or((0.0, 0.0));
+
+            let Some((extent_start, extent_end)) = row_extent else {
+                continue;
+            };
+
+            // Intervals along the gutter blocked by spanning items: items
+            // straddling this gutter line block the rule over their row span.
+            let gutter_line = (ordinal + 2) as u16;
+            // `none` paints continuously across everything; spanning-item
+            // suppression and intersection splitting only apply to the
+            // normal and intersection break behaviors. Suppressed intervals
+            // extend one gap width beyond the item's edges, per the spec's
+            // endpoint creation at `distance` before and after spanning
+            // items; the representative gap width is the first gutter's.
+            let suppress = insets_initial && !matches!(column_break, style::values::computed::column::GapRuleBreak::None);
+            let row_gap_width = row_gutter_intervals
+                .first()
+                .map(|(start, end)| end - start)
+                .unwrap_or(0.0);
+            let mut blocks: Vec<(f32, f32)> = if suppress {
+                items
+                    .iter()
+                    .filter(|item| item.column_start < gutter_line && item.column_end > gutter_line)
+                    .filter_map(|item| {
+                        let row_first = item.row_start.checked_sub(1)? as usize;
+                        let row_last = item.row_end.checked_sub(2)? as usize;
+                        let start = row_positions.get(row_first).map(|line| line.start)?;
+                        let end = row_positions.get(row_last).map(|line| line.end)?;
+                        Some((start - row_gap_width, end + row_gap_width))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+            // Intersection breaking: perpendicular gutters break the rule.
+            if insets_initial && matches!(column_break, style::values::computed::column::GapRuleBreak::Intersection) {
+                blocks.extend(row_gutter_intervals.iter().copied());
+            }
+
+            let pieces = subtract_intervals(extent_start, extent_end, &mut blocks);
+            let center_x = (*gap_start + *gap_end) / 2.0;
+            let width_px = width.to_f32_px();
+            for (piece_start, piece_end) in pieces {
                 column_segments.push(SpecificFlexGapSegment {
                     rect: LogicalRect {
                         start_corner: LogicalVec2 {
                             inline: Au::from_f32_px(center_x - width_px / 2.0) - content_offset_x,
-                            block: Au::from_f32_px(block_start) - content_offset_y,
+                            block: Au::from_f32_px(piece_start) - content_offset_y,
                         },
                         size: LogicalVec2 {
                             inline: width,
-                            block: Au::from_f32_px(block_end - block_start),
+                            block: Au::from_f32_px(piece_end - piece_start),
                         },
                     },
-                    color,
+                    color: color.clone(),
                     border_style: rule_style,
                 });
             }
         }
 
-        // Row gutters: between consecutive row tracks.
-        let row_positions = &grid_info.info.rows.positions;
-        let row_gaps: Vec<(f32, f32)> = row_positions
-            .windows(2)
-            .filter_map(|pair| {
-                let start = pair[0].end;
-                let end = pair[1].start;
-                (end >= start).then_some((start, end))
-            })
-            .collect();
-        let total_row_gaps = row_gaps.len();
-        for (index, (gap_start, gap_end)) in row_gaps.iter().enumerate() {
-            let width = resolve_gap_rule_value(
-                &column_style.row_rule_width,
-                index,
-                total_row_gaps,
-            );
-            let rule_style = resolve_gap_rule_value(
-                &column_style.row_rule_style,
-                index,
-                total_row_gaps,
-            );
-            if let (Some(width), Some(rule_style)) = (width, rule_style) {
-                if width <= Au::zero() || !paintable(&rule_style) {
-                    continue;
-                }
-                let color = resolve_gap_rule_value(
-                    &column_style.row_rule_color,
-                    index,
-                    total_row_gaps,
-                )
+        // Row rules: horizontal rules in row gutters, symmetric.
+        let total_row_gaps = row_gutter_intervals.len();
+        for (ordinal, (gap_start, gap_end)) in row_gutter_intervals.iter().enumerate() {
+            let width =
+                resolve_gap_rule_value(&column_style.row_rule_width, ordinal, total_row_gaps);
+            let rule_style =
+                resolve_gap_rule_value(&column_style.row_rule_style, ordinal, total_row_gaps);
+            let (width, rule_style) = match (width, rule_style) {
+                (Some(width), Some(rule_style)) => (width, rule_style),
+                _ => continue,
+            };
+            if width <= Au::zero() || !paintable(&rule_style) {
+                continue;
+            }
+            let color = resolve_gap_rule_value(&column_style.row_rule_color, ordinal, total_row_gaps)
                 .unwrap_or_else(|| style::values::computed::Color::currentcolor());
-                let center_y = (*gap_start + *gap_end) / 2.0;
-                let width_px = width.to_f32_px();
-                let (inline_start, inline_end) = column_extent.unwrap_or((0.0, 0.0));
+
+            let Some((extent_start, extent_end)) = column_extent else {
+                continue;
+            };
+
+            let gutter_line = (ordinal + 2) as u16;
+            let suppress = insets_initial && !matches!(row_break, style::values::computed::column::GapRuleBreak::None);
+            let column_gap_width = column_gutter_intervals
+                .first()
+                .map(|(start, end)| end - start)
+                .unwrap_or(0.0);
+            let mut blocks: Vec<(f32, f32)> = if suppress {
+                items
+                    .iter()
+                    .filter(|item| item.row_start < gutter_line && item.row_end > gutter_line)
+                    .filter_map(|item| {
+                        let column_first = item.column_start.checked_sub(1)? as usize;
+                        let column_last = item.column_end.checked_sub(2)? as usize;
+                        let start = column_positions.get(column_first).map(|line| line.start)?;
+                        let end = column_positions.get(column_last).map(|line| line.end)?;
+                        Some((start - column_gap_width, end + column_gap_width))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+            if insets_initial && matches!(row_break, style::values::computed::column::GapRuleBreak::Intersection) {
+                blocks.extend(column_gutter_intervals.iter().copied());
+            }
+
+            let pieces = subtract_intervals(extent_start, extent_end, &mut blocks);
+            let center_y = (*gap_start + *gap_end) / 2.0;
+            let width_px = width.to_f32_px();
+            for (piece_start, piece_end) in pieces {
                 row_segments.push(SpecificFlexGapSegment {
                     rect: LogicalRect {
                         start_corner: LogicalVec2 {
-                            inline: Au::from_f32_px(inline_start) - content_offset_x,
+                            inline: Au::from_f32_px(piece_start) - content_offset_x,
                             block: Au::from_f32_px(center_y - width_px / 2.0) - content_offset_y,
                         },
                         size: LogicalVec2 {
-                            inline: Au::from_f32_px(inline_end - inline_start),
+                            inline: Au::from_f32_px(piece_end - piece_start),
                             block: width,
                         },
                     },
-                    color,
+                    color: color.clone(),
                     border_style: rule_style,
                 });
             }
