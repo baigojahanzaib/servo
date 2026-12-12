@@ -122,6 +122,15 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
         let old_float_length = self.floats.len();
         let mut saw_inline_level_or_replaced = root.is_replaced();
 
+        // Gap decorations paint just above the border of the container, before
+        // any contents. See the matching hook in the descendants traversal:
+        // the two are mutually exclusive because that traversal skips
+        // stacking containers.
+        if root.has_flex_gap_decorations() {
+            self.handler
+                .visit_box_for_flex_gap_decorations(state, root);
+        }
+
         // > Step 6: For each of root’s in-flow, non-positioned, block-level descendants, in
         // > tree order, paint a block’s decorations given the descendant and canvas.
         let inner_state = state.push_box_fragment(root);
@@ -137,15 +146,6 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                 .visit_box_for_collapsed_table_borders(state, root);
         }
 
-        // Gap decorations of inline-level or otherwise atomically-painted flex
-        // containers are painted here: such containers never appear in the
-        // block-level descendants traversal, so their hook in that traversal
-        // cannot fire for them. The two hooks are mutually exclusive because
-        // the descendants traversal skips stacking containers.
-        if root.has_flex_gap_decorations() {
-            self.handler
-                .visit_box_for_flex_gap_decorations(state, root);
-        }
 
         // > Step 7: For each of root’s non-positioned floating descendants, in tree order,
         // > paint a stacking container given the descendant and canvas.
@@ -268,6 +268,15 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                     self.handle_box(state, box_fragment);
                 }
 
+                // Gap decorations paint just above the border of the container
+                // (css-gaps-1), so they are emitted before any of the
+                // container's contents: items overlapping a zero-width gap
+                // must cover the rule.
+                if box_fragment.has_flex_gap_decorations() {
+                    self.handler
+                        .visit_box_for_flex_gap_decorations(state, box_fragment);
+                }
+
                 if box_fragment.is_replaced() {
                     return true;
                 }
@@ -283,11 +292,6 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
                 if box_fragment.is_table_grid_with_collapsed_borders() {
                     self.handler
                         .visit_box_for_collapsed_table_borders(state, box_fragment);
-                }
-
-                if box_fragment.has_flex_gap_decorations() {
-                    self.handler
-                        .visit_box_for_flex_gap_decorations(state, box_fragment);
                 }
             },
             Fragment::Float(float_box_fragment) => {
