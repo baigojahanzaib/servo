@@ -1366,12 +1366,16 @@ impl ScriptThread {
             return;
         }
 
-        // If animations are running and a reflow in this event loop iteration
-        // produced a display list, rely on the renderer to inform us of the
-        // next animation tick / rendering opportunity.
-        if running_animations && built_any_display_lists && !needs_rendering_update {
-            return;
-        }
+        // Note: we intentionally do not rely on the renderer to provide animation
+        // ticks while animations are running. The renderer only produces frames
+        // when display lists change, but a newly-created animation or transition
+        // does not change any rendered value at progress zero (the start value
+        // equals the current value), so the renderer never starts producing
+        // frames and never emits a tick — permanently freezing the animation
+        // timeline once the script thread has otherwise gone idle. Always fall
+        // through to the fallback timer below, which is harmless when renderer
+        // ticks do arrive first.
+        let _ = built_any_display_lists;
 
         // There are two possibilities: rendering needs to be updated or we are
         // scheduling a new animation tick because animations are running, but
