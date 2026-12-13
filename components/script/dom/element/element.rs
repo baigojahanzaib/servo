@@ -286,7 +286,7 @@ pub(crate) fn positional_html_insertion(
         PositionKind::Before | PositionKind::Replace => Some(DomRoot::from_ref(this_node)),
         PositionKind::After => this_node.GetNextSibling(),
     };
-    Sanitizer::filter_and_pre_insert_html(
+    let inserted = Sanitizer::filter_and_pre_insert_html(
         cx,
         &parent,
         position_child.as_deref(),
@@ -296,7 +296,9 @@ pub(crate) fn positional_html_insertion(
         safe,
         run_scripts,
     )?;
-    if matches!(kind, PositionKind::Replace) {
+    // Spec: if parsing returns null (e.g. a script-element context in safe
+    // mode), the operation is a no-op and the node must not be removed.
+    if inserted && matches!(kind, PositionKind::Replace) {
         this_node.remove_self(cx);
     }
     Ok(())
@@ -4360,7 +4362,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
             options,
             false,
             options.runScripts,
-        )
+        ).map(|_| ())
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-element-prependhtmlunsafe>
@@ -4387,7 +4389,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
             options,
             false,
             options.runScripts,
-        )
+        ).map(|_| ())
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-element-appendhtml>
@@ -4398,7 +4400,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         options: &SetHTMLOptions,
     ) -> ErrorResult {
         let target = self.target_for_html_insertion(cx);
-        Sanitizer::filter_and_pre_insert_html(cx, &target, None, self, html, options, true, false)
+        Sanitizer::filter_and_pre_insert_html(cx, &target, None, self, html, options, true, false).map(|_| ())
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-element-prependhtml>
@@ -4419,7 +4421,7 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
             options,
             true,
             false,
-        )
+        ).map(|_| ())
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-nondocumenttypechildnode-beforehtmlunsafe>
