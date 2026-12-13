@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Keyboard Select All uses text boundaries in text-only editing hosts</title>
+<link rel="help" href="https://w3c.github.io/selection-api/">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<script src="/resources/testdriver.js"></script>
+<script src="/resources/testdriver-actions.js"></script>
+<script src="/resources/testdriver-vendor.js"></script>
+<script>
+function editor(t, html) {
+  const host = document.createElement("div");
+  host.contentEditable = "true";
+  host.innerHTML = html;
+  document.body.append(host);
+  t.add_cleanup(() => host.remove());
+  host.focus();
+  return host;
+}
+
+async function selectAll() {
+  const modifier = navigator.platform.includes("Mac") ? "\uE03D" : "\uE009";
+  await new test_driver.Actions().keyDown(modifier).keyDown("a")
+    .keyUp("a").keyUp(modifier).send();
+}
+
+promise_test(async t => {
+  const host = editor(t, "A😀Z");
+  const text = host.firstChild;
+  getSelection().collapse(text, 1);
+  await selectAll();
+  const range = getSelection().getRangeAt(0);
+  assert_equals(range.startContainer, text);
+  assert_equals(range.startOffset, 0);
+  assert_equals(range.endContainer, text);
+  assert_equals(range.endOffset, 4);
+  let snapshot;
+  host.addEventListener("beforeinput", t.step_func(e => {
+    snapshot = e.getTargetRanges()[0];
+  }), {once: true});
+  await test_driver.send_keys(host, "q");
+  assert_true(!!snapshot);
+  assert_equals(snapshot.startContainer, text);
+  assert_equals(snapshot.startOffset, 0);
+  assert_equals(snapshot.endContainer, text);
+  assert_equals(snapshot.endOffset, 4);
+  assert_equals(host.textContent, "q");
+}, "Keyboard Select All yields a UTF-16 text range used by the next editing event");
+
+promise_test(async t => {
+  const host = editor(t, "one");
+  host.append(document.createTextNode("two"));
+  const first = host.firstChild;
+  const last = host.lastChild;
+  getSelection().collapse(first, 1);
+  await selectAll();
+  const range = getSelection().getRangeAt(0);
+  assert_equals(range.startContainer, first);
+  assert_equals(range.startOffset, 0);
+  assert_equals(range.endContainer, last);
+  assert_equals(range.endOffset, 3);
+  assert_equals(getSelection().toString(), "onetwo");
+}, "Keyboard Select All spans adjacent text nodes without merging them");
+
+test(t => {
+  const host = editor(t, "abc");
+  getSelection().selectAllChildren(host);
+  const range = getSelection().getRangeAt(0);
+  assert_equals(range.startContainer, host);
+  assert_equals(range.endContainer, host);
+  assert_equals(range.startOffset, 0);
+  assert_equals(range.endOffset, 1);
+}, "The public selectAllChildren API still uses child offsets");
+
+promise_test(async t => {
+  const host = editor(t, 'abc<span contenteditable="false">widget</span>');
+  getSelection().collapse(host.firstChild, 1);
+  await selectAll();
+  const range = getSelection().getRangeAt(0);
+  assert_equals(range.startContainer, host);
+  assert_equals(range.endContainer, host);
+  assert_equals(range.startOffset, 0);
+  assert_equals(range.endOffset, 2);
+}, "Mixed content retains whole-child selection");
+</script>
