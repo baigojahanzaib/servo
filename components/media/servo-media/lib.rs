@@ -127,6 +127,10 @@ impl ServoMedia {
     pub fn get() -> Arc<ServoMedia> {
         INSTANCE
             .get_or_init(|| {
+                if std::env::var("FEATHER_MEDIAPROF").is_ok() {
+                    eprintln!("[mediaprof] ServoMedia::get() first init — backtrace follows");
+                    eprintln!("{}", std::backtrace::Backtrace::force_capture());
+                }
                 let factory = BACKEND_FACTORY
                     .get()
                     .expect("ServoMedia backend factory never registered");
