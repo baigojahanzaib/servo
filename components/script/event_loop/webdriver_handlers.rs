@@ -59,6 +59,7 @@ use crate::dom::bindings::codegen::Bindings::HTMLOrSVGOrMathMLElementBinding::Fo
 use crate::dom::bindings::codegen::Bindings::HTMLSelectElementBinding::HTMLSelectElementMethods;
 use crate::dom::bindings::codegen::Bindings::HTMLTextAreaElementBinding::HTMLTextAreaElementMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
+use crate::dom::bindings::codegen::Bindings::SelectionBinding::SelectionMethods;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::{
     ScrollBehavior, ScrollOptions, WindowMethods,
 };
@@ -101,6 +102,7 @@ use crate::dom::iterators::ShadowIncluding;
 use crate::dom::node::{Node, NodeTraits};
 use crate::dom::nodelist::NodeList;
 use crate::dom::promisenativehandler::Callback;
+use crate::dom::text::Text;
 use crate::dom::types::{PromiseNativeHandler, ShadowRoot};
 use crate::dom::validitystate::ValidationFlags;
 use crate::dom::window::Window;
@@ -1353,9 +1355,7 @@ pub(crate) fn handle_will_send_keys(
         }
     }
 
-    // TODO: Check content editable
-
-    // Step 8 (Other type of elements)
+    // Step 8 (Content editable and other types of elements)
     // Step 8.1. If element does not currently have focus,
     // let current text length be the length of element's API value.
     // Step 8.2. Set the text insertion caret using set selection range
@@ -1367,6 +1367,28 @@ pub(crate) fn handle_will_send_keys(
         } else if let Some(textarea_element) = element.downcast::<HTMLTextAreaElement>() {
             let length = textarea_element.Value().len_utf16().0;
             let _ = textarea_element.SetSelectionRange(length, length, None);
+        } else if element.is_active_element() &&
+            element.focus_state() &&
+            let Some(host) = element.upcast::<Node>().editing_host_of()
+        {
+            // Element Send Keys: a newly focused contenteditable element
+            // places the caret after its existing child content. Do not move
+            // a selection in an already focused editor. Descend along the
+            // trailing editable content to use a text-node UTF-16 offset
+            // where possible, without entering a different editing host or
+            // a non-text leaf (e.g. a break, image, or noneditable widget).
+            let mut end = DomRoot::from_ref(element.upcast::<Node>());
+            while let Some(child) = end.GetLastChild() {
+                if child.editing_host_of().as_deref() != Some(&*host) ||
+                    (!child.is::<Text>() && child.children_count() == 0)
+                {
+                    break;
+                }
+                end = child;
+            }
+            if let Some(selection) = element.owner_document().GetSelection(cx) {
+                let _ = selection.Collapse(cx, Some(&end), end.len());
+            }
         }
     }
 

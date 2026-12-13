@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>WebDriver send keys initializes an unfocused editing caret at the end</title>
+<link rel="help" href="https://w3c.github.io/webdriver/#element-send-keys">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<script src="/resources/testdriver.js"></script>
+<script src="/resources/testdriver-vendor.js"></script>
+<button id="outside">Outside editor</button>
+<script>
+function makeEditor(t, html, mode = "true") {
+  const editor = document.createElement("div");
+  editor.contentEditable = mode;
+  editor.innerHTML = html;
+  document.body.append(editor);
+  t.add_cleanup(() => editor.remove());
+  document.querySelector("#outside").focus();
+  return editor;
+}
+
+promise_test(async t => {
+  const editor = makeEditor(t, "A😀Z");
+  const text = editor.firstChild;
+  let start, offset;
+  editor.addEventListener("beforeinput", t.step_func(() => {
+    start = getSelection().anchorNode;
+    offset = getSelection().anchorOffset;
+  }), {once: true});
+  await test_driver.send_keys(editor, "q");
+  assert_equals(start, text);
+  assert_equals(offset, 4, "caret uses UTF-16 text offset, not child index");
+  assert_equals(editor.textContent, "A😀Zq");
+}, "Newly focused editor appends at its text-node end");
+
+promise_test(async t => {
+  const editor = makeEditor(t, "one<span>two<b>three</b></span>");
+  await test_driver.send_keys(editor, "q");
+  assert_equals(editor.textContent, "onetwothreeq");
+}, "Newly focused editor appends after nested trailing content");
+
+promise_test(async t => {
+  const editor = makeEditor(t, "abc");
+  editor.focus();
+  const text = editor.firstChild;
+  getSelection().setBaseAndExtent(text, 1, text, 2);
+  await test_driver.send_keys(editor, "q");
+  assert_equals(editor.textContent, "aqc");
+}, "An already focused editor preserves the existing selected range");
+
+promise_test(async t => {
+  const editor = makeEditor(t, "abc", "plaintext-only");
+  await test_driver.send_keys(editor, "q");
+  assert_equals(editor.textContent, "abcq");
+}, "Plaintext-only editing hosts also append on first send keys");
+
+promise_test(async t => {
+  const editor = makeEditor(t, 'abc<span contenteditable="false">locked</span>');
+  const widget = editor.lastChild;
+  await test_driver.send_keys(editor, "q");
+  assert_equals(widget.textContent, "locked");
+  assert_equals(editor.textContent, "abclockedq");
+}, "Trailing noneditable content is not entered or overwritten");
+</script>
