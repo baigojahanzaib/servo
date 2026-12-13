@@ -796,8 +796,16 @@ impl Preferences {
             network_max_content_length: 5 * 1024 * 1024,
             perf_thread_boost_enabled: true,
             session_history_max_length: 3,
-            session_history_bfcache_ttl_secs: 600,
-            session_history_global_max_pipelines: 6,
+            // Cached entries are memory full-fare (zero CPU but uncompressed
+            // RSS — measured ~133MB for a heavy page) and each pinned entry
+            // can pin a whole content process. 120s covers the realistic
+            // back-and-forth-now UX pattern; anything older reloads.
+            session_history_bfcache_ttl_secs: 120,
+            // Cap 2 covers the dominant pattern (back one page, forward
+            // again). At full-fare memory per entry, 6 pinned pipelines
+            // could idle ~800MB in a long session — the exact mass a
+            // lightweight browser exists to avoid.
+            session_history_global_max_pipelines: 2,
             shell_background_color_rgba: [1.0, 1.0, 1.0, 1.0],
             log_filter: String::new(),
             thread_pool_workers_max: 4,
