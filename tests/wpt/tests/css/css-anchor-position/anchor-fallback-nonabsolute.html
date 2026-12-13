@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Anchor functions on non-absolutely-positioned boxes use fallbacks</title>
+<link rel="help" href="https://drafts.csswg.org/css-anchor-position-1/#anchor-size-valid">
+<link rel="help" href="https://drafts.csswg.org/css-anchor-position-1/#anchor-valid">
+<script src="/resources/testharness.js"></script>
+<script src="/resources/testharnessreport.js"></script>
+<style>
+  #container { position: relative; width: 200px; height: 200px; }
+  #anchor { anchor-name: --a; width: 50px; height: 40px; }
+  #target, #reference { box-sizing: content-box; }
+</style>
+<div id="container">
+  <div id="anchor"></div>
+  <div id="target">X</div>
+  <div id="reference">X</div>
+</div>
+<script>
+"use strict";
+const target = document.getElementById("target");
+const reference = document.getElementById("reference");
+const cases = [
+  ["width", "anchor-size(width, 30px)", "30px"],
+  ["height", "calc(anchor-size(height, 12px) + 5px)", "17px"],
+  ["min-width", "anchor-size(--a width)", "unset"],
+  ["min-height", "calc(anchor-size(height, 12px) + 5px)", "17px"],
+  ["max-width", "calc(25% + anchor-size(width, 3px))", "calc(25% + 3px)"],
+  ["max-height", "anchor-size(--a height)", "unset"],
+  ["max-width", "calc(10px + anchor-size(width))", "unset"],
+  ["min-height", "calc(anchor-size(height, 10px) + anchor-size(height))", "unset"],
+  ["width", "calc(anchor-size(width, anchor-size(--a width, 20px)) + 10px)", "30px"],
+  ["width", "min(80px, calc(anchor-size(width, 25px) + 5px))", "30px"],
+  ["margin-top", "calc(anchor-size(height, 5px) + 2px)", "7px"],
+  ["margin-left", "anchor-size(width)", "unset"],
+  ["left", "calc(anchor(left, 7px) + 3px)", "10px"],
+  ["right", "anchor-size(--a width)", "unset"],
+  ["max-inline-size", "calc(25% + anchor-size(inline, 3px))", "calc(25% + 3px)"],
+];
+for (const position of ["static", "relative", "sticky"]) {
+  for (const [property, value, expected] of cases) {
+    test(t => {
+      t.add_cleanup(() => { target.removeAttribute("style"); reference.removeAttribute("style"); });
+      for (const element of [target, reference]) {
+        element.style.position = position;
+        element.style.setProperty("position-anchor", "--a");
+      }
+      // A valid named anchor exists, but these positions must not use it.
+      target.style.setProperty(property, "73px");
+      target.style.setProperty(property, value);
+      assert_true(target.style.getPropertyValue(property).includes("anchor"), "anchor value was parsed");
+      reference.style.setProperty(property, expected);
+      assert_equals(getComputedStyle(target).getPropertyValue(property),
+                    getComputedStyle(reference).getPropertyValue(property));
+    }, position + ": " + property + ": " + value);
+  }
+}
+</script>
