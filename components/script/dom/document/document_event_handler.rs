@@ -683,6 +683,18 @@ impl DocumentEventHandler {
         cx: &mut JSContext,
         input_event: &ConstellationInputEvent,
     ) {
+        // Input events are coalesced and processed at the next rendering
+        // opportunity, so they can run after navigation teardown has started
+        // on this document. Processing hover state against a tearing-down
+        // document reads elements whose teardown has already run — measured
+        // as a deterministic access violation (execute-null) in
+        // `update_current_hover_target_and_status` on mixed-navigation load.
+        // The same fully-active guard the spec mandates for other input
+        // processing applies here.
+        if !self.window.Document().is_fully_active() {
+            return;
+        }
+
         let is_compatibility_event_for_touch = input_event.is_compatibility_event_for_touch();
 
         // First check if the capture target is disconnected and release it if so.
