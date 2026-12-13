@@ -573,6 +573,17 @@ impl IDBTransaction {
             .dom_manipulation_task_source()
             .queue(task!(send_abort_notification: move |cx| {
                 let this = this.root();
+                // `finalize_abort` can run more than once before the first
+                // queued abort task executes (e.g. an explicit abort()
+                // racing a backend-initiated abort), because `finished` is
+                // only set at the end of this task. A second task must not
+                // abort again: aborting an already-finished transaction is a
+                // no-op, and skipping this check makes the second run panic
+                // in `clear_upgrade_transaction` since the first one already
+                // cleared it.
+                if this.finished.get() {
+                    return;
+                }
                 this.active.set(false);
                 if this.mode == IDBTransactionMode::Versionchange {
                     if let Some(old_version) = this.version_change_old_version.get() {
