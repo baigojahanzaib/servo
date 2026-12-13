@@ -26,6 +26,8 @@ ShadowRoot includes DocumentOrShadowRoot;
 // https://html.spec.whatwg.org/multipage/#dom-parsing-and-serialization
 partial interface ShadowRoot {
   [CEReactions, Throws] undefined setHTMLUnsafe((TrustedHTML or DOMString) html, optional SetHTMLUnsafeOptions options = {});
+  [CEReactions, Throws] undefined appendHTMLUnsafe((TrustedHTML or DOMString) html, optional SetHTMLUnsafeOptions options = {});
+  [CEReactions, Throws] undefined prependHTMLUnsafe((TrustedHTML or DOMString) html, optional SetHTMLUnsafeOptions options = {});
   DOMString getHTML(optional GetHTMLOptions options = {});
 
   [CEReactions, Throws] attribute (TrustedHTML or [LegacyNullToEmptyString] DOMString) innerHTML;
@@ -34,4 +36,6 @@ partial interface ShadowRoot {
 // https://wicg.github.io/sanitizer-api/#sanitizer-api
 partial interface ShadowRoot {
   [CEReactions, Throws] undefined setHTML(DOMString html, optional SetHTMLOptions options = {});
+  [CEReactions, Throws] undefined appendHTML(DOMString html, optional SetHTMLOptions options = {});
+  [CEReactions, Throws] undefined prependHTML(DOMString html, optional SetHTMLOptions options = {});
 };

@@ -226,7 +226,84 @@ struct ElementCollectionCache {
 }
 
 /// <https://dom.spec.whatwg.org/#element>
+#[derive(Clone, Copy, MallocSizeOf)]
+pub(crate) enum PositionKind {
+    Before,
+    After,
+    Replace,
+}
+
+/// Shared implementation of the positional HTML insertion methods
+/// (beforeHTML/afterHTML/replaceWithHTML and their Unsafe counterparts),
+/// common to Element and CharacterData.
+pub(crate) fn positional_html_insertion(
+    cx: &mut JSContext,
+    this_node: &Node,
+    html: DOMString,
+    options: &impl crate::dom::security::sanitizer::SanitizerMember,
+    safe: bool,
+    kind: PositionKind,
+    run_scripts: bool,
+) -> ErrorResult {
+    // <https://html.spec.whatwg.org/multipage/#parent-for-html-insertion>
+    // Let parent be node's parent. If parent is null, then return null.
+    // If parent is a template element, then throw a "HierarchyRequestError".
+    // If parent is an Element, or a DocumentFragment with a non-null host,
+    // then return parent. Otherwise throw a "HierarchyRequestError".
+    let parent = match this_node.GetParentNode() {
+        None => return Ok(()),
+        Some(node) => node,
+    };
+    if parent
+        .downcast::<Element>()
+        .is_some_and(|e| e.local_name() == &local_name!("template"))
+    {
+        return Err(Error::HierarchyRequest(None));
+    }
+    let parent_is_valid = parent.is::<Element>() ||
+        parent
+            .downcast::<DocumentFragment>()
+            .is_some_and(|fragment| fragment.host().is_some());
+    if !parent_is_valid {
+        return Err(Error::HierarchyRequest(None));
+    }
+    // The fragment parsing context is the parent if it is an element, with
+    // the standard body-element fallback otherwise.
+    let context_element = parent
+        .downcast::<Element>()
+        .map(DomRoot::from_ref)
+        .or_else(|| {
+            parent
+                .downcast::<DocumentFragment>()
+                .and_then(|fragment| fragment.host())
+        });
+    let context = Element::fragment_parsing_context(
+        cx,
+        &parent.owner_doc(),
+        context_element.as_deref(),
+    );
+    let position_child = match kind {
+        PositionKind::Before | PositionKind::Replace => Some(DomRoot::from_ref(this_node)),
+        PositionKind::After => this_node.GetNextSibling(),
+    };
+    Sanitizer::filter_and_pre_insert_html(
+        cx,
+        &parent,
+        position_child.as_deref(),
+        &context,
+        html,
+        options,
+        safe,
+        run_scripts,
+    )?;
+    if matches!(kind, PositionKind::Replace) {
+        this_node.remove_self(cx);
+    }
+    Ok(())
+}
+
 #[dom_struct]
+
 pub struct Element {
     node: Node,
     #[no_trace]
@@ -323,6 +400,30 @@ impl FromStr for AdjacentPosition {
 // Element methods
 //
 impl Element {
+
+    pub(crate) fn target_for_html_insertion(&self, cx: &mut JSContext) -> DomRoot<Node> {
+        // <https://html.spec.whatwg.org/multipage/#target-for-html-insertion>
+        // This's template contents if this is a template element; otherwise this.
+        if let Some(template) = self.downcast::<HTMLTemplateElement>() {
+            DomRoot::upcast(template.Content(cx))
+        } else {
+            DomRoot::from_ref(self.upcast())
+        }
+    }
+
+    /// Shared implementation of the NonDocumentTypeChildNode positional HTML insertion methods.
+    fn before_after_or_replace_html(
+        &self,
+        cx: &mut JSContext,
+        html: DOMString,
+        options: &impl crate::dom::security::sanitizer::SanitizerMember,
+        safe: bool,
+        kind: PositionKind,
+        run_scripts: bool,
+    ) -> ErrorResult {
+        positional_html_insertion(cx, self.upcast::<Node>(), html, options, safe, kind, run_scripts)
+    }
+
     pub(crate) fn create(
         cx: &mut JSContext,
         name: QualName,
@@ -4234,6 +4335,169 @@ impl ElementMethods<crate::DomTypeHolder> for Element {
         Sanitizer::set_and_filter_html(cx, &target, self, compliant_html, options, false)?;
 
         Ok(())
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-element-appendhtmlunsafe>
+    fn AppendHTMLUnsafe(
+        &self,
+        cx: &mut JSContext,
+        html: TrustedHTMLOrString,
+        options: &SetHTMLUnsafeOptions,
+    ) -> ErrorResult {
+        let compliant_html = TrustedHTML::get_trusted_type_compliant_string(
+            cx,
+            &self.owner_global(),
+            html,
+            "Element appendHTMLUnsafe",
+        )?;
+        let target = self.target_for_html_insertion(cx);
+        Sanitizer::filter_and_pre_insert_html(
+            cx,
+            &target,
+            None,
+            self,
+            compliant_html,
+            options,
+            false,
+            options.runScripts,
+        )
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-element-prependhtmlunsafe>
+    fn PrependHTMLUnsafe(
+        &self,
+        cx: &mut JSContext,
+        html: TrustedHTMLOrString,
+        options: &SetHTMLUnsafeOptions,
+    ) -> ErrorResult {
+        let compliant_html = TrustedHTML::get_trusted_type_compliant_string(
+            cx,
+            &self.owner_global(),
+            html,
+            "Element prependHTMLUnsafe",
+        )?;
+        let target = self.target_for_html_insertion(cx);
+        let first_child = target.GetFirstChild();
+        Sanitizer::filter_and_pre_insert_html(
+            cx,
+            &target,
+            first_child.as_deref(),
+            self,
+            compliant_html,
+            options,
+            false,
+            options.runScripts,
+        )
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-element-appendhtml>
+    fn AppendHTML(
+        &self,
+        cx: &mut JSContext,
+        html: DOMString,
+        options: &SetHTMLOptions,
+    ) -> ErrorResult {
+        let target = self.target_for_html_insertion(cx);
+        Sanitizer::filter_and_pre_insert_html(cx, &target, None, self, html, options, true, false)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-element-prependhtml>
+    fn PrependHTML(
+        &self,
+        cx: &mut JSContext,
+        html: DOMString,
+        options: &SetHTMLOptions,
+    ) -> ErrorResult {
+        let target = self.target_for_html_insertion(cx);
+        let first_child = target.GetFirstChild();
+        Sanitizer::filter_and_pre_insert_html(
+            cx,
+            &target,
+            first_child.as_deref(),
+            self,
+            html,
+            options,
+            true,
+            false,
+        )
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-nondocumenttypechildnode-beforehtmlunsafe>
+    fn BeforeHTMLUnsafe(
+        &self,
+        cx: &mut JSContext,
+        html: TrustedHTMLOrString,
+        options: &SetHTMLUnsafeOptions,
+    ) -> ErrorResult {
+        let compliant_html = TrustedHTML::get_trusted_type_compliant_string(
+            cx,
+            &self.owner_global(),
+            html,
+            "Node beforeHTMLUnsafe",
+        )?;
+        self.before_after_or_replace_html(cx, compliant_html, options, false, PositionKind::Before, options.runScripts)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-nondocumenttypechildnode-afterhtmlunsafe>
+    fn AfterHTMLUnsafe(
+        &self,
+        cx: &mut JSContext,
+        html: TrustedHTMLOrString,
+        options: &SetHTMLUnsafeOptions,
+    ) -> ErrorResult {
+        let compliant_html = TrustedHTML::get_trusted_type_compliant_string(
+            cx,
+            &self.owner_global(),
+            html,
+            "Node afterHTMLUnsafe",
+        )?;
+        self.before_after_or_replace_html(cx, compliant_html, options, false, PositionKind::After, options.runScripts)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-nondocumenttypechildnode-replacewithhtmlunsafe>
+    fn ReplaceWithHTMLUnsafe(
+        &self,
+        cx: &mut JSContext,
+        html: TrustedHTMLOrString,
+        options: &SetHTMLUnsafeOptions,
+    ) -> ErrorResult {
+        let compliant_html = TrustedHTML::get_trusted_type_compliant_string(
+            cx,
+            &self.owner_global(),
+            html,
+            "Node replaceWithHTMLUnsafe",
+        )?;
+        self.before_after_or_replace_html(cx, compliant_html, options, false, PositionKind::Replace, options.runScripts)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-nondocumenttypechildnode-beforehtml>
+    fn BeforeHTML(
+        &self,
+        cx: &mut JSContext,
+        html: DOMString,
+        options: &SetHTMLOptions,
+    ) -> ErrorResult {
+        self.before_after_or_replace_html(cx, html, options, true, PositionKind::Before, false)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-nondocumenttypechildnode-afterhtml>
+    fn AfterHTML(
+        &self,
+        cx: &mut JSContext,
+        html: DOMString,
+        options: &SetHTMLOptions,
+    ) -> ErrorResult {
+        self.before_after_or_replace_html(cx, html, options, true, PositionKind::After, false)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-nondocumenttypechildnode-replacewithhtml>
+    fn ReplaceWithHTML(
+        &self,
+        cx: &mut JSContext,
+        html: DOMString,
+        options: &SetHTMLOptions,
+    ) -> ErrorResult {
+        self.before_after_or_replace_html(cx, html, options, true, PositionKind::Replace, false)
     }
 
     /// <https://wicg.github.io/sanitizer-api/#dom-element-sethtml>

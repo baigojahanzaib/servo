@@ -208,6 +208,82 @@ impl Sanitizer {
         Ok(())
     }
 
+    /// <https://html.spec.whatwg.org/multipage/#filter-and-pre-insert-html>
+    pub(crate) fn filter_and_pre_insert_html(
+        cx: &mut JSContext,
+        parent: &Node,
+        position_child: Option<&Node>,
+        context_element: &Element,
+        html: DOMString,
+        options: &impl SanitizerMember,
+        safe: bool,
+        run_scripts: bool,
+    ) -> ErrorResult {
+        // Step 1. If parent is an html element, then throw a
+        // "HierarchyRequestError" DOMException.
+        if parent.is::<Element>() &&
+            parent.downcast::<Element>().unwrap().local_name() == &local_name!("html") &&
+            parent.downcast::<Element>().unwrap().namespace() == &ns!(html)
+        {
+            return Err(crate::dom::bindings::error::Error::HierarchyRequest(None));
+        }
+        // The algorithm mirrors "filter and set HTML", except that instead of
+        // replacing the target's contents, the parsed-and-sanitized fragment
+        // is pre-inserted into the parent before the given child.
+        if safe &&
+            context_element.local_name() == &local_name!("script") &&
+            (context_element.namespace() == &ns!(html) ||
+                context_element.namespace() == &ns!(svg))
+        {
+            return Ok(());
+        }
+
+        let sanitizer = Sanitizer::get_sanitizer_instance_from_options(
+            cx,
+            &parent.owner_window(),
+            options,
+            safe,
+        )?;
+
+        let new_children = ServoParser::parse_html_fragment(cx, context_element, html, true);
+
+        let context_document = context_element.owner_document();
+        let fragment = DomRoot::upcast::<Node>(DocumentFragment::new(cx, &context_document));
+
+        for child in new_children {
+            fragment
+                .AppendChild(cx, &child)
+                .expect("Must be able to append child to node");
+        }
+
+        sanitizer.sanitize(cx, &fragment, safe)?;
+
+        let inserted_children: Vec<DomRoot<Node>> = fragment.children().collect();
+        parent.InsertBefore(cx, &fragment, position_child)?;
+
+        // <https://html.spec.whatwg.org/multipage/#html-parsing-methods>
+        // If options' runScripts is true, scripts contained in html are executed
+        // immediately after the node tree is updated. Fragment-parsed scripts are
+        // marked already-started by the parser, so clear the flags and prepare
+        // them in tree order.
+        if run_scripts {
+            let mut scripts: Vec<DomRoot<crate::dom::html::scripting::htmlscriptelement::HTMLScriptElement>> = Vec::new();
+            for child in &inserted_children {
+                for node in child.traverse_preorder(crate::dom::node::iterators::ShadowIncluding::No) {
+                    if let Some(script) = node.downcast::<crate::dom::html::scripting::htmlscriptelement::HTMLScriptElement>() {
+                        scripts.push(DomRoot::from_ref(script));
+                    }
+                }
+            }
+            for script in scripts {
+                script.set_already_started(false);
+                script.set_parser_inserted(false);
+                script.prepare(cx, None);
+            }
+        }
+        Ok(())
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#sanitize>
     pub(crate) fn sanitize(&self, cx: &mut JSContext, node: &Node, safe: bool) -> ErrorResult {
         // Step 1. Let configuration be sanitizer's configuration.

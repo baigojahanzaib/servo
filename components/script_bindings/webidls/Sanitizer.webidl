@@ -9,6 +9,7 @@ dictionary SetHTMLOptions {
 };
 dictionary SetHTMLUnsafeOptions {
   (Sanitizer or SanitizerConfig or SanitizerPresets) sanitizer = {};
+  boolean runScripts = false;
 };
 
 // https://html.spec.whatwg.org/multipage/#sanitizer
