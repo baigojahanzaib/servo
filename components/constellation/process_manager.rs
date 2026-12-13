@@ -26,7 +26,21 @@ impl Process {
     fn wait(&mut self) {
         match self {
             Self::Unsandboxed(child) => {
-                let _ = child.wait();
+                // Log the exit status: content-process deaths otherwise arrive
+                // at the constellation with no cause attached, and Windows-level
+                // crashes (access violation 0xc0000005, heap corruption
+                // 0xc0000374, fail-fast 0xc0000409, stack overflow 0xc00000fd)
+                // produce no Rust panic output — the status code is the only
+                // evidence that distinguishes a crash from a clean exit.
+                match child.wait() {
+                    Ok(status) if !status.success() => {
+                        warn!("content process pid={} exited abnormally: {status}", child.id());
+                    },
+                    Ok(_) => {},
+                    Err(error) => {
+                        warn!("content process pid={} wait failed: {error}", child.id());
+                    },
+                }
             },
             Self::Sandboxed(_pid) => {
                 // TODO: use nix::waitpid() on supported platforms.
