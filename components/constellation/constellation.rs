@@ -573,6 +573,12 @@ pub struct Constellation<STF, SWF> {
     /// identical isolation semantics to a fresh spawn. Held strongly so the
     /// empty loop's process does not die on the last-pipeline-drop path.
     spare_event_loop: Option<Rc<EventLoop>>,
+    /// The inert about:blank warming pipeline inside the current spare,
+    /// torn down when the spare is consumed by a real navigation.
+    spare_warming_pipeline: Option<PipelineId>,
+    /// Warming pipeline of a consumed spare, closed once the real pipeline
+    /// that consumed the spare is in place.
+    pending_warming_close: Option<PipelineId>,
 
     /// The async runtime.
     async_runtime: Box<dyn AsyncRuntime>,
@@ -835,6 +841,8 @@ where
                     process_death_recovery: Default::default(),
                     event_loop_nav_counts: FxHashMap::default(),
                     spare_event_loop: None,
+            spare_warming_pipeline: None,
+            pending_warming_close: None,
                     async_runtime: state.async_runtime,
                     event_loop_join_handles: Default::default(),
                     privileged_urls: state.privileged_urls,
@@ -1095,6 +1103,12 @@ where
             .unwrap_or(true);
         let event_loop = if spare_enabled && !is_private && self.spare_event_loop.is_some() {
             let spare = self.spare_event_loop.take().expect("checked above");
+            // Defer the teardown: closing the warming pipeline now would leave
+            // the spare's event loop momentarily empty. new_pipeline closes it
+            // once the real pipeline is in place. DiscardBrowsingContext::No —
+            // discarding the context cascades into the trigger webview's
+            // bookkeeping and corrupts it (measured regression).
+            self.pending_warming_close = self.spare_warming_pipeline.take();
             if let Ok(replacement) = EventLoop::spawn(self, is_private) {
                 self.warm_spare_loop(&replacement, webview_id);
                 self.spare_event_loop = Some(replacement);
@@ -1174,6 +1188,7 @@ where
         match Pipeline::spawn(new_pipeline_info, spare.clone(), self, webview_hidden) {
             Ok(pipeline) => {
                 self.pipelines.insert(pipeline_id, pipeline);
+                self.spare_warming_pipeline = Some(pipeline_id);
             },
             Err(error) => {
                 warn!("warm-spare pipeline spawn failed: {error:?}");
@@ -1268,6 +1283,9 @@ where
 
         assert!(!self.pipelines.contains_key(&new_pipeline_id));
         self.pipelines.insert(new_pipeline_id, pipeline);
+        if let Some(warming_id) = self.pending_warming_close.take() {
+            self.close_pipeline(warming_id, DiscardBrowsingContext::No);
+        }
     }
 
     /// Get an iterator for the fully active browsing contexts in a subtree.
