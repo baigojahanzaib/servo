@@ -183,7 +183,7 @@ impl Handler {
         // Step 3. Dismiss the current user prompt.
         let (sender, receiver) = generic_channel::oneshot().unwrap();
         self.send_message_to_embedder(WebDriverCommandMsg::HandleUserPrompt(
-            self.verified_webview_id(),
+            self.verified_webview_id()?,
             WebDriverUserPromptAction::Dismiss,
             sender,
         ))?;
@@ -208,7 +208,7 @@ impl Handler {
         // Step 3. Accept the current user prompt.
         let (sender, receiver) = generic_channel::oneshot().unwrap();
         self.send_message_to_embedder(WebDriverCommandMsg::HandleUserPrompt(
-            self.verified_webview_id(),
+            self.verified_webview_id()?,
             WebDriverUserPromptAction::Accept,
             sender,
         ))?;
@@ -232,7 +232,7 @@ impl Handler {
 
         let (sender, receiver) = generic_channel::oneshot().unwrap();
         self.send_message_to_embedder(WebDriverCommandMsg::GetAlertText(
-            self.verified_webview_id(),
+            self.verified_webview_id()?,
             sender,
         ))?;
 
