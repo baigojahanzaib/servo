@@ -423,10 +423,37 @@ impl ComputeInlineContentSizes for FlexContainer {
     ) -> InlineContentSizesResult {
         match self.config.flex_axis {
             FlexAxis::Row => {
+                // Orthogonal flex items (whose writing mode differs from the
+                // container's) need real layout to determine their flex base
+                // size, even while the container itself is only being measured
+                // intrinsically. There is no real `FlexContext` during intrinsic
+                // sizing, so synthesize a degraded one: the container's inline
+                // size is indefinite here, so a zero-sized containing block is
+                // used. This makes the intrinsic sizes of orthogonal items
+                // approximate, but approximate sizes are vastly preferable to
+                // crashing the layout thread.
+                // FIXME: Thread the available inline size through intrinsic
+                // sizing so that orthogonal flex items are measured correctly.
+                let containing_block = ContainingBlock {
+                    size: ContainingBlockSize::new(
+                        Au::zero(),
+                        constraint_space.maybe_quirky_block_size,
+                    ),
+                    style: constraint_space.style,
+                };
+                let flex_context = FlexContext {
+                    config: self.config.clone(),
+                    layout_context,
+                    containing_block: &containing_block,
+                    container_inner_size_constraint: self.config.flex_axis.vec2_to_flex_relative(
+                        LogicalVec2 {
+                            inline: SizeConstraint::default(),
+                            block: constraint_space.maybe_quirky_block_size,
+                        },
+                    ),
+                };
                 self.main_content_sizes(layout_context, &constraint_space.into(), || {
-                    unreachable!(
-                        "Unexpected FlexContext query during row flex intrinsic size calculation."
-                    )
+                    &flex_context
                 })
             },
             FlexAxis::Column => self.cross_content_sizes(layout_context, &constraint_space.into()),
