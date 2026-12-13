@@ -105,11 +105,33 @@ fn paragraph_join_white_space(
     Some((value, split))
 }
 
+pub(crate) enum JoinInsertion<'a> {
+    AppendTo(&'a Node),
+    BeforeIn { parent: &'a Node, reference: &'a Node },
+}
+
+impl JoinInsertion<'_> {
+    fn insert(&self, cx: &mut JSContext, node: &Node) {
+        match self {
+            JoinInsertion::AppendTo(parent) => {
+                parent.AppendChild(cx, node).expect("insertion target valid");
+            },
+            JoinInsertion::BeforeIn { parent, reference } => {
+                parent
+                    .InsertBefore(cx, node, Some(reference))
+                    .expect("insertion target valid");
+            },
+        }
+    }
+}
+
 fn wrap_joined_paragraph_text(
     cx: &mut JSContext,
     document: &Document,
     start: &Node,
     end: &Node,
+    insertion: &JoinInsertion,
+    force_break_awareness: bool,
 ) -> bool {
     if end.children_count() == 0 {
         return false;
@@ -155,8 +177,13 @@ fn wrap_joined_paragraph_text(
         (right_style.get_white_space_collapse(), right_style.get_text_wrap_mode()),
         &concatenated,
     );
-    let Some((white_space, _)) = plan else {
-        return false;
+    // In the host-line geometry the break consumption is consensus behavior
+    // even when the modes match: content then joins bare, but line-break
+    // boundaries are still honored rather than moved.
+    let white_space = match plan {
+        Some((white_space, _)) => Some(white_space),
+        None if force_break_awareness => None,
+        None => return false,
     };
 
     // Find the first line-break boundary in document order within the end
@@ -196,19 +223,29 @@ fn wrap_joined_paragraph_text(
         }
     }
 
-    let span = document.create_element(cx, "span");
-    span.set_attribute_from_parser(
-        cx,
-        QualName::new(None, ns!(), local_name!("style")),
-        format!("white-space: {white_space};").into(),
-    );
-    let span = span.upcast::<Node>();
-
+    let span = white_space.as_ref().map(|white_space| {
+        let span = document.create_element(cx, "span");
+        span.set_attribute_from_parser(
+            cx,
+            QualName::new(None, ns!(), local_name!("style")),
+            format!("white-space: {white_space};").into(),
+        );
+        DomRoot::upcast(span)
+    });
     match break_point {
         None => {
-            start.AppendChild(cx, span).expect("span allowed in paragraph");
+            if let Some(span) = span.as_ref() {
+                insertion.insert(cx, span);
+            }
             for child in &children {
-                move_preserving_ranges(cx, child, |cx| span.AppendChild(cx, child));
+                if let Some(span) = span.as_ref() {
+                    move_preserving_ranges(cx, child, |cx| span.AppendChild(cx, child));
+                } else {
+                    move_preserving_ranges(cx, child, |cx| {
+                        insertion.insert(cx, child);
+                        Ok(())
+                    });
+                }
             }
         },
         Some((break_container, break_offset)) => {
@@ -238,7 +275,9 @@ fn wrap_joined_paragraph_text(
             } else {
                 None
             };
-            if let Some(element) = single_element {
+            if let Some(element) = single_element &&
+                let Some(white_space) = white_space.as_ref()
+            {
                 let existing = element.GetAttribute("style".into());
                 let declaration = format!("white-space: {white_space};");
                 let merged = match existing {
@@ -258,13 +297,17 @@ fn wrap_joined_paragraph_text(
                     QualName::new(None, ns!(), local_name!("style")),
                     merged.into(),
                 );
-                move_preserving_ranges(cx, &fragment_children[0], |cx| {
-                    start.AppendChild(cx, &fragment_children[0])
-                });
-            } else {
-                start.AppendChild(cx, span).expect("span allowed in paragraph");
+                insertion.insert(cx, &fragment_children[0]);
+            } else if let Some(span) = span.as_ref() {
+                insertion.insert(cx, span);
                 span.AppendChild(cx, fragment.upcast::<Node>())
                     .expect("fragment allowed in span");
+            } else {
+                // Bare consensus move: the extracted content joins without a
+                // wrapping span because the white-space modes match.
+                for child in fragment.upcast::<Node>().children().collect::<Vec<_>>() {
+                    insertion.insert(cx, &child);
+                }
             }
             let cleanup_anchor = if let Some(br) = break_node {
                 let parent = br.GetParentNode();
@@ -1126,18 +1169,71 @@ impl Selection {
             let values =
                 record_the_values(cx, children.iter().map(|dom| dom.as_rooted()).collect());
 
-            // Step 32.10. While children's first member's parent is not start block,
-            // split the parent of children.
-            loop {
-                if children
-                    .first()
-                    .and_then(|child| child.GetParentNode())
-                    .is_some_and(|parent_of_child| parent_of_child != start_block)
-                {
-                    split_the_parent(cx, children.as_ref_slice());
-                    continue;
+            // Consensus behavior for joining content across different
+            // white-space modes: the joining inline run keeps its original
+            // mode rather than moving bare, and line-break boundaries are
+            // consumed rather than moved. When the modes match this falls
+            // back to the spec's split-and-move path below.
+            let joined = wrap_joined_paragraph_text(
+                cx,
+                context_object,
+                &start_block,
+                &end_block,
+                &JoinInsertion::BeforeIn {
+                    parent: &start_block,
+                    reference: &reference_node,
+                },
+                true,
+            );
+            if joined {
+                // The consensus move bypasses the spec's split-and-move path,
+                // so the end block cleanup that path performs must happen
+                // here: remove the block when the merge emptied it. As in the
+                // spec path, when a consumed block was the only thing visually
+                // separating two runs of inline content, a collapsed block
+                // prop preserves the line separation it carried.
+                let mut end_block = end_block.clone();
+                loop {
+                    if end_block.children_count() == 0 &&
+                        end_block.is_editable(cx) &&
+                        let Some(parent) = end_block.GetParentNode()
+                    {
+                        if !end_block.is_inline_node(cx) &&
+                            end_block
+                                .GetPreviousSibling()
+                                .is_some_and(|previous| previous.is_inline_node(cx)) &&
+                            let Some(next_of_end_block) = end_block.GetNextSibling() &&
+                            next_of_end_block.is_inline_node(cx)
+                        {
+                            let br = context_object.create_element(cx, "br");
+                            if parent
+                                .InsertBefore(cx, br.upcast(), Some(&next_of_end_block))
+                                .is_err()
+                            {
+                                unreachable!("Must always be able to insert into parent");
+                            }
+                        }
+                        end_block.remove_self(cx);
+                        end_block = parent;
+                        continue;
+                    }
+                    break;
                 }
-                break;
+            }
+            if !joined {
+                // Step 32.10. While children's first member's parent is not start block,
+                // split the parent of children.
+                loop {
+                    if children
+                        .first()
+                        .and_then(|child| child.GetParentNode())
+                        .is_some_and(|parent_of_child| parent_of_child != start_block)
+                    {
+                        split_the_parent(cx, children.as_ref_slice());
+                        continue;
+                    }
+                    break;
+                }
             }
             // Step 32.11. If children's first member's previousSibling is an editable br,
             // remove that br from its parent.
@@ -1234,7 +1330,7 @@ impl Selection {
 
             // Step 34.4. While end block has children,
             // append the first child of end block to start block, preserving ranges.
-            if !wrap_joined_paragraph_text(cx, context_object, &start_block, &end_block) {
+            if !wrap_joined_paragraph_text(cx, context_object, &start_block, &end_block, &JoinInsertion::AppendTo(&start_block), false) {
                 while let Some(first_child) = end_block.GetFirstChild() {
                     move_preserving_ranges(cx, &first_child, |cx| {
                         start_block.AppendChild(cx, &first_child)
