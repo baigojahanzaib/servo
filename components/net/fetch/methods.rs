@@ -1039,6 +1039,11 @@ pub async fn main_fetch(
         if !response_loaded {
             wait_for_response(request, &mut response, target, done_chan, context).await;
         }
+        if response.get_resource_timing().inner().response_end.is_none() {
+            response
+                .get_resource_timing()
+                .set_attribute(ResourceAttribute::ResponseEnd);
+        }
         // overloaded similarly to process_response
         target.process_response_eof(request, &response);
         return response;
@@ -1065,6 +1070,20 @@ pub async fn main_fetch(
     }
 
     // Step 24.
+    // Responses served without a network transfer (cache hits, memory-cached
+    // in-flight bodies, consumed preloads) never pass through the streaming
+    // completion handler that sets responseEnd. The end of the response from
+    // the consumer's perspective is eof, so populate it here if missing.
+    if response.get_resource_timing().inner().response_end.is_none() {
+        response
+            .get_resource_timing()
+            .set_attribute(ResourceAttribute::ResponseEnd);
+    }
+    if response.get_resource_timing().inner().response_start.is_none() {
+        response
+            .get_resource_timing()
+            .set_attribute(ResourceAttribute::ResponseStart);
+    }
     target.process_response_eof(request, &response);
     // Send Response to Devtools
     // This is done after process_response_eof to ensure that the body is fully
