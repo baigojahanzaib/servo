@@ -2728,6 +2728,9 @@ async fn http_network_fetch(
                 Ok(wrapped_response) => wrapped_response,
                 Err(error) => return Response::network_error(error),
             };
+            fetch_params
+                .timing_info
+                .set_attribute(ResourceAttribute::ResponseStart);
             (response_stream, msg)
         },
     };
