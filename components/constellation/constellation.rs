@@ -564,6 +564,16 @@ pub struct Constellation<STF, SWF> {
     /// same-site generations pinned permanently in the shared process heap).
     event_loop_nav_counts: FxHashMap<ScriptEventLoopId, u32>,
 
+    /// A pre-spawned, unassigned content event loop held ready for the next
+    /// cross-site pipeline spawn. Process birth costs ~130-180ms on Windows
+    /// (measured 2026-12: cold cross-site navigations pay it as a fixed
+    /// post-responseEnd pre-DCL stall; single-process mode eliminates it).
+    /// The spare is generic — `InitialScriptState` carries no site binding —
+    /// so any spawn that would create a fresh non-private loop may consume it,
+    /// identical isolation semantics to a fresh spawn. Held strongly so the
+    /// empty loop's process does not die on the last-pipeline-drop path.
+    spare_event_loop: Option<Rc<EventLoop>>,
+
     /// The async runtime.
     async_runtime: Box<dyn AsyncRuntime>,
 
@@ -824,6 +834,7 @@ where
                     #[cfg(feature = "multiprocess")]
                     process_death_recovery: Default::default(),
                     event_loop_nav_counts: FxHashMap::default(),
+                    spare_event_loop: None,
                     async_runtime: state.async_runtime,
                     event_loop_join_handles: Default::default(),
                     privileged_urls: state.privileged_urls,
@@ -1072,7 +1083,35 @@ where
             return Ok(event_loop);
         }
 
-        let event_loop = EventLoop::spawn(self, is_private)?;
+        // Consume the pre-spawned spare when one is available and the spawn
+        // is non-private — the spare is a generic unassigned host, so this is
+        // semantically identical to a fresh spawn but skips the process-birth
+        // latency on the navigation critical path. The replacement is spawned
+        // immediately after, still inline: the constellation block is the same
+        // duration as the status quo, but the pipeline fetch has already
+        // started ~one process-birth earlier. FEATHER_SPARE_PROCESS=0 disables.
+        let spare_enabled = std::env::var("FEATHER_SPARE_PROCESS")
+            .map(|v| v != "0")
+            .unwrap_or(true);
+        let event_loop = if spare_enabled && !is_private && self.spare_event_loop.is_some() {
+            let spare = self.spare_event_loop.take().expect("checked above");
+            if let Ok(replacement) = EventLoop::spawn(self, is_private) {
+                self.spare_event_loop = Some(replacement);
+            }
+            spare
+        } else {
+            let event_loop = EventLoop::spawn(self, is_private)?;
+            // First-ever spawn in a non-private context: seed the spare pool
+            // behind it so the *next* cross-site navigation avoids the birth
+            // cost. The first nav pays full price regardless — pre-spawning at
+            // startup would regress the (excellent) cold-start time instead.
+            if spare_enabled && !is_private && self.spare_event_loop.is_none() {
+                if let Ok(spare) = EventLoop::spawn(self, is_private) {
+                    self.spare_event_loop = Some(spare);
+                }
+            }
+            event_loop
+        };
         if let Some(registered_domain_name) = registered_domain_name {
             self.set_event_loop(&event_loop, registered_domain_name, is_private);
         }
