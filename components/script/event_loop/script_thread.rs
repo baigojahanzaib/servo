@@ -3781,6 +3781,31 @@ impl ScriptThread {
         self.task_queue
             .remove_tasks_for_exiting_pipeline(&pipeline_id);
 
+        // Memory-pressure recycling probe: measure this process's private
+        // commit at pipeline teardown (once per generation — cheap) and flag
+        // the loop to the constellation when it crosses the threshold. The
+        // constellation then recycles this loop at the next top-level spawn,
+        // bounding the memory peak of framework-site chains that grow
+        // hundreds of MB per generation regardless of nav count.
+        let threshold_mb: u64 = std::env::var("FEATHER_RECYCLE_MEM_MB")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1500);
+        if threshold_mb != 0 {
+            if let Some(bytes) = profile::system_reporter::private_commit_bytes() {
+                if bytes as u64 > threshold_mb * 1024 * 1024 {
+                    self.senders
+                        .pipeline_to_constellation_sender
+                        .send((
+                            webview_id,
+                            pipeline_id,
+                            ScriptToConstellationMessage::EventLoopMemoryPressure,
+                        ))
+                        .ok();
+                }
+            }
+        }
+
         debug!("{pipeline_id}: Sending PipelineExited message to constellation");
         self.senders
             .pipeline_to_constellation_sender
@@ -3807,6 +3832,7 @@ impl ScriptThread {
                 LivePromiseReferences::live_promise_count()
             );
         }
+
         crate::dom::bindings::refcounted::drop_census::report("pipeline-exit");
 
         // Return the pages this pipeline freed to the OS: without an explicit

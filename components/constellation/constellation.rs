@@ -564,6 +564,15 @@ pub struct Constellation<STF, SWF> {
     /// same-site generations pinned permanently in the shared process heap).
     event_loop_nav_counts: FxHashMap<ScriptEventLoopId, u32>,
 
+    /// Event loops whose processes self-reported private commit above the
+    /// memory-pressure threshold (ScriptToConstellationMessage::
+    /// EventLoopMemoryPressure). Treated exactly like nav-count exhaustion
+    /// at the next top-level spawn: the spawn recycles onto a fresh loop.
+    /// Memory-pressure-aware recycling — bounds the peak of leak-prone
+    /// framework-site chains (~550MB/navigation on github measured 2026-12)
+    /// far below what the fixed generation threshold allows.
+    event_loop_pressure_spent: FxHashSet<ScriptEventLoopId>,
+
     /// A pre-spawned, unassigned content event loop held ready for the next
     /// cross-site pipeline spawn. Process birth costs ~130-180ms on Windows
     /// (measured 2026-12: cold cross-site navigations pay it as a fixed
@@ -840,6 +849,7 @@ where
                     #[cfg(feature = "multiprocess")]
                     process_death_recovery: Default::default(),
                     event_loop_nav_counts: FxHashMap::default(),
+                    event_loop_pressure_spent: FxHashSet::default(),
                     spare_event_loop: None,
             spare_warming_pipeline: None,
             pending_warming_close: None,
@@ -1057,6 +1067,9 @@ where
                     .unwrap_or(0);
                 let threshold = Self::recycle_nav_threshold();
                 if threshold != 0 && generations >= threshold {
+                    return None;
+                }
+                if self.event_loop_pressure_spent.contains(&event_loop.id()) {
                     return None;
                 }
             }
@@ -2490,6 +2503,11 @@ where
             ScriptToConstellationMessage::TriggerGarbageCollection => {
                 for event_loop in self.event_loops() {
                     let _ = event_loop.send(ScriptThreadMessage::TriggerGarbageCollection);
+                }
+            },
+            ScriptToConstellationMessage::EventLoopMemoryPressure => {
+                if let Some(pipeline) = self.pipelines.get(&source_pipeline_id) {
+                    self.event_loop_pressure_spent.insert(pipeline.event_loop.id());
                 }
             },
             ScriptToConstellationMessage::AcquireWakeLock(type_) => match type_ {

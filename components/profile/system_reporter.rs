@@ -255,6 +255,21 @@ fn resident() -> Option<usize> {
     None
 }
 
+/// Private commit bytes of the current process, or `None` where the
+/// platform does not expose the measurement. Used by memory-pressure
+/// event-loop recycling: a cheap per-navigation probe that must not go
+/// through the full memory-report collection machinery.
+pub fn private_commit_bytes() -> Option<usize> {
+    #[cfg(target_os = "windows")]
+    {
+        windows_memory_counters().map(|counters| counters.PrivateUsage as usize)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        resident().map(|bytes| bytes as usize)
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn windows_memory_counters()
 -> Option<windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS_EX> {

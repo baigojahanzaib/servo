@@ -953,6 +953,15 @@ pub enum ScriptToConstellationMessage {
     RespondToScreenshotReadinessRequest(ScreenshotReadinessResponse),
     /// Request the constellation to force garbage collection in all `ScriptThread`'s.
     TriggerGarbageCollection,
+    /// The sending event loop's process has crossed the memory-pressure
+    /// threshold (measured by the script thread at pipeline teardown as
+    /// private commit). The constellation treats the loop as spent: the next
+    /// top-level spawn recycles onto a fresh event loop exactly as if the
+    /// nav-count threshold had been hit, bounding the memory peak of
+    /// leak-prone framework-site chains well below what a fixed generation
+    /// count allows (measured: github chains grow ~550MB/navigation, so 8
+    /// generations peak near 5GB before recycling fires).
+    EventLoopMemoryPressure,
     /// Request to acquire a wake lock of the given type. The constellation will track the
     /// aggregate lock count and notify the provider only when the count transitions from 0 to 1.
     /// <https://w3c.github.io/screen-wake-lock/#dfn-acquire-wake-lock>
