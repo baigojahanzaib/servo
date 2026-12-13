@@ -12,6 +12,11 @@ use script_bindings::codegen::InheritTypes::{CharacterDataTypeId, NodeTypeId, Te
 use servo_base::text::{AssumeUnder4GB, RangeAny, Utf16CodeUnits, Utf32CodeUnits};
 
 use crate::dom::bindings::cell::AtomicSafeBorrowMut;
+use crate::dom::node::node::NodeTraits;
+use crate::dom::bindings::codegen::Bindings::SanitizerBinding::{SetHTMLOptions, SetHTMLUnsafeOptions};
+use crate::dom::bindings::codegen::UnionTypes::TrustedHTMLOrString;
+use crate::dom::element::element::{PositionKind, positional_html_insertion};
+use crate::dom::trustedtypes::trustedhtml::TrustedHTML;
 use crate::dom::bindings::codegen::Bindings::CharacterDataBinding::CharacterDataMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::Node_Binding::NodeMethods;
 use crate::dom::bindings::codegen::Bindings::ProcessingInstructionBinding::ProcessingInstructionMethods;
@@ -353,6 +358,84 @@ impl CharacterDataMethods<crate::DomTypeHolder> for CharacterData {
         self.upcast::<Node>()
             .following_siblings()
             .find_map(DomRoot::downcast)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-nondocumenttypechildnode-beforehtmlunsafe>
+    fn BeforeHTMLUnsafe(
+        &self,
+        cx: &mut JSContext,
+        html: TrustedHTMLOrString,
+        options: &SetHTMLUnsafeOptions,
+    ) -> ErrorResult {
+        let compliant_html = TrustedHTML::get_trusted_type_compliant_string(
+            cx,
+            &self.owner_global(),
+            html,
+            "Node beforeHTMLUnsafe",
+        )?;
+        positional_html_insertion(cx, self.upcast::<Node>(), compliant_html, options, false, PositionKind::Before, options.runScripts)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-nondocumenttypechildnode-afterhtmlunsafe>
+    fn AfterHTMLUnsafe(
+        &self,
+        cx: &mut JSContext,
+        html: TrustedHTMLOrString,
+        options: &SetHTMLUnsafeOptions,
+    ) -> ErrorResult {
+        let compliant_html = TrustedHTML::get_trusted_type_compliant_string(
+            cx,
+            &self.owner_global(),
+            html,
+            "Node afterHTMLUnsafe",
+        )?;
+        positional_html_insertion(cx, self.upcast::<Node>(), compliant_html, options, false, PositionKind::After, options.runScripts)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-nondocumenttypechildnode-replacewithhtmlunsafe>
+    fn ReplaceWithHTMLUnsafe(
+        &self,
+        cx: &mut JSContext,
+        html: TrustedHTMLOrString,
+        options: &SetHTMLUnsafeOptions,
+    ) -> ErrorResult {
+        let compliant_html = TrustedHTML::get_trusted_type_compliant_string(
+            cx,
+            &self.owner_global(),
+            html,
+            "Node replaceWithHTMLUnsafe",
+        )?;
+        positional_html_insertion(cx, self.upcast::<Node>(), compliant_html, options, false, PositionKind::Replace, options.runScripts)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-nondocumenttypechildnode-beforehtml>
+    fn BeforeHTML(
+        &self,
+        cx: &mut JSContext,
+        html: DOMString,
+        options: &SetHTMLOptions,
+    ) -> ErrorResult {
+        positional_html_insertion(cx, self.upcast::<Node>(), html, options, true, PositionKind::Before, false)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-nondocumenttypechildnode-afterhtml>
+    fn AfterHTML(
+        &self,
+        cx: &mut JSContext,
+        html: DOMString,
+        options: &SetHTMLOptions,
+    ) -> ErrorResult {
+        positional_html_insertion(cx, self.upcast::<Node>(), html, options, true, PositionKind::After, false)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-nondocumenttypechildnode-replacewithhtml>
+    fn ReplaceWithHTML(
+        &self,
+        cx: &mut JSContext,
+        html: DOMString,
+        options: &SetHTMLOptions,
+    ) -> ErrorResult {
+        positional_html_insertion(cx, self.upcast::<Node>(), html, options, true, PositionKind::Replace, false)
     }
 }
 

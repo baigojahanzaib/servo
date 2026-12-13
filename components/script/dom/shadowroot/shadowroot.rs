@@ -52,6 +52,7 @@ use crate::dom::element::Element;
 use crate::dom::html::htmlslotelement::HTMLSlotElement;
 use crate::dom::htmldetailselement::DetailsNameGroups;
 use crate::dom::iterators::ShadowIncluding;
+use crate::dom::bindings::codegen::Bindings::NodeBinding::Node_Binding::NodeMethods;
 use crate::dom::node::virtualmethods::{VirtualMethods, vtable_for};
 use crate::dom::node::{
     BindContext, IsShadowTree, Node, NodeDamage, NodeFlags, NodeTraits, UnbindContext,
@@ -606,6 +607,98 @@ impl ShadowRootMethods<crate::DomTypeHolder> for ShadowRoot {
         let target = self.upcast::<Node>();
         let context_element = self.Host();
         Sanitizer::set_and_filter_html(cx, target, &context_element, html, options, true)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-shadowroot-appendhtmlunsafe>
+    fn AppendHTMLUnsafe(
+        &self,
+        cx: &mut JSContext,
+        html: TrustedHTMLOrString,
+        options: &SetHTMLUnsafeOptions,
+    ) -> ErrorResult {
+        let compliant_html = TrustedHTML::get_trusted_type_compliant_string(
+            cx,
+            &self.owner_global(),
+            html,
+            "ShadowRoot appendHTMLUnsafe",
+        )?;
+        Sanitizer::filter_and_pre_insert_html(
+            cx,
+            self.upcast::<Node>(),
+            None,
+            &self.Host(),
+            compliant_html,
+            options,
+            false,
+            options.runScripts,
+        )
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-shadowroot-prependhtmlunsafe>
+    fn PrependHTMLUnsafe(
+        &self,
+        cx: &mut JSContext,
+        html: TrustedHTMLOrString,
+        options: &SetHTMLUnsafeOptions,
+    ) -> ErrorResult {
+        let compliant_html = TrustedHTML::get_trusted_type_compliant_string(
+            cx,
+            &self.owner_global(),
+            html,
+            "ShadowRoot prependHTMLUnsafe",
+        )?;
+        let this_node = self.upcast::<Node>();
+        let first_child = this_node.GetFirstChild();
+        Sanitizer::filter_and_pre_insert_html(
+            cx,
+            this_node,
+            first_child.as_deref(),
+            &self.Host(),
+            compliant_html,
+            options,
+            false,
+            options.runScripts,
+        )
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-shadowroot-appendhtml>
+    fn AppendHTML(
+        &self,
+        cx: &mut JSContext,
+        html: DOMString,
+        options: &SetHTMLOptions,
+    ) -> ErrorResult {
+        Sanitizer::filter_and_pre_insert_html(
+            cx,
+            self.upcast::<Node>(),
+            None,
+            &self.Host(),
+            html,
+            options,
+            true,
+            false,
+        )
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-shadowroot-prependhtml>
+    fn PrependHTML(
+        &self,
+        cx: &mut JSContext,
+        html: DOMString,
+        options: &SetHTMLOptions,
+    ) -> ErrorResult {
+        let this_node = self.upcast::<Node>();
+        let first_child = this_node.GetFirstChild();
+        Sanitizer::filter_and_pre_insert_html(
+            cx,
+            this_node,
+            first_child.as_deref(),
+            &self.Host(),
+            html,
+            options,
+            true,
+            false,
+        )
     }
 
     // https://dom.spec.whatwg.org/#dom-shadowroot-onslotchange
