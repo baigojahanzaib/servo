@@ -888,11 +888,17 @@ fn run_blob_data_algorithm(
     bytes: Vec<u8>,
     mime: &[u8],
 ) -> Fallible<FetchedData> {
+    // <https://fetch.spec.whatwg.org/#concept-body-consume-body>
+    // The Blob's type is the result of extracting a MIME type from the
+    // body's source, used as-is: extracting a MIME type already produces a
+    // normalized serialization, and re-normalizing it (e.g. lowercasing
+    // parameter values) would corrupt correctly-cased parameter values such
+    // as charset=GBK.
     let mime_string = String::from_utf8(mime.to_vec()).unwrap_or_default();
     let blob = Blob::new(
         cx,
         root,
-        BlobImpl::new_from_bytes(bytes, normalize_type_string(&mime_string)),
+        BlobImpl::new_from_bytes(bytes, mime_string),
     );
     Ok(FetchedData::BlobData(blob))
 }

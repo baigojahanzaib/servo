@@ -9419,6 +9419,7 @@ dependencies = [
  "headers",
  "http",
  "hyper-util",
+ "indexmap 2.14.2",
  "ipc-channel",
  "log",
  "malloc_size_of_derive",

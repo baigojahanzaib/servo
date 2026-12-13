@@ -213,10 +213,19 @@ pub fn extract_mime_type_as_dataurl_mime(headers: &HeaderMap) -> Option<DataUrlM
     // > 6: For each value of values:
     for header_value in headers_values.iter() {
         // > 6.1: Let temporaryMimeType be the result of parsing value.
-        match DataUrlMime::from_str(header_value) {
+        // The MIME Sniffing "parse a MIME type" algorithm, mapped onto the
+        // data-url crate's MIME type representation (which is structurally
+        // identical: essence plus ordered parameters).
+        match crate::mime_type::parse_mime_type(header_value).map(|parsed| {
+            let mut mime = DataUrlMime::new(parsed.essence_type(), parsed.essence_subtype());
+            for (name, value) in parsed.parameters() {
+                mime.parameters.push((name.clone(), value.clone()));
+            }
+            mime
+        }) {
             // > 6.2: If temporaryMimeType is failure or its essence is "*/*", then continue.
-            Err(_) => continue,
-            Ok(mut temp_mime) => {
+            None => continue,
+            Some(mut temp_mime) => {
                 let temp_essence = format!("{}/{}", temp_mime.type_, temp_mime.subtype);
 
                 // > 6.2: If temporaryMimeType is failure or its essence is "*/*", then
