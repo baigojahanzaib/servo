@@ -166,7 +166,13 @@ fn wrap_joined_paragraph_text(
     }
     let plain_paragraph = |element: &Element| {
         element.is_html_element() &&
-            matches!(element.local_name(), &local_name!("p") | &local_name!("div"))
+            matches!(
+                element.local_name(),
+                &local_name!("p") |
+                    &local_name!("div") |
+                    &local_name!("pre") |
+                    &local_name!("blockquote")
+            )
     };
     let Some(left) = start.downcast::<Element>().filter(|e| plain_paragraph(e)) else {
         return false;
@@ -218,7 +224,14 @@ fn wrap_joined_paragraph_text(
     // In the host-line geometry the break consumption is consensus behavior
     // even when the modes match: content then joins bare, but line-break
     // boundaries are still honored rather than moved.
+    // Consensus behavior for joins into a literal `<pre>` element: the
+    // content adopts the pre formatting wholesale with no preservation
+    // wrapper. (A merely pre-styled div still wraps, since the joining
+    // content can lose wrapping behavior there.)
+    let left_preserves = left.local_name() == &local_name!("pre") ||
+        right.local_name() == &local_name!("pre");
     let white_space = match plan {
+        Some(_) if left_preserves => None,
         Some((white_space, _)) => Some(white_space),
         None if force_break_awareness => None,
         None => return false,
