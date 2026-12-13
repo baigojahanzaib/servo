@@ -9660,6 +9660,7 @@ dependencies = [
  "servo-net-traits",
  "servo-paint-api",
  "servo-pixels",
+ "servo-profile",
  "servo-profile-traits",
  "servo-script-bindings",
  "servo-script-traits",
