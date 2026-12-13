@@ -218,7 +218,7 @@ impl Sanitizer {
         options: &impl SanitizerMember,
         safe: bool,
         run_scripts: bool,
-    ) -> ErrorResult {
+    ) -> Fallible<bool> {
         // Step 1. If parent is an html element, then throw a
         // "HierarchyRequestError" DOMException.
         if parent.is::<Element>() &&
@@ -235,7 +235,7 @@ impl Sanitizer {
             (context_element.namespace() == &ns!(html) ||
                 context_element.namespace() == &ns!(svg))
         {
-            return Ok(());
+            return Ok(false);
         }
 
         let sanitizer = Sanitizer::get_sanitizer_instance_from_options(
@@ -281,7 +281,7 @@ impl Sanitizer {
                 script.prepare(cx, None);
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// <https://html.spec.whatwg.org/multipage/#sanitize>
