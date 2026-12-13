@@ -15,6 +15,8 @@ use style_traits::ToCss;
 
 use crate::dom::abstractrange::bp_position;
 use crate::dom::bindings::codegen::Bindings::CharacterDataBinding::CharacterDataMethods;
+use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
+use crate::dom::bindings::codegen::Bindings::ElementBinding::ElementMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 use crate::dom::bindings::codegen::Bindings::TextBinding::TextMethods;
 use crate::dom::bindings::root::{DomRoot, DomSlice};
@@ -109,7 +111,7 @@ fn wrap_joined_paragraph_text(
     start: &Node,
     end: &Node,
 ) -> bool {
-    if end.GetPreviousSibling().as_deref() != Some(start) || end.children_count() != 1 {
+    if end.children_count() == 0 {
         return false;
     }
     let plain_paragraph = |element: &Element| {
@@ -122,14 +124,25 @@ fn wrap_joined_paragraph_text(
     let Some(right) = end.downcast::<Element>().filter(|e| plain_paragraph(e)) else {
         return false;
     };
-    let Some(child) = end.GetFirstChild() else {
+    // The generalized join wraps the leading run of inline content. Trailing
+    // block structure (nested divisions) stays behind in the end block; only
+    // the inline run joins the left block.
+    let all_children: Vec<DomRoot<Node>> = end.children().collect();
+    let inline_len = all_children
+        .iter()
+        .position(|child| !child.is_inline_node(cx))
+        .unwrap_or(all_children.len());
+    if inline_len == 0 {
         return false;
-    };
-    let Some(text) = child.downcast::<Text>() else {
+    }
+    let children: Vec<DomRoot<Node>> = all_children[..inline_len].to_vec();
+    if children.iter().any(|child| !child.is_editable(cx)) {
         return false;
-    };
-    if !child.is_editable(cx) {
-        return false;
+    }
+    // Collect the concatenated text to evaluate the join plan.
+    let mut concatenated = String::new();
+    for child in &children {
+        collect_text_content(child, &mut concatenated);
     }
     let Some(left_style) = left.style(cx) else {
         return false;
@@ -140,20 +153,49 @@ fn wrap_joined_paragraph_text(
     let plan = paragraph_join_white_space(
         (left_style.get_white_space_collapse(), left_style.get_text_wrap_mode()),
         (right_style.get_white_space_collapse(), right_style.get_text_wrap_mode()),
-        &text.data(),
+        &concatenated,
     );
-    let Some((white_space, split)) = plan else {
+    let Some((white_space, _)) = plan else {
         return false;
     };
 
-    // Keep subsequent lines in the original block. Consume only the segment
-    // break replaced by that remaining block boundary.
-    if let Some(offset) = split {
-        let tail = text.SplitText(cx, offset).expect("valid text offset");
-        tail.upcast::<CharacterData>()
-            .DeleteData(cx, 0, 1)
-            .expect("split tail starts with the segment break");
+    // Find the first line-break boundary in document order within the end
+    // block's inline run. `<br>` elements are hard breaks in every
+    // white-space mode; '\n' characters only break when the right-hand mode
+    // preserves segment breaks. The break itself is consumed by the merge:
+    // a `<br>` is removed and a '\n' is deleted, since the preserved block
+    // boundary replaces them.
+    let preserve_breaks = matches!(
+        right_style.get_white_space_collapse(),
+        WhiteSpaceCollapse::Preserve |
+            WhiteSpaceCollapse::PreserveBreaks |
+            WhiteSpaceCollapse::BreakSpaces
+    );
+    // (container, offset, break node if it is a `<br>`): the boundary point
+    // of the content that joins the left block.
+    let mut break_point = None;
+    let mut break_node = None;
+    'scan: for child in &children {
+        for descendant in child.traverse_preorder(ShadowIncluding::No) {
+            if descendant.is::<HTMLBRElement>() {
+                let parent = descendant.GetParentNode().expect("break node is in the tree");
+                break_point = Some((parent, descendant.index()));
+                break_node = Some(descendant);
+                break 'scan;
+            }
+            if preserve_breaks &&
+                let Some(text) = descendant.downcast::<Text>() &&
+                let Some(byte) = text.data().find('\n')
+            {
+                break_point = Some((
+                    descendant.clone(),
+                    text.data()[..byte].encode_utf16().count() as u32,
+                ));
+                break 'scan;
+            }
+        }
     }
+
     let span = document.create_element(cx, "span");
     span.set_attribute_from_parser(
         cx,
@@ -161,9 +203,113 @@ fn wrap_joined_paragraph_text(
         format!("white-space: {white_space};").into(),
     );
     let span = span.upcast::<Node>();
-    start.AppendChild(cx, span).expect("span allowed in paragraph");
-    move_preserving_ranges(cx, &child, |cx| span.AppendChild(cx, &child));
+
+    match break_point {
+        None => {
+            start.AppendChild(cx, span).expect("span allowed in paragraph");
+            for child in &children {
+                move_preserving_ranges(cx, child, |cx| span.AppendChild(cx, child));
+            }
+        },
+        Some((break_container, break_offset)) => {
+            // Extract everything before the break with the range machinery,
+            // which clones partially-contained inline elements so that e.g.
+            // `<b>def<br>ghi</b>` contributes `<b>def</b>` to the left block.
+            let range = document.CreateRange(cx);
+            if range.SetStart(cx, end, 0).is_err() ||
+                range.SetEnd(cx, &break_container, break_offset).is_err()
+            {
+                return false;
+            }
+            // Leading breaks have their own caret and placeholder rules;
+            // leave those on the existing path.
+            if range.collapsed() {
+                return false;
+            }
+            let Ok(fragment) = range.ExtractContents(cx) else {
+                return false;
+            };
+            // When the joined content is a single inline element, the
+            // white-space preservation belongs on that element itself
+            // rather than on a wrapping span.
+            let fragment_children: Vec<DomRoot<Node>> = fragment.upcast::<Node>().children().collect();
+            let single_element = if fragment_children.len() == 1 {
+                fragment_children[0].downcast::<Element>()
+            } else {
+                None
+            };
+            if let Some(element) = single_element {
+                let existing = element.GetAttribute("style".into());
+                let declaration = format!("white-space: {white_space};");
+                let merged = match existing {
+                    Some(current) if !current.str().is_empty() => {
+                        let current = current.str().to_string();
+                        let separator = if current.trim_end().ends_with(';') {
+                            " "
+                        } else {
+                            "; "
+                        };
+                        format!("{current}{separator}{declaration}")
+                    },
+                    _ => declaration,
+                };
+                element.set_attribute_from_parser(
+                    cx,
+                    QualName::new(None, ns!(), local_name!("style")),
+                    merged.into(),
+                );
+                move_preserving_ranges(cx, &fragment_children[0], |cx| {
+                    start.AppendChild(cx, &fragment_children[0])
+                });
+            } else {
+                start.AppendChild(cx, span).expect("span allowed in paragraph");
+                span.AppendChild(cx, fragment.upcast::<Node>())
+                    .expect("fragment allowed in span");
+            }
+            let cleanup_anchor = if let Some(br) = break_node {
+                let parent = br.GetParentNode();
+                br.remove_self(cx);
+                parent
+            } else {
+                // The remaining text starts with the consumed segment break.
+                let text = break_container
+                    .downcast::<CharacterData>()
+                    .expect("text break container is character data");
+                text.DeleteData(cx, 0, 1)
+                    .expect("remaining text starts with the segment break");
+                let parent = break_container.GetParentNode();
+                // A trailing break leaves the text node itself empty, which
+                // would otherwise keep its inline containers alive.
+                if text.Length() == 0 {
+                    break_container.remove_self(cx);
+                }
+                parent
+            };
+            // Extraction can leave behind emptied inline containers (e.g. a
+            // `<b>` whose head joined the left block and whose trailing break
+            // was consumed); remove them up to the end block.
+            let mut remnant = cleanup_anchor;
+            while let Some(node) = remnant {
+                if &*node == end || !node.is_inline_node(cx) || !node.is_empty() {
+                    break;
+                }
+                let parent = node.GetParentNode();
+                node.remove_self(cx);
+                remnant = parent;
+            }
+        },
+    }
     true
+}
+
+fn collect_text_content(node: &Node, output: &mut String) {
+    if let Some(text) = node.downcast::<Text>() {
+        output.push_str(&text.data());
+        return;
+    }
+    for child in node.children() {
+        collect_text_content(&child, output);
+    }
 }
 
 trait EquivalentPoint {
