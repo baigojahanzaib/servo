@@ -499,18 +499,24 @@ impl Handler {
 
     // FIXME: This should be completely removed after we revamp the touch chain.
     fn send_input_event_to_embedder(&self, input_event: InputEvent) {
+        let Ok(webview_id) = self.verified_webview_id() else {
+            return;
+        };
         let _ = self.send_message_to_embedder(WebDriverCommandMsg::InputEvent(
-            self.verified_webview_id(),
+            webview_id,
             input_event,
             None,
         ));
     }
 
     fn send_blocking_input_event_to_embedder(&mut self, input_event: InputEvent) {
+        let Ok(webview_id) = self.verified_webview_id() else {
+            return;
+        };
         let (result_sender, result_receiver) = unbounded();
         if self
             .send_message_to_embedder(WebDriverCommandMsg::InputEvent(
-                self.verified_webview_id(),
+                webview_id,
                 input_event,
                 Some(result_sender),
             ))
@@ -543,8 +549,10 @@ impl Handler {
     }
 
     // This function is called only if session and webview are verified.
-    fn verified_webview_id(&self) -> WebViewId {
-        self.session().unwrap().current_webview_id().unwrap()
+    fn verified_webview_id(&self) -> WebDriverResult<WebViewId> {
+        self.session()?.current_webview_id().ok_or_else(|| {
+            WebDriverError::new(ErrorStatus::NoSuchWindow, "No current webview")
+        })
     }
 
     fn webview_selected_for_interaction(&self) -> WebDriverResult<Option<WebViewId>> {

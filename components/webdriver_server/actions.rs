@@ -967,7 +967,7 @@ impl Handler {
             return Err(ErrorStatus::MoveTargetOutOfBounds);
         }
         let (sender, receiver) = generic_channel::oneshot().unwrap();
-        let cmd_msg = WebDriverCommandMsg::GetViewportSize(self.verified_webview_id(), sender);
+        let cmd_msg = WebDriverCommandMsg::GetViewportSize(self.verified_webview_id().map_err(|error| error.error)?, sender);
         self.send_message_to_embedder(cmd_msg)
             .map_err(|_| ErrorStatus::UnknownError)?;
 
@@ -1126,7 +1126,7 @@ impl Handler {
                 parameters,
                 actions: pointer_actions,
             } => {
-                let pointer_ids = self.session().unwrap().pointer_ids();
+                let pointer_ids = self.session().map_err(|error| error.error)?.pointer_ids();
                 // Get or create a pointer input source with subtype, and other items
                 // set to default values.
                 self.input_state_table_mut()
@@ -1208,7 +1208,10 @@ impl Handler {
     }
 
     fn current_keyboard_modifiers(&self) -> Modifiers {
-        self.session().unwrap().input_state_table.values().fold(
+        let Ok(session) = self.session() else {
+            return Modifiers::empty();
+        };
+        session.input_state_table.values().fold(
             Modifiers::empty(),
             |global_modifiers, source| match source {
                 InputSourceState::Key { modifiers, .. } => global_modifiers.union(*modifiers),
