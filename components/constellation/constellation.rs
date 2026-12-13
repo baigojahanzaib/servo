@@ -1096,6 +1096,7 @@ where
         let event_loop = if spare_enabled && !is_private && self.spare_event_loop.is_some() {
             let spare = self.spare_event_loop.take().expect("checked above");
             if let Ok(replacement) = EventLoop::spawn(self, is_private) {
+                self.warm_spare_loop(&replacement, webview_id);
                 self.spare_event_loop = Some(replacement);
             }
             spare
@@ -1107,6 +1108,7 @@ where
             // startup would regress the (excellent) cold-start time instead.
             if spare_enabled && !is_private && self.spare_event_loop.is_none() {
                 if let Ok(spare) = EventLoop::spawn(self, is_private) {
+                    self.warm_spare_loop(&spare, webview_id);
                     self.spare_event_loop = Some(spare);
                 }
             }
@@ -1116,6 +1118,68 @@ where
             self.set_event_loop(&event_loop, registered_domain_name, is_private);
         }
         Ok(event_loop)
+    }
+
+    /// Warm a spare event loop with an inert about:blank pipeline so the
+    /// first real navigation into its process does not pay the ~170ms
+    /// first-load lazy-initialization cost (measured 2026-12: parser-driven
+    /// module chains stall once per process; second navigations are fast).
+    /// The pipeline is forced into the spare loop directly — the normal
+    /// event-loop selection would colocate about:blank with the creator.
+    /// Whether about:blank exercises the right machinery is empirical:
+    /// if the hole survives warming, escalate to a profile capture.
+    fn warm_spare_loop(&mut self, spare: &Rc<EventLoop>, webview_id: WebViewId) {
+        if std::env::var("FEATHER_SPARE_WARM").map(|v| v == "0").unwrap_or(false) {
+            return;
+        }
+        let Some(webview) = self.webviews.get(&webview_id) else {
+            return;
+        };
+        let webview_state = webview.state();
+        let webview_hidden = webview.hidden();
+        let user_content_manager_id = webview.user_content_manager_id;
+        let main_context_id = BrowsingContextId::from(webview_id);
+        let viewport_details = self
+            .browsing_contexts
+            .get(&main_context_id)
+            .map(|bc| bc.viewport_details)
+            .unwrap_or_default();
+        let pipeline_id = PipelineId::new();
+        let browsing_context_id = BrowsingContextId::new();
+        let load_data = LoadData::new_for_new_unrelated_webview(ServoUrl::parse("about:blank").expect("static url"));
+        let browsing_context = BrowsingContext::new(
+            browsing_context_id,
+            webview_id,
+            pipeline_id,
+            None,
+            viewport_details,
+            spare.is_private(),
+            None,
+            HashSet::new(),
+        );
+        self.browsing_contexts
+            .insert(browsing_context_id, browsing_context);
+        let new_pipeline_info = NewPipelineInfo {
+            webview_state,
+            parent_info: None,
+            new_pipeline_id: pipeline_id,
+            browsing_context_id,
+            opener: None,
+            load_data,
+            viewport_details,
+            user_content_manager_id,
+            target_snapshot_params: TargetSnapshotParams::default(),
+            frame_name: None,
+        };
+        match Pipeline::spawn(new_pipeline_info, spare.clone(), self, webview_hidden) {
+            Ok(pipeline) => {
+                self.pipelines.insert(pipeline_id, pipeline);
+            },
+            Err(error) => {
+                warn!("warm-spare pipeline spawn failed: {error:?}");
+                self.browsing_contexts.remove(&browsing_context_id);
+            },
+        }
     }
 
     fn count_top_level_spawn(
