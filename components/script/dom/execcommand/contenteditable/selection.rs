@@ -125,6 +125,33 @@ impl JoinInsertion<'_> {
     }
 }
 
+/// Stamp `white-space` onto a single joining inline element, merging into any
+/// existing inline style. If the element already declares white-space its
+/// computed mode is by construction the one being preserved, so the existing
+/// declaration is left untouched.
+fn stamp_white_space(cx: &mut JSContext, element: &Element, white_space: &str) {
+    let declaration = format!("white-space: {white_space};");
+    let existing = element.GetAttribute("style".into());
+    let merged = match existing {
+        Some(current) if current.str().contains("white-space") => return,
+        Some(current) if !current.str().is_empty() => {
+            let current = current.str().to_string();
+            let separator = if current.trim_end().ends_with(';') {
+                " "
+            } else {
+                "; "
+            };
+            format!("{current}{separator}{declaration}")
+        },
+        _ => declaration,
+    };
+    element.set_attribute_from_parser(
+        cx,
+        QualName::new(None, ns!(), local_name!("style")),
+        merged.into(),
+    );
+}
+
 fn wrap_joined_paragraph_text(
     cx: &mut JSContext,
     document: &Document,
@@ -132,6 +159,7 @@ fn wrap_joined_paragraph_text(
     end: &Node,
     insertion: &JoinInsertion,
     force_break_awareness: bool,
+    children: Vec<DomRoot<Node>>,
 ) -> bool {
     if end.children_count() == 0 {
         return false;
@@ -146,19 +174,11 @@ fn wrap_joined_paragraph_text(
     let Some(right) = end.downcast::<Element>().filter(|e| plain_paragraph(e)) else {
         return false;
     };
-    // The generalized join wraps the leading run of inline content. Trailing
-    // block structure (nested divisions) stays behind in the end block; only
-    // the inline run joins the left block.
-    let all_children: Vec<DomRoot<Node>> = end.children().collect();
-    let inline_len = all_children
-        .iter()
-        .position(|child| !child.is_inline_node(cx))
-        .unwrap_or(all_children.len());
-    if inline_len == 0 {
-        return false;
-    }
-    let children: Vec<DomRoot<Node>> = all_children[..inline_len].to_vec();
-    if children.iter().any(|child| !child.is_editable(cx)) {
+    // The generalized join wraps the caller-computed run of inline content.
+    if children.is_empty() ||
+        children.iter().any(|child| !child.is_inline_node(cx)) ||
+        children.iter().any(|child| !child.is_editable(cx))
+    {
         return false;
     }
     // Collect the concatenated text to evaluate the join plan.
@@ -172,9 +192,27 @@ fn wrap_joined_paragraph_text(
     let Some(right_style) = right.style(cx) else {
         return false;
     };
+    // The right-hand mode of the join is the joining content's own computed
+    // mode, not merely the end block's: a styled inline element (or one
+    // inheriting from a styled ancestor within the run) carries its mode
+    // with it, and consensus behavior preserves that mode by stamping it
+    // as an inline style during the merge. Bare content inherits the end
+    // block's mode, which this resolves to naturally.
+    let carrier = children[0]
+        .downcast::<Element>()
+        .map(|element| DomRoot::from_ref(element))
+        .or_else(|| {
+            children[0]
+                .GetParentNode()
+                .and_then(|parent| parent.downcast::<Element>().map(DomRoot::from_ref))
+        });
+    let carrier_style = carrier
+        .as_ref()
+        .and_then(|element| element.style(cx));
+    let right_mode = carrier_style.as_ref().unwrap_or(&right_style);
     let plan = paragraph_join_white_space(
         (left_style.get_white_space_collapse(), left_style.get_text_wrap_mode()),
-        (right_style.get_white_space_collapse(), right_style.get_text_wrap_mode()),
+        (right_mode.get_white_space_collapse(), right_mode.get_text_wrap_mode()),
         &concatenated,
     );
     // In the host-line geometry the break consumption is consensus behavior
@@ -193,7 +231,7 @@ fn wrap_joined_paragraph_text(
     // a `<br>` is removed and a '\n' is deleted, since the preserved block
     // boundary replaces them.
     let preserve_breaks = matches!(
-        right_style.get_white_space_collapse(),
+        right_mode.get_white_space_collapse(),
         WhiteSpaceCollapse::Preserve |
             WhiteSpaceCollapse::PreserveBreaks |
             WhiteSpaceCollapse::BreakSpaces
@@ -234,6 +272,21 @@ fn wrap_joined_paragraph_text(
     });
     match break_point {
         None => {
+            // A lone inline element carries the preservation on itself rather
+            // than inside a wrapping span, matching the consensus output.
+            let lone_element = if children.len() == 1 {
+                children[0].downcast::<Element>()
+            } else {
+                None
+            };
+            if let (Some(element), Some(white_space)) = (lone_element, white_space.as_ref()) {
+                stamp_white_space(cx, element, white_space);
+                move_preserving_ranges(cx, &children[0], |cx| {
+                    insertion.insert(cx, &children[0]);
+                    Ok(())
+                });
+                return true;
+            }
             if let Some(span) = span.as_ref() {
                 insertion.insert(cx, span);
             }
@@ -253,7 +306,11 @@ fn wrap_joined_paragraph_text(
             // which clones partially-contained inline elements so that e.g.
             // `<b>def<br>ghi</b>` contributes `<b>def</b>` to the left block.
             let range = document.CreateRange(cx);
-            if range.SetStart(cx, end, 0).is_err() ||
+            let first = &children[0];
+            let Some(first_parent) = first.GetParentNode() else {
+                return false;
+            };
+            if range.SetStart(cx, &first_parent, first.index()).is_err() ||
                 range.SetEnd(cx, &break_container, break_offset).is_err()
             {
                 return false;
@@ -278,25 +335,7 @@ fn wrap_joined_paragraph_text(
             if let Some(element) = single_element &&
                 let Some(white_space) = white_space.as_ref()
             {
-                let existing = element.GetAttribute("style".into());
-                let declaration = format!("white-space: {white_space};");
-                let merged = match existing {
-                    Some(current) if !current.str().is_empty() => {
-                        let current = current.str().to_string();
-                        let separator = if current.trim_end().ends_with(';') {
-                            " "
-                        } else {
-                            "; "
-                        };
-                        format!("{current}{separator}{declaration}")
-                    },
-                    _ => declaration,
-                };
-                element.set_attribute_from_parser(
-                    cx,
-                    QualName::new(None, ns!(), local_name!("style")),
-                    merged.into(),
-                );
+                stamp_white_space(cx, element, white_space);
                 insertion.insert(cx, &fragment_children[0]);
             } else if let Some(span) = span.as_ref() {
                 insertion.insert(cx, span);
@@ -1174,6 +1213,12 @@ impl Selection {
             // mode rather than moving bare, and line-break boundaries are
             // consumed rather than moved. When the modes match this falls
             // back to the spec's split-and-move path below.
+            let end_children: Vec<DomRoot<Node>> = end_block.children().collect();
+            let inline_len = end_children
+                .iter()
+                .position(|child| !child.is_inline_node(cx))
+                .unwrap_or(end_children.len());
+            let leading_run: Vec<DomRoot<Node>> = end_children[..inline_len].to_vec();
             let joined = wrap_joined_paragraph_text(
                 cx,
                 context_object,
@@ -1184,6 +1229,7 @@ impl Selection {
                     reference: &reference_node,
                 },
                 true,
+                leading_run,
             );
             if joined {
                 // The consensus move bypasses the spec's split-and-move path,
@@ -1301,10 +1347,26 @@ impl Selection {
             // Step 33.8. Record the values of nodes to move, and let values be the result.
             let values = record_the_values(cx, nodes_to_move.iter().cloned().collect());
 
-            // Step 33.9. For each node in nodes to move,
-            // append node as the last child of start block, preserving ranges.
-            for node in nodes_to_move.iter() {
-                move_preserving_ranges(cx, node, |cx| start_block.AppendChild(cx, node));
+            // Consensus behavior for joining content across different
+            // white-space modes, mirroring the step-32 handling: the joining
+            // inline run keeps its original mode, and line-break boundaries
+            // are consumed rather than moved.
+            let run: Vec<DomRoot<Node>> = nodes_to_move.iter().cloned().collect();
+            let joined = wrap_joined_paragraph_text(
+                cx,
+                context_object,
+                &start_block,
+                &end_block,
+                &JoinInsertion::AppendTo(&start_block),
+                true,
+                run,
+            );
+            if !joined {
+                // Step 33.9. For each node in nodes to move,
+                // append node as the last child of start block, preserving ranges.
+                for node in nodes_to_move.iter() {
+                    move_preserving_ranges(cx, node, |cx| start_block.AppendChild(cx, node));
+                }
             }
 
             values
@@ -1330,7 +1392,13 @@ impl Selection {
 
             // Step 34.4. While end block has children,
             // append the first child of end block to start block, preserving ranges.
-            if !wrap_joined_paragraph_text(cx, context_object, &start_block, &end_block, &JoinInsertion::AppendTo(&start_block), false) {
+            let end_children: Vec<DomRoot<Node>> = end_block.children().collect();
+            let inline_len = end_children
+                .iter()
+                .position(|child| !child.is_inline_node(cx))
+                .unwrap_or(end_children.len());
+            let leading_run: Vec<DomRoot<Node>> = end_children[..inline_len].to_vec();
+            if !wrap_joined_paragraph_text(cx, context_object, &start_block, &end_block, &JoinInsertion::AppendTo(&start_block), false, leading_run) {
                 while let Some(first_child) = end_block.GetFirstChild() {
                     move_preserving_ranges(cx, &first_child, |cx| {
                         start_block.AppendChild(cx, &first_child)
