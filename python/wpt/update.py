@@ -106,7 +106,21 @@ def update_tests(**kwargs: Any) -> int:
     if kwargs.get("sync", False):
         return do_sync(**kwargs)
 
-    return 0 if run_update(**kwargs) else 1
+    changed_before = subprocess.run(
+        ["git", "status", "--porcelain", "tests/wpt/meta"], capture_output=True, text=True
+    ).stdout
+    success = run_update(**kwargs)
+    changed_after = subprocess.run(
+        ["git", "status", "--porcelain", "tests/wpt/meta"], capture_output=True, text=True
+    ).stdout
+    new_changes = sorted(set(changed_after.splitlines()) - set(changed_before.splitlines()))
+    if new_changes:
+        print(f"update-wpt: modified {len(new_changes)} metadata file(s):")
+        for line in new_changes:
+            print(f"    {line.strip()}")
+    else:
+        print("update-wpt: completed; no metadata changes needed.")
+    return 0 if success else 1
 
 
 def run_update(**kwargs: Any) -> bool:
