@@ -631,7 +631,7 @@ impl ShadowRootMethods<crate::DomTypeHolder> for ShadowRoot {
             options,
             false,
             options.runScripts,
-        )
+        ).map(|_| ())
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-shadowroot-prependhtmlunsafe>
@@ -658,7 +658,7 @@ impl ShadowRootMethods<crate::DomTypeHolder> for ShadowRoot {
             options,
             false,
             options.runScripts,
-        )
+        ).map(|_| ())
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-shadowroot-appendhtml>
@@ -677,7 +677,7 @@ impl ShadowRootMethods<crate::DomTypeHolder> for ShadowRoot {
             options,
             true,
             false,
-        )
+        ).map(|_| ())
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-shadowroot-prependhtml>
@@ -698,7 +698,7 @@ impl ShadowRootMethods<crate::DomTypeHolder> for ShadowRoot {
             options,
             true,
             false,
-        )
+        ).map(|_| ())
     }
 
     // https://dom.spec.whatwg.org/#dom-shadowroot-onslotchange
