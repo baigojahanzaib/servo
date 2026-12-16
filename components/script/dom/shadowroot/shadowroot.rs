@@ -58,7 +58,10 @@ use crate::dom::node::{
     BindContext, IsShadowTree, Node, NodeDamage, NodeFlags, NodeTraits, UnbindContext,
     VecPreOrderInsertionHelper,
 };
+use crate::dom::element::element::StreamInsertionKind;
 use crate::dom::sanitizer::Sanitizer;
+use crate::dom::stream::streamhtmlsink::stream_html_for_element;
+use crate::dom::stream::writablestream::WritableStream;
 use crate::dom::trustedtypes::trustedhtml::TrustedHTML;
 use crate::dom::types::EventTarget;
 use crate::dom::window::Window;
@@ -699,6 +702,60 @@ impl ShadowRootMethods<crate::DomTypeHolder> for ShadowRoot {
             true,
             false,
         ).map(|_| ())
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-shadowroot-streamhtml>
+    fn StreamHTML(
+        &self,
+        cx: &mut JSContext,
+        options: &SetHTMLOptions,
+    ) -> Fallible<DomRoot<WritableStream>> {
+        stream_html_for_element(cx, &self.Host(), self.upcast::<Node>(), StreamInsertionKind::ReplaceChildren, false, true, options)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-shadowroot-streamappendhtml>
+    fn StreamAppendHTML(
+        &self,
+        cx: &mut JSContext,
+        options: &SetHTMLOptions,
+    ) -> Fallible<DomRoot<WritableStream>> {
+        stream_html_for_element(cx, &self.Host(), self.upcast::<Node>(), StreamInsertionKind::Append, false, true, options)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-shadowroot-streamprependhtml>
+    fn StreamPrependHTML(
+        &self,
+        cx: &mut JSContext,
+        options: &SetHTMLOptions,
+    ) -> Fallible<DomRoot<WritableStream>> {
+        stream_html_for_element(cx, &self.Host(), self.upcast::<Node>(), StreamInsertionKind::Prepend, false, true, options)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-shadowroot-streamhtmlunsafe>
+    fn StreamHTMLUnsafe(
+        &self,
+        cx: &mut JSContext,
+        options: &SetHTMLUnsafeOptions,
+    ) -> Fallible<DomRoot<WritableStream>> {
+        stream_html_for_element(cx, &self.Host(), self.upcast::<Node>(), StreamInsertionKind::ReplaceChildren, options.runScripts, false, options)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-shadowroot-streamappendhtmlunsafe>
+    fn StreamAppendHTMLUnsafe(
+        &self,
+        cx: &mut JSContext,
+        options: &SetHTMLUnsafeOptions,
+    ) -> Fallible<DomRoot<WritableStream>> {
+        stream_html_for_element(cx, &self.Host(), self.upcast::<Node>(), StreamInsertionKind::Append, options.runScripts, false, options)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-shadowroot-streamprependhtmlunsafe>
+    fn StreamPrependHTMLUnsafe(
+        &self,
+        cx: &mut JSContext,
+        options: &SetHTMLUnsafeOptions,
+    ) -> Fallible<DomRoot<WritableStream>> {
+        stream_html_for_element(cx, &self.Host(), self.upcast::<Node>(), StreamInsertionKind::Prepend, options.runScripts, false, options)
     }
 
     // https://dom.spec.whatwg.org/#dom-shadowroot-onslotchange

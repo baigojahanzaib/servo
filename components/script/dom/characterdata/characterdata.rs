@@ -15,7 +15,9 @@ use crate::dom::bindings::cell::AtomicSafeBorrowMut;
 use crate::dom::node::node::NodeTraits;
 use crate::dom::bindings::codegen::Bindings::SanitizerBinding::{SetHTMLOptions, SetHTMLUnsafeOptions};
 use crate::dom::bindings::codegen::UnionTypes::TrustedHTMLOrString;
-use crate::dom::element::element::{PositionKind, positional_html_insertion};
+use crate::dom::element::element::{PositionKind, StreamInsertionKind, positional_html_insertion};
+use crate::dom::stream::streamhtmlsink::stream_html_for_child_node;
+use crate::dom::stream::writablestream::WritableStream;
 use crate::dom::trustedtypes::trustedhtml::TrustedHTML;
 use crate::dom::bindings::codegen::Bindings::CharacterDataBinding::CharacterDataMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::Node_Binding::NodeMethods;
@@ -436,6 +438,60 @@ impl CharacterDataMethods<crate::DomTypeHolder> for CharacterData {
         options: &SetHTMLOptions,
     ) -> ErrorResult {
         positional_html_insertion(cx, self.upcast::<Node>(), html, options, true, PositionKind::Replace, false)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-nondocumenttypechildnode-streambeforehtml>
+    fn StreamBeforeHTML(
+        &self,
+        cx: &mut JSContext,
+        options: &SetHTMLOptions,
+    ) -> Fallible<DomRoot<WritableStream>> {
+        stream_html_for_child_node(cx, self.upcast::<Node>(), StreamInsertionKind::Before, false, true, options)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-nondocumenttypechildnode-streamafterhtml>
+    fn StreamAfterHTML(
+        &self,
+        cx: &mut JSContext,
+        options: &SetHTMLOptions,
+    ) -> Fallible<DomRoot<WritableStream>> {
+        stream_html_for_child_node(cx, self.upcast::<Node>(), StreamInsertionKind::After, false, true, options)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-nondocumenttypechildnode-streamreplacewithhtml>
+    fn StreamReplaceWithHTML(
+        &self,
+        cx: &mut JSContext,
+        options: &SetHTMLOptions,
+    ) -> Fallible<DomRoot<WritableStream>> {
+        stream_html_for_child_node(cx, self.upcast::<Node>(), StreamInsertionKind::ReplaceNode, false, true, options)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-nondocumenttypechildnode-streambeforehtmlunsafe>
+    fn StreamBeforeHTMLUnsafe(
+        &self,
+        cx: &mut JSContext,
+        options: &SetHTMLUnsafeOptions,
+    ) -> Fallible<DomRoot<WritableStream>> {
+        stream_html_for_child_node(cx, self.upcast::<Node>(), StreamInsertionKind::Before, options.runScripts, false, options)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-nondocumenttypechildnode-streamafterhtmlunsafe>
+    fn StreamAfterHTMLUnsafe(
+        &self,
+        cx: &mut JSContext,
+        options: &SetHTMLUnsafeOptions,
+    ) -> Fallible<DomRoot<WritableStream>> {
+        stream_html_for_child_node(cx, self.upcast::<Node>(), StreamInsertionKind::After, options.runScripts, false, options)
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-nondocumenttypechildnode-streamreplacewithhtmlunsafe>
+    fn StreamReplaceWithHTMLUnsafe(
+        &self,
+        cx: &mut JSContext,
+        options: &SetHTMLUnsafeOptions,
+    ) -> Fallible<DomRoot<WritableStream>> {
+        stream_html_for_child_node(cx, self.upcast::<Node>(), StreamInsertionKind::ReplaceNode, options.runScripts, false, options)
     }
 }
 

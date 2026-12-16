@@ -28,4 +28,10 @@ interface mixin NonDocumentTypeChildNode {
   [CEReactions, Throws] undefined beforeHTML(DOMString html, optional SetHTMLOptions options = {});
   [CEReactions, Throws] undefined afterHTML(DOMString html, optional SetHTMLOptions options = {});
   [CEReactions, Throws] undefined replaceWithHTML(DOMString html, optional SetHTMLOptions options = {});
+  [CEReactions, Throws] WritableStream streamBeforeHTML(optional SetHTMLOptions options = {});
+  [CEReactions, Throws] WritableStream streamAfterHTML(optional SetHTMLOptions options = {});
+  [CEReactions, Throws] WritableStream streamReplaceWithHTML(optional SetHTMLOptions options = {});
+  [CEReactions, Throws] WritableStream streamBeforeHTMLUnsafe(optional SetHTMLUnsafeOptions options = {});
+  [CEReactions, Throws] WritableStream streamAfterHTMLUnsafe(optional SetHTMLUnsafeOptions options = {});
+  [CEReactions, Throws] WritableStream streamReplaceWithHTMLUnsafe(optional SetHTMLUnsafeOptions options = {});
 };
