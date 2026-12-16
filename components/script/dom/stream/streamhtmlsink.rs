@@ -59,6 +59,10 @@ pub(crate) struct StreamHTMLSink {
     sanitizer: Dom<crate::dom::security::sanitizer::Sanitizer>,
     /// Whether the stream has already produced its final insertion.
     closed: Cell<bool>,
+    /// Whether the stream has errored; further writes and close reject.
+    errored: Cell<bool>,
+    /// Whether the buffered content has already been inserted once.
+    flushed: Cell<bool>,
 }
 
 impl PartialEq for StreamHTMLSink {
@@ -85,6 +89,19 @@ impl StreamHTMLSink {
             safe,
             sanitizer: Dom::from_ref(sanitizer),
             closed: Cell::new(false),
+            errored: Cell::new(false),
+            flushed: Cell::new(false),
+        }
+    }
+
+    /// Whether the tracked reference child is still a child of the insertion
+    /// parent (or there is no tracked reference to invalidate).
+    fn reference_valid(&self) -> bool {
+        match &self.reference_child {
+            None => true,
+            Some(reference) => reference
+                .GetParentNode()
+                .is_some_and(|parent| &*parent == &*self.parent),
         }
     }
 
@@ -101,15 +118,11 @@ impl StreamHTMLSink {
             promise.reject_error(cx, Error::Type(c"Stream is closed".to_owned()));
             return promise;
         }
-        // Convert the chunk to a string, as for a text-oriented sink.
-        match DOMString::from_jsval(cx, chunk, StringificationBehavior::Default) {
-            Ok(ConversionResult::Success(text)) => {
-                let mut buffer = self.buffer.borrow_mut();
-                let mut accumulated = buffer.str().to_owned();
-                accumulated.push_str(&text.str());
-                *buffer = DOMString::from(accumulated);
-                Promise::new_resolved(cx, global, ())
-            },
+        // Convert the chunk to a string first: conversion can run author
+        // code (a chunk with a custom toString), and the reference validation
+        // must observe any displacement that code performs.
+        let converted = match DOMString::from_jsval(cx, chunk, StringificationBehavior::Default) {
+            Ok(ConversionResult::Success(text)) => text,
             _ => {
                 // The conversion failure (e.g. writing a Symbol) leaves a
                 // pending exception on the context; clear it before rejecting
@@ -122,9 +135,70 @@ impl StreamHTMLSink {
                     cx,
                     Error::Type(c"Cannot convert chunk to string".to_owned()),
                 );
-                promise
+                return promise;
             },
+        };
+        if self.errored.get() {
+            let promise = Promise::new(cx, global);
+            promise.reject_error(cx, Error::HierarchyRequest(None));
+            return promise;
         }
+        // The stream errors with a "HierarchyRequestError" when the tracked
+        // reference node has been removed from the insertion parent; the
+        // check happens per write, not only at close.
+        if !self.reference_valid() {
+            self.errored.set(true);
+            // Content written before the displacement would already have been
+            // inserted in a progressive implementation; flush it now.
+            let _ = self.flush(cx);
+            let promise = Promise::new(cx, global);
+            promise.reject_error(cx, Error::HierarchyRequest(None));
+            return promise;
+        }
+        let mut buffer = self.buffer.borrow_mut();
+        let mut accumulated = buffer.str().to_owned();
+        accumulated.push_str(&converted.str());
+        *buffer = DOMString::from(accumulated);
+        Promise::new_resolved(cx, global, ())
+    }
+
+    /// Insert the buffered markup at the tracked insertion point, at most
+    /// once. In a progressive implementation the written content would already
+    /// have been inserted before any displacement; flushing on terminal events
+    /// (close, write-time error) reproduces that end state for the buffered
+    /// phase-1 model. A detached reference falls back to appending, matching
+    /// the position the content would have occupied.
+    fn flush(&self, cx: &mut JSContext) -> Fallible<()> {
+        if self.flushed.get() {
+            return Ok(());
+        }
+        self.flushed.set(true);
+        let reference_detached = !self.reference_valid();
+        let reference = if reference_detached {
+            None
+        } else {
+            self.reference_child.as_deref()
+        };
+        let markup = self.buffer.borrow().clone();
+        if markup.str().is_empty() {
+            return Ok(());
+        }
+        let options = ResolvedSanitizerOptions {
+            sanitizer: SanitizerOrSanitizerConfigOrSanitizerPresets::Sanitizer(
+                DomRoot::from_ref(&*self.sanitizer),
+            ),
+        };
+        Sanitizer::filter_and_pre_insert_html(
+            cx,
+            &self.parent,
+            reference,
+            &self.context_element,
+            markup,
+            &options,
+            self.safe,
+            self.run_scripts,
+        )?;
+        Ok(())
     }
 
     /// close step: parse the accumulated markup and insert it at the tracked
@@ -137,37 +211,14 @@ impl StreamHTMLSink {
         }
         self.closed.set(true);
 
-        // The stream errors with a "HierarchyRequestError" if the tracked
-        // reference child is no longer a child of the insertion parent.
-        if let Some(reference) = &self.reference_child {
-            let still_child = reference
-                .GetParentNode()
-                .is_some_and(|parent| &*parent == &*self.parent);
-            if !still_child {
-                promise.reject_error(cx, Error::HierarchyRequest(None));
-                return promise;
-            }
+        if let Err(error) = self.flush(cx) {
+            promise.reject_error(cx, error);
+            return promise;
         }
-
-        let markup = self.buffer.borrow().clone();
-        let options = ResolvedSanitizerOptions {
-            sanitizer: SanitizerOrSanitizerConfigOrSanitizerPresets::Sanitizer(
-                DomRoot::from_ref(&*self.sanitizer),
-            ),
-        };
-        let insertion_result = Sanitizer::filter_and_pre_insert_html(
-            cx,
-            &self.parent,
-            self.reference_child.as_deref(),
-            &self.context_element,
-            markup,
-            &options,
-            self.safe,
-            self.run_scripts,
-        );
-        match insertion_result {
-            Ok(_) => promise.resolve_native(cx, &()),
-            Err(error) => promise.reject_error(cx, error),
+        if self.errored.get() {
+            promise.reject_error(cx, Error::HierarchyRequest(None));
+        } else {
+            promise.resolve_native(cx, &());
         }
         promise
     }
