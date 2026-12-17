@@ -206,7 +206,11 @@ unsafe fn read_object<T: Serializable<crate::DomTypeHolder>>(
         sc_reader.roots.push(Heap::boxed(reflector));
         return reflector;
     }
-    warn!("Reading structured data failed in {:?}.", owner.get_url());
+    warn!(
+        "Reading structured data failed in {:?} (type {}).",
+        owner.get_url(),
+        std::any::type_name::<T>()
+    );
     ptr::null_mut()
 }
 
