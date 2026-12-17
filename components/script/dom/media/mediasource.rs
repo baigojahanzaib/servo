@@ -9,7 +9,7 @@ use js::context::JSContext;
 use js::rust::HandleObject;
 use script_bindings::num::Finite;
 use script_bindings::reflector::reflect_dom_object_with_proto;
-use servo_media::{ServoMedia, SupportsMediaType};
+use servo_media::{SupportsMediaType, can_play_type_static};
 use stylo_atoms::Atom;
 use uuid::Uuid;
 
@@ -401,7 +401,7 @@ impl MediaSourceMethods<crate::DomTypeHolder> for MediaSource {
         // real backend registry (gstreamer caps) rather than a static table.
         !type_.str().is_empty() &&
             !matches!(
-                ServoMedia::get().can_play_type(&type_.str()),
+                can_play_type_static(&type_.str()),
                 SupportsMediaType::No
             )
     }

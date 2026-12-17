@@ -5,7 +5,7 @@
 use dom_struct::dom_struct;
 use js::context::JSContext;
 use script_bindings::reflector::{Reflector, reflect_dom_object};
-use servo_media::{ServoMedia, SupportsMediaType};
+use servo_media::{SupportsMediaType, can_play_type_static};
 
 use crate::dom::bindings::codegen::Bindings::MediaCapabilitiesBinding::{
     MediaCapabilitiesDecodingInfo, MediaCapabilitiesMethods, MediaDecodingConfiguration,
@@ -85,7 +85,7 @@ impl MediaCapabilitiesMethods<crate::DomTypeHolder> for MediaCapabilities {
         // agent can decode the configuration's content type. This reuses the
         // same backend query that HTMLMediaElement.canPlayType uses, so the
         // two APIs can never disagree about codec support.
-        let supported = ServoMedia::get().can_play_type(&content_type.str()) != SupportsMediaType::No;
+        let supported = can_play_type_static(&content_type.str()) != SupportsMediaType::No;
 
         // `smooth` estimates whether decode can sustain the content's pixel
         // rate: supported codec within a 4Kp60-class budget. `powerEfficient`

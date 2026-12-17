@@ -299,3 +299,26 @@ fn has_element_for_media_type(
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod table_probe {
+    use super::GSTREAMER_REGISTRY_SCANNER;
+    #[test]
+    fn print_scanner_table() {
+        gstreamer::init().unwrap();
+        let scanner = &*GSTREAMER_REGISTRY_SCANNER;
+        let mut mimes: Vec<_> = scanner.supported_mime_types.iter().collect();
+        mimes.sort();
+        let mut codecs: Vec<_> = scanner.supported_codecs.iter().collect();
+        codecs.sort();
+        println!("MIME_TABLE_START");
+        for m in &mimes {
+            println!("MIME: {}", m);
+        }
+        println!("CODEC_TABLE_START");
+        for c in &codecs {
+            println!("CODEC: {}", c);
+        }
+        println!("TABLE_END");
+    }
+}
