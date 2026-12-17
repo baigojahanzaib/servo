@@ -1912,30 +1912,16 @@ impl Size {
         if let Ok(size) = input.try_parse(|input| {
             input.expect_function_matching("calc-size")?;
             input.parse_nested_block(|input| {
-                let keyword_basis = input.try_parse(|input| {
-                    let ident = input.expect_ident()?;
-                    Ok(match_ignore_ascii_case! { &**ident,
-                        "auto" => GenericCalcSizeBasis::Auto,
-                        "any" => GenericCalcSizeBasis::Any,
-                        "min-content" | "-moz-min-content" => GenericCalcSizeBasis::MinContent,
-                        "max-content" | "-moz-max-content" => GenericCalcSizeBasis::MaxContent,
-                        "fit-content" | "-moz-fit-content" => GenericCalcSizeBasis::FitContent,
-                        "stretch" if is_stretch_enabled() => GenericCalcSizeBasis::Stretch,
-                        _ => return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
-                    })
-                });
-                let basis = match keyword_basis {
-                    Ok(keyword) => keyword,
-                    Err(_) => {
-                        // Numeric (or nested calc-size) basis — the structured
-                        // form collapses back to plain calc at computed-style
-                        // adjustment time (M3c), so interpolation behavior is
-                        // identical to the substitution path by construction.
-                        GenericCalcSizeBasis::LengthPercentage(
-                            NonNegativeLengthPercentage::parse_quirky(context, input, allow_quirks)?,
-                        )
-                    },
-                };
+                // Numeric bases only for now: they collapse back to plain
+                // calc at computed-style adjustment time (M3c), so
+                // interpolation is identical to the substitution path by
+                // construction. Keyword bases stay rejected exactly as
+                // before the dig — accepting them requires structured
+                // interpolation (M4) since the interpolation harness
+                // expectations adapt to parse-level support.
+                let basis = GenericCalcSizeBasis::LengthPercentage(
+                    NonNegativeLengthPercentage::parse_quirky(context, input, allow_quirks)?,
+                );
                 input.expect_comma()?;
                 let sum = CalcNode::parse_calc_size_sum(
                     context,
@@ -2070,25 +2056,10 @@ impl MaxSize {
         if let Ok(size) = input.try_parse(|input| {
             input.expect_function_matching("calc-size")?;
             input.parse_nested_block(|input| {
-                let keyword_basis = input.try_parse(|input| {
-                    let ident = input.expect_ident()?;
-                    Ok(match_ignore_ascii_case! { &**ident,
-                        "any" => GenericCalcSizeBasis::Any,
-                        "min-content" | "-moz-min-content" => GenericCalcSizeBasis::MinContent,
-                        "max-content" | "-moz-max-content" => GenericCalcSizeBasis::MaxContent,
-                        "fit-content" | "-moz-fit-content" => GenericCalcSizeBasis::FitContent,
-                        "stretch" if is_stretch_enabled() => GenericCalcSizeBasis::Stretch,
-                        _ => return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
-                    })
-                });
-                let basis = match keyword_basis {
-                    Ok(keyword) => keyword,
-                    Err(_) => {
-                        GenericCalcSizeBasis::LengthPercentage(
-                            NonNegativeLengthPercentage::parse_quirky(context, input, allow_quirks)?,
-                        )
-                    },
-                };
+                // Numeric bases only — see the Size intercept.
+                let basis = GenericCalcSizeBasis::LengthPercentage(
+                    NonNegativeLengthPercentage::parse_quirky(context, input, allow_quirks)?,
+                );
                 input.expect_comma()?;
                 let sum = CalcNode::parse_calc_size_sum(
                     context,
