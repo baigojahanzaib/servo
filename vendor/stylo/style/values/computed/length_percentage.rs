@@ -530,6 +530,26 @@ impl ComputeSquaredDistance for LengthPercentage {
     }
 }
 
+impl LengthPercentage {
+    /// Views this value as a single calc subtree — a leaf for plain
+    /// lengths/percentages, the full tree for calcs. Used for calc-size
+    /// basis substitution.
+    pub fn as_calc_node(&self) -> crate::values::generics::calc::GenericCalcNode<ComputedLeaf> {
+        match self.unpack() {
+            Unpacked::Length(l) => crate::values::generics::calc::GenericCalcNode::Leaf(
+                ComputedLeaf::Length(l),
+            ),
+            Unpacked::Percentage(p) => crate::values::generics::calc::GenericCalcNode::Leaf(
+                ComputedLeaf::Percentage(CalcPercentageLeaf::new(
+                    p.0,
+                    crate::values::generics::Optional::None,
+                )),
+            ),
+            Unpacked::Calc(calc) => calc.node.clone(),
+        }
+    }
+}
+
 impl ToCss for LengthPercentage {
     fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
     where
@@ -607,8 +627,8 @@ pub type CalcNode = calc::GenericCalcNode<ComputedLeaf>;
 pub struct CalcLengthPercentage {
     #[animation(constant)]
     #[css(skip)]
-    clamping_mode: AllowedNumericType,
-    node: CalcNode,
+    pub(crate) clamping_mode: AllowedNumericType,
+    pub(crate) node: CalcNode,
 }
 
 impl CalcLengthPercentage {
