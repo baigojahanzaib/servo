@@ -1919,10 +1919,20 @@ impl Size {
                 // before the dig — accepting them requires structured
                 // interpolation (M4) since the interpolation harness
                 // expectations adapt to parse-level support.
-                let basis = GenericCalcSizeBasis::LengthPercentage(
-                    NonNegativeLengthPercentage::parse_quirky(context, input, allow_quirks)?,
-                );
+                let basis_lp = NonNegativeLengthPercentage::parse_quirky(context, input, allow_quirks)?;
                 input.expect_comma()?;
+                // Degenerate numeric form: calc-size(<lp>, size) is
+                // semantically exactly the basis — never go structured.
+                if input.try_parse(|input| {
+                    input.expect_ident_matching("size")?;
+                    if input.is_exhausted() {
+                        Ok(())
+                    } else {
+                        Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError))
+                    }
+                }).is_ok() {
+                    return Ok(GenericSize::LengthPercentage(basis_lp));
+                }
                 let sum = CalcNode::parse_calc_size_sum(
                     context,
                     input,
@@ -1930,7 +1940,7 @@ impl Size {
                     SizeSubstitution::Deferred,
                 )?;
                 Ok(GenericSize::CalcSize(Box::new(GenericCalcSize {
-                    basis,
+                    basis: GenericCalcSizeBasis::LengthPercentage(basis_lp),
                     sum: NonNegative(LengthPercentage::Calc(Box::new(sum))),
                 })))
             })
@@ -2057,10 +2067,18 @@ impl MaxSize {
             input.expect_function_matching("calc-size")?;
             input.parse_nested_block(|input| {
                 // Numeric bases only — see the Size intercept.
-                let basis = GenericCalcSizeBasis::LengthPercentage(
-                    NonNegativeLengthPercentage::parse_quirky(context, input, allow_quirks)?,
-                );
+                let basis_lp = NonNegativeLengthPercentage::parse_quirky(context, input, allow_quirks)?;
                 input.expect_comma()?;
+                if input.try_parse(|input| {
+                    input.expect_ident_matching("size")?;
+                    if input.is_exhausted() {
+                        Ok(())
+                    } else {
+                        Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError))
+                    }
+                }).is_ok() {
+                    return Ok(GenericMaxSize::LengthPercentage(basis_lp));
+                }
                 let sum = CalcNode::parse_calc_size_sum(
                     context,
                     input,
@@ -2068,7 +2086,7 @@ impl MaxSize {
                     SizeSubstitution::Deferred,
                 )?;
                 Ok(GenericMaxSize::CalcSize(Box::new(GenericCalcSize {
-                    basis,
+                    basis: GenericCalcSizeBasis::LengthPercentage(basis_lp),
                     sum: NonNegative(LengthPercentage::Calc(Box::new(sum))),
                 })))
             })
