@@ -2829,6 +2829,7 @@ impl SanitizerMember for SetHTMLUnsafeOptions {
 /// <https://html.spec.whatwg.org/multipage/#built-in-safe-default-configuration>
 fn built_in_safe_default_configuration() -> SanitizerConfig {
     const ELEMENTS: &[(&str, &Namespace, &[&str])] = &[
+        ("a", &ns!(mathml), &["href", "hreflang", "type"]),
         ("math", &ns!(mathml), &[]),
         ("merror", &ns!(mathml), &[]),
         ("mfrac", &ns!(mathml), &[]),
