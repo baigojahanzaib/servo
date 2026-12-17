@@ -127,6 +127,10 @@ pub enum Leaf {
     TreeCountingFunction(TreeCountingFunction),
     /// `<random-key>`
     RandomKey(Box<RandomKey>),
+    /// The `size` keyword inside a `calc-size()` calculation. Only ever
+    /// constructed by the calc-size parse path; resolution is contextual
+    /// (the basis value, substituted at compute or layout time).
+    Size,
 }
 
 impl ToTyped for Leaf {
@@ -188,6 +192,10 @@ impl Leaf {
             | Self::Resolution(..)
             | Self::Percentage(..)
             | Self::Number(..) => self.clone(),
+            // The `size` keyword stays symbolic until the calc-size basis is
+            // substituted (compute time for numeric bases, layout time for
+            // keyword bases).
+            Self::Size => self.clone(),
         })
     }
 }
@@ -402,6 +410,10 @@ impl generic::CalcNodeLeaf for Leaf {
             | Leaf::Number(_)
             | Leaf::TreeCountingFunction(_)
             | Leaf::RandomKey(_) => NumericType::number(),
+            // The `size` keyword inside calc-size() is grammatically a
+            // length-percentage; type as length so sum type-checking passes
+            // (percentage mixing is validated against the basis separately).
+            Leaf::Size => NumericType::length(),
         }
     }
 
@@ -420,6 +432,9 @@ impl generic::CalcNodeLeaf for Leaf {
                 };
             },
             Self::ColorComponent(_) | Self::TreeCountingFunction(_) => return None,
+            // `size` is opaque until basis substitution — never numerically
+            // mergeable, which prevents the NaN-fusion class of corruption.
+            Self::Size => return None,
         })
     }
 
@@ -444,6 +459,7 @@ impl generic::CalcNodeLeaf for Leaf {
                 };
             },
             Self::ColorComponent(_) | Self::TreeCountingFunction(_) => return None,
+            Self::Size => return None,
         })
     }
 
@@ -462,6 +478,7 @@ impl generic::CalcNodeLeaf for Leaf {
             (ColorComponent(_), ColorComponent(_))
             | (Percentage(_), Percentage(_))
             | (Number(_), Number(_))
+            | (Size, Size)
             | (TreeCountingFunction(_), TreeCountingFunction(_))
             | (RandomKey(_), RandomKey(_)) => true,
             _ => {
@@ -474,7 +491,8 @@ impl generic::CalcNodeLeaf for Leaf {
                     | Length(..)
                     | ColorComponent(..)
                     | TreeCountingFunction(..)
-                    | RandomKey(..) => {},
+                    | RandomKey(..)
+                    | Size => {},
                 }
                 unsafe {
                     debug_unreachable!();
@@ -550,6 +568,7 @@ impl generic::CalcNodeLeaf for Leaf {
             (ColorComponent(one), ColorComponent(other)) => one.partial_cmp(other),
             (TreeCountingFunction(one), TreeCountingFunction(other)) => one.partial_cmp(other),
             (RandomKey(_), RandomKey(_)) => None,
+            (Size, Size) => Some(std::cmp::Ordering::Equal),
             _ => {
                 match *self {
                     Length(..)
@@ -560,7 +579,8 @@ impl generic::CalcNodeLeaf for Leaf {
                     | Resolution(..)
                     | ColorComponent(..)
                     | TreeCountingFunction(..)
-                    | RandomKey(..) => {},
+                    | RandomKey(..)
+                    | Size => {},
                 }
                 unsafe {
                     debug_unreachable!("Forgot a branch?");
@@ -578,7 +598,8 @@ impl generic::CalcNodeLeaf for Leaf {
             | Leaf::Percentage(_)
             | Leaf::ColorComponent(_)
             | Leaf::TreeCountingFunction(_)
-            | Leaf::RandomKey(_) => None,
+            | Leaf::RandomKey(_)
+            | Leaf::Size => None,
             Leaf::Number(n) => Some(n.value()),
         }
     }
@@ -592,7 +613,7 @@ impl generic::CalcNodeLeaf for Leaf {
             Self::Angle(..) => SortKey::Deg,
             Self::Length(ref l) => l.sort_key(),
             Self::ColorComponent(..) => SortKey::ColorComponent,
-            Self::TreeCountingFunction(..) | Self::RandomKey(..) => SortKey::Other,
+            Self::TreeCountingFunction(..) | Self::RandomKey(..) | Self::Size => SortKey::Other,
         }
     }
 
@@ -663,6 +684,11 @@ impl generic::CalcNodeLeaf for Leaf {
                 // Can not get the sum of random cache keys.
                 return Err(());
             },
+            (&mut Size, &Size) => {
+                // Never merge `size` leaves numerically — they are opaque until
+                // the calc-size basis is substituted.
+                return Err(());
+            },
             _ => {
                 match *other {
                     Number(..)
@@ -673,7 +699,8 @@ impl generic::CalcNodeLeaf for Leaf {
                     | Length(..)
                     | ColorComponent(..)
                     | TreeCountingFunction(..)
-                    | RandomKey(..) => {},
+                    | RandomKey(..)
+                    | Size => {},
                 }
                 unsafe {
                     debug_unreachable!();
@@ -746,6 +773,7 @@ impl generic::CalcNodeLeaf for Leaf {
             (&ColorComponent(..), &ColorComponent(..)) => Err(()),
             (&TreeCountingFunction(_), &TreeCountingFunction(_)) => Err(()),
             (&RandomKey(_), &RandomKey(_)) => Err(()),
+            (&Size, &Size) => Err(()),
             _ => {
                 match *other {
                     Number(..)
@@ -756,7 +784,8 @@ impl generic::CalcNodeLeaf for Leaf {
                     | Resolution(..)
                     | ColorComponent(..)
                     | TreeCountingFunction(..)
-                    | RandomKey(..) => {},
+                    | RandomKey(..)
+                    | Size => {},
                 }
                 unsafe {
                     debug_unreachable!();
@@ -776,6 +805,11 @@ impl generic::CalcNodeLeaf for Leaf {
             Leaf::ColorComponent(..) | Leaf::TreeCountingFunction(..) | Leaf::RandomKey(..) => {
                 return Err(());
             },
+            Leaf::Size => {
+                // Opaque until basis substitution — scalar operations stay as
+                // structured Product/Negate nodes.
+                return Err(());
+            },
         };
         Ok(())
     }
@@ -790,6 +824,7 @@ impl generic::CalcNodeLeaf for Leaf {
             | Leaf::Percentage(_)
             | Leaf::Number(_) => true,
             Leaf::TreeCountingFunction(_) | Leaf::RandomKey(_) => false,
+            Leaf::Size => true,
         }
     }
 }
@@ -1012,9 +1047,12 @@ impl CalcNode {
                                 ))));
                             },
                             SizeSubstitution::Deferred => {
-                                return Ok(CalcNode::Leaf(Leaf::Length(NoCalcLength::from_px(
-                                    f32::NAN,
-                                ))));
+                                // Structured representation: the `size` keyword is a
+                                // real opaque leaf, resolved when the calc-size basis
+                                // is substituted (never numerically mergeable — the
+                                // NaN-marker hack this replaces fused away during
+                                // in-place simplification).
+                                return Ok(CalcNode::Leaf(Leaf::Size));
                             },
                             SizeSubstitution::None => return Err(ParseError::unexpected_token()),
                         }

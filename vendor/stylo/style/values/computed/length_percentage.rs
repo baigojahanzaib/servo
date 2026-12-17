@@ -276,6 +276,12 @@ impl LengthPercentage {
                     );
                     Self::zero()
                 },
+                ComputedLeaf::Size => {
+                    // A bare unresolved `size` leaf is not a valid length-percentage
+                    // result — calc-size sums always carry arithmetic structure.
+                    debug_assert!(false, "bare size leaf in length-percentage");
+                    Self::zero()
+                },
             },
             _ => Self::new_calc_unchecked(Box::new(CalcLengthPercentage {
                 clamping_mode,
@@ -864,6 +870,7 @@ impl specified::CalcLengthPercentage {
                 ComputedLeaf::Number(t.to_computed_value(context) as f32)
             },
             Leaf::RandomKey(ref key) => ComputedLeaf::Number(*key.to_computed_value(context)),
+            Leaf::Size => ComputedLeaf::Size,
         });
 
         LengthPercentage::new_calc(node, self.0.clamping_mode)
@@ -977,6 +984,7 @@ impl specified::CalcLengthPercentage {
                 ComputedLeaf::Resolution(r) => {
                     Leaf::Resolution(NoCalcResolution::from_dppx(r.dppx()))
                 },
+                ComputedLeaf::Size => Leaf::Size,
             }),
         })
     }
