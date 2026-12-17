@@ -3228,8 +3228,25 @@ impl ScriptThread {
 
         let mut reports = vec![];
         let mut computed_objects = HashSet::new();
+        // A full GC before measuring serves two purposes: the numbers
+        // reflect live memory rather than pending garbage, and swept cells
+        // are recycled out of the heap walk's way. This mirrors Firefox,
+        // which forces GC before about:memory measurement.
+        unsafe {
+            JS_GC(cx, GCReason::API);
+        }
         perform_memory_report(|ops| {
             for (_, document) in documents.iter() {
+                // Documents that are not fully active can be mid-teardown:
+                // their node reflectors may already have been swept by the GC
+                // while the Rust-side tree is still traversable. Measuring a
+                // reflector reads the JS object's memory — doing so for a dead
+                // object executes per-type hooks on garbage (observed as a
+                // deterministic access violation in mixed-navigation memory
+                // measurement). Restrict measurement to live, intact documents.
+                if !document.is_fully_active() {
+                    continue;
+                }
                 document
                     .window()
                     .layout()
@@ -3240,6 +3257,7 @@ impl ScriptThread {
 
             let prefix = format!("url({urls})");
             reports.extend(get_reports(cx, prefix, ops, computed_objects));
+
         });
 
         reports_chan.send(ProcessReports::new(reports));

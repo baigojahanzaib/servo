@@ -935,26 +935,6 @@ thread_local!(
     }
 );
 
-#[expect(unsafe_code)]
-unsafe extern "C" fn get_size(obj: *mut JSObject) -> usize {
-    let ops = MALLOC_SIZE_OF_OPS.get();
-    if ops.is_null() {
-        // No active measurement owns the operations pointer.
-        return 0;
-    }
-    ALREADY_COMPUTED_OBJECTS.with(|objects| {
-        let ignored = objects.borrow();
-        DOM_OBJECT_SIZES.with(|dom_sizes| {
-            let mut per_global_interface_sizes = dom_sizes.borrow_mut();
-            compute_size(
-                obj,
-                unsafe { &mut *ops },
-                &ignored,
-                Some(&mut per_global_interface_sizes),
-            )
-        })
-    })
-}
 
 thread_local!(static GC_CYCLE_START: Cell<Option<Instant>> = const { Cell::new(None) });
 thread_local!(static GC_SLICE_START: Cell<Option<Instant>> = const { Cell::new(None) });
@@ -1189,7 +1169,21 @@ pub(crate) fn get_reports(
     // before returning false. Clear any stale state before a new collection.
     DOM_OBJECT_SIZES.with(|sizes| sizes.borrow_mut().0.clear());
     let mut stats = unsafe { ::std::mem::zeroed() };
-    let collected = unsafe { CollectServoSizes(cx, &mut stats, Some(get_size)) };
+    // The heap walk must not indirect-call per-type measurement hooks on
+    // the objects it enumerates. `CollectServoSizes` walks every allocated
+    // cell in the runtime, including dead-but-unswept cells whose contents
+    // are garbage or poisoned; resolving a cell's DOM class dereferences
+    // exactly that memory, and any object graph concurrently torn down
+    // turns the hook call into an indirect call through garbage (observed
+    // as deterministic execute-null access violations and 0xc0000409
+    // fast-fails on mixed-navigation memory measurement; object-level
+    // tracing isolated the death to class resolution of an enumerated
+    // heap object). DOM objects do not need this callback at all: their
+    // memory is already measured accurately by the rust-side document
+    // walk over known-live, fully-active document trees — so the heap
+    // walk measures only SpiderMonkey-internal memory, which is the part
+    // no other path covers.
+    let collected = unsafe { CollectServoSizes(cx, &mut stats, None) };
     // Clear the borrowed pointer and ignored objects regardless of success.
     MALLOC_SIZE_OF_OPS.with(|ops| ops.set(ptr::null_mut()));
     ALREADY_COMPUTED_OBJECTS.with(|objects| {
