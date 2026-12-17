@@ -470,6 +470,10 @@ pub(crate) struct Document {
     is_html_document: bool,
     #[no_trace]
     activity: Cell<DocumentActivity>,
+    /// Documents that exist purely as parsing scaffolding for streaming APIs:
+    /// scripts never prepare and events never fire inside them, regardless of
+    /// pipeline-level activity transitions.
+    inert_scaffolding: Cell<bool>,
     /// <https://html.spec.whatwg.org/multipage/#the-document%27s-address>
     #[no_trace]
     url: AtomicRefCell<ServoUrl>,
@@ -1237,6 +1241,14 @@ impl Document {
         self.browsing_context().is_some() &&
             !self.window_detached() &&
             self.activity.get() != DocumentActivity::Inactive
+    }
+
+    pub(crate) fn set_inert_scaffolding(&self) {
+        self.inert_scaffolding.set(true);
+    }
+
+    pub(crate) fn is_inert_scaffolding(&self) -> bool {
+        self.inert_scaffolding.get()
     }
 
     #[inline]
@@ -5068,6 +5080,7 @@ impl Document {
             encoding: Cell::new(encoding),
             is_html_document: is_html_document == IsHTMLDocument::HTMLDocument,
             activity: Cell::new(activity),
+            inert_scaffolding: Cell::new(false),
             tag_map: DomRefCell::new(HashMapTracedValues::new_fx()),
             tagns_map: DomRefCell::new(HashMapTracedValues::new_fx()),
             classes_map: DomRefCell::new(HashMapTracedValues::new()),

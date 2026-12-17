@@ -170,6 +170,7 @@ impl StreamHTMLSink {
             context_document.image_cache(),
         );
         document.set_quirks_mode(context_document.quirks_mode());
+        document.set_inert_scaffolding();
         let form = context_node
             .inclusive_ancestors(ShadowIncluding::No)
             .find(|element| element.is::<crate::dom::html::htmlformelement::HTMLFormElement>());
@@ -211,9 +212,13 @@ impl StreamHTMLSink {
                 break;
             };
             // Sanitize the subtree in a fragment wrapper, mirroring the
-            // close-time filtering semantics per batch.
-            let context_document = self.context_element.owner_document();
-            let fragment = DomRoot::upcast::<Node>(DocumentFragment::new(cx, &context_document));
+            // close-time filtering semantics per batch. The fragment MUST be
+            // owned by the inert parse document: using the live context
+            // document here would adopt the unsanitized subtree into an
+            // active document before filtering, making its inline handlers
+            // script-live — the security hole this scaffolding exists to close.
+            let inert_document = root_node.owner_doc();
+            let fragment = DomRoot::upcast::<Node>(DocumentFragment::new(cx, &inert_document));
             fragment
                 .AppendChild(cx, &child)
                 .expect("Must be able to append child to fragment");

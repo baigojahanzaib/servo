@@ -319,7 +319,8 @@ impl Event {
         // it is inserted into a live tree — firing load/error/etc there
         // would execute inline handlers from unsanitized markup.
         if let Some(node) = target.downcast::<Node>() {
-            if !node.owner_doc().is_active() {
+            let owner_doc = node.owner_doc();
+            if owner_doc.is_inert_scaffolding() || !owner_doc.is_active() {
                 return true;
             }
         }
