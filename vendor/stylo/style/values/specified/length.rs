@@ -1422,6 +1422,43 @@ impl LengthPercentage {
 
                 Ok(LengthPercentage::Length(NoCalcLength::from_px(value)))
             },
+            Token::Function(ref name) if name.eq_ignore_ascii_case("calc-size") => {
+                // https://drafts.csswg.org/css-values-5/#calc-size
+                //
+                // calc-size(<basis>, <calc-sum>) with a length or percentage
+                // basis is syntactic sugar: `size` in the calc-sum substitutes
+                // the basis value. (Keyword bases are not yet supported.)
+                input.parse_nested_block(|input| {
+                    let substitution = {
+                        let token = input.next()?;
+                        match *token {
+                            Token::Dimension { value, ref unit, .. } => {
+                                let len = NoCalcLength::parse_dimension_with_context(context, value, unit)
+                                    .map_err(|()| ParseError::unexpected_token())?;
+                                crate::values::specified::calc::SizeSubstitution::LengthPx(
+                                    len.to_computed_pixel_length_without_context()
+                                        .map_err(|()| ParseError::custom(
+                                            StyleParseErrorKind::UnspecifiedError,
+                                        ))?,
+                                )
+                            },
+                            Token::Percentage { unit_value, .. } => {
+                                crate::values::specified::calc::SizeSubstitution::Percentage(
+                                    unit_value,
+                                )
+                            },
+                            _ => {
+                                return Err(ParseError::custom(
+                                    StyleParseErrorKind::UnspecifiedError,
+                                ))
+                            },
+                        }
+                    };
+                    input.expect_comma()?;
+                    let calc = CalcNode::parse_calc_size_sum(context, input, num_context, substitution)?;
+                    Ok(LengthPercentage::Calc(Box::new(calc)))
+                })
+            },
             Token::Function(ref name) => {
                 let function = CalcNode::math_function(context, name)?;
                 let calc = CalcNode::parse_length_or_percentage(
