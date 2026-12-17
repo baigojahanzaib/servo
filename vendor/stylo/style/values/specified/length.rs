@@ -1992,6 +1992,29 @@ impl MaxSize {
         allow_quirks: AllowQuirks,
     ) -> Result<Self, ParseError> {
         let allow_webkit_fill_available = is_webkit_fill_available_enabled_in_all_size_properties();
+        // https://drafts.csswg.org/css-values-5/#calc-size — see the Size impl.
+        if let Ok(size) = input.try_parse(|input| {
+            input.expect_function_matching("calc-size")?;
+            input.parse_nested_block(|input| {
+                // `none` is a max-size-specific keyword, not a calc-size
+                // basis — the spec tests expect it to be rejected here.
+                let keyword = try_match_ident_ignore_ascii_case! { input,
+                    "min-content" | "-moz-min-content" => MaxSize::MinContent,
+                    "max-content" | "-moz-max-content" => MaxSize::MaxContent,
+                    "fit-content" | "-moz-fit-content" => MaxSize::FitContent,
+                    "stretch" if is_stretch_enabled() => MaxSize::Stretch,
+                };
+                input.expect_comma()?;
+                input.expect_ident_matching("size")?;
+                if input.is_exhausted() {
+                    Ok(keyword)
+                } else {
+                    Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError))
+                }
+            })
+        }) {
+            return Ok(size);
+        }
         parse_size_non_length!(MaxSize, input, allow_webkit_fill_available,
                                "none" => None);
         parse_fit_content_function!(MaxSize, input, context, allow_quirks);
