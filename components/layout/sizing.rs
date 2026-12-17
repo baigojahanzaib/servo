@@ -438,6 +438,11 @@ impl From<&StyleSize> for Size<LengthPercentage> {
             },
             // TODO(#50272): Resolve anchors and use anchor size in calculation
             StyleSize::AnchorContainingCalcFunction(_) => Size::Initial,
+            // TODO(calc-size): layout-time intrinsic resolution is the M4
+            // milestone — until then keyword-basis calc-size falls back to
+            // the automatic size, matching the pre-support behavior of the
+            // (previously unparseable) forms.
+            StyleSize::CalcSize(_) => Size::Initial,
         }
     }
 }
@@ -456,6 +461,7 @@ impl From<&StyleMaxSize> for Size<LengthPercentage> {
             StyleMaxSize::AnchorSizeFunction(function) => {
                 function.fallback.as_ref().map_or(Size::Initial, Self::from)
             },
+            StyleMaxSize::CalcSize(_) => Size::Initial,
             // TODO(#50272): Resolve anchors and use anchor size in calculation
             StyleMaxSize::AnchorContainingCalcFunction(_) => Size::Initial,
         }

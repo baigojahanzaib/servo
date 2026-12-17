@@ -19,12 +19,14 @@ use crate::values::computed::{self, CSSPixelLength, Context, FontSize};
 use crate::values::generics::NonNegative;
 use crate::values::generics::length as generics;
 use crate::values::generics::length::{
-    GenericAnchorSizeFunction, GenericFitTolerance, GenericLengthOrNumber,
-    GenericLengthPercentageOrNormal, GenericMargin, GenericMaxSize, GenericSize,
+    GenericAnchorSizeFunction, GenericCalcSize, GenericCalcSizeBasis, GenericFitTolerance,
+    GenericLengthOrNumber, GenericLengthPercentageOrNormal, GenericMargin, GenericMaxSize,
+    GenericSize,
 };
 use crate::values::specified::NonNegativeNumber;
 use crate::values::specified::calc::{
     AllowAnchorPositioningFunctions, CalcLengthPercentage, CalcNode, PercentageContext,
+    SizeSubstitution,
 };
 use crate::values::specified::font::QueryFontMetricsFlags;
 use crate::values::specified::percentage::NoCalcPercentage;
@@ -1902,6 +1904,37 @@ impl Size {
             return Ok(size);
         }
 
+        // Non-degenerate `calc-size()` with a keyword basis: structured
+        // representation. (Numeric bases are still handled by the parse-time
+        // substitution in the length-percentage path below — moving those to
+        // the structured form requires compute-time substitution, a later
+        // milestone. Degenerate forms were already intercepted above.)
+        if let Ok(size) = input.try_parse(|input| {
+            input.expect_function_matching("calc-size")?;
+            input.parse_nested_block(|input| {
+                let basis = try_match_ident_ignore_ascii_case! { input,
+                    "auto" => GenericCalcSizeBasis::Auto,
+                    "min-content" | "-moz-min-content" => GenericCalcSizeBasis::MinContent,
+                    "max-content" | "-moz-max-content" => GenericCalcSizeBasis::MaxContent,
+                    "fit-content" | "-moz-fit-content" => GenericCalcSizeBasis::FitContent,
+                    "stretch" if is_stretch_enabled() => GenericCalcSizeBasis::Stretch,
+                };
+                input.expect_comma()?;
+                let sum = CalcNode::parse_calc_size_sum(
+                    context,
+                    input,
+                    AllowedNumericType::NonNegative,
+                    SizeSubstitution::Deferred,
+                )?;
+                Ok(GenericSize::CalcSize(Box::new(GenericCalcSize {
+                    basis,
+                    sum: NonNegative(LengthPercentage::Calc(Box::new(sum))),
+                })))
+            })
+        }) {
+            return Ok(size);
+        }
+
         parse_size_non_length!(Size, input, allow_webkit_fill_available,
                                "auto" => Auto);
         parse_fit_content_function!(Size, input, context, allow_quirks);
@@ -2015,6 +2048,33 @@ impl MaxSize {
         }) {
             return Ok(size);
         }
+        // Non-degenerate keyword-basis calc-size — structured form, mirroring
+        // the Size intercept (no `auto`/`none` bases for max-size).
+        if let Ok(size) = input.try_parse(|input| {
+            input.expect_function_matching("calc-size")?;
+            input.parse_nested_block(|input| {
+                let basis = try_match_ident_ignore_ascii_case! { input,
+                    "min-content" | "-moz-min-content" => GenericCalcSizeBasis::MinContent,
+                    "max-content" | "-moz-max-content" => GenericCalcSizeBasis::MaxContent,
+                    "fit-content" | "-moz-fit-content" => GenericCalcSizeBasis::FitContent,
+                    "stretch" if is_stretch_enabled() => GenericCalcSizeBasis::Stretch,
+                };
+                input.expect_comma()?;
+                let sum = CalcNode::parse_calc_size_sum(
+                    context,
+                    input,
+                    AllowedNumericType::NonNegative,
+                    SizeSubstitution::Deferred,
+                )?;
+                Ok(GenericMaxSize::CalcSize(Box::new(GenericCalcSize {
+                    basis,
+                    sum: NonNegative(LengthPercentage::Calc(Box::new(sum))),
+                })))
+            })
+        }) {
+            return Ok(size);
+        }
+
         parse_size_non_length!(MaxSize, input, allow_webkit_fill_available,
                                "none" => None);
         parse_fit_content_function!(MaxSize, input, context, allow_quirks);

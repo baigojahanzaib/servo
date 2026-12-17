@@ -54,6 +54,8 @@ pub fn dimension(value: &stylo::Size) -> taffy::Dimension {
             .map_or(taffy::Dimension::AUTO, dimension),
         // TODO(#50272): Resolve anchors and use anchor size in calculation
         stylo::Size::AnchorContainingCalcFunction(_) => taffy::Dimension::AUTO,
+        // TODO(calc-size): layout-time resolution is M4 — automatic fallback.
+        stylo::Size::CalcSize(_) => taffy::Dimension::AUTO,
     }
 }
 
@@ -78,6 +80,8 @@ pub fn min_size(value: &stylo::Size) -> taffy::LengthPercentageAuto {
             .map_or(taffy::LengthPercentageAuto::AUTO, min_size),
         // TODO(#50272): Resolve anchors and use anchor size in calculation
         stylo::Size::AnchorContainingCalcFunction(_) => taffy::LengthPercentageAuto::AUTO,
+        // TODO(calc-size): layout-time resolution is M4 — automatic fallback.
+        stylo::Size::CalcSize(_) => taffy::LengthPercentageAuto::AUTO,
     }
 }
 
@@ -102,6 +106,8 @@ pub fn max_size(value: &stylo::MaxSize) -> taffy::LengthPercentageAuto {
             .map_or(taffy::LengthPercentageAuto::AUTO, max_size),
         // TODO(#50272): Resolve anchors and use anchor size in calculation
         stylo::MaxSize::AnchorContainingCalcFunction(_) => taffy::LengthPercentageAuto::AUTO,
+        // TODO(calc-size): layout-time resolution is M4 — automatic fallback.
+        stylo::MaxSize::CalcSize(_) => taffy::LengthPercentageAuto::AUTO,
     }
 }
 
