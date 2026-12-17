@@ -1166,6 +1166,88 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
         scan(self)
     }
 
+    /// Substitutes every `size` leaf in this tree with a clone of the given
+    /// replacement subtree — the calc-size basis-substitution step. Trees
+    /// without size leaves are returned unchanged in shape.
+    pub fn substitute_size_leaves(&self, replacement: &CalcNode<L>) -> CalcNode<L>
+    where
+        L: Clone,
+    {
+        fn subst<L: CalcNodeLeaf + Clone>(
+            node: &CalcNode<L>,
+            replacement: &CalcNode<L>,
+        ) -> CalcNode<L> {
+            if node.is_calc_size_size_leaf_node() {
+                return replacement.clone();
+            }
+            if !node.contains_size_leaf() {
+                return node.clone();
+            }
+            match node {
+                CalcNode::Leaf(l) => CalcNode::Leaf(l.clone()),
+                CalcNode::Negate(n) => CalcNode::Negate(Box::new(subst(n, replacement))),
+                CalcNode::Invert(n) => CalcNode::Invert(Box::new(subst(n, replacement))),
+                CalcNode::Sum(children) => CalcNode::Sum(
+                    children
+                        .iter()
+                        .map(|c| subst(c, replacement))
+                        .collect::<Vec<_>>()
+                        .into(),
+                ),
+                CalcNode::Product(children) => CalcNode::Product(
+                    children
+                        .iter()
+                        .map(|c| subst(c, replacement))
+                        .collect::<Vec<_>>()
+                        .into(),
+                ),
+                CalcNode::MinMax(children, op) => CalcNode::MinMax(
+                    children
+                        .iter()
+                        .map(|c| subst(c, replacement))
+                        .collect::<Vec<_>>()
+                        .into(),
+                    *op,
+                ),
+                CalcNode::Hypot(children) => CalcNode::Hypot(
+                    children
+                        .iter()
+                        .map(|c| subst(c, replacement))
+                        .collect::<Vec<_>>()
+                        .into(),
+                ),
+                CalcNode::Clamp { min, center, max } => CalcNode::Clamp {
+                    min: Box::new(subst(min, replacement)),
+                    center: Box::new(subst(center, replacement)),
+                    max: Box::new(subst(max, replacement)),
+                },
+                CalcNode::Round { strategy, value, step } => CalcNode::Round {
+                    strategy: *strategy,
+                    value: Box::new(subst(value, replacement)),
+                    step: Box::new(subst(step, replacement)),
+                },
+                CalcNode::ModRem { dividend, divisor, op } => CalcNode::ModRem {
+                    dividend: Box::new(subst(dividend, replacement)),
+                    divisor: Box::new(subst(divisor, replacement)),
+                    op: *op,
+                },
+                // Remaining variants cannot contain size leaves in practice
+                // (size is a length-percentage leaf, these are numeric-shape
+                // contexts) — clone structurally.
+                other => other.clone(),
+            }
+        }
+        subst(self, replacement)
+    }
+
+    /// Whether this node is exactly a `size` leaf.
+    fn is_calc_size_size_leaf_node(&self) -> bool {
+        match self {
+            CalcNode::Leaf(l) => l.is_calc_size_size_leaf(),
+            _ => false,
+        }
+    }
+
     /// Maps the leaves of this calculation with the given function, producing
     /// a calculation over the output leaf type.
     pub fn map_leaves<O, F>(&self, mut map: F) -> CalcNode<O>
