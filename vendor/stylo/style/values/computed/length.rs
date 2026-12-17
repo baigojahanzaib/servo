@@ -470,16 +470,23 @@ pub fn resolve_numeric_calc_size(
     calc_size: &generics::GenericCalcSize<NonNegativeLengthPercentage>,
 ) -> Option<NonNegativeLengthPercentage> {
         use crate::values::generics::length::GenericCalcSizeBasis;
-    let basis_lp = match &calc_size.basis {
-        GenericCalcSizeBasis::LengthPercentage(lp) => lp,
-        _ => return None,
-    };
     let sum_unpacked = (calc_size.sum.0).unpack();
     let sum_calc = match sum_unpacked {
         crate::values::computed::length_percentage::Unpacked::Calc(calc) => calc,
         // A non-calc sum cannot contain size leaves — so the sum is already
-        // fully resolved and IS the answer.
+        // fully resolved and IS the answer, regardless of the basis.
         _ => return Some(calc_size.sum.clone()),
+    };
+    // A calc sum without size leaves is likewise independent of the basis —
+    // resolve it directly even for keyword bases.
+    if !sum_calc.node.contains_size_leaf() {
+        return Some(crate::values::generics::NonNegative(
+            LengthPercentage::new_calc(sum_calc.node.clone(), sum_calc.clamping_mode),
+        ));
+    }
+    let basis_lp = match &calc_size.basis {
+        GenericCalcSizeBasis::LengthPercentage(lp) => lp,
+        _ => return None,
     };
     let basis_node = (basis_lp.0).as_calc_node();
     let substituted = sum_calc.node.substitute_size_leaves(&basis_node);
