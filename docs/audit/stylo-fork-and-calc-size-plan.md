@@ -83,3 +83,40 @@ min-content | max-content | <length-percentage>`; the calc-sum may reference the
 The honest full-conversion cost is days-to-week, larger than the "days" first estimate —
 the resolution-in-layout piece is the same depth class as container queries was.
 The mass-per-effort remains the best on the board; nothing else is within 4x.
+
+
+## Progress since this plan was written
+
+- [#1423](https://github.com/baigojahanzaib/servo/pull/1423) merged: interpolate-size property
+  (parse + computed + cascade). New-property recipe validated end-to-end.
+- [#1424](https://github.com/baigojahanzaib/servo/pull/1424) merged: calc-size() slice 1 —
+  length/percentage bases via parse-time substitution (+170 subtests, zero regressions).
+  `calc-size(100px, size + 50px)` computes and lays out correctly.
+
+## Refined design for the keyword-basis slice (post-slice-1 analysis)
+
+Slice 1 deliberately traded serialization fidelity for zero blast radius. Everything
+remaining requires the structured representation:
+
+1. **Serialization/canonicalization**: the parsing tests expect `calc-size(0px, 0px)` to
+   round-trip — substitution erases the spelling, so even purely-numeric cases need the
+   structure preserved in the specified value.
+2. **Representation site**: calc-size belongs in the sizing generics —
+   `GenericSize`/`GenericMaxSize` (`generics/length.rs:156`) — as a
+   `CalcSize(Box<GenericCalcSize<..>>)` variant, NOT inside LengthPercentage: the basis
+   keywords are exactly the sizing keywords (auto/min-content/max-content/fit-content/
+   stretch/content), and layout already resolves those through the intrinsic-size
+   machinery (`components/layout/formatting_contexts.rs` etc).
+3. **The `size` marker**: needs a calc leaf variant that survives to computed values
+   (resolution is layout-time); computed calc resolution gains a sizing-context parameter
+   or the resolution happens in layout's sizing code directly.
+4. **Interpolation**: keywords interpolate when `interpolate-size: allow-keywords` —
+   the pieces already landed make this a matter of computing keyword sizes to px at
+   animation time — again layout-coupled.
+5. **typed-om is a separate feature dependency**: `computedStyleMap()` does not exist
+   in servo at all — calc-size-typed-om.html (19) and interpolation-expansion (11)
+   cannot convert regardless of calc-size work.
+
+Confirmed cost: multi-session dig through style+layout. Mass remaining in the cluster:
+~2,500 failing subtests of which ~2,000 are keyword-basis/interpolation/layout mass and
+~30 typed-om-blocked.
