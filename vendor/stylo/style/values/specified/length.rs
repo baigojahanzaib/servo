@@ -1919,7 +1919,14 @@ impl Size {
                 // before the dig — accepting them requires structured
                 // interpolation (M4) since the interpolation harness
                 // expectations adapt to parse-level support.
-                let basis_lp = NonNegativeLengthPercentage::parse_quirky(context, input, allow_quirks)?;
+                // A bare number basis is not valid in calc-size (the spec
+                // tests expect calc-size(0, 0px) rejected): the basis must be
+                // a dimension, percentage, or math function — mirroring the
+                // slice-1 token discipline.
+                if input.try_parse(|i| -> Result<f32, ParseError> { Ok(i.expect_number()?) }).is_ok() {
+                    return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+                }
+                let basis_lp = NonNegativeLengthPercentage::parse_quirky(context, input, AllowQuirks::No)?;
                 input.expect_comma()?;
                 // Degenerate numeric form: calc-size(<lp>, size) is
                 // semantically exactly the basis — never go structured.
@@ -2067,7 +2074,14 @@ impl MaxSize {
             input.expect_function_matching("calc-size")?;
             input.parse_nested_block(|input| {
                 // Numeric bases only — see the Size intercept.
-                let basis_lp = NonNegativeLengthPercentage::parse_quirky(context, input, allow_quirks)?;
+                // A bare number basis is not valid in calc-size (the spec
+                // tests expect calc-size(0, 0px) rejected): the basis must be
+                // a dimension, percentage, or math function — mirroring the
+                // slice-1 token discipline.
+                if input.try_parse(|i| -> Result<f32, ParseError> { Ok(i.expect_number()?) }).is_ok() {
+                    return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+                }
+                let basis_lp = NonNegativeLengthPercentage::parse_quirky(context, input, AllowQuirks::No)?;
                 input.expect_comma()?;
                 if input.try_parse(|input| {
                     input.expect_ident_matching("size")?;
