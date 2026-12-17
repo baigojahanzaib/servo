@@ -144,3 +144,21 @@ Compile-verified in stylo, unpushed-validation pending post-measurement full bui
   After M3c, numeric-basis calc-size can resolve in layout as ordinary calc
   arithmetic (no intrinsic machinery needed) — a cheap partial conversion of
   the layout mass is available BEFORE the full intrinsic hook.
+
+## M3c experiment result (2025-12-17) — adjuster-collapse is necessary but not sufficient
+
+The compute-collapse was implemented via `adjust_for_calc_size` in the style
+adjuster (collapses numeric-basis calc-size to plain LP before layout/animation).
+Static behavior verified perfect: computed `calc-size(100px, size + 50px)` →
+`150px` while specified retains canonical `calc-size(100px, 50px + size)`.
+BUT the A/B measurement still regressed interpolation files (height-interpolation
+410→356): **keyframe interpolation operates on keyframe computed values, which
+never pass through element style adjustment** — endpoints animate as structured
+forms hitting animation(error) regardless of the element-side collapse. The
+collapse must therefore happen in the compute path itself (manual ToComputedValue
+with variant collapse as originally designed), not in the adjuster — OR animation
+endpoints must collapse through whatever cascade `apply_declarations` uses for
+keyframes (the adjuster comment at style_adjuster.rs adjust() notes the animation
+callsite explicitly). This is the precise M3c follow-up for the fresh session.
+The numeric-only restricted parse is on the dig branch tip; it is NOT shippable
+as-is per the oracle rule.
