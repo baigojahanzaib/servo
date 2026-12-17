@@ -443,6 +443,9 @@ impl<LengthPercent> LengthPercentageOrNormal<LengthPercent> {
 pub enum GenericCalcSizeBasis<LengthPercent> {
     /// `auto` — resolves against the element's used size.
     Auto,
+    /// `any` — any intrinsically-sized value (css-values-5).
+    #[animation(error)]
+    Any,
     /// `min-content`
     #[animation(error)]
     MinContent,

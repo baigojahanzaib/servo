@@ -1914,6 +1914,7 @@ impl Size {
             input.parse_nested_block(|input| {
                 let basis = try_match_ident_ignore_ascii_case! { input,
                     "auto" => GenericCalcSizeBasis::Auto,
+                    "any" => GenericCalcSizeBasis::Any,
                     "min-content" | "-moz-min-content" => GenericCalcSizeBasis::MinContent,
                     "max-content" | "-moz-max-content" => GenericCalcSizeBasis::MaxContent,
                     "fit-content" | "-moz-fit-content" => GenericCalcSizeBasis::FitContent,
@@ -2054,6 +2055,7 @@ impl MaxSize {
             input.expect_function_matching("calc-size")?;
             input.parse_nested_block(|input| {
                 let basis = try_match_ident_ignore_ascii_case! { input,
+                    "any" => GenericCalcSizeBasis::Any,
                     "min-content" | "-moz-min-content" => GenericCalcSizeBasis::MinContent,
                     "max-content" | "-moz-max-content" => GenericCalcSizeBasis::MaxContent,
                     "fit-content" | "-moz-fit-content" => GenericCalcSizeBasis::FitContent,
