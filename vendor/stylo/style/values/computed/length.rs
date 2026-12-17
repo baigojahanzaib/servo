@@ -518,6 +518,12 @@ impl TryTacticAdjustment for MaxSize {
                 lp.try_tactic_adjustment(old_side, new_side);
             },
             Self::AnchorSizeFunction(s) => s.try_tactic_adjustment(old_side, new_side),
+            Self::CalcSize(cs) => {
+                if let generics::GenericCalcSizeBasis::LengthPercentage(lp) = &mut cs.basis {
+                    lp.try_tactic_adjustment(old_side, new_side);
+                }
+                cs.sum.try_tactic_adjustment(old_side, new_side);
+            },
             Self::None
             | Self::MaxContent
             | Self::MinContent
@@ -543,6 +549,12 @@ impl TryTacticAdjustment for Size {
                 lp.try_tactic_adjustment(old_side, new_side);
             },
             Self::AnchorSizeFunction(s) => s.try_tactic_adjustment(old_side, new_side),
+            Self::CalcSize(cs) => {
+                if let generics::GenericCalcSizeBasis::LengthPercentage(lp) = &mut cs.basis {
+                    lp.try_tactic_adjustment(old_side, new_side);
+                }
+                cs.sum.try_tactic_adjustment(old_side, new_side);
+            },
             Self::Auto
             | Self::MaxContent
             | Self::MinContent
