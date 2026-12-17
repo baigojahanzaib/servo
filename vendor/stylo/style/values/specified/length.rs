@@ -1912,6 +1912,11 @@ impl Size {
         if let Ok(size) = input.try_parse(|input| {
             input.expect_function_matching("calc-size")?;
             input.parse_nested_block(|input| {
+                // NOTE: numeric bases deliberately still fall through to the
+                // slice-1 parse-time substitution below — structured numeric
+                // forms would regress the interpolation conversions until
+                // compute-time substitution (M3c) lands, since animation of
+                // the structured representation is animation(error).
                 let basis = try_match_ident_ignore_ascii_case! { input,
                     "auto" => GenericCalcSizeBasis::Auto,
                     "any" => GenericCalcSizeBasis::Any,

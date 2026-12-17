@@ -123,12 +123,23 @@ Compile-verified in stylo, unpushed-validation pending post-measurement full bui
 
 ## Remaining milestones (updated)
 
-- **M3c**: compute-time substitution for numeric bases — needs a manual
-  ToComputedValue seam for the concrete sizing types (the derive is field-wise
-  mechanical; substitution is concrete-type knowledge). After it lands, numeric
-  forms switch from parse-time substitution to structured representation,
-  completing the parsing-test conversions. Regression-sensitive: the +170
-  numeric conversions must be re-measured.
+- **M3c**: compute-time substitution for numeric bases — the precise seam
+  analysis (2025-12-17): numeric structured parse was implemented and then
+  DELIBERATELY REVERTED after the regression analysis: structured forms carry
+  `animation(error)`, so numeric forms becoming structured would regress the
+  +170/+443 interpolation conversions (which depend on numeric calc-size
+  animating exactly as its substituted plain calc — semantically correct per
+  spec since numeric substitution is exact sugar). The correct architecture:
+  (1) numeric forms parse STRUCTURED (serialization fidelity), (2) at compute
+  time the numeric basis substitutes into the sum and the computed value
+  COLLAPSES to the plain LengthPercentage variant — making animation identical
+  to today by construction, and (3) keyword bases keep structured computed
+  form. The collapse must happen in the ENUM's compute, not the struct's —
+  requiring manual ToComputedValue impls for the concrete Size/MaxSize
+  instantiations (remove ToComputedValue from the derives; coherence is fine
+  since trait+types are stylo-local). The layout-seam resolver
+  (resolve_numeric_calc_size, already landed) then becomes a no-op safety net.
+  The parse-side revert is marked with a NOTE comment at the intercept.
 - **M4**: layout-time intrinsic resolution for keyword bases — the mass carrier.
   After M3c, numeric-basis calc-size can resolve in layout as ordinary calc
   arithmetic (no intrinsic machinery needed) — a cheap partial conversion of
