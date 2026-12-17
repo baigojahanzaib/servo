@@ -753,6 +753,13 @@ impl HTMLScriptElement {
             return;
         }
 
+        // Scripts in inactive documents never prepare: the document is inert
+        // scaffolding (e.g. a streaming parse tree) and its content must not
+        // execute before insertion into a live tree.
+        if !self.upcast::<Node>().owner_doc().is_active() {
+            return;
+        }
+
         // Step 2. Let parser document be el's parser document.
         // TODO
 
