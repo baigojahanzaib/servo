@@ -438,6 +438,13 @@ impl From<&StyleSize> for Size<LengthPercentage> {
             },
             // TODO(#50272): Resolve anchors and use anchor size in calculation
             StyleSize::AnchorContainingCalcFunction(_) => Size::Initial,
+            // calc-size with a numeric basis resolves as ordinary calc
+            // arithmetic — no intrinsic machinery needed. Keyword bases
+            // fall back to the automatic size pending M4 layout-time
+            // intrinsic resolution, matching the behavior these forms had
+            // when unparseable.
+            StyleSize::CalcSize(cs) => style::values::computed::length::resolve_numeric_calc_size(cs)
+                .map_or(Size::Initial, |lp| Size::Numeric(lp.0.clone())),
         }
     }
 }
@@ -456,6 +463,8 @@ impl From<&StyleMaxSize> for Size<LengthPercentage> {
             StyleMaxSize::AnchorSizeFunction(function) => {
                 function.fallback.as_ref().map_or(Size::Initial, Self::from)
             },
+            StyleMaxSize::CalcSize(cs) => style::values::computed::length::resolve_numeric_calc_size(cs)
+                .map_or(Size::Initial, |lp| Size::Numeric(lp.0.clone())),
             // TODO(#50272): Resolve anchors and use anchor size in calculation
             StyleMaxSize::AnchorContainingCalcFunction(_) => Size::Initial,
         }

@@ -1902,6 +1902,12 @@ impl Size {
             return Ok(size);
         }
 
+        // NOTE: the structured calc-size parse intercept is intentionally
+        // not yet enabled — it converts non-degenerate keyword forms but
+        // regresses interpolate-size accidental-pass subtests until animation
+        // support lands (M3c/M4). See the dig branch devin/1797480737-calcsize-m1
+        // and docs/audit/calc-size-atomic-implementation-map.md.
+
         parse_size_non_length!(Size, input, allow_webkit_fill_available,
                                "auto" => Auto);
         parse_fit_content_function!(Size, input, context, allow_quirks);

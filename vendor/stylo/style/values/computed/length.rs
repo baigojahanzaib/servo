@@ -462,6 +462,31 @@ pub type NonNegativeLengthOrNumber = GenericLengthOrNumber<NonNegativeLength, No
 /// A computed value for `min-width`, `min-height`, `width` or `height` property.
 pub type Size = GenericSize<NonNegativeLengthPercentage>;
 
+/// Resolves a `calc-size()` with a numeric basis to a plain computed
+/// length-percentage by substituting the basis into the sum's `size`
+/// leaves. Returns None for keyword bases — those need layout-time
+/// intrinsic resolution (calc-size M4).
+pub fn resolve_numeric_calc_size(
+    calc_size: &generics::GenericCalcSize<NonNegativeLengthPercentage>,
+) -> Option<NonNegativeLengthPercentage> {
+        use crate::values::generics::length::GenericCalcSizeBasis;
+    let basis_lp = match &calc_size.basis {
+        GenericCalcSizeBasis::LengthPercentage(lp) => lp,
+        _ => return None,
+    };
+    let sum_unpacked = (calc_size.sum.0).unpack();
+    let sum_calc = match sum_unpacked {
+        crate::values::computed::length_percentage::Unpacked::Calc(calc) => calc,
+        // A non-calc sum cannot contain size leaves — nothing to resolve.
+        _ => return None,
+    };
+    let basis_node = (basis_lp.0).as_calc_node();
+    let substituted = sum_calc.node.substitute_size_leaves(&basis_node);
+    Some(crate::values::generics::NonNegative(
+        LengthPercentage::new_calc(substituted, sum_calc.clamping_mode),
+    ))
+}
+
 /// A computed value for `max-width` or `max-height` property.
 pub type MaxSize = GenericMaxSize<NonNegativeLengthPercentage>;
 
@@ -518,6 +543,12 @@ impl TryTacticAdjustment for MaxSize {
                 lp.try_tactic_adjustment(old_side, new_side);
             },
             Self::AnchorSizeFunction(s) => s.try_tactic_adjustment(old_side, new_side),
+            Self::CalcSize(cs) => {
+                if let generics::GenericCalcSizeBasis::LengthPercentage(lp) = &mut cs.basis {
+                    lp.try_tactic_adjustment(old_side, new_side);
+                }
+                cs.sum.try_tactic_adjustment(old_side, new_side);
+            },
             Self::None
             | Self::MaxContent
             | Self::MinContent
@@ -543,6 +574,12 @@ impl TryTacticAdjustment for Size {
                 lp.try_tactic_adjustment(old_side, new_side);
             },
             Self::AnchorSizeFunction(s) => s.try_tactic_adjustment(old_side, new_side),
+            Self::CalcSize(cs) => {
+                if let generics::GenericCalcSizeBasis::LengthPercentage(lp) = &mut cs.basis {
+                    lp.try_tactic_adjustment(old_side, new_side);
+                }
+                cs.sum.try_tactic_adjustment(old_side, new_side);
+            },
             Self::Auto
             | Self::MaxContent
             | Self::MinContent

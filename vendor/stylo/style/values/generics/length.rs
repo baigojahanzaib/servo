@@ -174,6 +174,10 @@ pub enum GenericSize<LengthPercent> {
     FitContentFunction(LengthPercent),
     AnchorSizeFunction(Box<GenericAnchorSizeFunction<Self>>),
     AnchorContainingCalcFunction(LengthPercent),
+    /// `calc-size()` — structured form; degenerate keyword forms still parse
+    /// to the plain sizing keywords above.
+    #[animation(error)]
+    CalcSize(Box<GenericCalcSize<LengthPercent>>),
 }
 
 impl<LengthPercent> SpecifiedValueInfo for GenericSize<LengthPercent>
@@ -258,6 +262,9 @@ pub enum GenericMaxSize<LengthPercent> {
     FitContentFunction(LengthPercent),
     AnchorSizeFunction(Box<GenericAnchorSizeFunction<Self>>),
     AnchorContainingCalcFunction(LengthPercent),
+    /// `calc-size()` — structured form.
+    #[animation(error)]
+    CalcSize(Box<GenericCalcSize<LengthPercent>>),
 }
 
 impl<LP> SpecifiedValueInfo for GenericMaxSize<LP>
@@ -410,6 +417,93 @@ impl<LengthPercent> LengthPercentageOrNormal<LengthPercent> {
     #[inline]
     pub fn normal() -> Self {
         LengthPercentageOrNormal::Normal
+    }
+}
+
+/// The basis of a `calc-size()` calculation — the value `size` resolves to.
+///
+/// https://drafts.csswg.org/css-values-5/#calc-size-basis
+#[derive(
+    Animate,
+    Clone,
+    ComputeSquaredDistance,
+    Debug,
+    MallocSizeOf,
+    PartialEq,
+    SpecifiedValueInfo,
+    ToAnimatedValue,
+    ToAnimatedZero,
+    ToComputedValue,
+    ToCss,
+    ToResolvedValue,
+    ToShmem,
+    ToTyped,
+)]
+#[repr(C, u8)]
+pub enum GenericCalcSizeBasis<LengthPercent> {
+    /// `auto` — resolves against the element's used size.
+    Auto,
+    /// `any` — any intrinsically-sized value (css-values-5).
+    #[animation(error)]
+    Any,
+    /// `min-content`
+    #[animation(error)]
+    MinContent,
+    /// `max-content`
+    #[animation(error)]
+    MaxContent,
+    /// `fit-content` (the keyword, not the function)
+    #[animation(error)]
+    FitContent,
+    /// `stretch`
+    #[animation(error)]
+    Stretch,
+    /// A length or percentage basis.
+    LengthPercentage(LengthPercent),
+}
+
+/// A `calc-size()` calculation: a basis plus a calc sum in which the
+/// keyword `size` (an opaque calc leaf) refers to the basis's resolved value.
+///
+/// The sum is stored as a length-percentage whose calc tree may contain
+/// `size` leaves — resolution substitutes the basis and simplifies.
+///
+/// https://drafts.csswg.org/css-values-5/#calc-size
+#[derive(
+    Animate,
+    Clone,
+    ComputeSquaredDistance,
+    Debug,
+    MallocSizeOf,
+    PartialEq,
+    SpecifiedValueInfo,
+    ToAnimatedValue,
+    ToAnimatedZero,
+    ToComputedValue,
+    ToResolvedValue,
+    ToShmem,
+    ToTyped,
+)]
+#[repr(C)]
+pub struct GenericCalcSize<LengthPercent> {
+    /// The basis `size` resolves against.
+    pub basis: GenericCalcSizeBasis<LengthPercent>,
+    /// The calculation over `size`.
+    pub sum: LengthPercent,
+}
+
+impl<LengthPercent: ToCss> ToCss for GenericCalcSize<LengthPercent> {
+    fn to_css<W>(&self, dest: &mut CssWriter<'_, W>) -> std::fmt::Result
+    where
+        W: std::fmt::Write,
+    {
+        // The sum serializes bare (no calc() wrapper) because its tree
+        // contains `size` leaves — see contains_size_leaf in generics/calc.rs.
+        dest.write_str("calc-size(")?;
+        self.basis.to_css(dest)?;
+        dest.write_str(", ")?;
+        self.sum.to_css(dest)?;
+        dest.write_str(")")
     }
 }
 

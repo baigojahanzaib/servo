@@ -276,6 +276,12 @@ impl LengthPercentage {
                     );
                     Self::zero()
                 },
+                ComputedLeaf::Size => {
+                    // A bare unresolved `size` leaf is not a valid length-percentage
+                    // result — calc-size sums always carry arithmetic structure.
+                    debug_assert!(false, "bare size leaf in length-percentage");
+                    Self::zero()
+                },
             },
             _ => Self::new_calc_unchecked(Box::new(CalcLengthPercentage {
                 clamping_mode,
@@ -524,6 +530,26 @@ impl ComputeSquaredDistance for LengthPercentage {
     }
 }
 
+impl LengthPercentage {
+    /// Views this value as a single calc subtree — a leaf for plain
+    /// lengths/percentages, the full tree for calcs. Used for calc-size
+    /// basis substitution.
+    pub fn as_calc_node(&self) -> crate::values::generics::calc::GenericCalcNode<ComputedLeaf> {
+        match self.unpack() {
+            Unpacked::Length(l) => crate::values::generics::calc::GenericCalcNode::Leaf(
+                ComputedLeaf::Length(l),
+            ),
+            Unpacked::Percentage(p) => crate::values::generics::calc::GenericCalcNode::Leaf(
+                ComputedLeaf::Percentage(CalcPercentageLeaf::new(
+                    p.0,
+                    crate::values::generics::Optional::None,
+                )),
+            ),
+            Unpacked::Calc(calc) => calc.node.clone(),
+        }
+    }
+}
+
 impl ToCss for LengthPercentage {
     fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
     where
@@ -601,8 +627,19 @@ pub type CalcNode = calc::GenericCalcNode<ComputedLeaf>;
 pub struct CalcLengthPercentage {
     #[animation(constant)]
     #[css(skip)]
-    clamping_mode: AllowedNumericType,
-    node: CalcNode,
+    pub(crate) clamping_mode: AllowedNumericType,
+    pub(crate) node: CalcNode,
+}
+
+impl CalcLengthPercentage {
+    /// Serializes the calculation without the root `calc()` wrapper — the
+    /// sum position of `calc-size()` takes a bare `<calc-sum>`.
+    pub fn write_bare_sum<W>(&self, dest: &mut CssWriter<'_, W>) -> std::fmt::Result
+    where
+        W: std::fmt::Write,
+    {
+        self.node.to_css_as_argument(dest)
+    }
 }
 
 /// Type for anchor side in `calc()` and other math fucntions.
@@ -864,6 +901,7 @@ impl specified::CalcLengthPercentage {
                 ComputedLeaf::Number(t.to_computed_value(context) as f32)
             },
             Leaf::RandomKey(ref key) => ComputedLeaf::Number(*key.to_computed_value(context)),
+            Leaf::Size => ComputedLeaf::Size,
         });
 
         LengthPercentage::new_calc(node, self.0.clamping_mode)
@@ -977,6 +1015,7 @@ impl specified::CalcLengthPercentage {
                 ComputedLeaf::Resolution(r) => {
                     Leaf::Resolution(NoCalcResolution::from_dppx(r.dppx()))
                 },
+                ComputedLeaf::Size => Leaf::Size,
             }),
         })
     }
