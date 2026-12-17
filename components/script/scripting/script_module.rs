@@ -751,6 +751,28 @@ impl FetchResponseListener for ModuleContext {
                     substituted_local = true;
                 }
 
+                // Speculative import-graph prefetch: fire fetches for statically-scanned
+                // import specifiers now, in parallel with compilation and the module
+                // pipeline plumbing, collapsing the fetch waterfall to network speed.
+                // Heuristic-only: scan/resolution misses fall back to the authoritative
+                // path, and successful guesses coalesce in the module map under the same
+                // (url, moduleType) key the real descendant fetch uses.
+                if std::env::var("FEATHER_MODSPEC").is_ok() {
+                    let n = crate::scripting::import_scan::scan_static_import_specifiers(&source_text).len();
+                    eprintln!(
+                        "[modspec] eof js url={} scanned={} t={}",
+                        final_url,
+                        n,
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis())
+                            .unwrap_or(0)
+                    );
+                }
+                if pref!(dom_speculative_module_prefetch_enabled) {
+                    speculate_import_graph(cx, global, &source_text, &final_url, &self.options);
+                }
+
                 let bytecode_plan = {
                     let headers_ref = response_headers.as_ref().map(|serde| &serde.0);
                     let persistent_disk_cache_active =
@@ -1327,6 +1349,68 @@ pub(crate) fn fetch_inline_module_script(
     );
 
     script
+}
+
+/// Speculatively prefetch the static import graph discovered in `source_text`.
+/// Fires fetches for heuristically-scanned import specifiers in parallel with
+/// compilation and the module pipeline plumbing, collapsing the fetch waterfall
+/// to network speed. Purely additive: scan or resolution misses fall back to
+/// the authoritative `HostLoadImportedModule` path, and successful guesses
+/// coalesce in the module map under the same (url, moduleType) key, so the
+/// real descendant fetch never double-fetches and never observes different
+/// bytes than it would have fetched itself.
+fn speculate_import_graph(
+    cx: &mut JSContext,
+    global: &GlobalScope,
+    source_text: &str,
+    base_url: &ServoUrl,
+    options: &ScriptFetchOptions,
+) {
+    use crate::scripting::import_scan::scan_static_import_specifiers;
+
+    for specifier in scan_static_import_specifiers(source_text) {
+        let Ok(url) =
+            ImportMap::resolve_module_specifier_with_base(global, base_url, specifier)
+        else {
+            continue;
+        };
+        // Restrict speculation to plain http(s): blob/data speculation is not
+        // worth the blob-lifetime machinery, and non-network schemes have no
+        // fetch waterfall to collapse.
+        if !matches!(url.scheme(), "http" | "https") {
+            continue;
+        }
+        let Ok(url) = UrlWithBlobClaim::for_url(url) else {
+            continue;
+        };
+        if std::env::var("FEATHER_MODSPEC").is_ok() {
+            eprintln!(
+                "[modspec] fire {} from {} t={}",
+                url.url(),
+                base_url,
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0)
+            );
+        }
+        let fetch_options = options.descendant_fetch_options(&url.url(), global);
+        let referrer = Referrer::ReferrerUrl(base_url.clone());
+        let fetch_client = global.request_client(Some(cx.no_gc()));
+        fetch_a_single_module_script(
+            cx,
+            url,
+            fetch_client,
+            global,
+            Destination::Script,
+            fetch_options,
+            referrer,
+            Some(ModuleType::JavaScript),
+            false,
+            Some(IntroductionType::IMPORTED_MODULE),
+            |_, _| {},
+        );
+    }
 }
 
 /// <https://html.spec.whatwg.org/multipage/#fetch-the-descendants-of-and-link-a-module-script>

@@ -71,6 +71,17 @@ impl ImportMap {
             ),
         };
 
+        Self::resolve_module_specifier_with_base(settings_object, base_url, specifier)
+    }
+
+    /// Specifier resolution with an explicit base URL, for callers (like the
+    /// speculative import-graph prefetcher) that know the referring module's
+    /// base URL but have no `BaseScript` handle.
+    pub(crate) fn resolve_module_specifier_with_base(
+        settings_object: &GlobalScope,
+        base_url: &ServoUrl,
+        specifier: String,
+    ) -> Fallible<ServoUrl> {
         // Step 4. Let importMap be an empty import map.
         // Step 5. If settingsObject's global object implements Window, then set importMap to settingsObject's
         // global object's import map.
