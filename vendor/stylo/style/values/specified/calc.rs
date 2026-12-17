@@ -335,12 +335,27 @@ impl PercentageContext {
     }
 }
 
+/// What the `size` keyword inside a `calc-size()` calculation resolves to.
+///
+/// https://drafts.csswg.org/css-values-5/#calc-size
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SizeSubstitution {
+    /// `size` is not allowed.
+    None,
+    /// An absolute length in px.
+    LengthPx(f32),
+    /// A percentage value.
+    Percentage(f32),
+}
+
 /// What is allowed to be parsed for math functions within in this context?
 #[derive(Clone, Copy)]
 pub struct CalcParseFlags {
     /// Whether percentages are allowed in this context, and what numeric type they are relative
     /// to. Used both to control parsing as well as to type check calculation trees.
     pub percentage_context: PercentageContext,
+    /// Substitution for the `size` keyword of `calc-size()`.
+    pub size_substitution: SizeSubstitution,
     /// Which relative color components, if any, are allowed.
     pub color_components: ChannelKeyword,
     /// Additional functions allowed to be parsed in this context.
@@ -364,6 +379,7 @@ impl Default for CalcParseFlags {
     fn default() -> Self {
         Self {
             percentage_context: PercentageContext::not_allowed(),
+            size_substitution: SizeSubstitution::None,
             color_components: ChannelKeyword::empty(),
             additional_functions: AdditionalFunctions::empty(),
             in_place_operations: CalcNodeParseInPlaceOperations::Yes,
@@ -977,6 +993,24 @@ impl CalcNode {
                     "infinity" => Leaf::Number(NoCalcNumber::new(f32::INFINITY)),
                     "-infinity" => Leaf::Number(NoCalcNumber::new(f32::NEG_INFINITY)),
                     "nan" => Leaf::Number(NoCalcNumber::new(f32::NAN)),
+                    "size" => {
+                        // https://drafts.csswg.org/css-values-5/#calc-size
+                        match flags.size_substitution {
+                            SizeSubstitution::LengthPx(px) => {
+                                return Ok(CalcNode::Leaf(Leaf::Length(NoCalcLength::from_px(px))));
+                            },
+                            SizeSubstitution::Percentage(v) => {
+                                return Ok(CalcNode::Leaf(Leaf::Percentage(CalcPercentageLeaf::new(
+                                    v,
+                                    match flags.percentage_context {
+                                        PercentageContext::Allowed(hint) => hint,
+                                        PercentageContext::NotAllowed => Optional::None,
+                                    },
+                                ))));
+                            },
+                            SizeSubstitution::None => return Err(ParseError::unexpected_token()),
+                        }
+                    },
                     _ => {
                         match ChannelKeyword::from_ident(ident) {
                             Ok(channel_keyword) if flags.color_components.contains(channel_keyword) => Leaf::ColorComponent(channel_keyword),
@@ -1628,6 +1662,28 @@ impl CalcNode {
         };
         Self::parse(context, input, function, flags)?
             .into_length_or_percentage(clamping_mode)
+            .map_err(|()| ParseError::custom(StyleParseErrorKind::UnspecifiedError))
+    }
+
+    /// Parses the calculation part of a `calc-size()` function, given the
+    /// substitution for the `size` keyword. The caller has already consumed
+    /// the function token and the basis; this parses the remaining calc sum
+    /// inside the current nested block.
+    ///
+    /// https://drafts.csswg.org/css-values-5/#calc-size
+    pub fn parse_calc_size_sum(
+        context: &ParserContext,
+        input: &mut Parser,
+        clamping_mode: AllowedNumericType,
+        size_substitution: SizeSubstitution,
+    ) -> Result<CalcLengthPercentage, ParseError> {
+        let flags = CalcParseFlags {
+            percentage_context: PercentageContext::allowed_with_hint(NumericBaseType::Length),
+            size_substitution,
+            ..Default::default()
+        };
+        let sum = Self::parse_argument(context, input, flags)?;
+        sum.into_length_or_percentage(clamping_mode)
             .map_err(|()| ParseError::custom(StyleParseErrorKind::UnspecifiedError))
     }
 
