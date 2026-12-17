@@ -378,9 +378,22 @@ impl StreamHTMLSink {
             if !text.is_empty() {
                 let mut queue = BufferQueue::default();
                 queue.push_back(StrTendril::from(text));
-                // Fragment parsing never yields blocking scripts, so the feed
-                // result is always Done for our purposes.
-                let _ = state.tokenizer.feed(&queue);
+                // The tokenizer suspends when it hits a script end tag,
+                // yielding the script for execution — in inert scaffolding
+                // the script never executes, but the tokenizer MUST be resumed
+                // or the rest of the input never parses (trailing content was
+                // silently dropped behind any stripped script).
+                loop {
+                    use markup5ever::TokenizerResult;
+                    match state.tokenizer.feed(&queue) {
+                        TokenizerResult::Done => break,
+                        // Scripting is suppressed for the inert document —
+                        // resume feeding without executing, mirroring the
+                        // document parser's loop minus preparation.
+                        TokenizerResult::Script(_) => continue,
+                        TokenizerResult::EncodingIndicator(_) => continue,
+                    }
+                }
             }
         }
         let promise = Promise::new(cx, global);
