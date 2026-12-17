@@ -128,6 +128,22 @@ pub fn set(preferences: Preferences) {
         preferences.layout_css_corner_shape_enabled
     );
     stylo_static_prefs::set_pref!(
+        "layout.css.font-size-adjust.enabled",
+        preferences.layout_css_font_size_adjust_enabled
+    );
+    stylo_static_prefs::set_pref!(
+        "layout.css.transform-box.enabled",
+        preferences.layout_css_transform_box_enabled
+    );
+    stylo_static_prefs::set_pref!(
+        "layout.css.fit-content-function.enabled",
+        preferences.layout_css_fit_content_function_enabled
+    );
+    stylo_static_prefs::set_pref!(
+        "layout.css.stretch-size-keyword.enabled",
+        preferences.layout_css_stretch_size_keyword_enabled
+    );
+    stylo_static_prefs::set_pref!(
         "layout.css.starting-style-at-rules.enabled",
         preferences.layout_css_starting_style_enabled
     );
@@ -460,6 +476,10 @@ pub struct Preferences {
     pub layout_css_container_queries_enabled: bool,
     pub layout_css_ellipse_corners_enabled: bool,
     pub layout_css_corner_shape_enabled: bool,
+    pub layout_css_font_size_adjust_enabled: bool,
+    pub layout_css_transform_box_enabled: bool,
+    pub layout_css_fit_content_function_enabled: bool,
+    pub layout_css_stretch_size_keyword_enabled: bool,
     pub layout_css_starting_style_enabled: bool,
     // feature: Variable fonts | #38800 | Web/CSS/Guides/Fonts/Variable_fonts
     pub layout_css_font_variations_enabled: bool,
@@ -763,6 +783,10 @@ impl Preferences {
             layout_css_starting_style_enabled: false,
             layout_css_ellipse_corners_enabled: false,
             layout_css_corner_shape_enabled: true,
+            layout_css_font_size_adjust_enabled: true,
+            layout_css_transform_box_enabled: true,
+            layout_css_fit_content_function_enabled: true,
+            layout_css_stretch_size_keyword_enabled: true,
             layout_css_font_variations_enabled: false,
             layout_css_text_overflow_enabled: true,
             layout_css_line_clamp_enabled: true,
