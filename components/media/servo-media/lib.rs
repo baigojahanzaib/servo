@@ -8,6 +8,8 @@ pub extern crate servo_media_streams as streams;
 pub extern crate servo_media_traits as traits;
 pub extern crate servo_media_webrtc as webrtc;
 
+mod capabilities;
+
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -22,6 +24,7 @@ use streams::capture::MediaTrackConstraintSet;
 use streams::device_monitor::MediaDeviceMonitor;
 use streams::registry::MediaStreamId;
 use streams::{MediaOutput, MediaSocket, MediaStreamType};
+pub use capabilities::can_play_type_static;
 pub use traits::*;
 use webrtc::{WebRtcController, WebRtcSignaller};
 
