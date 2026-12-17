@@ -652,6 +652,14 @@ pub trait CalcNodeLeaf: Clone + Sized + PartialEq + ToCss + ToTyped + fmt::Debug
     fn should_serialize_with_root_calc_wrapper(&self) -> bool {
         true
     }
+
+    /// Whether this leaf is the `size` keyword of a `calc-size()` calculation.
+    /// Such leaves only exist inside calc-size sums, and a calculation
+    /// containing them serializes bare (the calc-size sum position takes a
+    /// `<calc-sum>`, not a `calc()` function).
+    fn is_calc_size_size_leaf(&self) -> bool {
+        false
+    }
 }
 
 /// The level of any argument being serialized in `to_css_impl`.
@@ -1116,6 +1124,50 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
     }
 
     /// Convert this `CalcNode` into a `CalcNode` with a different leaf kind.
+    /// Whether any leaf in this tree is the `size` keyword of calc-size().
+    pub fn contains_size_leaf(&self) -> bool {
+        fn scan<L: CalcNodeLeaf>(node: &CalcNode<L>) -> bool {
+            match node {
+                CalcNode::Leaf(l) => l.is_calc_size_size_leaf(),
+                CalcNode::Negate(n) | CalcNode::Invert(n) => scan(n),
+                CalcNode::Sum(children) | CalcNode::Product(children) => {
+                    children.iter().any(scan)
+                },
+                CalcNode::MinMax(children, _) | CalcNode::Hypot(children) => {
+                    children.iter().any(scan)
+                },
+                CalcNode::Clamp { min, center, max } => {
+                    scan(min) || scan(center) || scan(max)
+                },
+                CalcNode::Round { value, step, .. } => scan(value) || scan(step),
+                CalcNode::ModRem { dividend, divisor, .. } => {
+                    scan(dividend) || scan(divisor)
+                },
+                CalcNode::Sin(n)
+                | CalcNode::Cos(n)
+                | CalcNode::Tan(n)
+                | CalcNode::Asin(n)
+                | CalcNode::Acos(n)
+                | CalcNode::Atan(n)
+                | CalcNode::Sqrt(n)
+                | CalcNode::Exp(n)
+                | CalcNode::Abs(n)
+                | CalcNode::Sign(n) => scan(n),
+                CalcNode::Atan2(a, b) | CalcNode::Pow(a, b) => scan(a) || scan(b),
+                CalcNode::Log(a, b) => {
+                    scan(a) || b.as_ref().is_some_and(|b| scan(b))
+                },
+                CalcNode::Progress { value, start, end, .. } => {
+                    scan(value) || scan(start) || scan(end)
+                },
+                CalcNode::Random(_) | CalcNode::Anchor(_) | CalcNode::AnchorSize(_) => false,
+            }
+        }
+        scan(self)
+    }
+
+    /// Maps the leaves of this calculation with the given function, producing
+    /// a calculation over the output leaf type.
     pub fn map_leaves<O, F>(&self, mut map: F) -> CalcNode<O>
     where
         O: CalcNodeLeaf,
@@ -2554,6 +2606,15 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
         res
     }
 
+    /// Serializes this calculation as a bare argument — without the root
+    /// `calc()` wrapper. Used by `calc-size()`, whose sum is a bare calc-sum.
+    pub fn to_css_as_argument<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+    where
+        W: Write,
+    {
+        self.to_css_impl(dest, ArgumentLevel::ArgumentRoot)
+    }
+
     fn to_css_impl<W>(&self, dest: &mut CssWriter<W>, level: ArgumentLevel) -> fmt::Result
     where
         W: Write,
@@ -2672,8 +2733,14 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
             },
             Self::Sum(_) | Self::Product(_) => match level {
                 ArgumentLevel::CalculationRoot => {
-                    dest.write_str("calc(")?;
-                    true
+                    if self.contains_size_leaf() {
+                        // A calculation containing `size` only exists as the
+                        // sum of a calc-size(), which serializes bare.
+                        false
+                    } else {
+                        dest.write_str("calc(")?;
+                        true
+                    }
                 },
                 ArgumentLevel::ArgumentRoot => false,
                 ArgumentLevel::Nested => {

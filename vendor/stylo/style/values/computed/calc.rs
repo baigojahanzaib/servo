@@ -332,6 +332,10 @@ impl calc::CalcNodeLeaf for ComputedLeaf {
         Ok(())
     }
 
+    fn is_calc_size_size_leaf(&self) -> bool {
+        matches!(self, Self::Size)
+    }
+
     fn simplify(&mut self) -> SimplificationResult {
         SimplificationResult::Unchanged
     }

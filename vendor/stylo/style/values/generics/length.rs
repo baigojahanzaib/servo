@@ -494,6 +494,8 @@ impl<LengthPercent: ToCss> ToCss for GenericCalcSize<LengthPercent> {
     where
         W: std::fmt::Write,
     {
+        // The sum serializes bare (no calc() wrapper) because its tree
+        // contains `size` leaves — see contains_size_leaf in generics/calc.rs.
         dest.write_str("calc-size(")?;
         self.basis.to_css(dest)?;
         dest.write_str(", ")?;

@@ -611,6 +611,17 @@ pub struct CalcLengthPercentage {
     node: CalcNode,
 }
 
+impl CalcLengthPercentage {
+    /// Serializes the calculation without the root `calc()` wrapper — the
+    /// sum position of `calc-size()` takes a bare `<calc-sum>`.
+    pub fn write_bare_sum<W>(&self, dest: &mut CssWriter<'_, W>) -> std::fmt::Result
+    where
+        W: std::fmt::Write,
+    {
+        self.node.to_css_as_argument(dest)
+    }
+}
+
 /// Type for anchor side in `calc()` and other math fucntions.
 pub type CalcAnchorSide = GenericAnchorSide<Box<CalcNode>>;
 

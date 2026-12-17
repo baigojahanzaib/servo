@@ -35,7 +35,7 @@ use std::convert::AsRef;
 use strum::IntoEnumIterator;
 use strum_macros::{AsRefStr, EnumIter};
 use style_traits::values::specified::AllowedNumericType;
-use style_traits::{ParseError, SpecifiedValueInfo, StyleParseErrorKind};
+use style_traits::{CssWriter, ParseError, SpecifiedValueInfo, StyleParseErrorKind};
 use thin_vec::ThinVec;
 
 /// The name of the mathematical function that we're parsing.
@@ -290,6 +290,17 @@ impl SpecifiedValueInfo for CalcNumeric {}
 /// A `calc()` expression that is known to resolve to a `<length-percentage>`.
 #[derive(Clone, Debug, MallocSizeOf, PartialEq, ToCss, ToShmem, ToTyped)]
 pub struct CalcLengthPercentage(pub CalcNumeric);
+
+impl CalcLengthPercentage {
+    /// Serializes the calculation without the root `calc()` wrapper — the
+    /// sum position of `calc-size()` takes a bare `<calc-sum>`.
+    pub fn write_bare_sum<W>(&self, dest: &mut CssWriter<'_, W>) -> std::fmt::Result
+    where
+        W: std::fmt::Write,
+    {
+        (self.0).node.to_css_as_argument(dest)
+    }
+}
 
 impl SpecifiedValueInfo for CalcLengthPercentage {}
 
@@ -826,6 +837,10 @@ impl generic::CalcNodeLeaf for Leaf {
             Leaf::TreeCountingFunction(_) | Leaf::RandomKey(_) => false,
             Leaf::Size => true,
         }
+    }
+
+    fn is_calc_size_size_leaf(&self) -> bool {
+        matches!(self, Leaf::Size)
     }
 }
 
