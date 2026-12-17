@@ -346,6 +346,9 @@ pub enum SizeSubstitution {
     LengthPx(f32),
     /// A percentage value.
     Percentage(f32),
+    /// Leave `size` unresolved as a marker leaf (a NaN length) so the caller
+    /// can inspect the shape of the parsed sum.
+    Deferred,
 }
 
 /// What is allowed to be parsed for math functions within in this context?
@@ -1006,6 +1009,11 @@ impl CalcNode {
                                         PercentageContext::Allowed(hint) => hint,
                                         PercentageContext::NotAllowed => Optional::None,
                                     },
+                                ))));
+                            },
+                            SizeSubstitution::Deferred => {
+                                return Ok(CalcNode::Leaf(Leaf::Length(NoCalcLength::from_px(
+                                    f32::NAN,
                                 ))));
                             },
                             SizeSubstitution::None => return Err(ParseError::unexpected_token()),

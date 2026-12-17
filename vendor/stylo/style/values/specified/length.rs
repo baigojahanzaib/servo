@@ -1874,6 +1874,34 @@ impl Size {
         allow_webkit_fill_available: bool,
         allow_anchor_functions: ParseAnchorFunctions,
     ) -> Result<Self, ParseError> {
+        // https://drafts.csswg.org/css-values-5/#calc-size
+        //
+        // A `calc-size()` with a keyword basis whose calculation is exactly
+        // `size` is semantically identical to the plain keyword.
+        if let Ok(size) = input.try_parse(|input| {
+            input.expect_function_matching("calc-size")?;
+            input.parse_nested_block(|input| {
+                let keyword = try_match_ident_ignore_ascii_case! { input,
+                    "auto" => Size::Auto,
+                    "min-content" | "-moz-min-content" => Size::MinContent,
+                    "max-content" | "-moz-max-content" => Size::MaxContent,
+                    "fit-content" | "-moz-fit-content" => Size::FitContent,
+                    "stretch" if is_stretch_enabled() => Size::Stretch,
+                };
+                input.expect_comma()?;
+                // Degenerate only if the whole calculation is exactly the
+                // `size` keyword and nothing more.
+                input.expect_ident_matching("size")?;
+                if input.is_exhausted() {
+                    Ok(keyword)
+                } else {
+                    Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError))
+                }
+            })
+        }) {
+            return Ok(size);
+        }
+
         parse_size_non_length!(Size, input, allow_webkit_fill_available,
                                "auto" => Auto);
         parse_fit_content_function!(Size, input, context, allow_quirks);
