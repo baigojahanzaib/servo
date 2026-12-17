@@ -1912,18 +1912,29 @@ impl Size {
         if let Ok(size) = input.try_parse(|input| {
             input.expect_function_matching("calc-size")?;
             input.parse_nested_block(|input| {
-                // NOTE: numeric bases deliberately still fall through to the
-                // slice-1 parse-time substitution below — structured numeric
-                // forms would regress the interpolation conversions until
-                // compute-time substitution (M3c) lands, since animation of
-                // the structured representation is animation(error).
-                let basis = try_match_ident_ignore_ascii_case! { input,
-                    "auto" => GenericCalcSizeBasis::Auto,
-                    "any" => GenericCalcSizeBasis::Any,
-                    "min-content" | "-moz-min-content" => GenericCalcSizeBasis::MinContent,
-                    "max-content" | "-moz-max-content" => GenericCalcSizeBasis::MaxContent,
-                    "fit-content" | "-moz-fit-content" => GenericCalcSizeBasis::FitContent,
-                    "stretch" if is_stretch_enabled() => GenericCalcSizeBasis::Stretch,
+                let keyword_basis = input.try_parse(|input| {
+                    let ident = input.expect_ident()?;
+                    Ok(match_ignore_ascii_case! { &**ident,
+                        "auto" => GenericCalcSizeBasis::Auto,
+                        "any" => GenericCalcSizeBasis::Any,
+                        "min-content" | "-moz-min-content" => GenericCalcSizeBasis::MinContent,
+                        "max-content" | "-moz-max-content" => GenericCalcSizeBasis::MaxContent,
+                        "fit-content" | "-moz-fit-content" => GenericCalcSizeBasis::FitContent,
+                        "stretch" if is_stretch_enabled() => GenericCalcSizeBasis::Stretch,
+                        _ => return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
+                    })
+                });
+                let basis = match keyword_basis {
+                    Ok(keyword) => keyword,
+                    Err(_) => {
+                        // Numeric (or nested calc-size) basis — the structured
+                        // form collapses back to plain calc at computed-style
+                        // adjustment time (M3c), so interpolation behavior is
+                        // identical to the substitution path by construction.
+                        GenericCalcSizeBasis::LengthPercentage(
+                            NonNegativeLengthPercentage::parse_quirky(context, input, allow_quirks)?,
+                        )
+                    },
                 };
                 input.expect_comma()?;
                 let sum = CalcNode::parse_calc_size_sum(
@@ -2059,12 +2070,24 @@ impl MaxSize {
         if let Ok(size) = input.try_parse(|input| {
             input.expect_function_matching("calc-size")?;
             input.parse_nested_block(|input| {
-                let basis = try_match_ident_ignore_ascii_case! { input,
-                    "any" => GenericCalcSizeBasis::Any,
-                    "min-content" | "-moz-min-content" => GenericCalcSizeBasis::MinContent,
-                    "max-content" | "-moz-max-content" => GenericCalcSizeBasis::MaxContent,
-                    "fit-content" | "-moz-fit-content" => GenericCalcSizeBasis::FitContent,
-                    "stretch" if is_stretch_enabled() => GenericCalcSizeBasis::Stretch,
+                let keyword_basis = input.try_parse(|input| {
+                    let ident = input.expect_ident()?;
+                    Ok(match_ignore_ascii_case! { &**ident,
+                        "any" => GenericCalcSizeBasis::Any,
+                        "min-content" | "-moz-min-content" => GenericCalcSizeBasis::MinContent,
+                        "max-content" | "-moz-max-content" => GenericCalcSizeBasis::MaxContent,
+                        "fit-content" | "-moz-fit-content" => GenericCalcSizeBasis::FitContent,
+                        "stretch" if is_stretch_enabled() => GenericCalcSizeBasis::Stretch,
+                        _ => return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
+                    })
+                });
+                let basis = match keyword_basis {
+                    Ok(keyword) => keyword,
+                    Err(_) => {
+                        GenericCalcSizeBasis::LengthPercentage(
+                            NonNegativeLengthPercentage::parse_quirky(context, input, allow_quirks)?,
+                        )
+                    },
                 };
                 input.expect_comma()?;
                 let sum = CalcNode::parse_calc_size_sum(
