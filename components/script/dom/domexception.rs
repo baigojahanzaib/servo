@@ -270,11 +270,17 @@ impl Serializable<crate::DomTypeHolder> for DOMException {
     where
         Self: Sized,
     {
-        Ok(Self::new_with_custom_message(
+        // <https://webidl.spec.whatwg.org/#idl-DOMException> deserialization:
+        // the name is taken verbatim — a DOMException can carry any custom
+        // name (the constructor accepts arbitrary strings), not only the
+        // legacy error names enumerated in DOMErrorName.
+        Ok(reflect_dom_object(
             cx,
+            Box::new(DOMException::new_inherited(
+                DOMString::from(serialized.message),
+                DOMString::from(serialized.name),
+            )),
             owner,
-            DOMErrorName::from(&DOMString::from(serialized.name)).ok_or(())?,
-            serialized.message,
         ))
     }
 
