@@ -553,6 +553,7 @@ class Longhand(Property):
             return False
         if self.predefined_type:
             return self.predefined_type in {
+                "InterpolateSize",
                 "column::GapRuleBreak",
                 "column::GapRuleOverlap",
                 "column::GapRuleVisibilityItems",

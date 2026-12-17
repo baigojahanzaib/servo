@@ -2619,3 +2619,31 @@ pub enum DirectionProperty {
     Ltr,
     Rtl,
 }
+
+/// <https://drafts.csswg.org/css-values-5/#interpolate-size>
+///
+/// Whether intrinsic sizing keywords can participate in interpolation.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    FromPrimitive,
+    MallocSizeOf,
+    Parse,
+    PartialEq,
+    SpecifiedValueInfo,
+    ToComputedValue,
+    ToCss,
+    ToResolvedValue,
+    ToShmem,
+    ToTyped,
+)]
+#[repr(u8)]
+pub enum InterpolateSize {
+    /// Intrinsic sizes are not interpolable (the default behavior).
+    NumericOnly,
+    /// Intrinsic sizing keywords can be interpolated.
+    AllowKeywords,
+}
+
