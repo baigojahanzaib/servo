@@ -239,6 +239,19 @@ pub(crate) enum ScriptEventLoopSender {
 impl ScriptEventLoopSender {
     /// Send a message to the event loop, which might be a main thread event loop or a worker event loop.
     pub(crate) fn send(&self, message: CommonScriptMsg) -> Result<(), SendError<()>> {
+        if std::env::var("FEATHER_TASKPROF").is_ok() {
+            if let CommonScriptMsg::Task(ref category, ref task, _, _) = message {
+                eprintln!(
+                    "[taskprof] enqueue cat={:?} task={:?} t={}",
+                    category,
+                    task,
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0)
+                );
+            }
+        }
         match self {
             Self::MainThread(sender) => sender
                 .send(MainThreadScriptMsg::Common(message))

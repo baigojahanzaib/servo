@@ -1481,12 +1481,31 @@ impl ScriptThread {
             // Notify the background-hang-monitor we are waiting for an event.
             self.background_hang_monitor.notify_wait();
             debug!("Waiting for event.");
+            let taskprof = std::env::var("FEATHER_TASKPROF").is_ok();
+            if taskprof {
+                eprintln!(
+                    "[taskprof] wait-enter t={}",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0)
+                );
+            }
             let prof_wait_start = Instant::now();
             let ev = self.receivers.recv(
                 &self.task_queue,
                 &self.timer_scheduler.borrow(),
                 &fully_active,
             );
+            if taskprof {
+                eprintln!(
+                    "[taskprof] wait-exit t={}",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0)
+                );
+            }
             PROF_WAIT_NS.with(|c| c.set(c.get() + prof_wait_start.elapsed().as_nanos()));
             Some(ev)
         } else {
@@ -1691,9 +1710,28 @@ impl ScriptThread {
             .map(|t| Instant::now() - t)
             .unwrap_or(Duration::MAX);
         let pass_due = floor_ms == 0 || since_last_pass >= Duration::from_millis(floor_ms);
+        let taskprof_render = std::env::var("FEATHER_TASKPROF").is_ok();
+        if taskprof_render && self.needs_rendering_update.load(Ordering::Relaxed) && pass_due {
+            eprintln!(
+                "[taskprof] render-enter t={}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0)
+            );
+        }
         let built_any_display_lists = self.needs_rendering_update.load(Ordering::Relaxed) &&
             pass_due &&
             self.update_the_rendering(cx);
+        if taskprof_render && built_any_display_lists {
+            eprintln!(
+                "[taskprof] render-exit t={}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0)
+            );
+        }
         self.last_render_duration.set(prof_render_start.elapsed());
         PROF_RENDER_NS.with(|c| c.set(c.get() + prof_render_start.elapsed().as_nanos()));
 
@@ -2457,7 +2495,18 @@ impl ScriptThread {
             }
         }
         match msg {
-            MainThreadScriptMsg::Common(CommonScriptMsg::Task(_, task, pipeline_id, _)) => {
+            MainThreadScriptMsg::Common(CommonScriptMsg::Task(cat, task, pipeline_id, _)) => {
+                if std::env::var("FEATHER_TASKPROF").is_ok() {
+                    eprintln!(
+                        "[taskprof] exec cat={:?} task={:?} t={}",
+                        cat,
+                        task,
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis())
+                            .unwrap_or(0)
+                    );
+                }
                 let global_scope =
                     pipeline_id.and_then(|id| self.documents.borrow().find_global(id));
                 self.task_queue
