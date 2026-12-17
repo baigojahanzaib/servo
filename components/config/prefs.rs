@@ -636,7 +636,7 @@ impl Preferences {
             dom_document_dblclick_timeout: 300,
             dom_entries_api_enabled: false,
             dom_exec_command_enabled: true,
-            dom_fontface_enabled: false,
+            dom_fontface_enabled: true,
             dom_fullscreen_test: false,
             dom_gamepad_enabled: true,
             dom_hid_enabled: false,
