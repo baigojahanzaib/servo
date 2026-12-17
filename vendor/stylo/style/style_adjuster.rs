@@ -141,6 +141,89 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
     ///    Any position value other than 'absolute' and 'fixed' are
     ///    computed to 'absolute' if the element is in a top layer.
     ///
+    /// Collapses `calc-size()` with a numeric basis into the plain computed
+    /// length-percentage — numeric substitution is semantically exact sugar,
+    /// so the collapsed form animates and lays out identically to the
+    /// spec-mandated calc-size behavior while reusing the entire existing
+    /// calc pipeline. Keyword bases keep their structured form for M4
+    /// layout-time intrinsic resolution.
+    fn adjust_for_calc_size(&mut self) {
+        use crate::values::computed::length::resolve_numeric_calc_size;
+        use crate::values::generics::length::{GenericMaxSize, GenericSize};
+
+        {
+            let value = self.style.get_position().slow_clone_width();
+            if let GenericSize::CalcSize(ref cs) = value {
+                if let Some(lp) = resolve_numeric_calc_size(cs) {
+                    self.style
+                        .mutate_position()
+                        .set_width(GenericSize::LengthPercentage(lp));
+                }
+            }
+        }
+        {
+            let value = self.style.get_position().slow_clone_height();
+            if let GenericSize::CalcSize(ref cs) = value {
+                if let Some(lp) = resolve_numeric_calc_size(cs) {
+                    self.style
+                        .mutate_position()
+                        .set_height(GenericSize::LengthPercentage(lp));
+                }
+            }
+        }
+        {
+            let value = self.style.get_position().slow_clone_min_width();
+            if let GenericSize::CalcSize(ref cs) = value {
+                if let Some(lp) = resolve_numeric_calc_size(cs) {
+                    self.style
+                        .mutate_position()
+                        .set_min_width(GenericSize::LengthPercentage(lp));
+                }
+            }
+        }
+        {
+            let value = self.style.get_position().slow_clone_min_height();
+            if let GenericSize::CalcSize(ref cs) = value {
+                if let Some(lp) = resolve_numeric_calc_size(cs) {
+                    self.style
+                        .mutate_position()
+                        .set_min_height(GenericSize::LengthPercentage(lp));
+                }
+            }
+        }
+        {
+            let value = self.style.get_position().slow_clone_max_width();
+            if let GenericMaxSize::CalcSize(ref cs) = value {
+                if let Some(lp) = resolve_numeric_calc_size(cs) {
+                    self.style
+                        .mutate_position()
+                        .set_max_width(GenericMaxSize::LengthPercentage(lp));
+                }
+            }
+        }
+        {
+            let value = self.style.get_position().slow_clone_max_height();
+            if let GenericMaxSize::CalcSize(ref cs) = value {
+                if let Some(lp) = resolve_numeric_calc_size(cs) {
+                    self.style
+                        .mutate_position()
+                        .set_max_height(GenericMaxSize::LengthPercentage(lp));
+                }
+            }
+        }
+        {
+            use crate::values::computed::flex::FlexBasis;
+            let value = self.style.get_position().slow_clone_flex_basis();
+            if let FlexBasis::Size(GenericSize::CalcSize(ref cs)) = value {
+                if let Some(lp) = resolve_numeric_calc_size(cs) {
+                    self.style.mutate_position().set_flex_basis(FlexBasis::Size(
+                        GenericSize::LengthPercentage(lp),
+                    ));
+                }
+            }
+        }
+    }
+
     fn adjust_for_top_layer(&mut self) {
         if !self.style.in_top_layer() {
             return;
@@ -1071,6 +1154,7 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
             self.adjust_for_fieldset_content();
             self.adjust_for_text_control_editing_root();
         }
+        self.adjust_for_calc_size();
         self.adjust_for_top_layer();
         self.blockify_if_necessary(layout_parent_style, element);
         #[cfg(feature = "gecko")]

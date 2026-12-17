@@ -477,8 +477,9 @@ pub fn resolve_numeric_calc_size(
     let sum_unpacked = (calc_size.sum.0).unpack();
     let sum_calc = match sum_unpacked {
         crate::values::computed::length_percentage::Unpacked::Calc(calc) => calc,
-        // A non-calc sum cannot contain size leaves — nothing to resolve.
-        _ => return None,
+        // A non-calc sum cannot contain size leaves — so the sum is already
+        // fully resolved and IS the answer.
+        _ => return Some(calc_size.sum.clone()),
     };
     let basis_node = (basis_lp.0).as_calc_node();
     let substituted = sum_calc.node.substitute_size_leaves(&basis_node);

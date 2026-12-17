@@ -19,12 +19,14 @@ use crate::values::computed::{self, CSSPixelLength, Context, FontSize};
 use crate::values::generics::NonNegative;
 use crate::values::generics::length as generics;
 use crate::values::generics::length::{
-    GenericAnchorSizeFunction, GenericFitTolerance, GenericLengthOrNumber,
-    GenericLengthPercentageOrNormal, GenericMargin, GenericMaxSize, GenericSize,
+    GenericAnchorSizeFunction, GenericCalcSize, GenericCalcSizeBasis, GenericFitTolerance,
+    GenericLengthOrNumber, GenericLengthPercentageOrNormal, GenericMargin, GenericMaxSize,
+    GenericSize,
 };
 use crate::values::specified::NonNegativeNumber;
 use crate::values::specified::calc::{
     AllowAnchorPositioningFunctions, CalcLengthPercentage, CalcNode, PercentageContext,
+    SizeSubstitution,
 };
 use crate::values::specified::font::QueryFontMetricsFlags;
 use crate::values::specified::percentage::NoCalcPercentage;
@@ -1902,11 +1904,56 @@ impl Size {
             return Ok(size);
         }
 
-        // NOTE: the structured calc-size parse intercept is intentionally
-        // not yet enabled — it converts non-degenerate keyword forms but
-        // regresses interpolate-size accidental-pass subtests until animation
-        // support lands (M3c/M4). See the dig branch devin/1797480737-calcsize-m1
-        // and docs/audit/calc-size-atomic-implementation-map.md.
+        // Non-degenerate `calc-size()` with a keyword basis: structured
+        // representation. (Numeric bases are still handled by the parse-time
+        // substitution in the length-percentage path below — moving those to
+        // the structured form requires compute-time substitution, a later
+        // milestone. Degenerate forms were already intercepted above.)
+        if let Ok(size) = input.try_parse(|input| {
+            input.expect_function_matching("calc-size")?;
+            input.parse_nested_block(|input| {
+                // Numeric bases only for now: they collapse back to plain
+                // calc at computed-style adjustment time (M3c), so
+                // interpolation is identical to the substitution path by
+                // construction. Keyword bases stay rejected exactly as
+                // before the dig — accepting them requires structured
+                // interpolation (M4) since the interpolation harness
+                // expectations adapt to parse-level support.
+                // A bare number basis is not valid in calc-size (the spec
+                // tests expect calc-size(0, 0px) rejected): the basis must be
+                // a dimension, percentage, or math function — mirroring the
+                // slice-1 token discipline.
+                if input.try_parse(|i| -> Result<f32, ParseError> { Ok(i.expect_number()?) }).is_ok() {
+                    return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+                }
+                let basis_lp = NonNegativeLengthPercentage::parse_quirky(context, input, AllowQuirks::No)?;
+                input.expect_comma()?;
+                // Degenerate numeric form: calc-size(<lp>, size) is
+                // semantically exactly the basis — never go structured.
+                if input.try_parse(|input| {
+                    input.expect_ident_matching("size")?;
+                    if input.is_exhausted() {
+                        Ok(())
+                    } else {
+                        Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError))
+                    }
+                }).is_ok() {
+                    return Ok(GenericSize::LengthPercentage(basis_lp));
+                }
+                let sum = CalcNode::parse_calc_size_sum(
+                    context,
+                    input,
+                    AllowedNumericType::NonNegative,
+                    SizeSubstitution::Deferred,
+                )?;
+                Ok(GenericSize::CalcSize(Box::new(GenericCalcSize {
+                    basis: GenericCalcSizeBasis::LengthPercentage(basis_lp),
+                    sum: NonNegative(LengthPercentage::Calc(Box::new(sum))),
+                })))
+            })
+        }) {
+            return Ok(size);
+        }
 
         parse_size_non_length!(Size, input, allow_webkit_fill_available,
                                "auto" => Auto);
@@ -2021,6 +2068,46 @@ impl MaxSize {
         }) {
             return Ok(size);
         }
+        // Non-degenerate keyword-basis calc-size — structured form, mirroring
+        // the Size intercept (no `auto`/`none` bases for max-size).
+        if let Ok(size) = input.try_parse(|input| {
+            input.expect_function_matching("calc-size")?;
+            input.parse_nested_block(|input| {
+                // Numeric bases only — see the Size intercept.
+                // A bare number basis is not valid in calc-size (the spec
+                // tests expect calc-size(0, 0px) rejected): the basis must be
+                // a dimension, percentage, or math function — mirroring the
+                // slice-1 token discipline.
+                if input.try_parse(|i| -> Result<f32, ParseError> { Ok(i.expect_number()?) }).is_ok() {
+                    return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+                }
+                let basis_lp = NonNegativeLengthPercentage::parse_quirky(context, input, AllowQuirks::No)?;
+                input.expect_comma()?;
+                if input.try_parse(|input| {
+                    input.expect_ident_matching("size")?;
+                    if input.is_exhausted() {
+                        Ok(())
+                    } else {
+                        Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError))
+                    }
+                }).is_ok() {
+                    return Ok(GenericMaxSize::LengthPercentage(basis_lp));
+                }
+                let sum = CalcNode::parse_calc_size_sum(
+                    context,
+                    input,
+                    AllowedNumericType::NonNegative,
+                    SizeSubstitution::Deferred,
+                )?;
+                Ok(GenericMaxSize::CalcSize(Box::new(GenericCalcSize {
+                    basis: GenericCalcSizeBasis::LengthPercentage(basis_lp),
+                    sum: NonNegative(LengthPercentage::Calc(Box::new(sum))),
+                })))
+            })
+        }) {
+            return Ok(size);
+        }
+
         parse_size_non_length!(MaxSize, input, allow_webkit_fill_available,
                                "none" => None);
         parse_fit_content_function!(MaxSize, input, context, allow_quirks);
