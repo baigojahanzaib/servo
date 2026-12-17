@@ -1240,6 +1240,15 @@ rule_types_allowed = ["style", "keyframe", "position-try"]
 servo_restyle_damage = "rebuild_box"
 affects = "layout"
 
+[interpolate-size]
+type = "InterpolateSize"
+initial = "computed::InterpolateSize::NumericOnly"
+struct = "box"
+animation_type = "discrete"
+spec = "https://drafts.csswg.org/css-values-5/#interpolate-size"
+servo_restyle_damage = "rebuild_box"
+affects = "layout"
+
 [image-rendering]
 type = "ImageRendering"
 initial = "computed::ImageRendering::Auto"
