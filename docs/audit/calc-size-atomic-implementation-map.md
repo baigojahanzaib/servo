@@ -86,3 +86,50 @@ Per-cluster measurement against the inc-528 oracle after each milestone; the par
 subtests (33) convert at M3; layout mass at M4. Zero-regression gate per standing
 protocol — special attention to the +613 calc-size conversions already banked and the
 width/height/min/max sizing consumers of GenericSize.
+
+## Progress update — M1/M2/M3a/M3b landed (2025-12-17, branch devin/1797480737-calcsize-m1)
+
+Compile-verified in stylo, unpushed-validation pending post-measurement full build:
+
+- **M1**: `size` leaf in specified+computed calc leaf enums; arithmetic-opaque
+  (never merges/resolves numerically); survives compute conversion both directions;
+  replaces the NaN-marker hack in the Deferred substitution path.
+- **M2**: `GenericCalcSizeBasis` + `GenericCalcSize` in generics/length.rs;
+  `CalcSize` variant on both `GenericSize` and `GenericMaxSize` (animation(error));
+  sum stored as a length-percentage whose calc tree carries size leaves — no
+  parallel calc machinery. Layout consumers (sizing.rs, stylo_taffy/convert.rs)
+  have honest automatic-sizing fallbacks — behavior-identical to the previously
+  unparseable forms.
+- **M3a**: non-degenerate keyword-basis calc-size parses structured (Size + MaxSize).
+- **M3b**: bare-sum serialization — a calc tree containing size leaves is never
+  valid standalone, so `contains_size_leaf()` at CalculationRoot elides the calc()
+  wrapper. `calc-size(auto, size + 10px)` round-trips in canonical spec form.
+- **Substitution primitive**: `substitute_size_leaves` tree rewrite landed,
+  not yet wired into compute.
+
+## Newly discovered spec surface (from calc-size-parsing.html close read)
+
+- **`any` is a calc-size basis keyword** (`calc-size(any, 50px)` valid) — not in
+  the original integration design; needs a basis variant.
+- **Nested calc-size bases are valid**: `calc-size(calc-size(any, 30px), size)` —
+  the basis grammar recurses through <length-percentage>.
+- **`sign(size)` and division `size / 2` must work**: canonical serialization
+  `calc-size(fit-content, 30px + (0.5 * size))` — the opaque-leaf arithmetic
+  handling must interoperate with the math-function machinery (sign/abs of
+  unresolved size stays symbolic).
+- Degenerate-basis-validation edge: `calc-size(calc-size(2in, 30px), 25em)` →
+  inner numeric calc-size canonicalizes basis units (`192px`) — substitution
+  fidelity matters even in specified values.
+
+## Remaining milestones (updated)
+
+- **M3c**: compute-time substitution for numeric bases — needs a manual
+  ToComputedValue seam for the concrete sizing types (the derive is field-wise
+  mechanical; substitution is concrete-type knowledge). After it lands, numeric
+  forms switch from parse-time substitution to structured representation,
+  completing the parsing-test conversions. Regression-sensitive: the +170
+  numeric conversions must be re-measured.
+- **M4**: layout-time intrinsic resolution for keyword bases — the mass carrier.
+  After M3c, numeric-basis calc-size can resolve in layout as ordinary calc
+  arithmetic (no intrinsic machinery needed) — a cheap partial conversion of
+  the layout mass is available BEFORE the full intrinsic hook.
