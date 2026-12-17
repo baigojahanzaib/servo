@@ -313,6 +313,18 @@ impl Event {
         legacy_target_override: bool,
         legacy_output_did_listeners_throw: Option<&Cell<bool>>,
     ) -> bool {
+        // Events must never fire on nodes in inactive documents: inactive
+        // documents are inert scaffolding (streaming parse trees, documents
+        // being torn down) whose content must not become script-live before
+        // it is inserted into a live tree — firing load/error/etc there
+        // would execute inline handlers from unsanitized markup.
+        if let Some(node) = target.downcast::<Node>() {
+            let owner_doc = node.owner_doc();
+            if owner_doc.is_inert_scaffolding() || !owner_doc.is_active() {
+                return true;
+            }
+        }
+
         // From <https://html.spec.whatwg.org/multipage/#user-activation-processing-model>:
         // > When a user interaction causes firing of an activation triggering
         // > input event in a Document document, the user agent must perform

@@ -4,6 +4,8 @@
 
 use std::cell::Cell;
 
+use html5ever::buffer_queue::BufferQueue;
+use html5ever::tendril::StrTendril;
 use html5ever::{local_name, ns};
 use js::context::JSContext;
 use js::rust::HandleValue as SafeHandleValue;
@@ -13,6 +15,7 @@ use crate::dom::bindings::codegen::UnionTypes::SanitizerOrSanitizerConfigOrSanit
 use js::conversions::{ConversionResult, FromJSValConvertible};
 use script_bindings::conversions::StringificationBehavior;
 use script_bindings::inheritance::Castable;
+use crate::dom::bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
 use crate::dom::bindings::codegen::GenericBindings::NodeBinding::NodeMethods;
 use crate::dom::node::node::NodeTraits;
 use crate::dom::bindings::error::{Error, Fallible};
@@ -28,6 +31,13 @@ use crate::dom::security::sanitizer::{Sanitizer, SanitizerMember};
 use crate::dom::stream::countqueuingstrategy::extract_size_algorithm;
 use crate::dom::stream::writablestream::{WritableStream, create_writable_stream};
 use crate::dom::stream::writablestreamdefaultcontroller::UnderlyingSinkTypeRef;
+use script_traits::DocumentActivity;
+use crate::dom::document::{Document, HasBrowsingContext, IsHTMLDocument};
+use crate::event_loop::document_loader::DocumentLoader;
+use crate::dom::servoparser::{FragmentContext, ParsingAlgorithm};
+use crate::dom::servoparser::html::Tokenizer as HtmlTokenizer;
+use crate::dom::html::scripting::htmlscriptelement::HTMLScriptElement;
+use crate::dom::iterators::ShadowIncluding;
 
 /// The native underlying sink backing the WritableStream returned by the
 /// streamHTML family of methods:
@@ -42,7 +52,11 @@ use crate::dom::stream::writablestreamdefaultcontroller::UnderlyingSinkTypeRef;
 #[derive(JSTraceable, MallocSizeOf)]
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 pub(crate) struct StreamHTMLSink {
-    /// Markup written so far.
+    /// The persistent fragment parser state, created lazily on first write
+    /// (safe streams only).
+    parser: DomRefCell<Option<StreamingParserState>>,
+    /// Raw markup buffer for unsafe streams, whose script-execution timing
+    /// requires close-time insertion semantics.
     buffer: DomRefCell<DOMString>,
     /// The element providing context for the HTML fragment parser.
     context_element: Dom<Element>,
@@ -61,8 +75,19 @@ pub(crate) struct StreamHTMLSink {
     closed: Cell<bool>,
     /// Whether the stream has errored; further writes and close reject.
     errored: Cell<bool>,
-    /// Whether the buffered content has already been inserted once.
-    flushed: Cell<bool>,
+    /// Scripts inserted so far, in tree order, awaiting close-time execution
+    /// when runScripts is enabled.
+    pending_scripts: DomRefCell<Vec<Dom<HTMLScriptElement>>>,
+}
+
+/// Persistent state of the incremental fragment parser: an html5ever
+/// tokenizer feeding a tree builder whose output accumulates under the html
+/// root of an inert document.
+#[derive(JSTraceable, MallocSizeOf)]
+#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+struct StreamingParserState {
+    document: Dom<Document>,
+    tokenizer: HtmlTokenizer,
 }
 
 impl PartialEq for StreamHTMLSink {
@@ -81,6 +106,7 @@ impl StreamHTMLSink {
         sanitizer: &crate::dom::security::sanitizer::Sanitizer,
     ) -> Self {
         StreamHTMLSink {
+            parser: DomRefCell::new(None),
             buffer: DomRefCell::new(DOMString::new()),
             context_element: Dom::from_ref(context_element),
             parent: Dom::from_ref(parent),
@@ -90,7 +116,7 @@ impl StreamHTMLSink {
             sanitizer: Dom::from_ref(sanitizer),
             closed: Cell::new(false),
             errored: Cell::new(false),
-            flushed: Cell::new(false),
+            pending_scripts: DomRefCell::new(Vec::new()),
         }
     }
 
@@ -105,7 +131,181 @@ impl StreamHTMLSink {
         }
     }
 
-    /// write step: append the chunk to the buffer.
+    /// Lazily create the persistent fragment parser: an inert document and an
+    /// incremental html5ever tokenizer in fragment mode, bound to the context
+    /// element for tokenizer-state decisions.
+    fn ensure_parser(&self, cx: &mut JSContext) {
+        if self.parser.borrow().is_some() {
+            return;
+        }
+        let context_node = self.context_element.upcast::<Node>();
+        let context_document = context_node.owner_doc();
+        let window = context_document.window();
+        let url = context_document.url();
+        let loader = DocumentLoader::new_with_threads(
+            context_document.loader().resource_threads().clone(),
+            Some(url.clone()),
+        );
+        let document = Document::new(
+            cx,
+            &window,
+            HasBrowsingContext::No,
+            Some(url.clone()),
+            context_document.about_base_url(),
+            context_document.origin().clone(),
+            IsHTMLDocument::HTMLDocument,
+            None,
+            None,
+            DocumentActivity::Inactive,
+            loader,
+            None,
+            None,
+            false,
+            true,
+            Some(context_document.insecure_requests_policy()),
+            context_document.has_trustworthy_ancestor_or_current_origin(),
+            context_document.custom_element_reaction_stack(),
+            context_document.creation_sandboxing_flag_set(),
+            context_document.pipeline_id(),
+            context_document.image_cache(),
+        );
+        document.set_quirks_mode(context_document.quirks_mode());
+        document.set_inert_scaffolding();
+        let form = context_node
+            .inclusive_ancestors(ShadowIncluding::No)
+            .find(|element| element.is::<crate::dom::html::htmlformelement::HTMLFormElement>());
+        let fragment_context = FragmentContext {
+            context_elem: context_node,
+            form_elem: form.as_deref(),
+            context_element_allows_scripting: context_document.scripting_enabled(),
+        };
+        let tokenizer = HtmlTokenizer::new(
+            &document,
+            url,
+            Some(fragment_context),
+            ParsingAlgorithm::Fragment,
+        );
+        *self.parser.borrow_mut() = Some(StreamingParserState {
+            document: Dom::from_ref(&document),
+            tokenizer,
+        });
+    }
+
+    /// Move all parsed content accumulated under the inert document's root
+    /// into the live insertion point. Nodes moved out of the parse tree keep
+    /// receiving parser output when still open — the tree builder operates on
+    /// node handles directly — so moving them early is what makes insertion
+    /// progressive: content is visible after each write, and open trailing
+    /// nodes grow in place in the live tree.
+    fn sync_insertions(&self, cx: &mut JSContext) -> Fallible<()> {
+        let Some(root) = ({
+            let parser = self.parser.borrow();
+            parser
+                .as_ref()
+                .and_then(|state| state.document.GetDocumentElement())
+        }) else {
+            return Ok(());
+        };
+        let root_node = root.upcast::<Node>();
+        loop {
+            let Some(child) = root_node.GetFirstChild() else {
+                break;
+            };
+            // Sanitize the subtree in a fragment wrapper, mirroring the
+            // close-time filtering semantics per batch. The fragment MUST be
+            // owned by the inert parse document: using the live context
+            // document here would adopt the unsanitized subtree into an
+            // active document before filtering, making its inline handlers
+            // script-live — the security hole this scaffolding exists to close.
+            let inert_document = root_node.owner_doc();
+            let fragment = DomRoot::upcast::<Node>(DocumentFragment::new(cx, &inert_document));
+            fragment
+                .AppendChild(cx, &child)
+                .expect("Must be able to append child to fragment");
+            self.sanitizer.sanitize(cx, &fragment, self.safe)?;
+
+            let reference = if self.reference_valid() {
+                self.reference_child.as_deref()
+            } else {
+                None
+            };
+            let inserted: Vec<DomRoot<Node>> = fragment.children().collect();
+            for node in &inserted {
+                // Top-level streamed text merges into the trailing text node
+                // at the insertion point — including one that was already in
+                // the target before streaming started — via character data
+                // mutation rather than inserting a sibling, per the spec's
+                // text coalescing rules.
+                if node.is::<crate::dom::text::Text>() {
+                    let preceding = match reference {
+                        Some(reference) => reference.GetPreviousSibling(),
+                        None => self.parent.GetLastChild(),
+                    };
+                    let merge_target = preceding.filter(|p| p.is::<crate::dom::text::Text>());
+                    if let Some(preceding_text) = merge_target {
+                        let data = node
+                            .downcast::<crate::dom::characterdata::CharacterData>()
+                            .expect("text is character data")
+                            .data()
+                            .clone();
+                        preceding_text
+                            .downcast::<crate::dom::characterdata::CharacterData>()
+                            .expect("text is character data")
+                            .append_data(cx, &data);
+                        continue;
+                    }
+                }
+                self.parent.InsertBefore(cx, node, reference)?;
+            }
+            if self.run_scripts {
+                for node in &inserted {
+                    for descendant in node.traverse_preorder(ShadowIncluding::No) {
+                        if let Some(script) = descendant.downcast::<HTMLScriptElement>() {
+                            self.pending_scripts
+                                .borrow_mut()
+                                .push(Dom::from_ref(script));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Insert the buffered markup for an unsafe stream exactly as the
+    /// positional insertion methods would, at most once per terminal event
+    /// sequence; used at close and when a write-time error terminates input.
+    fn insert_buffered_unsafe(&self, cx: &mut JSContext, execute_scripts: bool) -> Fallible<()> {
+        if self.buffer.borrow().str().is_empty() {
+            return Ok(());
+        }
+        let reference = if self.reference_valid() {
+            self.reference_child.as_deref()
+        } else {
+            None
+        };
+        let markup = self.buffer.borrow().clone();
+        let options = ResolvedSanitizerOptions {
+            sanitizer: SanitizerOrSanitizerConfigOrSanitizerPresets::Sanitizer(
+                DomRoot::from_ref(&*self.sanitizer),
+            ),
+        };
+        Sanitizer::filter_and_pre_insert_html(
+            cx,
+            &self.parent,
+            reference,
+            &self.context_element,
+            markup,
+            &options,
+            self.safe,
+            self.run_scripts && execute_scripts,
+        )?;
+        *self.buffer.borrow_mut() = DOMString::new();
+        Ok(())
+    }
+
+    /// write step: convert the chunk, feed it to the persistent tokenizer and
+    /// progressively insert the newly parsed content.
     #[expect(unsafe_code)]
     pub(crate) fn write(
         &self,
@@ -148,61 +348,66 @@ impl StreamHTMLSink {
         // check happens per write, not only at close.
         if !self.reference_valid() {
             self.errored.set(true);
-            // Content written before the displacement would already have been
-            // inserted in a progressive implementation; flush it now.
-            let _ = self.flush(cx);
+            if !self.safe {
+                // Content written before the displacement is inserted
+                // immediately, as it would already have been in a fully
+                // progressive implementation.
+                let _ = self.insert_buffered_unsafe(cx, false);
+            }
             let promise = Promise::new(cx, global);
             promise.reject_error(cx, Error::HierarchyRequest(None));
             return promise;
         }
-        let mut buffer = self.buffer.borrow_mut();
-        let mut accumulated = buffer.str().to_owned();
-        accumulated.push_str(&converted.str());
-        *buffer = DOMString::from(accumulated);
-        Promise::new_resolved(cx, global, ())
+        if !self.safe {
+            // Unsafe streams keep close-time insertion semantics: progressive
+            // visibility of script-bearing content interacts with script
+            // preparation timing in ways that need the full streaming script
+            // machinery (follow-up work). The buffered path reproduces the
+            // positional-insertion behavior exactly.
+            let mut buffer = self.buffer.borrow_mut();
+            let mut accumulated = buffer.str().to_owned();
+            accumulated.push_str(&converted.str());
+            *buffer = DOMString::from(accumulated);
+            return Promise::new_resolved(cx, global, ());
+        }
+        self.ensure_parser(cx);
+        {
+            let parser = self.parser.borrow();
+            let state = parser.as_ref().expect("parser just created");
+            let text = converted.str().to_owned();
+            if !text.is_empty() {
+                let mut queue = BufferQueue::default();
+                queue.push_back(StrTendril::from(text));
+                // The tokenizer suspends when it hits a script end tag,
+                // yielding the script for execution — in inert scaffolding
+                // the script never executes, but the tokenizer MUST be resumed
+                // or the rest of the input never parses (trailing content was
+                // silently dropped behind any stripped script).
+                loop {
+                    use markup5ever::TokenizerResult;
+                    match state.tokenizer.feed(&queue) {
+                        TokenizerResult::Done => break,
+                        // Scripting is suppressed for the inert document —
+                        // resume feeding without executing, mirroring the
+                        // document parser's loop minus preparation.
+                        TokenizerResult::Script(_) => continue,
+                        TokenizerResult::EncodingIndicator(_) => continue,
+                    }
+                }
+            }
+        }
+        let promise = Promise::new(cx, global);
+        match self.sync_insertions(cx) {
+            Ok(()) => promise.resolve_native(cx, &()),
+            Err(error) => {
+                self.errored.set(true);
+                promise.reject_error(cx, error);
+            },
+        }
+        promise
     }
 
-    /// Insert the buffered markup at the tracked insertion point, at most
-    /// once. In a progressive implementation the written content would already
-    /// have been inserted before any displacement; flushing on terminal events
-    /// (close, write-time error) reproduces that end state for the buffered
-    /// phase-1 model. A detached reference falls back to appending, matching
-    /// the position the content would have occupied.
-    fn flush(&self, cx: &mut JSContext) -> Fallible<()> {
-        if self.flushed.get() {
-            return Ok(());
-        }
-        self.flushed.set(true);
-        let reference_detached = !self.reference_valid();
-        let reference = if reference_detached {
-            None
-        } else {
-            self.reference_child.as_deref()
-        };
-        let markup = self.buffer.borrow().clone();
-        if markup.str().is_empty() {
-            return Ok(());
-        }
-        let options = ResolvedSanitizerOptions {
-            sanitizer: SanitizerOrSanitizerConfigOrSanitizerPresets::Sanitizer(
-                DomRoot::from_ref(&*self.sanitizer),
-            ),
-        };
-        Sanitizer::filter_and_pre_insert_html(
-            cx,
-            &self.parent,
-            reference,
-            &self.context_element,
-            markup,
-            &options,
-            self.safe,
-            self.run_scripts,
-        )?;
-        Ok(())
-    }
-
-    /// close step: parse the accumulated markup and insert it at the tracked
-    /// insertion point.
+    /// close step: end the tokenizer and insert the remaining parsed content.
     pub(crate) fn close(&self, cx: &mut JSContext, global: &GlobalScope) -> RootedPromise {
         let promise = Promise::new(cx, global);
         if self.closed.get() {
@@ -211,21 +416,62 @@ impl StreamHTMLSink {
         }
         self.closed.set(true);
 
-        if let Err(error) = self.flush(cx) {
-            promise.reject_error(cx, error);
+        if !self.safe {
+            // Scripts do not execute when the stream errored or the insertion
+            // reference was detached before close, even though the content
+            // itself is still inserted at the fallback position.
+            let execute_scripts = !self.errored.get() && self.reference_valid();
+            if let Err(error) = self.insert_buffered_unsafe(cx, execute_scripts) {
+                promise.reject_error(cx, error);
+                return promise;
+            }
+            if self.errored.get() {
+                promise.reject_error(cx, Error::HierarchyRequest(None));
+            } else {
+                promise.resolve_native(cx, &());
+            }
             return promise;
         }
-        if self.errored.get() {
-            promise.reject_error(cx, Error::HierarchyRequest(None));
-        } else {
+        // Content accepted before any error is always inserted: the parser
+        // tree only contains writes that completed validation, so a final sync
+        // reproduces the pre-displacement end state exactly.
+        if self.parser.borrow().is_some() {
+            {
+                let parser = self.parser.borrow();
+                if let Some(state) = parser.as_ref() {
+                    state.tokenizer.end();
+                }
+            }
+            if let Err(error) = self.sync_insertions(cx) {
+                promise.reject_error(cx, error);
+                return promise;
+            }
+        }
+        if !self.errored.get() {
+            if self.run_scripts {
+                let scripts: Vec<DomRoot<HTMLScriptElement>> = self
+                    .pending_scripts
+                    .borrow()
+                    .iter()
+                    .map(|script| DomRoot::from_ref(&**script))
+                    .collect();
+                for script in scripts {
+                    script.set_already_started(false);
+                    script.set_parser_inserted(false);
+                    script.prepare(cx, None);
+                }
+            }
             promise.resolve_native(cx, &());
+        } else {
+            promise.reject_error(cx, Error::HierarchyRequest(None));
         }
         promise
     }
 
-    /// abort step: drop the buffered markup without inserting.
+    /// abort step: stop parsing; content already inserted stays.
     pub(crate) fn abort(&self, cx: &mut JSContext, global: &GlobalScope) -> RootedPromise {
         self.closed.set(true);
+        self.errored.set(true);
         *self.buffer.borrow_mut() = DOMString::new();
         Promise::new_resolved(cx, global, ())
     }
