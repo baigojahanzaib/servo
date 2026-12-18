@@ -993,7 +993,12 @@ impl HTMLMediaElement {
         self.playback_requested.set(true);
         // Step 1. If the media element's networkState attribute has the value NETWORK_EMPTY, invoke
         // the media element's resource selection algorithm.
-        if self.network_state.get() == NetworkState::Empty {
+        // Feather: also re-run it when no player exists — the dormant-path
+        // early returns above leave networkState at Idle, so the Empty check
+        // alone would never rebuild the deferred player.
+        if self.network_state.get() == NetworkState::Empty ||
+            self.player.borrow().is_none()
+        {
             self.invoke_resource_selection_algorithm(cx);
         }
 
@@ -1819,7 +1824,20 @@ impl HTMLMediaElement {
         }
         self.resource_deferred.set(false);
 
-        if let Err(e) = self.create_media_player(&resource) {
+        // Feather: `preload="none"` elements that have not been asked to play
+        // stay fully dormant — no decoder-backed player, no backend init.
+        // The early return below already avoids fetching the resource; the
+        // player itself is the expensive half (first player construction
+        // force-loads the entire media backend). A later play() re-runs
+        // resource selection (internal_play_steps re-invokes it whenever the
+        // player is absent) and reaches this algorithm again.
+        let player_deferred = matches!(resource, Resource::Url(_)) &&
+            self.Preload() == "none" &&
+            !self.playback_requested.get() &&
+            !self.autoplaying.get();
+        if !player_deferred &&
+            let Err(e) = self.create_media_player(&resource)
+        {
             error!("Create media player error {:?}", e);
             self.resource_selection_algorithm_failure_steps(cx);
             return;
