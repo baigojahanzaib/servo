@@ -812,6 +812,44 @@ impl WebViewDelegate for RunningAppState {
 
         if matches!(status, LoadStatus::Complete | LoadStatus::Stopped) {
             self.maybe_request_screenshot(webview);
+
+            if self.servoshell_preferences.memory_output {
+                // Dump the per-subsystem memory report on every completed load.
+                // Output goes to stderr as machine-greppable `[memreport]` lines,
+                // matching the egl implementation — this is the primary
+                // memory-anatomy measurement interface on desktop platforms.
+                let (callback, receiver) =
+                    servo_base::generic_channel::GenericCallback::new_blocking()
+                        .expect("Could not create channel");
+                self.servo.create_memory_report(callback);
+                std::thread::spawn(move || {
+                    if let Ok(result) = receiver.recv() {
+                        let mut rows: Vec<(String, usize)> = result
+                            .results
+                            .iter()
+                            .flat_map(|r| r.reports.iter())
+                            .map(|r| (r.path.join("/"), r.size))
+                            .collect();
+                        rows.sort_by(|a, b| b.1.cmp(&a.1));
+                        let total: usize = rows.iter().map(|r| r.1).sum();
+                        eprintln!(
+                            "[memreport] === {} rows, total {:.1}MB ===",
+                            rows.len(),
+                            total as f64 / 1_048_576.0
+                        );
+                        for (path, size) in rows.iter().take(120) {
+                            eprintln!(
+                                "[memreport] {:>10.2}MB  {}",
+                                *size as f64 / 1_048_576.0,
+                                path
+                            );
+                        }
+                        eprintln!("[memreport] === end ===");
+                    } else {
+                        eprintln!("[memreport] no result — collector failed");
+                    }
+                });
+            }
         }
     }
 
