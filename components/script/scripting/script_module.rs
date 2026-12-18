@@ -374,6 +374,11 @@ impl ModuleTree {
             // inline modules with static imports execute, and module-heavy
             // production sites complete with full hydration. SERVO_MODULE_STENCIL_OFF
             // remains as an escape hatch back to the direct compile path.
+            #[cfg(not(target_os = "windows"))]
+            if std::env::var("FEATHER_FC_SPIKE").is_ok() {
+                static ONCE: std::sync::Once = std::sync::Once::new();
+                ONCE.call_once(|| fc_module_compile_spike(cx));
+            }
             #[allow(unused_mut)]
             let mut compiled_stencil: Option<Stencil> = None;
             rooted!(&in(cx) let mut module_script = {
@@ -1508,4 +1513,60 @@ impl ResolvedModule {
             specifier_url,
         }
     }
+}
+
+// SPIKE VALIDATION (devin fc-module spike): verify the engine's
+// FrontendContext-variant module compile entry — present in the shipped
+// libmozjs as an exported symbol — produces a valid stencil when invoked
+// off-thread. Extern uses the itanium mangling confirmed via nm on
+// libjs_static.a; ABI reasoning identical to the cx-variant above
+// (already_AddRefed register-return on non-debug unix).
+#[cfg(not(target_os = "windows"))]
+#[expect(unsafe_code)]
+unsafe extern "C" {
+    #[link_name = "_ZN2JS28CompileModuleScriptToStencilEPN2js15FrontendContextERKNS_22ReadOnlyCompileOptionsERNS_10SourceTextIN7mozilla8Utf8UnitEEE"]
+    fn CompileModuleScriptToStencilFC(
+        fc: *mut js::jsapi::JS::FrontendContext,
+        options: *const js::jsapi::JS::ReadOnlyCompileOptions,
+        src_buf: *mut js::jsapi::JS::SourceText<js::jsapi::mozilla::Utf8Unit>,
+    ) -> js::jsapi::already_AddRefed<js::jsapi::JS::Stencil>;
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn fc_module_compile_spike(cx: &mut JSContext) {
+    use js::offthread::FrontendContext;
+    use js::rust::{CompileOptionsWrapper, OwningCompileOptionsWrapper, transform_str_to_source_text};
+    use std::ffi::CString;
+    use std::sync::Arc;
+
+    eprintln!("[fc-spike] starting off-thread module compile validation");
+    let options = CompileOptionsWrapper::new(cx, CString::new("fc-spike.js").unwrap(), 1);
+    let options_ptr = options.ptr as *const js::jsapi::JS::ReadOnlyCompileOptions;
+    let source = Arc::new(
+        "import {x} from './dep.js'; export const y = x + 1; console.log('spike', y);"
+            .to_owned(),
+    );
+    let handle = std::thread::Builder::new()
+        .name("fc-spike".to_owned())
+        .spawn(move || {
+            let fc = FrontendContext::new(None);
+            let wrapper = OwningCompileOptionsWrapper::new_for_fc(&fc, options_ptr);
+            let mut source_text = transform_str_to_source_text(&source);
+            fc.set_stack_quota(8 * 1024 * 1024);
+            let stencil = unsafe {
+                CompileModuleScriptToStencilFC(
+                    *fc,
+                    wrapper.read_only(),
+                    &mut source_text,
+                )
+            };
+            let null = stencil.is_null();
+            eprintln!(
+                "[fc-spike] RESULT stencil_null={} — {}",
+                null,
+                if null { "FAIL: no stencil produced" } else { "VALID STENCIL: engine off-thread module compile WORKS" }
+            );
+        })
+        .expect("spike spawn");
+    let _ = handle.join();
 }
