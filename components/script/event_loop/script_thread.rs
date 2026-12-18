@@ -4810,6 +4810,16 @@ impl ScriptThread {
         if let Some(idx) = idx {
             let (_, context) = self.incomplete_parser_contexts.0.borrow_mut().remove(idx);
 
+            // Documents for non-HTML media types (plain text, images, xml) are
+            // only created inside `process_response_eof` itself — their
+            // servoparser defers `load_document` to EOF. Process the EOF first
+            // so the document exists before we look it up here; otherwise the
+            // iframe resource-timing entry never generates for exactly those
+            // content types.
+            let timing_for_iframe = timing.clone();
+            let eof_for_iframe = eof.clone();
+            context.process_response_eof(cx, eof, timing);
+
             // we need to register an iframe entry to the performance timeline if present
             if let Some(window_proxy) = context
                 .get_document()
@@ -4823,18 +4833,16 @@ impl ScriptThread {
                 );
 
                 // submit_timing will only accept timing that is of type ResourceTimingType::Resource
-                let mut resource_timing = timing.clone();
+                let mut resource_timing = timing_for_iframe;
                 resource_timing.timing_type = ResourceTimingType::Resource;
                 submit_timing(
                     cx,
                     &frame_element.owner_global(),
                     &iframe_ctx,
-                    &eof,
+                    &eof_for_iframe,
                     &resource_timing,
                 );
             }
-
-            context.process_response_eof(cx, eof, timing);
         }
     }
 
