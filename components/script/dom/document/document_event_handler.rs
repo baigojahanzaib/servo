@@ -246,6 +246,11 @@ pub(crate) struct DocumentEventHandler {
     current_cursor: Cell<Option<Cursor>>,
     /// <http://w3c.github.io/touch-events/#dfn-active-touch-point>
     active_touch_points: DomRefCell<Vec<Dom<Touch>>>,
+
+    /// Last frame position per touch pointer id, for computing
+    /// `movementX`/`movementY` on touch-driven pointermove events.
+    #[no_trace]
+    touch_move_positions: DomRefCell<FxHashMap<i32, Point2D<f32, CSSPixel>>>,
     /// Whether the current touch sequence may still generate compatibility mouse events.
     touch_sequence_click_allowed: Cell<bool>,
     /// The active keyboard modifiers for the WebView. This is updated when receiving any input event.
@@ -284,6 +289,7 @@ impl DocumentEventHandler {
             most_recent_mousemove_point: Default::default(),
             current_cursor: Default::default(),
             active_touch_points: Default::default(),
+            touch_move_positions: Default::default(),
             touch_sequence_click_allowed: Cell::new(true),
             active_keyboard_modifiers: Default::default(),
             active_pointer_ids: Default::default(),
@@ -1647,6 +1653,31 @@ impl DocumentEventHandler {
             event.is_cancelable(),
             Some(hit_test_result.point_in_node),
         );
+
+        // movementX/movementY on touch-driven pointermove: the delta from this
+        // pointer's previous position, zero when there was none (or not a move).
+        {
+            let mut positions = self.touch_move_positions.borrow_mut();
+            if matches!(event.event_type, TouchEventType::Move) {
+                let movement = positions
+                    .get(&pointer_id)
+                    .map(|old| hit_test_result.point_in_frame - *old)
+                    .unwrap_or_default()
+                    .to_f64()
+                    .to_point();
+                pointer_event
+                    .upcast::<MouseEvent>()
+                    .set_movement_point(movement);
+            }
+            if matches!(
+                event.event_type,
+                TouchEventType::Up | TouchEventType::Cancel
+            ) {
+                positions.remove(&pointer_id);
+            } else {
+                positions.insert(pointer_id, hit_test_result.point_in_frame);
+            }
+        }
         self.fire_pointer_event(cx, &pointer_event, &pointer_target);
 
         // Process pending pointer capture after firing event, but skip if we just
