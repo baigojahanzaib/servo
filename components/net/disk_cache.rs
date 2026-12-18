@@ -62,8 +62,13 @@ pub struct DiskCache {
     inner: std::sync::Arc<std::sync::Mutex<DiskCacheInner>>,
 }
 
-/// Maximum byte budget for the persistent JS bytecode (`code_cache`) companion table (64 MiB).
-const CODE_CACHE_MAX_SIZE: usize = 64 * 1024 * 1024;
+/// Maximum byte budget for the persistent JS bytecode (`code_cache`) companion table.
+/// Measured reality: one heavy SPA (github-class) produces ~42 MiB of stencil,
+/// so 64 MiB cross-evicts after just 1-2 heavy sites in rotation — defeating
+/// the cache exactly in the multi-site daily-driver usage it exists for.
+/// 256 MiB covers a realistic site rotation; disk is cheap and entries are
+/// correctness-keyed on content validators regardless.
+const CODE_CACHE_MAX_SIZE: usize = 256 * 1024 * 1024;
 
 /// Identifications for sea_query of the cache table.
 enum DiskCacheTable {
