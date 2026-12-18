@@ -156,6 +156,14 @@ impl ScreenshotTaker {
         }
     }
 
+    /// True when any request is waiting for a frame to read back — the point
+    /// where a synchronous pre-render is worthwhile in paint-thread modes.
+    pub(crate) fn has_requests_waiting_on_frame(&self) -> bool {
+        self.requests.borrow().iter().any(|request| {
+            matches!(request.phase, ScreenshotRequestPhase::WaitingOnFrame)
+        })
+    }
+
     pub(crate) fn maybe_take_screenshots(&self, renderer: &Painter) {
         if renderer.has_pending_frames() {
             return;
