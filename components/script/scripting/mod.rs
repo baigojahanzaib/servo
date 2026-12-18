@@ -6,5 +6,6 @@ pub(crate) mod bytecode_cache;
 pub(crate) mod fetching_options;
 pub(crate) mod import_map;
 mod module_loading;
+mod module_source;
 pub(crate) mod script_execution;
 pub(crate) mod script_module;

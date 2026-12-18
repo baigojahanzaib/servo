@@ -13,7 +13,7 @@ use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bytes::{Bytes, BytesMut};
+use bytes::Bytes;
 use encoding_rs::UTF_8;
 use headers::{HeaderMapExt, ReferrerPolicy as ReferrerPolicyHeader};
 use hyper_serde::Serde;
@@ -141,6 +141,7 @@ use crate::scripting::bytecode_cache::{
     MIN_CODE_CACHE_BYTES, build_code_cache_validator, decode_stencil_with_fc,
     response_has_no_store, should_cache_script, spawn_background_stencil_encode,
 };
+use crate::scripting::module_source::into_module_source;
 use crate::scripting::script_execution::{ScriptOptions, fill_compile_options};
 use crate::tasks::task::NonSendTaskBox;
 use crate::unminify::{ScriptSource, unminify_js};
@@ -725,7 +726,7 @@ fn finish_module_load(
 
 struct ModuleContext {
     /// The response body received to date.
-    data: BytesMut,
+    data: Vec<u8>,
     /// The response metadata received to date.
     metadata: Option<Metadata>,
     /// Url and type of the requested module.
@@ -816,9 +817,9 @@ impl FetchResponseListener for ModuleContext {
             workerscope.process_response_for_workerscope(&metadata, &policy_container);
         }
 
-        let response_headers = metadata.headers.clone();
-        let cached_code_metadata = metadata.cached_code_metadata.clone();
-        let final_url = metadata.final_url.clone();
+        let response_headers = metadata.headers;
+        let cached_code_metadata = metadata.cached_code_metadata;
+        let final_url = metadata.final_url;
 
         // Step 2. Let mimeType be the result of extracting a MIME type from response's header list.
         let mime_type: Option<Mime> = metadata.content_type.map(Serde::into_inner).map(Into::into);
@@ -827,8 +828,8 @@ impl FetchResponseListener for ModuleContext {
         let mut module_script = None;
 
         // Step 4. Let referrerPolicy be the result of parsing the `Referrer-Policy` header given response. [REFERRERPOLICY]
-        let referrer_policy = metadata
-            .headers
+        let referrer_policy = response_headers
+            .as_ref()
             .and_then(|headers| headers.typed_get::<ReferrerPolicyHeader>())
             .into();
 
@@ -843,26 +844,22 @@ impl FetchResponseListener for ModuleContext {
         // TODO Step 6. If mimeType's essence is "application/wasm" and moduleType is "javascript-or-wasm", then set
         // moduleScript to the result of creating a WebAssembly module script given bodyBytes, settingsObject, response's URL, and options.
 
-        // Step 7.1 Let sourceText be the result of UTF-8 decoding bodyBytes.
-        let (mut source_text, _) = UTF_8.decode_with_bom_removal(&self.data);
-
+        // Step 7.1: Decode UTF-8 in the consuming branch. JS cache validation
+        // still uses the original response bytes before BOM removal or replacement.
         match (module_type, mime_type) {
             // Step 7.2. If moduleType is "text", then set moduleScript to the result of creating a
             // text module script given sourceText and settingsObject.
             (ModuleType::Text, _) => {
+                let (source_text, _) = UTF_8.decode_with_bom_removal(&self.data);
                 module_script = Some(ModuleTree::create_a_text_module_script(cx, &source_text));
             },
             // Step 7.3. If mimeType is a JavaScript MIME type and moduleType is
             // "javascript-or-wasm", then set moduleScript to the result of creating a JavaScript
             // module script given sourceText, settingsObject, response's URL, and options.
             (ModuleType::JavaScript, Some(mime)) if MimeClassifier::is_javascript(&mime) => {
-                let mut substituted_local = false;
-                if let Some(window) = global.downcast::<Window>() &&
-                    let Some(script_souce) = window.local_script_source()
-                {
-                    substitute_with_local_script(script_souce, &mut source_text, &final_url);
-                    substituted_local = true;
-                }
+                let local_script_dir = global
+                    .downcast::<Window>()
+                    .and_then(|window| window.local_script_source().as_deref());
 
                 let bytecode_plan = {
                     let headers_ref = response_headers.as_ref().map(|serde| &serde.0);
@@ -871,7 +868,7 @@ impl FetchResponseListener for ModuleContext {
                             !servo_config::opts::get().storage_directory.is_none();
                     let eligible = pref!(dom_script_bytecode_cache_enabled) &&
                         persistent_disk_cache_active &&
-                        !substituted_local &&
+                        local_script_dir.is_none() &&
                         self.data.len() >= MIN_CODE_CACHE_BYTES &&
                         matches!(final_url.scheme(), "http" | "https") &&
                         !response_has_no_store(headers_ref);
@@ -932,9 +929,17 @@ impl FetchResponseListener for ModuleContext {
                     }
                 };
 
-                if pref!(js_offthread_module_compile_enabled) &&
-                    !matches!(bytecode_plan, ModuleBytecode::Hit { .. })
-                {
+                let offthread = pref!(js_offthread_module_compile_enabled) &&
+                    !matches!(bytecode_plan, ModuleBytecode::Hit { .. });
+                let mut source_text = if offthread {
+                    Cow::Owned(into_module_source(self.data))
+                } else {
+                    UTF_8.decode_with_bom_removal(&self.data).0
+                };
+                if let Some(directory) = local_script_dir {
+                    substitute_with_local_script(directory, &mut source_text, &final_url);
+                }
+                if offthread {
                     // Off-thread compile fork: compile the module on a worker
                     // thread and complete the load when it finishes. The module
                     // map insertion and pending callbacks run in the completion
@@ -969,7 +974,7 @@ impl FetchResponseListener for ModuleContext {
                     let task_source = global.task_manager().networking_task_source().to_sendable();
                     let url_for_log = final_url.as_str().to_owned();
                     let url_for_task = final_url.clone();
-                    let source_owned = std::sync::Arc::new(source_text.clone().into_owned());
+                    let source_owned = Arc::new(source_text.into_owned());
                     crate::scripting::bytecode_cache::compile_module_to_stencil_offthread_and_cache(
                         compile_options.ptr as *const _,
                         source_owned,
@@ -1018,6 +1023,7 @@ impl FetchResponseListener for ModuleContext {
             // then set moduleScript to the result of creating a CSS module script given sourceText
             // and settingsObject.
             (ModuleType::CSS, Some(mime)) if MimeClassifier::is_css(&mime) => {
+                let (source_text, _) = UTF_8.decode_with_bom_removal(&self.data);
                 module_script = Some(ModuleTree::create_a_css_module_script(
                     cx,
                     &source_text,
@@ -1028,6 +1034,7 @@ impl FetchResponseListener for ModuleContext {
             // Step 7.5. If mimeType is a JSON MIME type and moduleType is "json", then set
             // moduleScript to the result of creating a JSON module script given sourceText and settingsObject.
             (ModuleType::JSON, Some(mime)) if MimeClassifier::is_json(&mime) => {
+                let (source_text, _) = UTF_8.decode_with_bom_removal(&self.data);
                 module_script = Some(ModuleTree::create_a_json_module_script(
                     cx,
                     &source_text,
@@ -1624,7 +1631,7 @@ pub(crate) fn fetch_a_single_module_script(
         .pipeline_id(Some(global.pipeline_id()));
 
     let context = ModuleContext {
-        data: BytesMut::new(),
+        data: Vec::new(),
         metadata: None,
         module_request,
         options,
