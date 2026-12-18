@@ -31,6 +31,9 @@ pub(crate) struct MediaSourceHandle {
     #[no_trace]
     #[ignore_malloc_size_of = "cross-thread shared core, Arc-owned"]
     core: Arc<MediaSourceCore>,
+    /// <https://html.spec.whatwg.org/multipage/#detached> — set when this
+    /// handle object has been transferred away; further transfers must fail.
+    detached: std::cell::Cell<bool>,
 }
 
 impl MediaSourceHandle {
@@ -38,6 +41,7 @@ impl MediaSourceHandle {
         MediaSourceHandle {
             reflector_: Reflector::new(),
             core,
+            detached: std::cell::Cell::new(false),
         }
     }
 
@@ -95,15 +99,27 @@ impl Transferable for MediaSourceHandle {
     type Index = MediaSourceHandleIndex;
     type Data = SerializableMediaSourceHandle;
 
+    fn can_transfer(&self) -> bool {
+        !self.detached.get()
+    }
+
     /// <https://w3c.github.io/media-source/#dom-mediasourcehandle> transfer steps:
     /// the transferred object is a new reference to the same underlying
     /// MediaSource — servo's handles are already thin shells over a shared
     /// core, so transferring is carrying the core id across, like serialization.
     fn transfer(&self, _cx: &mut JSContext) -> Fallible<(MediaSourceHandleId, Self::Data)> {
-        Ok((
+        // <https://html.spec.whatwg.org/multipage/#structuredserializewithtransfer>
+        // Step 5.2: a detached transferable throws "DataCloneError".
+        if self.detached.get() {
+            return Err(crate::dom::bindings::error::Error::DataClone(None));
+        }
+        let data = (
             MediaSourceHandleId::new(),
             SerializableMediaSourceHandle { id: self.core.id },
-        ))
+        );
+        // The transfer unsets this handle's reference: the object is detached.
+        self.detached.set(true);
+        Ok(data)
     }
 
     fn transfer_receive(
