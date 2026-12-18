@@ -4447,7 +4447,6 @@ impl ScriptThread {
                 embedder_traits::InputEvent::Ime(..) |
                 embedder_traits::InputEvent::EditingAction(..)
         );
-        eprintln!("[input-dbg] script recv id={:?}", event.event.id);
         document.event_handler().note_pending_input_event(event);
         if is_discrete {
             document.event_handler().handle_pending_input_events(cx);

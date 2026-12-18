@@ -413,7 +413,6 @@ impl DocumentEventHandler {
             mut coalesced_wheel_event_ids,
             ..
         } = self.take_pending_input_events(cx.no_gc());
-        eprintln!("[input-dbg] handle_pending executing");
 
         let mut input_event_outcomes = Vec::with_capacity(
             pending_input_events.len() +
@@ -485,7 +484,6 @@ impl DocumentEventHandler {
             });
         }
 
-        eprintln!("[input-dbg] outcomes queued: {:?}", input_event_outcomes.iter().map(|o| o.id).collect::<Vec<_>>());
         self.notify_embedder_that_events_were_handled(input_event_outcomes);
     }
 

@@ -261,7 +261,6 @@ impl ConstellationWebView {
             update_hovered_browsing_context(Some(pipeline.browsing_context_id), true);
         }
 
-        eprintln!("[input-dbg] fwd to script: {:?}", std::mem::discriminant(&event.event.event));
         let _ = pipeline
             .event_loop
             .send(ScriptThreadMessage::SendInputEvent(
