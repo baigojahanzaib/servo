@@ -1215,7 +1215,22 @@ pub(crate) async fn http_fetch(
             // in the servoparser step-15 logic), and navigation requests carry an
             // opaque origin when browser-initiated, which would otherwise fail
             // this check unconditionally and zero requestStart/responseStart.
-            if fetch_params.request.mode != RequestMode::Navigate {
+            let is_navigate = fetch_params.request.mode == RequestMode::Navigate;
+            // The timing-allow-failed wipe exists for resource-timing visibility of
+            // cross-origin subresources and for cross-origin redirect chains.
+            // Same-origin-direct navigations must never be wiped: the navigation
+            // timing entry is fully visible to its own document, and navigation
+            // requests carry an opaque origin when browser-initiated, which would
+            // otherwise fail this check unconditionally and zero
+            // requestStart/responseStart. Redirect chains that pass through a
+            // different origin keep the wipe, preserving redirect privacy.
+            let final_origin = fetch_params.request.current_url().origin();
+            let has_cross_origin_redirect = fetch_params
+                .request
+                .url_list
+                .iter()
+                .any(|url| url.url().origin() != final_origin);
+            if !is_navigate || has_cross_origin_redirect {
                 fetch_params.timing_info.inner().mark_timing_check_failed();
             }
         }
