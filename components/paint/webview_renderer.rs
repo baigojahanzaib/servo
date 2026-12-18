@@ -567,7 +567,7 @@ impl WebViewRenderer {
             let hit_results = self.hit_test(render_api, device_point);
             let Some(top_hit) = hit_results.first().cloned() else {
                 warn!("Empty hit test result for wheel event, ignoring.");
-                return false;
+                return (false, None);
             };
             let hit_has_non_passive_wheel = hit_results
                 .iter()
