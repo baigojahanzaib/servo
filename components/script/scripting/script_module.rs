@@ -1547,11 +1547,11 @@ pub(crate) fn fc_module_compile_spike(cx: &mut JSContext) {
         "import {x} from './dep.js'; export const y = x + 1; console.log('spike', y);"
             .to_owned(),
     );
+    let fc = FrontendContext::new(None);
+    let wrapper = OwningCompileOptionsWrapper::new_for_fc(&fc, options_ptr);
     let handle = std::thread::Builder::new()
         .name("fc-spike".to_owned())
         .spawn(move || {
-            let fc = FrontendContext::new(None);
-            let wrapper = OwningCompileOptionsWrapper::new_for_fc(&fc, options_ptr);
             let mut source_text = transform_str_to_source_text(&source);
             fc.set_stack_quota(8 * 1024 * 1024);
             let stencil = unsafe {
