@@ -480,7 +480,6 @@ impl ModuleTree {
     /// compile errors surface through the frontend-error conversion machinery
     /// (they were reported to the FrontendContext, not the runtime), following
     /// the classic-script `from_stencil` precedent.
-    #[cfg(not(target_os = "windows"))]
     #[expect(unsafe_code)]
     fn create_module_script_from_offthread(
         cx: &mut CurrentRealm,
@@ -933,7 +932,6 @@ impl FetchResponseListener for ModuleContext {
                     }
                 };
 
-                #[cfg(not(target_os = "windows"))]
                 if pref!(js_offthread_module_compile_enabled) &&
                     !matches!(bytecode_plan, ModuleBytecode::Hit { .. })
                 {
