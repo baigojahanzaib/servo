@@ -1555,6 +1555,19 @@ impl ParserContext {
 
         self.document = Some(Trusted::new(&*document));
 
+        // The spec performs step 15 of "initialise the document object" (expose
+        // the navigation timing info) when the document is created — before any
+        // content parses — not when the response finishes streaming. Scripts
+        // executing during progressive parse (boot-time telemetry measuring
+        // against `fetchStart` et al.) must already see the values that exist
+        // by then. The EOF path re-sets the timing with the completed values.
+        if let Some(mut timing) = metadata.as_ref().and_then(|meta| meta.timing.clone()) {
+            if self.navigation_params.redirect_taint != RedirectTaint::SameOrigin {
+                timing.redirect_count = 0;
+            }
+            document.set_resource_fetch_timing(timing);
+        }
+
         if document
             .get_current_parser()
             .is_some_and(|parser| parser.aborted.get())
