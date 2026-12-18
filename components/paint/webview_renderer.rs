@@ -424,6 +424,7 @@ impl WebViewRenderer {
         &mut self,
         render_api: &RenderApi,
         event: InputEventAndId,
+        allow_empty_hit_test: bool,
     ) -> bool {
         let event_point = event
             .event
@@ -443,7 +444,7 @@ impl WebViewRenderer {
                     _ => None,
                 }
                 .or_else(|| self.hit_test(render_api, point).into_iter().nth(0));
-                if hit_test_result.is_none() {
+                if hit_test_result.is_none() && !allow_empty_hit_test {
                     warn!("Empty hit test result for input event, ignoring.");
                     return false;
                 }
@@ -497,7 +498,12 @@ impl WebViewRenderer {
     pub(crate) fn flush_pending_mouse_move(&mut self, render_api: &RenderApi) {
         if let Some(event_and_id) = self.pending_mouse_move.take() {
             self.last_mouse_move_dispatch = Some(Instant::now());
-            let _ = self.dispatch_input_event_with_hit_testing(render_api, event_and_id);
+            // A flushed coalesced move must never be dropped: an empty hit
+            // test here would silently lose the event id and wedge any
+            // completion-tracking consumer. Forward it regardless — the
+            // constellation falls back to the focused pipeline, matching
+            // pointer-capture drag semantics.
+            let _ = self.dispatch_input_event_with_hit_testing(render_api, event_and_id, true);
         }
     }
 
@@ -540,7 +546,7 @@ impl WebViewRenderer {
                 self.pending_mouse_move = None;
                 self.last_mouse_move_dispatch = Some(Instant::now());
                 return (
-                    self.dispatch_input_event_with_hit_testing(render_api, event_and_id),
+                    self.dispatch_input_event_with_hit_testing(render_api, event_and_id, false),
                     None,
                 );
             }
@@ -605,7 +611,7 @@ impl WebViewRenderer {
         }
 
         (
-            self.dispatch_input_event_with_hit_testing(render_api, event_and_id),
+            self.dispatch_input_event_with_hit_testing(render_api, event_and_id, false),
             None,
         )
     }
@@ -624,7 +630,7 @@ impl WebViewRenderer {
             id,
         };
 
-        let result = self.dispatch_input_event_with_hit_testing(render_api, input_event_and_id);
+        let result = self.dispatch_input_event_with_hit_testing(render_api, input_event_and_id, false);
 
         // We only post-process events that are actually cancelable. Uncancelable ones
         // are processed immediately and can be ignored once they have been sent to the
