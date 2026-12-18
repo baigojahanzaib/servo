@@ -597,6 +597,7 @@ where
     handle
 }
 
+#[expect(unsafe_code)]
 pub(crate) fn decode_stencil_offthread<F, C, E>(
     options: *const ReadOnlyCompileOptions,
     xdr_bytes: Vec<u8>,
