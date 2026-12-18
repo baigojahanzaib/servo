@@ -32,6 +32,7 @@ use crate::dom::eventtarget::EventTarget;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::promise::Promise;
 use crate::dom::serviceworker::ServiceWorker;
+use crate::dom::serviceworker::serviceworker_manager::serviceworker_enabled;
 use crate::dom::serviceworkerregistration::ServiceWorkerRegistration;
 use crate::dom::types::MessageEvent;
 use crate::dom::{RootedPromise, TracedPromise};
@@ -425,6 +426,21 @@ impl ServiceWorkerContainerMethods<crate::DomTypeHolder> for ServiceWorkerContai
 
         // A: Step 1
         let promise = Promise::new_in_realm(realm);
+
+        // Feather: when service workers cannot run — disabled by pref, or
+        // multiprocess mode where the pipeline-namespace wiring does not
+        // exist — reject immediately. Without this the job never completes
+        // (worker pipeline ids cannot be namespaced) and the promise hangs
+        // forever: the worst possible degradation, since sites that await
+        // registration before booting stall with no signal. A catchable
+        // rejection is the spec-tolerated fallback every no-SW context uses.
+        if !serviceworker_enabled() {
+            promise.reject_error(
+                realm,
+                Error::Type(c"Service workers are not enabled".to_owned()),
+            );
+            return promise;
+        }
         let USVString(ref script_url) = script_url;
 
         // A: Step 3
@@ -560,6 +576,14 @@ impl ServiceWorkerContainerMethods<crate::DomTypeHolder> for ServiceWorkerContai
         // Step 3: Let promise be a new promise.
         let promise = Promise::new_in_realm(realm);
 
+        // Feather: same disabled-fast-path as GetRegistration — an empty
+        // list is the truthful answer, and the manager round-trip hangs.
+        if !serviceworker_enabled() {
+            let empty: Vec<DomRoot<ServiceWorkerRegistration>> = Vec::new();
+            promise.resolve_native(cx, &empty);
+            return promise;
+        }
+
         // Step 2: Let client storage key be the result of running obtain a storage key given client.
         let Some(storage_key) = global.obtain_storage_key() else {
             promise.reject_error(
@@ -604,6 +628,14 @@ impl ServiceWorkerContainerMethods<crate::DomTypeHolder> for ServiceWorkerContai
         // Step 7: Let promise be a new promise.
         // Note: done here so it can be used to handle failure of the below steps.
         let promise = Promise::new_in_realm(realm);
+
+        // Feather: registrations can never exist when the feature is
+        // disabled — resolve undefined immediately rather than parking the
+        // promise on a manager round-trip that never answers (multiprocess).
+        if !serviceworker_enabled() {
+            promise.resolve_native(realm, &());
+            return promise;
+        }
 
         // Step 2: Let client storage key be the result of running obtain a storage key given client.
         let Some(storage_key) = global.obtain_storage_key() else {
