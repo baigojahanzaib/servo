@@ -4820,9 +4820,11 @@ impl ScriptThread {
             let eof_for_iframe = eof.clone();
             context.process_response_eof(cx, eof, timing);
 
-            // we need to register an iframe entry to the performance timeline if present
-            if let Some(window_proxy) = context
-                .get_document()
+            // we need to register an iframe entry to the performance timeline if present.
+            // The parser context is consumed by `process_response_eof`, so the document
+            // is looked up in the now-registered document collection.
+            let document = self.documents.borrow().find_document(id);
+            if let Some(window_proxy) = document
                 .and_then(|document| document.browsing_context()) &&
                 let Some(frame_element) = window_proxy.frame_element()
             {
