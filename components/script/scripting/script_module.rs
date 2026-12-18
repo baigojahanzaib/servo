@@ -1533,6 +1533,7 @@ unsafe extern "C" {
 }
 
 #[cfg(not(target_os = "windows"))]
+#[expect(unsafe_code)]
 pub(crate) fn fc_module_compile_spike(cx: &mut JSContext) {
     use js::offthread::FrontendContext;
     use js::rust::{CompileOptionsWrapper, OwningCompileOptionsWrapper, transform_str_to_source_text};
@@ -1560,7 +1561,7 @@ pub(crate) fn fc_module_compile_spike(cx: &mut JSContext) {
                     &mut source_text,
                 )
             };
-            let null = stencil.is_null();
+            let null = stencil.mRawPtr.is_null();
             eprintln!(
                 "[fc-spike] RESULT stencil_null={} — {}",
                 null,

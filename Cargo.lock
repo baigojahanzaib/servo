@@ -9059,6 +9059,7 @@ dependencies = [
 name = "servo-media"
 version = "0.9.0"
 dependencies = [
+ "data-url",
  "servo-base",
  "servo-media-audio",
  "servo-media-player",
