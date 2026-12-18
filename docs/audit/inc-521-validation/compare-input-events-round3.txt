@@ -1,0 +1,57 @@
+before revision: 71d19f542480893effe6ddb28a698e88d2afefcb
+after revision:  44e5d39023fcac505604f86e57fdd4683798265c
+revision match: NO (expected — cross-commit comparison; comparing by test path + subtest name)
+
+== subtest status counts ==
+  FAIL: before=1998 after=1040 delta=-958
+  PASS: before=1310 after=2268 delta=+958
+  TIMEOUT: before=1 after=1 delta=+0
+  target-range-related messages: before=1484 after=526
+
+== transitions (subtest status before->after) ==
+  FAIL->PASS: 958
+
+== fixes (958) ==
+  FAIL->PASS  /input-events/input-events-get-target-ranges-backspace.tentative.html :: Backspace at "<table><tr><td>cell1</td>{<td>cell2</td>}</tr></table>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-backspace.tentative.html :: Backspace at "<table><tr>{<td>cell1</td>}<td>cell2</td></tr></table>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-backspace.tentative.html :: Backspace at "<table><tr>{<td>cell</td>}</tr></table>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<div>{  <ol><li><br></li></ol>  }</div>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<div>{<ol><li><br></li></ol>}</div>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li><ol><li>[list-item1</li></ol></li></ol><ol><li>list-item2]</li></ol>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li><ol><li>[list-item1</li></ol></li></ol><ul><li>list-item2]</li></ul>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li><ol><li>[list-item1</li></ol><li>list-item2]</li></ol>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li><ol><li>[list-item1</li></ol><li>}list-item2</li></ol>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li><ol><li>[list-item1]</li></ol></li></ol>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li><ol><li>list-item1[</li></ol></li></ol><ol><li>list-item2]</li></ol>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li><ol><li>list-item1[</li></ol></li></ol><ul><li>list-item2]</li></ul>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li><ul><li>[list-item1</li></ul></li></ol><ol><li>list-item2]</li></ol>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li><ul><li>[list-item1</li></ul></li></ol><ul><li>list-item2]</li></ul>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li><ul><li>[list-item1</li></ul><li>list-item2]</li></ol>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li><ul><li>[list-item1</li></ul><li>}list-item2</li></ol>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li><ul><li>[list-item1]</li></ul></li></ol>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li><ul><li>list-item1[</li></ul></li></ol><ol><li>list-item2]</li></ol>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li><ul><li>list-item1[</li></ul></li></ol><ul><li>list-item2]</li></ul>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li>[list-item1</li></ol><ol><li><ol><li>list-item2]</li></ol></li></ol>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li>[list-item1</li></ol><ol><li><ol><li>}list-item2</li></ol></li></ol>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li>[list-item1</li></ol><ol><li><ul><li>list-item2]</li></ul></li></ol>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li>[list-item1</li></ol><ol><li><ul><li>}list-item2</li></ul></li></ol>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li>[list-item1</li></ol><ol><li>list-item2]</li></ol>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li>[list-item1</li></ol><ol><li>}list-item2</li></ol>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li>[list-item1</li></ol><ol><ol><li>list-item2]</li></ol></ol>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li>[list-item1</li></ol><ol><ol><li>}list-item2</li></ol></ol>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li>[list-item1</li></ol><ol><ul><li>list-item2]</li></ul></ol>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li>[list-item1</li></ol><ol><ul><li>}list-item2</li></ul></ol>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li>[list-item1</li></ol><ul><li><ol><li>list-item2]</li></ol></li></ul>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li>[list-item1</li></ol><ul><li><ol><li>}list-item2</li></ol></li></ul>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li>[list-item1</li></ol><ul><li><ul><li>list-item2]</li></ul></li></ul>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li>[list-item1</li></ol><ul><li><ul><li>}list-item2</li></ul></li></ul>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li>[list-item1</li></ol><ul><li>list-item2]</li></ul>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li>[list-item1</li></ol><ul><li>}list-item2</li></ul>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li>[list-item1</li></ol><ul><ol><li>list-item2]</li></ol></ul>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li>[list-item1</li></ol><ul><ol><li>}list-item2</li></ol></ul>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li>[list-item1</li></ol><ul><ul><li>list-item2]</li></ul></ul>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li>[list-item1</li></ol><ul><ul><li>}list-item2</li></ul></ul>"
+  FAIL->PASS  /input-events/input-events-get-target-ranges-deleting-in-list-items.tentative.html?Backspace,ol :: Backspace at "<ol><li>[list-item1</li><li><ol><li>list-item2]</li></ol></li></ol>"
+  ... and 918 more
+
+== regressions (0) ==

@@ -1,0 +1,20 @@
+before revision: 71d19f542480893effe6ddb28a698e88d2afefcb
+after revision:  44e5d39023fcac505604f86e57fdd4683798265c
+revision match: NO (expected — cross-commit comparison; comparing by test path + subtest name)
+
+== subtest status counts ==
+  CRASH: before=0 after=1 delta=+1
+  FAIL: before=382 after=380 delta=-2
+  NOTRUN: before=5 after=5 delta=+0
+  PASS: before=34192 after=34193 delta=+1
+  TIMEOUT: before=3 after=3 delta=+0
+  target-range-related messages: before=0 after=0
+
+== transitions (subtest status before->after) ==
+  FAIL->MISSING: 1
+  harness:FAIL->PASS: 1
+
+== fixes (0) ==
+
+== regressions (1) ==
+  FAIL->MISSING  /selection/selection-direction-on-single-click.html :: direction returns "none" when the selection is collapsed
