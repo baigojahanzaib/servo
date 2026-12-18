@@ -2361,10 +2361,15 @@ impl Painter {
             .unwrap_or(1.)
     }
 
+    /// Returns whether the event was sent onward and, if the webview is
+    /// known, the ids of any coalesced mouse moves overwritten and dropped by
+    /// this event — callers must report those ids as handled since they will
+    /// never be dispatched.
     pub(crate) fn notify_input_event(
         &mut self,
         webview_id: WebViewId,
         event: InputEventAndId,
+        overwritten_ids: &mut Vec<InputEventId>,
     ) -> bool {
         self.webview_renderers
             .get_mut(&webview_id)
@@ -2385,7 +2390,7 @@ impl Painter {
                     _ => {},
                 }
 
-                let sent = webview_renderer.notify_input_event(
+                let (sent, overwritten_move_id) = webview_renderer.notify_input_event(
                     &self.webrender_api,
                     &self.needs_repaint,
                     event,
@@ -2393,6 +2398,7 @@ impl Painter {
                 if webview_renderer.has_pending_mouse_move() {
                     self.refresh_driver.wake_on_next_frame();
                 }
+                overwritten_ids.extend(overwritten_move_id);
                 sent
             })
     }

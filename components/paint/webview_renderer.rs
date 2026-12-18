@@ -518,12 +518,18 @@ impl WebViewRenderer {
         }
     }
 
+    /// Returns whether the event was sent onward, plus the id of any
+    /// previously-coalesced mouse move that this event overwrote. Overwritten
+    /// moves are never dispatched, but their ids must still be reported as
+    /// handled or completion-tracking consumers (webdriver actions) wait on
+    /// them forever — the input bookkeeping requires one outcome per id
+    /// regardless of whether the DOM ever sees the event.
     pub(crate) fn notify_input_event(
         &mut self,
         render_api: &RenderApi,
         repaint_reason: &Cell<RepaintReason>,
         event_and_id: InputEventAndId,
-    ) -> bool {
+    ) -> (bool, Option<InputEventId>) {
         if let InputEvent::MouseMove(move_event) = event_and_id.event &&
             !move_event.is_compatibility_event_for_touch
         {
@@ -533,10 +539,14 @@ impl WebViewRenderer {
             if can_dispatch_now {
                 self.pending_mouse_move = None;
                 self.last_mouse_move_dispatch = Some(Instant::now());
-                return self.dispatch_input_event_with_hit_testing(render_api, event_and_id);
+                return (
+                    self.dispatch_input_event_with_hit_testing(render_api, event_and_id),
+                    None,
+                );
             }
+            let overwritten_id = self.pending_mouse_move.take().map(|event| event.id);
             self.pending_mouse_move = Some(event_and_id);
-            return true;
+            return (true, overwritten_id);
         }
 
         // Preserve strict input ordering: flush any buffered MouseMove before
@@ -544,7 +554,10 @@ impl WebViewRenderer {
         self.flush_pending_mouse_move(render_api);
 
         if let InputEvent::Touch(touch_event) = event_and_id.event {
-            return self.on_touch_event(render_api, repaint_reason, touch_event, event_and_id.id);
+            return (
+                self.on_touch_event(render_api, repaint_reason, touch_event, event_and_id.id),
+                None,
+            );
         }
 
         if let InputEvent::Wheel(wheel_event) = event_and_id.event {
@@ -554,7 +567,7 @@ impl WebViewRenderer {
             let hit_results = self.hit_test(render_api, device_point);
             let Some(top_hit) = hit_results.first().cloned() else {
                 warn!("Empty hit test result for wheel event, ignoring.");
-                return false;
+                return (false, None);
             };
             let hit_has_non_passive_wheel = hit_results
                 .iter()
@@ -574,21 +587,27 @@ impl WebViewRenderer {
                     .insert(event_and_id.id, wheel_event);
             }
 
-            return if let Err(error) = self.embedder_to_constellation_sender.send(
-                EmbedderToConstellationMessage::ForwardInputEvent(
-                    self.id,
-                    event_and_id,
-                    Some(top_hit),
-                ),
-            ) {
-                warn!("Sending event to constellation failed ({error:?}).");
-                false
-            } else {
-                true
-            };
+            return (
+                if let Err(error) = self.embedder_to_constellation_sender.send(
+                    EmbedderToConstellationMessage::ForwardInputEvent(
+                        self.id,
+                        event_and_id,
+                        Some(top_hit),
+                    ),
+                ) {
+                    warn!("Sending event to constellation failed ({error:?}).");
+                    false
+                } else {
+                    true
+                },
+                None,
+            );
         }
 
-        self.dispatch_input_event_with_hit_testing(render_api, event_and_id)
+        (
+            self.dispatch_input_event_with_hit_testing(render_api, event_and_id),
+            None,
+        )
     }
 
     fn send_touch_event(

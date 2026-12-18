@@ -988,12 +988,17 @@ impl Paint {
 
     /// Returning `false` means this is not going to reach the Constellation,
     /// and we need to directly notify the embedder that input event is handled.
-    pub fn notify_input_event(&self, webview_id: WebViewId, event: InputEventAndId) -> bool {
+    pub fn notify_input_event(
+        &self,
+        webview_id: WebViewId,
+        event: InputEventAndId,
+        overwritten_ids: &mut Vec<InputEventId>,
+    ) -> bool {
         if self.shutdown_state() != ShutdownState::NotShuttingDown {
             return false;
         }
         self.painter_mut(webview_id.into())
-            .notify_input_event(webview_id, event)
+            .notify_input_event(webview_id, event, overwritten_ids)
     }
 
     pub fn horizontal_wheel_input_state(

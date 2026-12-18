@@ -669,11 +669,28 @@ impl WebView {
 
         // Events with a `point` first go to `Paint` for hit testing.
         if event.event.point().is_some() {
-            if !servo.paint().notify_input_event(self.id(), event) {
+            let mut overwritten_ids = Vec::new();
+            if !servo
+                .paint()
+                .notify_input_event(self.id(), event, &mut overwritten_ids)
+            {
                 servo.add_pending_handled_input_event(PendingHandledInputEvent {
                     event_id,
                     webview_id,
                 });
+                servo.event_loop_waker().wake();
+            }
+            // Coalesced-away mouse moves are never dispatched, but the input
+            // bookkeeping requires one outcome per id or completion-tracking
+            // consumers (webdriver actions) hang forever.
+            let had_overwritten = !overwritten_ids.is_empty();
+            for overwritten_id in overwritten_ids {
+                servo.add_pending_handled_input_event(PendingHandledInputEvent {
+                    event_id: overwritten_id,
+                    webview_id,
+                });
+            }
+            if had_overwritten {
                 servo.event_loop_waker().wake();
             }
         } else {
