@@ -485,7 +485,7 @@ impl DocumentEventHandler {
             });
         }
 
-        eprintln!("[input-dbg] outcomes queued: {}", input_event_outcomes.len());
+        eprintln!("[input-dbg] outcomes queued: {:?}", input_event_outcomes.iter().map(|o| o.id).collect::<Vec<_>>());
         self.notify_embedder_that_events_were_handled(input_event_outcomes);
     }
 
