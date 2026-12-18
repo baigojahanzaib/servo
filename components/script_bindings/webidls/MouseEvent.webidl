@@ -16,6 +16,8 @@ interface MouseEvent : UIEvent {
     readonly    attribute double           y;
     readonly    attribute double           offsetX;
     readonly    attribute double           offsetY;
+    readonly    attribute double           movementX;
+    readonly    attribute double           movementY;
     readonly    attribute boolean        ctrlKey;
     readonly    attribute boolean        shiftKey;
     readonly    attribute boolean        altKey;
@@ -33,6 +35,8 @@ dictionary MouseEventInit : EventModifierInit {
     double           screenY = 0;
     double           clientX = 0;
     double           clientY = 0;
+    double           movementX = 0;
+    double           movementY = 0;
     short          button = 0;
     unsigned short buttons = 0;
     EventTarget?   relatedTarget = null;

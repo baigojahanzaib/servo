@@ -869,6 +869,15 @@ impl DocumentEventHandler {
             input_event,
         );
 
+        // movementX/movementY: the delta from the previous mousemove position,
+        // zero when there was none. `most_recent_mousemove_point` was already
+        // updated above, so `old_mouse_move_point` holds the prior position.
+        let movement = old_mouse_move_point
+            .map(|old| hit_test_result.point_in_frame - old)
+            .unwrap_or_default()
+            .to_f64();
+        mouse_event.set_movement_point(movement.to_point());
+
         // Send pointermove event before mousemove.
         // If pointer capture is active, retarget the pointer/mouse events to
         // the capture element. Boundary events (pointerover/out/enter/leave)
