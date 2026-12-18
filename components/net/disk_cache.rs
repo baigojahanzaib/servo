@@ -518,7 +518,7 @@ impl DiskCache {
             .columns([DiskCacheTable::Key])
             .from(DiskCacheTable::Table)
             .build_rusqlite(SqliteQueryBuilder);
-        let inner = self.inner.blocking_lock();
+        let inner = self.inner.lock().unwrap();
         let mut statement = inner.db.prepare(query.as_str()).unwrap();
         statement
             .query_map(&*params.as_params(), |row| Ok(row.get_unwrap("key")))
