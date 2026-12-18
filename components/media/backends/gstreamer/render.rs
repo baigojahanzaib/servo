@@ -10,7 +10,7 @@ use malloc_size_of_derive::MallocSizeOf;
 use servo_media_gstreamer_render::Render;
 use servo_media_player::PlayerError;
 use servo_media_player::context::PlayerGLContext;
-use servo_media_player::video::{Buffer, VideoFrame, VideoFrameData};
+use servo_media_player::video::{Buffer, VideoColorRange, VideoColorSpace, VideoFrame, VideoFrameData};
 
 #[cfg(any(
     target_os = "linux",
@@ -231,6 +231,29 @@ impl GStreamerRender {
             let buffer = sample.buffer_owned()?;
             let caps = sample.caps()?;
             let info = gstreamer_video::VideoInfo::from_caps(caps).ok()?;
+            // The caps colorimetry carries the bitstream-signaled conversion
+            // matrix and range (h264 SPS VUI / av1 / vp9 all signal these, and
+            // gstreamer propagates them onto the negotiated caps). Without
+            // threading them through, planar frames are rasterized with a
+            // hardcoded bt601 matrix — visibly red-shifted skin tones on all
+            // bt709 content, which is virtually all modern web video.
+            let colorimetry = info.colorimetry();
+            let color_space = match colorimetry.matrix() {
+                gstreamer_video::VideoColorMatrix::Bt709 => VideoColorSpace::Rec709,
+                gstreamer_video::VideoColorMatrix::Bt601 |
+                gstreamer_video::VideoColorMatrix::Fcc |
+                gstreamer_video::VideoColorMatrix::Smpte240m => VideoColorSpace::Rec601,
+                gstreamer_video::VideoColorMatrix::Bt2020 => VideoColorSpace::Rec2020,
+                // Unknown/RGB: keep the width heuristic default the frame
+                // was constructed with (HD untagged is bt709 in practice).
+                _ => VideoColorSpace::default_for_width(info.width() as i32),
+            };
+            // Range0_255 is full-range; Range16_235 (studio swing) and
+            // anything unknown are treated as limited, the safe default.
+            let color_range = match colorimetry.range() {
+                gstreamer_video::VideoColorRange::Range0_255 => VideoColorRange::Full,
+                _ => VideoColorRange::Limited,
+            };
             let frame = gstreamer_video::VideoFrame::from_buffer_readable(buffer, &info).ok()?;
             let is_nv12 = info.format() == gstreamer_video::VideoFormat::Nv12;
             let bytes_per_pixel = if is_nv12 { 1 } else { 4 }; // NV12 Y plane or BGRA
@@ -252,6 +275,7 @@ impl GStreamerRender {
                     is_nv12,
                 }),
             )
+            .map(|frame| frame.with_colorimetry(color_space, color_range))
         }
     }
 

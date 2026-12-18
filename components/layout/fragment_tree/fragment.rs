@@ -143,6 +143,19 @@ pub(crate) struct TextFragment {
     pub is_empty_for_text_cursor: bool,
 }
 
+/// Planar YCbCr rasterization metadata for video frames: when present the
+/// fragment's `image_key` is the full-resolution R8 luma plane and the frame
+/// must be painted through WebRender's native YUV path with the stream's
+/// signaled conversion matrix — never as a plain image, which renders the
+/// luma plane as a red-channel-only monochrome image.
+#[derive(Clone, Copy, Debug, MallocSizeOf)]
+pub(crate) struct ImageFragmentYuv {
+    pub u_key: ImageKey,
+    pub v_key: ImageKey,
+    pub color_space: webrender_api::YuvColorSpace,
+    pub color_range: webrender_api::ColorRange,
+}
+
 #[derive(MallocSizeOf)]
 pub(crate) struct ImageFragment {
     pub base: BaseFragment,
@@ -152,6 +165,7 @@ pub(crate) struct ImageFragment {
     pub selected_style: SharedStyle,
     pub clip: PhysicalRect<Au>,
     pub image_key: Option<ImageKey>,
+    pub yuv: Option<ImageFragmentYuv>,
     pub showing_broken_image_icon: bool,
     pub url: Option<ServoUrl>,
     pub load_time: Option<CrossProcessInstant>,

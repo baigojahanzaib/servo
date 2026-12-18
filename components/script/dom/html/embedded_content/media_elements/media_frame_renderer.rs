@@ -11,10 +11,10 @@ use paint_api::{CrossProcessPaintApi, ImageUpdate, SerializableImageData};
 use pixels::RasterImage;
 use servo_base::generic_channel::{GenericCallback, GenericSharedMemory};
 use servo_base::id::WebViewId;
-use servo_media::player::video::{VideoFrame, VideoFrameRenderer};
+use servo_media::player::video::{VideoColorRange, VideoColorSpace, VideoFrame, VideoFrameRenderer};
 use webrender_api::{
-    ExternalImageData, ExternalImageId, ExternalImageType, ImageBufferKind, ImageDescriptor,
-    ImageDescriptorFlags, ImageFormat, ImageKey,
+    ColorRange, ExternalImageData, ExternalImageId, ExternalImageType, ImageBufferKind,
+    ImageDescriptor, ImageDescriptorFlags, ImageFormat, ImageKey, YuvColorSpace,
 };
 
 
@@ -297,6 +297,10 @@ impl MediaFrameRenderer {
                 height: image.metadata.height as i32,
                 uv_key: None,
                 v_key: None,
+                // Poster frames are BGRA rasters — the color metadata is
+                // never consulted without chroma planes.
+                color_space: YuvColorSpace::Rec709,
+                color_range: ColorRange::Limited,
             })
         });
     }
@@ -595,6 +599,16 @@ impl VideoFrameRenderer for MediaFrameRenderer {
                 height,
                 uv_key,
                 v_key,
+                color_space: match frame.color_space() {
+                    VideoColorSpace::Rec601 => YuvColorSpace::Rec601,
+                    VideoColorSpace::Rec709 => YuvColorSpace::Rec709,
+                    VideoColorSpace::Rec2020 => YuvColorSpace::Rec2020,
+                    VideoColorSpace::Identity => YuvColorSpace::Identity,
+                },
+                color_range: match frame.color_range() {
+                    VideoColorRange::Limited => ColorRange::Limited,
+                    VideoColorRange::Full => ColorRange::Full,
+                },
             });
 
             self.current_frame_holder
