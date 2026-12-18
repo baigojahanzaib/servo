@@ -57,6 +57,30 @@ unsafe extern "C" {
     ) -> already_AddRefed<RawStencil>;
 }
 
+// Windows MSVC variant: same oversized-return ABI trick as the sec-win36
+// cx-variant shim — forces the memory-return classification MSVC uses for
+// non-trivially-copyable C++ returns. The mangled name was generated with
+// clang --target=x86_64-pc-windows-msvc and cross-validated: the same file
+// reproduces the production-validated cx-variant mangling byte-for-byte, so
+// the FC-variant string is trustworthy by construction.
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct ModuleFcStencilAbiReturn {
+    stencil: already_AddRefed<RawStencil>,
+    _pad: [usize; 2],
+}
+
+#[cfg(target_os = "windows")]
+#[expect(unsafe_code)]
+unsafe extern "C" {
+    #[link_name = "\u{1}?CompileModuleScriptToStencil@JS@@YA?AU?$already_AddRefed@UInitialStencilAndDelazifications@frontend@js@@@@PEAVFrontendContext@js@@AEBVReadOnlyCompileOptions@1@AEAV?$SourceText@TUtf8Unit@mozilla@@@1@@Z"]
+    fn CompileModuleScriptToStencilFCAbi(
+        fc: *mut js::jsapi::JS::FrontendContext,
+        options: *const ReadOnlyCompileOptions,
+        src_buf: *mut js::jsapi::JS::SourceText<js::jsapi::mozilla::Utf8Unit>,
+    ) -> ModuleFcStencilAbiReturn;
+}
+
 
 /// Match `mozjs::offthread::STACK_SIZE`: ~2 MiB minus 2 pages to avoid THP allocation.
 const STACK_SIZE: usize = 2048 * 1024 - 2 * 4096;
@@ -534,7 +558,6 @@ where
 /// thread exactly like the classic path. `on_encoded` fires with the XDR bytes
 /// when caching applies. Unix-only until the windows ABI shim lands; callers
 /// must cfg-gate with an on-thread fallback.
-#[cfg(not(target_os = "windows"))]
 #[expect(unsafe_code)]
 pub(crate) fn compile_module_to_stencil_offthread_and_cache<F, E>(
     options: *const ReadOnlyCompileOptions,
@@ -557,12 +580,20 @@ where
             fc.set_stack_quota(STACK_SIZE);
 
             let mut source_text = transform_str_to_source_text(&source);
+            #[cfg(not(target_os = "windows"))]
             let stencil = unsafe {
                 Stencil::from_raw(CompileModuleScriptToStencilFC(
                     *fc,
                     options.read_only(),
                     &mut source_text,
                 ))
+            };
+            #[cfg(target_os = "windows")]
+            let stencil = unsafe {
+                Stencil::from_raw(
+                    CompileModuleScriptToStencilFCAbi(*fc, options.read_only(), &mut source_text)
+                        .stencil,
+                )
             };
 
             let mut storage = InstantiationStorage::default();
