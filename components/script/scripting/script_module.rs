@@ -473,6 +473,80 @@ impl ModuleTree {
         module
     }
 
+    /// Instantiate a module script from an off-thread compilation result.
+    /// Mirrors the instantiation half of `create_a_javascript_module_script`
+    /// exactly, with two deliberate differences: the instantiation storage is
+    /// the one prepared off-thread (not the nullptr same-thread sentinel), and
+    /// compile errors surface through the frontend-error conversion machinery
+    /// (they were reported to the FrontendContext, not the runtime), following
+    /// the classic-script `from_stencil` precedent.
+    #[cfg(not(target_os = "windows"))]
+    #[expect(unsafe_code)]
+    fn create_module_script_from_offthread(
+        cx: &mut CurrentRealm,
+        compilation_result: js::offthread::CompilationResult,
+        global: &GlobalScope,
+        url: &ServoUrl,
+        options: ScriptFetchOptions,
+    ) -> Rc<ModuleTree> {
+        use js::jsapi::JS::{ConvertFrontendErrorsToRuntimeErrors, HadFrontendErrors};
+
+        let module = Rc::new(ModuleTree::default());
+        let js::offthread::CompilationResult {
+            stencil,
+            mut storage,
+            fc,
+            compile_options,
+        } = compilation_result;
+
+        match stencil {
+            Some(stencil) => {
+                debug_assert!(!stencil.is_null());
+                let instantiate_options = instantiate_options_from(compile_options.read_only() as *const _);
+                rooted!(&in(cx) let module_script = unsafe {
+                    InstantiateModuleStencil(
+                        cx,
+                        &instantiate_options,
+                        *stencil,
+                        storage.as_mut_ptr(),
+                    )
+                });
+                // The compiled stencil must outlive instantiation.
+                drop(stencil);
+
+                if module_script.is_null() {
+                    warn!("fail to instantiate off-thread module stencil of {}", url);
+                    let exception = RethrowError::from_pending_exception(cx);
+                    module.set_parse_error(exception.handle());
+                    return module;
+                }
+
+                let module_script_data = Rc::new(BaseScript::new(url.clone(), options));
+                unsafe {
+                    SetModulePrivate(
+                        module_script.get(),
+                        &PrivateValue(Rc::into_raw(module_script_data) as *const _),
+                    );
+                }
+                module.set_record(module_script.handle());
+            },
+            None => {
+                // Compile failed on the frontend context: convert the frontend
+                // errors onto the runtime so parse-error semantics match the
+                // synchronous path exactly.
+                debug_assert!(unsafe { HadFrontendErrors(*fc) });
+                unsafe {
+                    ConvertFrontendErrorsToRuntimeErrors(unsafe { cx.raw_cx() }, *fc, compile_options.read_only())
+                };
+                let exception = RethrowError::from_pending_exception(cx);
+                module.set_parse_error(exception.handle());
+                return module;
+            },
+        }
+
+        module
+    }
+
     #[expect(unsafe_code)]
     /// <https://html.spec.whatwg.org/multipage/#creating-a-json-module-script>
     fn create_a_json_module_script(
@@ -610,6 +684,46 @@ impl Callback for ModuleHandler {
 }
 
 /// The context required for asynchronously loading an external module script source.
+/// Shared tail of module fetch completion: insert the finished script into
+/// the module map and run pending callbacks. Used by both the synchronous
+/// path and the off-thread compile continuation.
+fn finish_module_load(
+    cx: &mut JSContext,
+    global: &GlobalScope,
+    module_request: ModuleRequest,
+    module_script: Option<Rc<ModuleTree>>,
+) {
+    let callbacks = global.with_module_map(|module_map| {
+        match module_map
+            .safe_borrow_mut(cx)
+            .entry(module_request)
+        {
+            Entry::Occupied(mut entry) => {
+                let old_value = match module_script.as_ref() {
+                    None => entry.remove(),
+                    Some(module_script) => {
+                        entry.insert(ModuleStatus::Loaded(module_script.clone()))
+                    },
+                };
+
+                match old_value {
+                    ModuleStatus::Loaded(_) => None,
+                    ModuleStatus::Fetching(callbacks) => Some(callbacks),
+                }
+            },
+            Entry::Vacant(_) => None,
+        }
+    });
+
+    if let Some(callbacks) = callbacks {
+        for callback in callbacks {
+            (callback)(cx, module_script.clone());
+        }
+    } else {
+        error!("Processing response for a non pending module request");
+    }
+}
+
 struct ModuleContext {
     /// The response body received to date.
     data: BytesMut,
@@ -819,6 +933,77 @@ impl FetchResponseListener for ModuleContext {
                     }
                 };
 
+                #[cfg(not(target_os = "windows"))]
+                if pref!(js_offthread_module_compile_enabled) &&
+                    !matches!(bytecode_plan, ModuleBytecode::Hit { .. })
+                {
+                    // Off-thread compile fork: compile the module on a worker
+                    // thread and complete the load when it finishes. The module
+                    // map insertion and pending callbacks run in the completion
+                    // task instead of inline — semantically transparent because
+                    // module loading is already task-async per spec.
+                    let compile_options = fill_compile_options(
+                        cx,
+                        final_url.as_str(),
+                        ScriptOptions::empty(),
+                        self.introduction_type,
+                        1,
+                    );
+                    let validator = match &bytecode_plan {
+                        ModuleBytecode::Miss { validator } => validator.clone(),
+                        _ => None,
+                    };
+                    let on_encoded = validator.map(|validator| {
+                        let sender = global.resource_threads().clone();
+                        let store_url = final_url.clone();
+                        move |xdr_bytes: Vec<u8>| {
+                            let _ = sender.send(CoreResourceMsg::StoreCachedMetadata {
+                                url: store_url,
+                                validator,
+                                build_id: servo_js_build_id().to_vec(),
+                                data: xdr_bytes,
+                            });
+                        }
+                    });
+                    let module_request = self.module_request.clone();
+                    let fetch_options = self.options;
+                    let trusted_global = crate::dom::bindings::refcounted::Trusted::new(global);
+                    let task_source = global.task_manager().networking_task_source().to_sendable();
+                    let url_for_log = final_url.as_str().to_owned();
+                    let url_for_task = final_url.clone();
+                    let source_owned = std::sync::Arc::new(source_text.clone().into_owned());
+                    crate::scripting::bytecode_cache::compile_module_to_stencil_offthread_and_cache(
+                        compile_options.ptr as *const _,
+                        source_owned,
+                        url_for_log,
+                        on_encoded,
+                        move |result| {
+                            task_source.queue(task!(instantiate_offthread_module: move |cx| {
+                                let global = trusted_global.root();
+                                let mut realm = enter_auto_realm(cx, &*global);
+                                let cx = &mut realm.current_realm();
+                                let module_script = Some(
+                                    ModuleTree::create_module_script_from_offthread(
+                                        cx,
+                                        result,
+                                        &global,
+                                        &url_for_task,
+                                        fetch_options,
+                                    ),
+                                );
+                                finish_module_load(
+                                    cx,
+                                    &global,
+                                    module_request,
+                                    module_script,
+                                );
+                            }));
+                            None
+                        },
+                    );
+                    return;
+                }
+
                 module_script = Some(ModuleTree::create_a_javascript_module_script(
                     cx,
                     source_text,
@@ -855,38 +1040,8 @@ impl FetchResponseListener for ModuleContext {
             _ => {},
         }
 
-        let callbacks = global.with_module_map(|module_map| {
-            match module_map
-                .safe_borrow_mut(cx)
-                .entry(self.module_request.clone())
-            {
-                Entry::Occupied(mut entry) => {
-                    // Step 9. If moduleScript is null, then remove moduleMap[(url, moduleType)];
-                    // otherwise set moduleMap[(url, moduleType)] to moduleScript.
-                    let old_value = match module_script.as_ref() {
-                        None => entry.remove(),
-                        Some(module_script) => {
-                            entry.insert(ModuleStatus::Loaded(module_script.clone()))
-                        },
-                    };
-
-                    match old_value {
-                        ModuleStatus::Loaded(_) => None,
-                        ModuleStatus::Fetching(callbacks) => Some(callbacks),
-                    }
-                },
-                Entry::Vacant(_) => None,
-            }
-        });
-
-        if let Some(callbacks) = callbacks {
-            // Step 10. For each callback of callbacks: run callback given moduleScript.
-            for callback in callbacks {
-                (callback)(cx, module_script.clone());
-            }
-        } else {
-            error!("Processing response for a non pending module request");
-        }
+        // Steps 9-10. Insert into the module map and run pending callbacks.
+        finish_module_load(cx, global, self.module_request.clone(), module_script);
     }
 
     fn process_csp_violations(
