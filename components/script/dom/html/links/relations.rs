@@ -438,6 +438,11 @@ pub(crate) fn follow_hyperlink(
     //         noopener.
     let window = document.window();
 
+    if std::env::var("FEATHER_SWDIAG").is_ok() {
+        eprintln!("[clickdiag] follow_hyperlink entered is_anchor={} has_download={}",
+            subject.is::<HTMLAnchorElement>(),
+            subject.has_attribute(&local_name!("download")));
+    }
     // Feather: <a download> / <area download> — download the hyperlink
     // instead of navigating to it.
     // <https://html.spec.whatwg.org/multipage/#downloading-hyperlinks>

@@ -591,6 +591,9 @@ impl<T: HyperlinkElement + DerivedFrom<Element> + Castable> Activatable for T {
         target: &EventTarget,
     ) {
         let element = self.as_element();
+        if std::env::var("FEATHER_SWDIAG").is_ok() {
+            eprintln!("[clickdiag] activation_behavior tag={:?} trusted={}", element.local_name(), event.IsTrusted());
+        }
 
         // Step 3. If element is an a element, and event's target is an img
         // with an ismap attribute specified:
@@ -643,6 +646,9 @@ impl<T: HyperlinkElement + DerivedFrom<Element> + Castable> Activatable for T {
 
         // Step 7. Otherwise, follow the hyperlink created by element with hyperlinkSuffix
         // set to hyperlinkSuffix and userInvolvement set to userInvolvement.
+        if std::env::var("FEATHER_SWDIAG").is_ok() {
+            eprintln!("[clickdiag] calling follow_hyperlink");
+        }
         follow_hyperlink(cx, element, self.relations(), hyperlink_suffix);
     }
 }
