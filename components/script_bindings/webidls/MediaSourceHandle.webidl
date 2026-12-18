@@ -4,6 +4,6 @@
 
 // https://w3c.github.io/media-source/#dom-mediasourcehandle
 
-[Exposed=(Window,DedicatedWorker), Serializable]
+[Exposed=(Window,DedicatedWorker), Serializable, Transferable]
 interface MediaSourceHandle {
 };

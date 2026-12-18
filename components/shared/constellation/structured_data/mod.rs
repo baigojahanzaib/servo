@@ -91,6 +91,7 @@ impl StructuredSerializedData {
             Transferrable::ReadableStream => is_field_empty(&self.ports),
             Transferrable::WritableStream => is_field_empty(&self.ports),
             Transferrable::TransformStream => is_field_empty(&self.ports),
+            Transferrable::MediaSourceHandle => is_field_empty(&self.media_source_handles),
         }
     }
 

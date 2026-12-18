@@ -36,6 +36,8 @@ pub enum Transferrable {
     WritableStream,
     /// The `TransformStream` interface.
     TransformStream,
+    /// The `MediaSourceHandle` interface.
+    MediaSourceHandle,
 }
 
 #[derive(Debug, Deserialize, MallocSizeOf, Serialize)]
