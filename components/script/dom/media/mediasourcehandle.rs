@@ -13,7 +13,9 @@ use script_bindings::structuredclone::StructuredData;
 use servo_base::id::{MediaSourceHandleId, MediaSourceHandleIndex};
 use servo_constellation_traits::SerializableMediaSourceHandle;
 
+use crate::dom::bindings::error::Fallible;
 use crate::dom::bindings::root::DomRoot;
+use crate::dom::bindings::transferable::Transferable;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::media::core::{MediaSourceCore, lookup_core};
 
@@ -76,6 +78,41 @@ impl Serializable<crate::DomTypeHolder> for MediaSourceHandle {
         // process-global registry. Failure means the owning MediaSource (and
         // every handle) was garbage-collected before deserialization.
         let core = lookup_core(&serialized.id).ok_or(())?;
+        Ok(MediaSourceHandle::new(cx, owner, core))
+    }
+
+    fn serialized_storage<'a>(
+        data: StructuredData<'a, '_>,
+    ) -> &'a mut Option<FxHashMap<MediaSourceHandleId, Self::Data>> {
+        match data {
+            StructuredData::Reader(reader) => &mut reader.media_source_handles,
+            StructuredData::Writer(writer) => &mut writer.media_source_handles,
+        }
+    }
+}
+
+impl Transferable for MediaSourceHandle {
+    type Index = MediaSourceHandleIndex;
+    type Data = SerializableMediaSourceHandle;
+
+    /// <https://w3c.github.io/media-source/#dom-mediasourcehandle> transfer steps:
+    /// the transferred object is a new reference to the same underlying
+    /// MediaSource — servo's handles are already thin shells over a shared
+    /// core, so transferring is carrying the core id across, like serialization.
+    fn transfer(&self, _cx: &mut JSContext) -> Fallible<(MediaSourceHandleId, Self::Data)> {
+        Ok((
+            MediaSourceHandleId::new(),
+            SerializableMediaSourceHandle { id: self.core.id },
+        ))
+    }
+
+    fn transfer_receive(
+        cx: &mut JSContext,
+        owner: &GlobalScope,
+        _id: MediaSourceHandleId,
+        transferred: Self::Data,
+    ) -> Result<DomRoot<Self>, ()> {
+        let core = lookup_core(&transferred.id).ok_or(())?;
         Ok(MediaSourceHandle::new(cx, owner, core))
     }
 

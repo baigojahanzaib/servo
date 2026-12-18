@@ -374,6 +374,7 @@ fn receiver_for_type(
         TransferrableInterface::ReadableStream => receive_object::<ReadableStream>,
         TransferrableInterface::WritableStream => receive_object::<WritableStream>,
         TransferrableInterface::TransformStream => receive_object::<TransformStream>,
+        TransferrableInterface::MediaSourceHandle => receive_object::<MediaSourceHandle>,
     }
 }
 
@@ -518,6 +519,7 @@ fn transfer_for_type(val: TransferrableInterface) -> TransferOperation {
         TransferrableInterface::ReadableStream => try_transfer::<ReadableStream>,
         TransferrableInterface::WritableStream => try_transfer::<WritableStream>,
         TransferrableInterface::TransformStream => try_transfer::<TransformStream>,
+        TransferrableInterface::MediaSourceHandle => try_transfer::<MediaSourceHandle>,
     }
 }
 
