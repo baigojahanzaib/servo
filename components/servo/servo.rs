@@ -667,6 +667,11 @@ impl ServoInner {
                     webview.set_status_text(status_text);
                 }
             },
+            EmbedderMsg::Print(webview_id) => {
+                if let Some(webview) = self.get_webview_handle(webview_id) {
+                    webview.delegate().print_requested(webview);
+                }
+            },
             EmbedderMsg::ChangePageTitle(webview_id, title) => {
                 if let Some(webview) = self.get_webview_handle(webview_id) {
                     webview.set_page_title(title);

@@ -537,6 +537,10 @@ pub enum ClipboardPayload {
 pub enum EmbedderMsg {
     /// A status message to be displayed by the browser chrome.
     Status(WebViewId, Option<String>),
+    /// The page called `window.print()` — the embedder should print the
+    /// webview (e.g. capture to PDF). No pagination or print pipeline is
+    /// implied; what "print" means is the embedder's decision.
+    Print(WebViewId),
     /// Alerts the embedder that the current page has changed its title.
     ChangePageTitle(WebViewId, Option<String>),
     /// Move the window to a point

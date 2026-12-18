@@ -1741,6 +1741,16 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
             .unwrap_or(true)
     }
 
+    /// <https://html.spec.whatwg.org/multipage/#dom-print>
+    fn Print(&self) {
+        // Feather scope note: the spec's print pipeline (beforeprint event,
+        // print media re-layout, paginated rendering, afterprint) does not
+        // exist in the engine. What sites need is the entry point: forward
+        // the request to the embedder, which decides what printing means
+        // (feather captures the rendered viewport to PDF).
+        self.send_to_embedder(EmbedderMsg::Print(self.webview_id()));
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#dom-window-close>
     fn Close(&self, cx: &mut JSContext) {
         // Step 1. Let thisTraversable be this's navigable.
