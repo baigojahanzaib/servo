@@ -714,6 +714,9 @@ impl Painter {
             self.set_needs_repaint(RepaintReason::FrameStart);
         }
 
+        if self.screenshot_taker.has_requests_waiting_on_frame() {
+            self.render_synchronously_for_screenshot(time_profiler_channel);
+        }
         self.screenshot_taker.maybe_take_screenshots(self);
         self.send_pending_paint_metrics_messages_after_composite();
     }
@@ -723,6 +726,42 @@ impl Painter {
     /// blit it into the embedder framebuffer. This preserves the exact
     /// externally visible behavior of direct rendering: after this method
     /// returns, the embedder framebuffer contains the latest frame.
+    /// Synchronously render a frame through the paint thread and consume it
+    /// into the embedder framebuffer, so a screenshot readback in this same
+    /// pass observes current content. In async paint-thread compositing the
+    /// framebuffer otherwise only receives frames whenever a consumption
+    /// happens to land, and a present swap leaves the readable buffer
+    /// undefined — readbacks against it capture blank white. Called only when
+    /// screenshot requests are pending; the blocking rasterization cost is
+    /// acceptable for a user-initiated capture.
+    pub(crate) fn render_synchronously_for_screenshot(&self, time_profiler_channel: &ProfilerChan) {
+        let has_paint_thread = self.paint_thread.borrow().is_some();
+        if !has_paint_thread {
+            return;
+        }
+        let size = self.rendering_context.size2d().to_i32();
+        let epoch_pipelines: Vec<_> = self
+            .webview_renderers
+            .values()
+            .flat_map(|webview_renderer| webview_renderer.pipelines.keys().copied())
+            .map(Into::into)
+            .collect();
+        let reply = time_profile!(
+            ProfilerCategory::Painting,
+            None,
+            time_profiler_channel.clone(),
+            || {
+                self.paint_thread.borrow().as_ref().and_then(|paint_thread| {
+                    paint_thread.render(self.webrender_document, size, epoch_pipelines)
+                })
+            }
+        );
+        if let Some(reply) = reply {
+            *self.last_frame_epochs.borrow_mut() = reply.epochs;
+        }
+        self.consume_paint_thread_frame();
+    }
+
     fn render_on_paint_thread(&mut self, time_profiler_channel: &ProfilerChan) {
         let size = self.rendering_context.size2d().to_i32();
         let epoch_pipelines: Vec<_> = self
