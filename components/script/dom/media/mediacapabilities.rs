@@ -53,14 +53,18 @@ impl MediaCapabilitiesMethods<crate::DomTypeHolder> for MediaCapabilities {
     ) -> Fallible<RootedPromise> {
         let realm = &mut js::realm::CurrentRealm::assert(realm);
         // Step 1. If configuration is not a valid MediaDecodingConfiguration,
-        // throw a TypeError: exactly one of video or audio must be present.
-        if configuration.video.is_some() == configuration.audio.is_some() {
+        // throw a TypeError. A valid configuration has audio, video, or both —
+        // both together is how a combined audio+video decode is described
+        // (adaptive streaming players probe exactly this shape).
+        if configuration.video.is_none() && configuration.audio.is_none() {
             return Err(Error::Type(
-                c"Exactly one of video or audio must be provided".to_owned(),
+                c"At least one of video or audio must be provided".to_owned(),
             ));
         }
 
-        let (content_type, pixel_rate) = if let Some(video) = &configuration.video {
+        let mut content_types = Vec::new();
+        let mut pixel_rate = 0.0;
+        if let Some(video) = &configuration.video {
             // Step 2 (video): required numeric fields must be present and positive.
             if video.width == 0 ||
                 video.height == 0 ||
@@ -71,21 +75,21 @@ impl MediaCapabilitiesMethods<crate::DomTypeHolder> for MediaCapabilities {
                     c"Video width, height, bitrate and framerate must be positive".to_owned(),
                 ));
             }
-            (
-                video.contentType.clone(),
-                video.width as f64 * video.height as f64 * *video.framerate,
-            )
-        } else if let Some(audio) = &configuration.audio {
-            (audio.contentType.clone(), 0.0)
-        } else {
-            unreachable!()
-        };
+            pixel_rate = video.width as f64 * video.height as f64 * *video.framerate;
+            content_types.push(video.contentType.clone());
+        }
+        if let Some(audio) = &configuration.audio {
+            content_types.push(audio.contentType.clone());
+        }
 
         // Step 3. Let supported be the result of checking whether the user
-        // agent can decode the configuration's content type. This reuses the
-        // same backend query that HTMLMediaElement.canPlayType uses, so the
-        // two APIs can never disagree about codec support.
-        let supported = can_play_type_static(&content_type.str()) != SupportsMediaType::No;
+        // agent can decode the configuration's content type — every described
+        // track must be decodable. This reuses the same backend query that
+        // HTMLMediaElement.canPlayType uses, so the two APIs can never
+        // disagree about codec support.
+        let supported = content_types
+            .iter()
+            .all(|content_type| can_play_type_static(&content_type.str()) != SupportsMediaType::No);
 
         // `smooth` estimates whether decode can sustain the content's pixel
         // rate: supported codec within a 4Kp60-class budget. `powerEfficient`
