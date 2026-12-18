@@ -262,6 +262,7 @@ impl ConstellationWebView {
         }
 
         let _ = pipeline
+        eprintln!("[input-dbg] fwd to script: {:?}", event.event.event);
             .event_loop
             .send(ScriptThreadMessage::SendInputEvent(
                 self.webview_id,
