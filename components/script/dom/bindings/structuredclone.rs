@@ -135,6 +135,7 @@ impl From<TransferrableInterface> for StructuredCloneTags {
             TransferrableInterface::ReadableStream => StructuredCloneTags::ReadableStream,
             TransferrableInterface::WritableStream => StructuredCloneTags::WritableStream,
             TransferrableInterface::TransformStream => StructuredCloneTags::TransformStream,
+            TransferrableInterface::MediaSourceHandle => StructuredCloneTags::MediaSourceHandle,
         }
     }
 }
@@ -598,6 +599,7 @@ unsafe fn can_transfer_for_type(
             TransferrableInterface::ReadableStream => can_transfer::<ReadableStream>(cx, obj),
             TransferrableInterface::WritableStream => can_transfer::<WritableStream>(cx, obj),
             TransferrableInterface::TransformStream => can_transfer::<TransformStream>(cx, obj),
+            TransferrableInterface::MediaSourceHandle => can_transfer::<MediaSourceHandle>(cx, obj),
         }
     }
 }
