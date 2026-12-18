@@ -663,6 +663,16 @@ impl<'dom> NodeExt<'dom> for ServoLayoutNode<'dom> {
         Some((
             VideoInfo {
                 image_key: data.current_frame.map(|frame| frame.image_key),
+                uv_key: data.current_frame.and_then(|frame| frame.uv_key),
+                v_key: data.current_frame.and_then(|frame| frame.v_key),
+                color_space: data
+                    .current_frame
+                    .map(|frame| frame.color_space)
+                    .unwrap_or(webrender_api::YuvColorSpace::Rec709),
+                color_range: data
+                    .current_frame
+                    .map(|frame| frame.color_range)
+                    .unwrap_or(webrender_api::ColorRange::Limited),
                 poster_or_src_url: data.poster_or_src_url,
             },
             natural_size,

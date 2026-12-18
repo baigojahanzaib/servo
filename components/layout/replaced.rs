@@ -147,6 +147,13 @@ pub(crate) struct ImageInfo {
 #[derive(Debug, MallocSizeOf)]
 pub(crate) struct VideoInfo {
     pub image_key: Option<ImageKey>,
+    /// The half-resolution R8 chroma planes for planar video frames. When
+    /// both are present the frame rasterizes through WebRender's native
+    /// PlanarYCbCr path instead of as a plain (luma-only) image.
+    pub uv_key: Option<ImageKey>,
+    pub v_key: Option<ImageKey>,
+    pub color_space: webrender_api::YuvColorSpace,
+    pub color_range: webrender_api::ColorRange,
     pub poster_or_src_url: Option<ServoUrl>,
 }
 
@@ -548,6 +555,7 @@ impl ReplacedContents {
                             style: style.clone().into(),
                             selected_style: self.selected_style.clone(),
                             clip,
+                            yuv: None,
                             image_key: Some(image_key),
                             showing_broken_image_icon: image_info.showing_broken_image_icon,
                             url: image_info.url.clone(),
@@ -562,6 +570,15 @@ impl ReplacedContents {
                 .into_iter()
                 .collect(),
             ReplacedContentKind::Video(video_info) => {
+                let yuv = match (video_info.uv_key, video_info.v_key) {
+                    (Some(u_key), Some(v_key)) => Some(crate::fragment_tree::ImageFragmentYuv {
+                        u_key,
+                        v_key,
+                        color_space: video_info.color_space,
+                        color_range: video_info.color_range,
+                    }),
+                    _ => None,
+                };
                 vec![FragmentAndLogicalRect::new(
                     Fragment::Image(Arc::new(ImageFragment {
                         base,
@@ -569,6 +586,7 @@ impl ReplacedContents {
                         selected_style: self.selected_style.clone(),
                         clip,
                         image_key: video_info.image_key,
+                        yuv,
                         showing_broken_image_icon: false,
                         url: video_info.poster_or_src_url.clone(),
                         load_time: None,
@@ -621,6 +639,7 @@ impl ReplacedContents {
                         style: style.clone().into(),
                         selected_style: self.selected_style.clone(),
                         clip,
+                        yuv: None,
                         image_key: Some(image_key),
                         showing_broken_image_icon: false,
                         url: None,
@@ -679,6 +698,7 @@ impl ReplacedContents {
                                 style: style.clone().into(),
                                 selected_style: self.selected_style.clone(),
                                 clip,
+                                yuv: None,
                                 image_key: Some(image_key),
                                 showing_broken_image_icon: false,
                                 url: None,

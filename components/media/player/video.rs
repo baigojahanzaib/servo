@@ -49,11 +49,45 @@ impl Drop for FrameGuard {
     }
 }
 
+/// The YCbCr color conversion matrix a planar video frame must be
+/// rasterized with. Mirrors webrender's `YuvColorSpace` one-to-one but is
+/// defined here so the media crate stays independent of webrender.
+#[derive(Clone, Copy, Debug, Eq, Hash, MallocSizeOf, PartialEq)]
+pub enum VideoColorSpace {
+    Rec601,
+    Rec709,
+    Rec2020,
+    Identity,
+}
+
+/// Studio-swing (limited) vs full-range luma/chroma, mirroring webrender's
+/// `ColorRange`.
+#[derive(Clone, Copy, Debug, Eq, Hash, MallocSizeOf, PartialEq)]
+pub enum VideoColorRange {
+    Limited,
+    Full,
+}
+
+impl VideoColorSpace {
+    /// The untagged-content fallback: HD is bt709 essentially always,
+    /// sub-720 legacy is bt601-ish — the same heuristic the macOS import
+    /// path applies when the matrix is unknown.
+    pub fn default_for_width(width: i32) -> Self {
+        if width >= 720 {
+            VideoColorSpace::Rec709
+        } else {
+            VideoColorSpace::Rec601
+        }
+    }
+}
+
 #[derive(Clone, MallocSizeOf)]
 pub struct VideoFrame {
     width: i32,
     height: i32,
     data: VideoFrameData,
+    color_space: VideoColorSpace,
+    color_range: VideoColorRange,
     #[ignore_malloc_size_of = "Difficult"]
     _buffer: Arc<dyn Buffer>,
     #[ignore_malloc_size_of = "Difficult"]
@@ -72,9 +106,33 @@ impl VideoFrame {
             width,
             height,
             data,
+            // Untagged fallback until the backend reports the caps
+            // colorimetry: HD content is bt709 essentially always, sub-720
+            // legacy is bt601-ish — the same heuristic the macOS import
+            // path uses for unknown matrices. Video on the modern web is
+            // bt709 limited almost universally, so this default only ever
+            // applies to streams with genuinely missing metadata.
+            color_space: VideoColorSpace::default_for_width(width),
+            color_range: VideoColorRange::Limited,
             _buffer: buffer,
             _guard: Arc::new(FrameGuard::new(bytes)),
         })
+    }
+
+    /// Override the color conversion metadata with values parsed from the
+    /// stream's caps/bitstream signaling (see the gstreamer backend).
+    pub fn with_colorimetry(mut self, color_space: VideoColorSpace, color_range: VideoColorRange) -> Self {
+        self.color_space = color_space;
+        self.color_range = color_range;
+        self
+    }
+
+    pub fn color_space(&self) -> VideoColorSpace {
+        self.color_space
+    }
+
+    pub fn color_range(&self) -> VideoColorRange {
+        self.color_range
     }
 
     pub fn get_width(&self) -> i32 {

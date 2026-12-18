@@ -1016,14 +1016,32 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
         let common = self.common_properties(state, clip, &style);
 
         if let Some(image_key) = fragment.image_key {
-            self.wr().push_image(
-                &common,
-                rect,
-                image_rendering,
-                wr::AlphaType::PremultipliedAlpha,
-                image_key,
-                wr::ColorF::WHITE,
-            );
+            if let Some(yuv) = fragment.yuv {
+                // Planar video frame: WebRender's native YUV rasterization
+                // composites the luma plane with the half-resolution chroma
+                // planes using the stream's signaled conversion matrix and
+                // range. Painting the bare luma key as a plain image instead
+                // renders video as a red-channel-only monochrome image (the
+                // "red-shift" defect) — R8 textures sample as (r, 0, 0, 1).
+                self.wr().push_yuv_image(
+                    &common,
+                    rect,
+                    wr::YuvData::PlanarYCbCr(image_key, yuv.u_key, yuv.v_key),
+                    wr::ColorDepth::Color8,
+                    yuv.color_space,
+                    yuv.color_range,
+                    image_rendering,
+                );
+            } else {
+                self.wr().push_image(
+                    &common,
+                    rect,
+                    image_rendering,
+                    wr::AlphaType::PremultipliedAlpha,
+                    image_key,
+                    wr::ColorF::WHITE,
+                );
+            }
 
             if self
                 .paint_timing_handler

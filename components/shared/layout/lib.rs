@@ -269,6 +269,12 @@ pub struct MediaFrame {
     pub uv_key: Option<webrender_api::ImageKey>,
     /// The half-resolution R8 Cr plane for planar YCbCr frames (see `uv_key`).
     pub v_key: Option<webrender_api::ImageKey>,
+    /// The YCbCr conversion matrix planar frames must be rasterized with,
+    /// from the stream's caps/bitstream colorimetry signaling. Meaningless
+    /// for BGRA frames.
+    pub color_space: webrender_api::YuvColorSpace,
+    /// Studio-swing (limited) vs full-range luma/chroma.
+    pub color_range: webrender_api::ColorRange,
 }
 
 pub struct MediaMetadata {

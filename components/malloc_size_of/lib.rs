@@ -1482,6 +1482,8 @@ malloc_size_of_is_webrender_malloc_size_of!(webrender_api::GlyphInstance);
 malloc_size_of_is_webrender_malloc_size_of!(webrender_api::GradientStop);
 malloc_size_of_is_webrender_malloc_size_of!(webrender_api::ImageKey);
 malloc_size_of_is_webrender_malloc_size_of!(webrender_api::ImageRendering);
+malloc_size_of_is_webrender_malloc_size_of!(webrender_api::YuvColorSpace);
+malloc_size_of_is_webrender_malloc_size_of!(webrender_api::ColorRange);
 malloc_size_of_is_webrender_malloc_size_of!(webrender_api::LineStyle);
 malloc_size_of_is_webrender_malloc_size_of!(webrender_api::MixBlendMode);
 malloc_size_of_is_webrender_malloc_size_of!(webrender_api::NormalBorder);
