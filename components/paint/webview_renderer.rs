@@ -544,7 +544,7 @@ impl WebViewRenderer {
                     None,
                 );
             }
-            let overwritten_id = self.pending_mouse_move.take().map(|event| event.event.id);
+            let overwritten_id = self.pending_mouse_move.take().map(|event| event.id);
             self.pending_mouse_move = Some(event_and_id);
             return (true, overwritten_id);
         }
