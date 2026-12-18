@@ -683,13 +683,14 @@ impl WebView {
             // Coalesced-away mouse moves are never dispatched, but the input
             // bookkeeping requires one outcome per id or completion-tracking
             // consumers (webdriver actions) hang forever.
+            let had_overwritten = !overwritten_ids.is_empty();
             for overwritten_id in overwritten_ids {
                 servo.add_pending_handled_input_event(PendingHandledInputEvent {
                     event_id: overwritten_id,
                     webview_id,
                 });
             }
-            if !overwritten_ids.is_empty() {
+            if had_overwritten {
                 servo.event_loop_waker().wake();
             }
         } else {
