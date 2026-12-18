@@ -144,8 +144,29 @@ impl PerformanceResourceTiming {
         cx: &mut JSContext,
         live: impl FnOnce(&ResourceFetchTiming) -> Option<CrossProcessInstant>,
     ) -> DOMHighResTimeStamp {
+        self.to_dom_high_res_time_stamp_filtered(cx, false, live)
+    }
+
+    /// Like [`Self::to_dom_high_res_time_stamp_from_timing_source`], but when
+    /// `tao_protected` is set, snapshot (resource) entries whose fetch failed
+    /// the timing-allow check report zero. Navigation timing read through the
+    /// owning document always sees the real values — the check is recorded
+    /// non-destructively in the shared timing struct precisely so that this
+    /// boundary can apply the correct visibility per consumer.
+    fn to_dom_high_res_time_stamp_filtered(
+        &self,
+        cx: &mut JSContext,
+        tao_protected: bool,
+        live: impl FnOnce(&ResourceFetchTiming) -> Option<CrossProcessInstant>,
+    ) -> DOMHighResTimeStamp {
         let instant = match &self.timing {
-            TimingSource::Snapshot(resource_timing) => live(resource_timing),
+            TimingSource::Snapshot(resource_timing) => {
+                if tao_protected && !resource_timing.timing_check_passed {
+                    None
+                } else {
+                    live(resource_timing)
+                }
+            },
             TimingSource::Document(document) => {
                 document.resource_fetch_timing().as_ref().and_then(live)
             },
@@ -182,7 +203,7 @@ impl PerformanceResourceTimingMethods<crate::DomTypeHolder> for PerformanceResou
 
     /// <https://w3c.github.io/resource-timing/#dom-performanceresourcetiming-domainlookupstart>
     fn DomainLookupStart(&self, cx: &mut JSContext) -> DOMHighResTimeStamp {
-        self.to_dom_high_res_time_stamp_from_timing_source(cx, |timing| {
+        self.to_dom_high_res_time_stamp_filtered(cx, true, |timing| {
             timing
                 .final_connection_timing_info
                 .as_ref()
@@ -197,7 +218,7 @@ impl PerformanceResourceTimingMethods<crate::DomTypeHolder> for PerformanceResou
 
     /// <https://w3c.github.io/resource-timing/#dom-performanceresourcetiming-secureconnectionstart>
     fn SecureConnectionStart(&self, cx: &mut JSContext) -> DOMHighResTimeStamp {
-        self.to_dom_high_res_time_stamp_from_timing_source(cx, |timing| {
+        self.to_dom_high_res_time_stamp_filtered(cx, true, |timing| {
             timing
                 .final_connection_timing_info
                 .as_ref()
@@ -222,22 +243,22 @@ impl PerformanceResourceTimingMethods<crate::DomTypeHolder> for PerformanceResou
 
     /// <https://w3c.github.io/resource-timing/#dom-performanceresourcetiming-requeststart>
     fn RequestStart(&self, cx: &mut JSContext) -> DOMHighResTimeStamp {
-        self.to_dom_high_res_time_stamp_from_timing_source(cx, |timing| timing.request_start)
+        self.to_dom_high_res_time_stamp_filtered(cx, true, |timing| timing.request_start)
     }
 
     /// <https://w3c.github.io/resource-timing/#dom-performanceresourcetiming-redirectstart>
     fn RedirectStart(&self, cx: &mut JSContext) -> DOMHighResTimeStamp {
-        self.to_dom_high_res_time_stamp_from_timing_source(cx, |timing| timing.redirect_start)
+        self.to_dom_high_res_time_stamp_filtered(cx, true, |timing| timing.redirect_start)
     }
 
     /// <https://w3c.github.io/resource-timing/#dom-performanceresourcetiming-redirectend>
     fn RedirectEnd(&self, cx: &mut JSContext) -> DOMHighResTimeStamp {
-        self.to_dom_high_res_time_stamp_from_timing_source(cx, |timing| timing.redirect_end)
+        self.to_dom_high_res_time_stamp_filtered(cx, true, |timing| timing.redirect_end)
     }
 
     /// <https://w3c.github.io/resource-timing/#dom-performanceresourcetiming-responsestart>
     fn ResponseStart(&self, cx: &mut JSContext) -> DOMHighResTimeStamp {
-        self.to_dom_high_res_time_stamp_from_timing_source(cx, |timing| timing.response_start)
+        self.to_dom_high_res_time_stamp_filtered(cx, true, |timing| timing.response_start)
     }
 
     /// <https://w3c.github.io/resource-timing/#dom-performanceresourcetiming-fetchstart>
@@ -247,7 +268,7 @@ impl PerformanceResourceTimingMethods<crate::DomTypeHolder> for PerformanceResou
 
     /// <https://w3c.github.io/resource-timing/#dom-performanceresourcetiming-connectstart>
     fn ConnectStart(&self, cx: &mut JSContext) -> DOMHighResTimeStamp {
-        self.to_dom_high_res_time_stamp_from_timing_source(cx, |timing| {
+        self.to_dom_high_res_time_stamp_filtered(cx, true, |timing| {
             timing
                 .final_connection_timing_info
                 .as_ref()
@@ -257,7 +278,7 @@ impl PerformanceResourceTimingMethods<crate::DomTypeHolder> for PerformanceResou
 
     /// <https://w3c.github.io/resource-timing/#dom-performanceresourcetiming-connectend>
     fn ConnectEnd(&self, cx: &mut JSContext) -> DOMHighResTimeStamp {
-        self.to_dom_high_res_time_stamp_from_timing_source(cx, |timing| {
+        self.to_dom_high_res_time_stamp_filtered(cx, true, |timing| {
             timing
                 .final_connection_timing_info
                 .as_ref()

@@ -181,16 +181,13 @@ impl ResourceFetchTiming {
     }
 
     pub fn mark_timing_check_failed(&mut self) {
+        // Non-destructive: keep the measurements and only record the failure.
+        // Visibility filtering happens at the reporting boundary — resource
+        // timing snapshot entries report zero for TAO-protected fields, while
+        // the navigation timing entry of the fetch's own document always sees
+        // full timing (navigation requests often carry opaque origins and
+        // would otherwise lose requestStart/responseStart unconditionally).
         self.timing_check_passed = false;
-        if let Some(connection_timing_info) = &mut self.final_connection_timing_info {
-            connection_timing_info.domain_lookup_start_time = None;
-            connection_timing_info.connection_start_time = None;
-            connection_timing_info.connection_end_time = None;
-        }
-        self.redirect_count = 0;
-        self.request_start = None;
-        self.response_start = None;
-        self.redirect_start = None;
     }
 }
 
