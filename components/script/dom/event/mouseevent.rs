@@ -84,6 +84,13 @@ pub(crate) struct MouseEvent {
 
     #[no_trace]
     point_in_target: Cell<Option<Point2D<f32, CSSPixel>>>,
+
+    /// The delta between this event's position and the previous mousemove's,
+    /// in CSS pixels. Zero for non-move events and the first move.
+    ///
+    /// See: <https://w3c.github.io/pointerevents/#dom-mouseevent-movementx>
+    #[no_trace]
+    movement_point: Cell<Point2D<f64, CSSPixel>>,
 }
 
 impl MouseEvent {
@@ -97,6 +104,7 @@ impl MouseEvent {
             button: Cell::new(MouseButton::Primary),
             buttons: Cell::new(MouseButtons::empty()),
             point_in_target: Cell::new(None),
+            movement_point: Cell::new(Default::default()),
         }
     }
 
@@ -275,6 +283,10 @@ impl MouseEvent {
         mouse_event
     }
 
+    pub(crate) fn set_movement_point(&self, movement: Point2D<f64, CSSPixel>) {
+        self.movement_point.set(movement);
+    }
+
     /// Create a [MouseEvent] triggered by the embedder.
     ///
     /// <https://w3c.github.io/pointerevents/#create-a-cancelable-mouseevent>
@@ -383,6 +395,9 @@ impl MouseEvent {
             &[],  // coalesced_events
             &[],  // predicted_events
         );
+        pointer_event
+            .upcast::<MouseEvent>()
+            .set_movement_point(self.movement_point.get());
 
         pointer_event.upcast::<Event>().set_composed(composed);
 
@@ -509,6 +524,7 @@ impl MouseEventMethods<crate::DomTypeHolder> for MouseEvent {
             init.relatedTarget.as_deref(),
             None,
         );
+        event.set_movement_point(Point2D::new(*init.movementX, *init.movementY));
         event
             .upcast::<Event>()
             .set_composed(init.parent.parent.parent.composed);
@@ -622,6 +638,14 @@ impl MouseEventMethods<crate::DomTypeHolder> for MouseEvent {
     }
 
     /// <https://w3c.github.io/pointerevents/#dom-mouseevent-ctrlkey>
+    fn MovementX(&self) -> Finite<f64> {
+        Finite::wrap(self.movement_point.get().x)
+    }
+
+    fn MovementY(&self) -> Finite<f64> {
+        Finite::wrap(self.movement_point.get().y)
+    }
+
     fn CtrlKey(&self) -> bool {
         self.modifiers.get().contains(Modifiers::CONTROL)
     }
