@@ -35,6 +35,29 @@ use sha2::{Digest, Sha256};
 
 use crate::scripting::script_execution::ScriptOptions;
 
+// Off-thread MODULE compilation entry: the engine ships the
+// FrontendContext-variant of `JS::CompileModuleScriptToStencil` as an
+// exported public symbol (verified via nm on libjs_static — spike validated
+// end-to-end producing a valid stencil). No `_C` glue shim exists for it in
+// mozjs — unlike the global-script variant — but the ABI is identical to the
+// cx-variant already bound directly in script_module.rs (already_AddRefed is
+// register-returned on non-debug unix), so a direct extern declaration is
+// correct here. Itanium mangling, utf8 variant.
+// Windows: the MSVC return-ABI mismatch applies exactly as for the cx-variant
+// (sec-win36) — the shim for it is follow-up work; windows callers must use
+// the on-thread fallback until it lands.
+#[cfg(not(target_os = "windows"))]
+#[expect(unsafe_code)]
+unsafe extern "C" {
+    #[link_name = "_ZN2JS28CompileModuleScriptToStencilEPN2js15FrontendContextERKNS_22ReadOnlyCompileOptionsERNS_10SourceTextIN7mozilla8Utf8UnitEEE"]
+    fn CompileModuleScriptToStencilFC(
+        fc: *mut js::jsapi::JS::FrontendContext,
+        options: *const ReadOnlyCompileOptions,
+        src_buf: *mut js::jsapi::JS::SourceText<js::jsapi::mozilla::Utf8Unit>,
+    ) -> already_AddRefed<RawStencil>;
+}
+
+
 /// Match `mozjs::offthread::STACK_SIZE`: ~2 MiB minus 2 pages to avoid THP allocation.
 const STACK_SIZE: usize = 2048 * 1024 - 2 * 4096;
 
@@ -503,6 +526,78 @@ where
 /// build-ID mismatch).
 #[expect(unsafe_code)]
 #[expect(clippy::too_many_arguments)]
+/// Off-thread MODULE compilation, mirroring [`compile_to_stencil_offthread_and_cache`]
+/// for classic scripts. Compiles the source with the engine's
+/// FrontendContext-variant module entry on a dedicated worker thread, prepares
+/// instantiation storage there as well, and delivers a [`CompilationResult`]
+/// through `callback` — the caller re-queues instantiation onto the script
+/// thread exactly like the classic path. `on_encoded` fires with the XDR bytes
+/// when caching applies. Unix-only until the windows ABI shim lands; callers
+/// must cfg-gate with an on-thread fallback.
+#[cfg(not(target_os = "windows"))]
+#[expect(unsafe_code)]
+pub(crate) fn compile_module_to_stencil_offthread_and_cache<F, E>(
+    options: *const ReadOnlyCompileOptions,
+    source: Arc<String>,
+    url_for_log: String,
+    on_encoded: Option<E>,
+    callback: F,
+) -> Option<thread::JoinHandle<Option<CompilationResult>>>
+where
+    F: FnOnce(CompilationResult) -> Option<CompilationResult> + Send + 'static,
+    E: FnOnce(Vec<u8>) + Send + 'static,
+{
+    let fc = FrontendContext::new(None);
+    let options = OwningCompileOptionsWrapper::new_for_fc(&fc, options);
+    let handle = thread::Builder::new()
+        .name("OffThread Module Compile".to_owned())
+        .stack_size(STACK_SIZE)
+        .spawn(move || {
+            let t0 = Instant::now();
+            fc.set_stack_quota(STACK_SIZE);
+
+            let mut source_text = transform_str_to_source_text(&source);
+            let stencil = unsafe {
+                Stencil::from_raw(CompileModuleScriptToStencilFC(
+                    *fc,
+                    options.read_only(),
+                    &mut source_text,
+                ))
+            };
+
+            let mut storage = InstantiationStorage::default();
+            let ok = !stencil.is_null() &&
+                unsafe { PrepareForInstantiate(*fc, *stencil, storage.as_mut_ptr()) };
+
+            if *BYTECODE_PROF {
+                eprintln!(
+                    "[bytecode-cache] MODULE MISS compile-offthread url={} src_bytes={} ok={} elapsed_ms={:.2}",
+                    url_for_log,
+                    source.len(),
+                    ok,
+                    t0.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+
+            if ok {
+                if let Some(on_encoded) = on_encoded {
+                    spawn_background_stencil_encode(*stencil, url_for_log, on_encoded);
+                }
+            }
+
+            let stencil = if ok { Some(stencil) } else { None };
+            callback(CompilationResult {
+                stencil,
+                storage,
+                fc,
+                compile_options: options,
+            })
+        })
+        .ok();
+    handle
+}
+
+#[expect(unsafe_code)]
 pub(crate) fn decode_stencil_offthread<F, C, E>(
     options: *const ReadOnlyCompileOptions,
     xdr_bytes: Vec<u8>,
